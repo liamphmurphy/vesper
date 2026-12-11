@@ -15,7 +15,7 @@
 # assembled by hand rather than with xcodebuild. With rustup it adds the three targets itself;
 # on Linux without rustup it borrows one from nixpkgs.
 #
-# Usage: scripts/build-rust-apple.sh [--force]
+# Usage: scripts/build-rust-apple.sh [--force | --print-stamp]
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,11 +37,16 @@ input_stamp() {
   (
     cd "${repo_root}"
     {
-      find rust/vesper-client rust/crates/vesper-design rust/crates/vesper-proto -path '*/target' -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' -o -name '*.yaml' \) -print
-      printf '%s\n' rust-toolchain.toml rust/Cargo.toml rust/Cargo.lock api/openapi.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json rust/crates/vesper-knowledge/assets/tokens.generated.json scripts/build-rust-apple.sh
-    } | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
+      find rust/vesper-client rust/crates/vesper-design rust/crates/vesper-proto protocol -path '*/target' -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' -o -name '*.yaml' -o -name '*.json' -o -name '*.md' \) -print
+      printf '%s\n' rust-toolchain.toml rust/Cargo.toml rust/Cargo.lock api/openapi.yaml rust/vesper-client/domain-api-schemas.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json rust/crates/vesper-knowledge/assets/tokens.generated.json scripts/build-rust-apple.sh
+    } | LC_ALL=C sort -u | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
   )
 }
+
+if [[ "${1:-}" == "--print-stamp" ]]; then
+  printf '%s\n' "$(input_stamp)"
+  exit 0
+fi
 
 stamp="$(input_stamp)"
 if [[ "${force}" == 0 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
@@ -64,12 +69,19 @@ if command -v rustup >/dev/null 2>&1; then
     pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' "${repo_root}/rust-toolchain.toml" | head -n1)"
     [[ -n "${pinned}" ]] && toolchain="${pinned}"
   fi
-  if ! rustup show active-toolchain >/dev/null 2>&1; then
+  if ! rustup toolchain list | grep -Eq "^${toolchain}(-|[[:space:]]|$)"; then
     log "Installing Rust toolchain ${toolchain}"
-    rustup toolchain install "${toolchain}" --profile minimal
-    rustup default "${toolchain}"
+    rustup toolchain install "${toolchain}" --profile minimal >&2
   fi
-  rustup target add "${targets[@]}" >&2
+  rustup target add --toolchain "${toolchain}" "${targets[@]}" >&2
+  toolchain_bin="$(dirname "$(rustup which --toolchain "${toolchain}" rustc)")"
+  export PATH="${toolchain_bin}:${PATH}"
+  if [[ -n "${RUSTC:-}" && "${RUSTC}" != "${toolchain_bin}/rustc" ]]; then
+    unset RUSTC
+  fi
+  if [[ -n "${CARGO:-}" && "${CARGO}" != "${toolchain_bin}/cargo" ]]; then
+    unset CARGO
+  fi
 fi
 
 if ! command -v cargo >/dev/null 2>&1; then

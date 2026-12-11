@@ -95,6 +95,8 @@ pub struct MergeInput {
     pub commit_title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub commit_message: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_non_green: bool,
 }
 
 /// GitHub's answer to a merge.
@@ -206,6 +208,28 @@ impl Service {
                 "expected_head_sha",
                 "is required: the head commit you reviewed",
             )));
+        }
+        if !input.allow_non_green {
+            let (esc_owner, esc_repo) = (path_escape(owner), path_escape(repo));
+            let (checks_res, statuses_res) = tokio::join!(
+                self.fetch_check_runs(token, &esc_owner, &esc_repo, sha),
+                self.fetch_commit_statuses(token, owner, repo, sha),
+            );
+            let checks = checks_res.unwrap_or_default();
+            let statuses = statuses_res.unwrap_or_default();
+            let summary = summarize_ci(&checks, &statuses);
+            if summary.state == CI_STATE_FAILING {
+                return Err(GitHubPrError::App(AppError::conflict(format!(
+                    "cannot merge while CI or vesper/gates is failing ({} failing of {} checks); pass allow_non_green to override",
+                    summary.failing, summary.total
+                ))));
+            }
+            if summary.state == CI_STATE_PENDING {
+                return Err(GitHubPrError::App(AppError::conflict(format!(
+                    "cannot merge while CI or vesper/gates is still pending ({} pending of {} checks); wait for checks or pass allow_non_green to override",
+                    summary.pending, summary.total
+                ))));
+            }
         }
         let mut payload = serde_json::Map::new();
         payload.insert(

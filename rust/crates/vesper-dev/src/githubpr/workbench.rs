@@ -1065,7 +1065,7 @@ impl Service {
         Ok(serde_json::from_slice(&raw)?)
     }
 
-    async fn fetch_check_runs(
+    pub(crate) async fn fetch_check_runs(
         &self,
         token: &str,
         esc_owner: &str,

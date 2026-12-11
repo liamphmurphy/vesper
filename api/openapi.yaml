@@ -11229,6 +11229,14 @@ components:
         progress_done: { type: integer }
         progress_total: { type: integer }
         active_detail: { type: string }
+        outcome:
+          type: string
+          description: "Additive v2 check outcome: pass, fail, error, deferred, or not_applicable."
+        cause_code: { type: string }
+        exit_code: { type: integer }
+        signal: { type: integer }
+        timed_out: { type: boolean }
+        retried: { type: boolean }
     PRGateCheckResult:
       type: object
       required: [id, name, tier, category, status, blocking]
@@ -11254,6 +11262,14 @@ components:
         tail_total_lines: { type: integer }
         reused: { type: boolean }
         subcommands: { type: array, items: { $ref: "#/components/schemas/PRGateSubcommand" } }
+        outcome:
+          type: string
+          description: "Additive v2 check outcome: pass, fail, error, deferred, or not_applicable."
+        cause_code: { type: string }
+        exit_code: { type: integer }
+        signal: { type: integer }
+        timed_out: { type: boolean }
+        retried: { type: boolean }
     PRGateReport:
       type: object
       required: [status, passed_count, failed_count, skipped_count, running_count, total_count, block_auto_push, require_override, checks]
@@ -11293,6 +11309,21 @@ components:
         reuse_miss_reason:
           type: string
           description: Why staging re-ran slow gates that the same turn's run_pr_gates had already passed. Empty when results were reused or there was nothing to reuse.
+        verdict:
+          type: string
+          description: "Additive v2 report verdict: running, passed, failed, inconclusive, or skipped."
+        error_count:
+          type: integer
+          description: Number of checks that encountered an infrastructure or capability error (outcome == error).
+        deferred_count:
+          type: integer
+          description: Number of checks deferred to CI (where == ci, outcome == deferred).
+        runner_commit:
+          type: string
+          description: Git commit or build identifier of the runner that evaluated these gates.
+        base_not_current:
+          type: boolean
+          description: True when the branch HEAD did not contain the current target branch tip.
         checks: { type: array, items: { $ref: "#/components/schemas/PRGateCheckResult" } }
     PRGateSelfCheck:
       type: object

@@ -136,24 +136,20 @@ impl AgentServer {
             id,
         ));
 
-        let wait_result = if pty.is_none() {
-            // Pipes first: the exit frame must follow all output.
-            for s in streams.drain(..) {
-                let _ = s.await;
-            }
-            child.wait().await
-        } else {
-            child.wait().await
-        };
+        let wait_result = child.wait().await;
         self.execs.untrack(pid_i32(pid));
+        init::signal_process_group(pid, SIGKILL);
+        let oom = init::kill_and_check_oom(&cg_path).await;
         if pty.is_some() {
             child_exited.cancel();
-            for s in streams.drain(..) {
-                let _ = s.await;
-            }
         }
-
-        let oom = init::kill_and_check_oom(&cg_path).await;
+        // Drain output readers after killing lingering background writers in
+        // the process group and cgroup so orphaned descendants holding pipe
+        // FDs cannot hang the exec, while still flushing every buffered frame
+        // before FRAME_EXEC_EXIT.
+        for s in streams.drain(..) {
+            let _ = s.await;
+        }
         let mut exit = exit_report(wait_result);
         exit.oom_killed = oom;
         if self.cancel.is_cancelled() && exit.error.is_empty() && exit.code == 0 {

@@ -58,10 +58,12 @@ use crate::prgates::config::{
     match_any_glob, normalize_gate_storage, parse_repo_config_json, parse_yaml, resolve,
 };
 use crate::prgates::eval::{
-    DiffFile, GateResult, Report, STATUS_FAILED, STATUS_PASSED, STATUS_PENDING, STATUS_RUNNING,
-    STATUS_SKIPPED, SelfCheck, SubcommandResult, check_diff_budget, check_pr_contract,
-    check_secrets_and_patterns, check_test_paired, clip_tail, diff_modifies_gates_config,
-    diff_modifies_workflows, match_changed_commands, parse_unified_diff, summarize_self_check,
+    DiffFile, GATE_BASE_IS_CURRENT, GateResult, OUTCOME_DEFERRED, OUTCOME_ERROR, OUTCOME_FAIL,
+    OUTCOME_NOT_APPLICABLE, OUTCOME_PASS, Report, STATUS_FAILED, STATUS_PASSED, STATUS_PENDING,
+    STATUS_RUNNING, STATUS_SKIPPED, SelfCheck, SubcommandResult, check_base_is_current,
+    check_diff_budget, check_pr_contract, check_secrets_and_patterns, check_test_paired,
+    classify_command_failure, clip_tail, diff_modifies_gates_config, diff_modifies_workflows,
+    match_changed_commands, parse_unified_diff, summarize_self_check,
 };
 use crate::prgates::infer::CANDIDATE_GLOBS;
 use crate::prgates::remediation::{
@@ -492,6 +494,10 @@ pub trait PushGateBase: Send + Sync {
     ) -> BoxFuture<'a, Option<Vec<u8>>>;
     /// The base commit's paths; empty when they can't be listed.
     fn list_base_paths<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Vec<String>>;
+    /// Optional target branch tip SHA and whether the candidate HEAD contains it.
+    fn target_tip_status(&self) -> (String, Option<bool>) {
+        (String::new(), None)
+    }
 }
 
 /// The files a gate execution reads (Go `prGateExecInput`'s
@@ -577,6 +583,10 @@ struct PrGateExecInput<'a> {
     skipped_gate_ids: Vec<String>,
     /// Staging's own finding that the commits change `.github/workflows/`.
     workflows_modified: bool,
+    /// Current target base branch tip SHA, when known.
+    target_tip_sha: String,
+    /// Whether `head_sha` contains `target_tip_sha` (`None` when unknown).
+    head_contains_target_tip: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -755,9 +765,70 @@ impl Runner {
                 .gate_git_line(ctx, run_id, dir, &["rev-parse", "--verify", "-q", "HEAD"])
                 .await;
         }
+        let mut base_branch = String::new();
+        let mut target_tip_sha = String::new();
+        let sym = self
+            .gate_git_line(
+                ctx,
+                run_id,
+                dir,
+                &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+            )
+            .await;
+        if let Some(b) = sym.strip_prefix("refs/remotes/origin/")
+            && !b.is_empty()
+        {
+            base_branch = b.to_string();
+            target_tip_sha = self
+                .gate_git_line(ctx, run_id, dir, &["rev-parse", "--verify", "-q", &sym])
+                .await;
+        }
+        if !is_commit(&target_tip_sha) {
+            for candidate in ["main", "master"] {
+                let r = format!("refs/remotes/origin/{candidate}");
+                let sha = self
+                    .gate_git_line(ctx, run_id, dir, &["rev-parse", "--verify", "-q", &r])
+                    .await;
+                if is_commit(&sha) {
+                    base_branch = candidate.to_string();
+                    target_tip_sha = sha;
+                    break;
+                }
+            }
+        }
+        let head_contains_target_tip = if is_commit(&target_tip_sha) && is_commit(&head_sha) {
+            match self
+                .git_cmd(
+                    ctx,
+                    &run_id.to_string(),
+                    in_repository(dir),
+                    None,
+                    1024,
+                    &["merge-base", "--is-ancestor", &target_tip_sha, &head_sha],
+                )
+                .await
+            {
+                Ok((_, _, 0)) => Some(true),
+                Ok((_, _, 1)) => Some(false),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let mut base_sha = self
             .gate_git_line(ctx, run_id, dir, &["merge-base", &head_sha, "origin/HEAD"])
             .await;
+        if base_sha.is_empty() && is_commit(&target_tip_sha) {
+            base_sha = self
+                .gate_git_line(
+                    ctx,
+                    run_id,
+                    dir,
+                    &["merge-base", &head_sha, &target_tip_sha],
+                )
+                .await;
+        }
         if base_sha.is_empty() {
             base_sha = self
                 .gate_git_line(ctx, run_id, dir, &["config", "--get", "vesper.base"])
@@ -833,7 +904,7 @@ impl Runner {
                 repo_url: params.repository.clone(),
                 dir: dir.to_string(),
                 branch,
-                base_branch: String::new(),
+                base_branch,
                 base_sha,
                 head_sha,
                 title: params.title.clone(),
@@ -846,6 +917,8 @@ impl Runner {
                 skip_reason: String::new(),
                 skipped_gate_ids: Vec::new(),
                 workflows_modified: false,
+                target_tip_sha,
+                head_contains_target_tip,
             },
         )
         .await
@@ -928,6 +1001,7 @@ impl Runner {
             skip_reason = requested;
         }
 
+        let (target_tip_sha, head_contains_target_tip) = base.target_tip_status();
         let sources = StagingFiles { base };
         let report = self
             .execute_pr_gates(
@@ -956,6 +1030,8 @@ impl Runner {
                     skip_reason,
                     skipped_gate_ids: skipped,
                     workflows_modified: workflows_changed,
+                    target_tip_sha,
+                    head_contains_target_tip,
                 },
             )
             .await;
@@ -991,6 +1067,7 @@ impl Runner {
             return None;
         }
         let mut report = Report::new_pending(policy, persona_name, &req.repo_url, &req.branch);
+        report.runner_commit = super::pr_gates_v2::runner_build_commit(&self.cfg.version);
         report.config_modified = modified;
         report.workflows_modified = workflows_changed;
         if let Some(v) = violation {
@@ -1242,18 +1319,28 @@ struct Tier2<'a> {
     changed_paths: &'a [String],
     verify_dir: &'a str,
     ws_key: String,
+    repo_key: String,
+    runner_commit: String,
     can_use_tier2_cache: bool,
     can_store_tier2_cache: bool,
     can_use_command_history: bool,
     can_store_command_history: bool,
+    can_use_persistent_cache: bool,
+    can_store_persistent_cache: bool,
     pending_cache: Mutex<Vec<(String, GateResult)>>,
     pending_cmd_cache: Mutex<Vec<(String, CachedPrGateCmd)>>,
+    pending_db_results: Mutex<Vec<super::pr_gates_v2::PendingPersistentGateResult>>,
     /// `git diff --name-only prev head` across parallel commands.
     commit_diffs: tokio::sync::Mutex<HashMap<String, Option<Vec<String>>>>,
     /// The code-graph index, resolved at most once for affected tests and
     /// `no_unwired_exports`.
     code_graph: OnceCell<Result<Arc<dyn PrGateCodeGraphIndex>, String>>,
     affected_tests: OnceCell<Vec<String>>,
+    guest_mem_mb: OnceCell<u64>,
+    toolchain_hash: OnceCell<String>,
+    head_ls_tree: OnceCell<Option<Vec<(String, String)>>>,
+    probes: super::pr_gates_v2::CapabilityProbes,
+    artifacts: super::pr_gates_v2::ArtifactManager,
     /// Per-lane build completion, so tests sharing a lane wait for its build.
     build_lanes: HashMap<String, CancellationToken>,
     /// Per-lane execution locks shared across concurrent Tier 2 gates (build,
@@ -1263,6 +1350,50 @@ struct Tier2<'a> {
 }
 
 impl Tier2<'_> {
+    async fn guest_mem_mb(&self, env: &HashMap<String, String>) -> u64 {
+        *self
+            .guest_mem_mb
+            .get_or_init(|| {
+                super::pr_gates_v2::probe_guest_memory_mb(
+                    self.run.r,
+                    self.run.ctx,
+                    self.run.c.run.id,
+                    env,
+                )
+            })
+            .await
+    }
+
+    async fn toolchain_hash(&self, env: &HashMap<String, String>) -> String {
+        self.toolchain_hash
+            .get_or_init(|| {
+                super::pr_gates_v2::probe_toolchain_hash(
+                    self.run.r,
+                    self.run.ctx,
+                    self.run.c.run.id,
+                    &self.runner_commit,
+                    env,
+                )
+            })
+            .await
+            .clone()
+    }
+
+    async fn head_ls_tree(&self) -> Option<Vec<(String, String)>> {
+        self.head_ls_tree
+            .get_or_init(|| {
+                super::pr_gates_v2::load_head_ls_tree(
+                    self.run.r,
+                    self.run.ctx,
+                    self.run.c.run.id,
+                    self.verify_dir,
+                    &self.run.input.head_sha,
+                )
+            })
+            .await
+            .clone()
+    }
+
     async fn code_graph(&self) -> Result<Arc<dyn PrGateCodeGraphIndex>, String> {
         let r = self.run.r;
         self.code_graph
@@ -1364,13 +1495,24 @@ impl Tier2<'_> {
         let matched = match_changed_commands(cmds, self.changed_paths);
         let cmd_label = match matched.as_slice() {
             [] => String::new(),
-            [one] => one.run.clone(),
+            [one] => {
+                if one.run_where.eq_ignore_ascii_case("ci") {
+                    if one.ci_job.is_empty() {
+                        "where: ci".into()
+                    } else {
+                        format!("ci: {}", one.ci_job)
+                    }
+                } else {
+                    one.run.clone()
+                }
+            }
             [first, ..] => format!("{} commands ({}, …)", matched.len(), first.name),
         };
         let check = async {
             if cmds.is_empty() {
                 return GateResult {
                     status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
                     summary: format!("No {id} command configured or inferred for this repo"),
                     source: SOURCE_NONE.into(),
                     ..GateResult::default()
@@ -1379,6 +1521,7 @@ impl Tier2<'_> {
             if matched.is_empty() {
                 return GateResult {
                     status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
                     summary: "No changed files matched when_changed filters".into(),
                     source: src.clone(),
                     ..GateResult::default()
@@ -1387,6 +1530,7 @@ impl Tier2<'_> {
             if input.draft && input.policy.is_draft_exempt() && id == GATE_TESTS {
                 return GateResult {
                     status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
                     summary: "Draft PR exempt from full test run".into(),
                     source: src.clone(),
                     ..GateResult::default()
@@ -1522,7 +1666,28 @@ pub(crate) trait GateCommandHooks: Send + Sync {
     fn lookup<'a>(&'a self, _cmd: &'a CommandSpec) -> BoxFuture<'a, Option<CachedLookup>> {
         Box::pin(async { None })
     }
-    fn record_pass(&self, _cmd: &CommandSpec, _sub: &SubcommandResult) {}
+    fn record_pass<'a>(
+        &'a self,
+        _cmd: &'a CommandSpec,
+        _sub: &'a SubcommandResult,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    fn prepare_command<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        _cmd: &'a CommandSpec,
+        _env: &'a HashMap<String, String>,
+        _networks: &'a [String],
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn default_cargo_jobs<'a>(
+        &'a self,
+        _env: &'a HashMap<String, String>,
+    ) -> BoxFuture<'a, &'static str> {
+        Box::pin(async { "1" })
+    }
     /// Waits for `lane`'s build; false when `ctx` ended first.
     fn wait_lane<'a>(&'a self, _ctx: &'a Ctx, _lane: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async { true })
@@ -1558,94 +1723,222 @@ impl GateCommandHooks for CmdGateHooks<'_> {
         Box::pin(async move {
             let t2 = self.t2;
             let input = t2.run.input;
-            if !t2.can_use_command_history {
-                return None;
+            if t2.can_use_command_history {
+                let ck = pr_gate_single_command_key(
+                    &t2.ws_key,
+                    &input.dir,
+                    &input.base_sha,
+                    self.id,
+                    self.src,
+                    cmd,
+                );
+                if let Some(entry) = t2.run.r.pr_gate_hist.get(&ck) {
+                    let cur_matched = filter_paths_for_globs(&cmd.when_changed, t2.changed_paths);
+                    let cur_affected = if self.id == GATE_TESTS {
+                        filter_paths_for_globs(&cmd.when_changed, self.affected)
+                    } else {
+                        Vec::new()
+                    };
+                    if entry.matched_paths == cur_matched && entry.affected_paths == cur_affected {
+                        if entry.head_sha == input.head_sha {
+                            let from_run = entry.from_run_tool && input.staging;
+                            let note = if from_run {
+                                "reused from run_pr_gates"
+                            } else {
+                                "reused"
+                            };
+                            return Some(CachedLookup {
+                                sub: entry.sub,
+                                note: note.into(),
+                                from_run_tool: from_run,
+                            });
+                        }
+                        // Cross-commit in-memory reuse is sound when when_changed
+                        // bounds the command's inputs and nothing matching them
+                        // changed since.
+                        if !cmd.when_changed.is_empty()
+                            && let Some(between) = t2
+                                .diff_between_commits(&entry.head_sha, &input.head_sha)
+                                .await
+                            && !between.iter().any(|p| match_any_glob(&cmd.when_changed, p))
+                        {
+                            return Some(CachedLookup {
+                                note: format!("reused from {}", short_gate_sha(&entry.head_sha)),
+                                sub: entry.sub,
+                                from_run_tool: false,
+                            });
+                        }
+                    }
+                }
             }
-            let ck = pr_gate_single_command_key(
-                &t2.ws_key,
-                &input.dir,
-                &input.base_sha,
-                self.id,
-                self.src,
-                cmd,
-            );
-            let entry = t2.run.r.pr_gate_hist.get(&ck)?;
-            let cur_matched = filter_paths_for_globs(&cmd.when_changed, t2.changed_paths);
-            let cur_affected = if self.id == GATE_TESTS {
-                filter_paths_for_globs(&cmd.when_changed, self.affected)
-            } else {
-                Vec::new()
-            };
-            if entry.matched_paths != cur_matched || entry.affected_paths != cur_affected {
-                return None;
+
+            if cmd.hermetic
+                && t2.can_use_persistent_cache
+                && !cmd.run.trim().is_empty()
+                && let Some(entries) = t2.head_ls_tree().await
+            {
+                let check_hash = super::pr_gates_v2::compute_check_hash(self.id, cmd);
+                let tc_hash = t2.toolchain_hash(&HashMap::new()).await;
+                let tree_hash = super::pr_gates_v2::compute_input_tree_hash(&entries, cmd);
+                if let Some(stored) = super::pr_gates_v2::lookup_persistent_gate_result(
+                    t2.run.r,
+                    t2.run.ctx,
+                    &t2.repo_key,
+                    &check_hash,
+                    &tc_hash,
+                    &tree_hash,
+                )
+                .await
+                {
+                    return Some(CachedLookup {
+                        sub: SubcommandResult {
+                            name: cmd.name.clone(),
+                            command: cmd.run.clone(),
+                            status: STATUS_PASSED.into(),
+                            outcome: OUTCOME_PASS.into(),
+                            duration_ms: stored.duration_ms,
+                            ..SubcommandResult::default()
+                        },
+                        note: "reused — unchanged input tree".into(),
+                        from_run_tool: false,
+                    });
+                }
             }
-            if entry.head_sha == input.head_sha {
-                let from_run = entry.from_run_tool && input.staging;
-                let note = if from_run {
-                    "reused from run_pr_gates"
-                } else {
-                    "reused"
-                };
-                return Some(CachedLookup {
-                    sub: entry.sub,
-                    note: note.into(),
-                    from_run_tool: from_run,
-                });
-            }
-            // Cross-commit reuse is only sound when when_changed bounds the
-            // command's inputs and nothing matching them changed since.
-            if cmd.when_changed.is_empty() {
-                return None;
-            }
-            let between = t2
-                .diff_between_commits(&entry.head_sha, &input.head_sha)
-                .await?;
-            if between.iter().any(|p| match_any_glob(&cmd.when_changed, p)) {
-                return None;
-            }
-            Some(CachedLookup {
-                note: format!("reused from {}", short_gate_sha(&entry.head_sha)),
-                sub: entry.sub,
-                from_run_tool: false,
-            })
+            None
         })
     }
 
-    fn record_pass(&self, cmd: &CommandSpec, sub: &SubcommandResult) {
-        let t2 = self.t2;
-        let input = t2.run.input;
-        if !t2.can_store_command_history {
-            return;
-        }
-        let ck = pr_gate_single_command_key(
-            &t2.ws_key,
-            &input.dir,
-            &input.base_sha,
-            self.id,
-            self.src,
-            cmd,
-        );
-        if ck.is_empty() {
-            return;
-        }
-        let affected_paths = if self.id == GATE_TESTS {
-            filter_paths_for_globs(&cmd.when_changed, self.affected)
-        } else {
-            Vec::new()
-        };
-        let entry = CachedPrGateCmd {
-            head_sha: input.head_sha.clone(),
-            base_sha: input.base_sha.clone(),
-            dir: go_path_clean(&input.dir),
-            gate_id: self.id.into(),
-            source: self.src.into(),
-            cmd: cmd.clone(),
-            matched_paths: filter_paths_for_globs(&cmd.when_changed, t2.changed_paths),
-            affected_paths,
-            sub: sub.clone(),
-            from_run_tool: !input.staging,
-        };
-        lock(&t2.pending_cmd_cache).push((ck, entry));
+    fn record_pass<'a>(
+        &'a self,
+        cmd: &'a CommandSpec,
+        sub: &'a SubcommandResult,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let t2 = self.t2;
+            let input = t2.run.input;
+            if t2.can_store_command_history {
+                let ck = pr_gate_single_command_key(
+                    &t2.ws_key,
+                    &input.dir,
+                    &input.base_sha,
+                    self.id,
+                    self.src,
+                    cmd,
+                );
+                if !ck.is_empty() {
+                    let affected_paths = if self.id == GATE_TESTS {
+                        filter_paths_for_globs(&cmd.when_changed, self.affected)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut cached_sub = sub.clone();
+                    cached_sub.retried = false;
+                    let entry = CachedPrGateCmd {
+                        head_sha: input.head_sha.clone(),
+                        base_sha: input.base_sha.clone(),
+                        dir: go_path_clean(&input.dir),
+                        gate_id: self.id.into(),
+                        source: self.src.into(),
+                        cmd: cmd.clone(),
+                        matched_paths: filter_paths_for_globs(&cmd.when_changed, t2.changed_paths),
+                        affected_paths,
+                        sub: cached_sub,
+                        from_run_tool: !input.staging,
+                    };
+                    lock(&t2.pending_cmd_cache).push((ck, entry));
+                }
+            }
+
+            if cmd.hermetic
+                && t2.can_store_persistent_cache
+                && !cmd.run.trim().is_empty()
+                && let Some(entries) = t2.head_ls_tree().await
+            {
+                let check_hash = super::pr_gates_v2::compute_check_hash(self.id, cmd);
+                let tc_hash = t2.toolchain_hash(&HashMap::new()).await;
+                let tree_hash = super::pr_gates_v2::compute_input_tree_hash(&entries, cmd);
+                let check_id = if cmd.id.is_empty() {
+                    cmd.name.clone()
+                } else {
+                    cmd.id.clone()
+                };
+                lock(&t2.pending_db_results).push(
+                    super::pr_gates_v2::PendingPersistentGateResult {
+                        repo_key: t2.repo_key.clone(),
+                        check_hash,
+                        toolchain_hash: tc_hash,
+                        tree_hash,
+                        check_id,
+                        summary: format!("{} passed", cmd.name),
+                        duration_ms: sub.duration_ms,
+                        runner_commit: t2.runner_commit.clone(),
+                    },
+                );
+            }
+        })
+    }
+
+    fn prepare_command<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        cmd: &'a CommandSpec,
+        env: &'a HashMap<String, String>,
+        networks: &'a [String],
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if cmd.needs.is_empty() {
+                return Ok(());
+            }
+            let t2 = self.t2;
+            let eval_ctx = t2.run.ctx;
+            let run_id = t2.run.c.run.id;
+            for need in &cmd.needs {
+                if need.starts_with("artifact:") {
+                    continue;
+                }
+                if ctx.is_cancelled() {
+                    return Err("context canceled".into());
+                }
+                t2.probes
+                    .probe(t2.run.r, eval_ctx, run_id, need, env, networks)
+                    .await?;
+            }
+            let consumer_needs_mac = cmd.needs.iter().any(|n| n.eq_ignore_ascii_case("mac"));
+            for need in &cmd.needs {
+                let Some(art_id) = need.strip_prefix("artifact:") else {
+                    continue;
+                };
+                if ctx.is_cancelled() {
+                    return Err("context canceled".into());
+                }
+                let mem_mb = t2.guest_mem_mb(env).await;
+                t2.artifacts
+                    .ensure_artifact(
+                        t2.run.r,
+                        eval_ctx,
+                        run_id,
+                        &t2.probes,
+                        art_id,
+                        consumer_needs_mac,
+                        mem_mb,
+                        env,
+                        networks,
+                        |lane| t2.lane_lock(lane),
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn default_cargo_jobs<'a>(
+        &'a self,
+        env: &'a HashMap<String, String>,
+    ) -> BoxFuture<'a, &'static str> {
+        Box::pin(async move {
+            let mem_mb = self.t2.guest_mem_mb(env).await;
+            super::pr_gates_v2::gate_cargo_jobs_for(self.id, mem_mb)
+        })
     }
 
     fn wait_lane<'a>(&'a self, ctx: &'a Ctx, lane: &'a str) -> BoxFuture<'a, bool> {
@@ -1711,6 +2004,8 @@ impl Runner {
             &input.repo_url,
             &input.branch,
         );
+        let runner_commit = super::pr_gates_v2::runner_build_commit(&self.cfg.version);
+        report.runner_commit = runner_commit.clone();
         if is_commit(&input.head_sha) {
             report.head_sha = input.head_sha.clone();
         }
@@ -1875,6 +2170,25 @@ impl Runner {
             worktree_clean_checked = true;
             worktree_clean = res.status == STATUS_PASSED;
         }
+        if (input.policy.clean_worktree || input.policy.pr_contract)
+            && let Some(fail_res) = check_base_is_current(
+                input.head_contains_target_tip,
+                &input.base_branch,
+                &input.target_tip_sha,
+            )
+        {
+            run.with_report(|r| r.base_not_current = true);
+            run.run_check(
+                GATE_BASE_IS_CURRENT,
+                "Base branch is current",
+                1,
+                "structure",
+                "git",
+                "",
+                async move { fail_res },
+            )
+            .await;
+        }
         if input.policy.diff_budget {
             run.run_check(
                 GATE_DIFF_BUDGET,
@@ -1931,11 +2245,13 @@ impl Runner {
             self.ensure_chat_nix_packages(ctx, &c.run, &vm_deps).await;
         }
 
-        // Back committed work up as a draft PR BEFORE slow Tier 2 checks on
-        // auto-push repos (never if secrets failed, gates.yaml was modified
-        // or violated, or workflows changed: a draft PR's branch would run
-        // them unreviewed), so no work is lost if gates stall or fail.
+        // Back committed work up as a draft PR BEFORE slow Tier 2 checks ONLY
+        // during push staging of an explicit draft push request on auto-push
+        // repos (never during in-turn run_pr_gates calls, and never if secrets
+        // failed, gates.yaml was modified or violated, or workflows changed).
         if need_tier2
+            && input.staging
+            && input.draft
             && repo_auto_push
             && !config_modified
             && !workflows_modified
@@ -1953,8 +2269,7 @@ impl Runner {
         }
         let valid_shas = is_commit(&input.base_sha) && is_commit(&input.head_sha);
         let mut current_head = String::new();
-        if need_tier2 && is_commit(&input.head_sha) && (input.staging || c.pr_gate_cache.is_some())
-        {
+        if need_tier2 && is_commit(&input.head_sha) {
             current_head = self
                 .gate_git_line(
                     ctx,
@@ -1989,30 +2304,41 @@ impl Runner {
         }
 
         // Clean executions of an exact verified commit with base-only config
-        // may read and write both the same-turn cache (run_pr_gates ->
-        // staging) and the cross-turn per-command cache.
-        let (mut use_t2, mut store_t2, mut use_hist, mut store_hist) = (false, false, false, false);
-        if need_tier2
-            && valid_shas
-            && verify_dir == input.dir
-            && current_head == input.head_sha
-            && !used_workdir_gates_yaml
-        {
-            if !worktree_clean_checked {
-                worktree_clean =
-                    self.check_clean_worktree(ctx, c, &input.dir).await.status == STATUS_PASSED;
-                worktree_clean_checked = true;
-            }
-            if worktree_clean {
-                use_hist = true;
-                store_hist = true;
-                if c.pr_gate_cache.is_some() {
-                    if input.staging {
-                        use_t2 = true;
-                    } else {
-                        store_t2 = true;
+        // may read and write the same-turn cache (run_pr_gates -> staging),
+        // the cross-turn per-command cache, and persistent pr_gate_results.
+        let (
+            mut use_t2,
+            mut store_t2,
+            mut use_hist,
+            mut store_hist,
+            mut use_persist,
+            mut store_persist,
+        ) = (false, false, false, false, false, false);
+        if need_tier2 && is_commit(&input.head_sha) && !used_workdir_gates_yaml {
+            if verify_dir == input.dir && current_head == input.head_sha {
+                if !worktree_clean_checked {
+                    worktree_clean =
+                        self.check_clean_worktree(ctx, c, &input.dir).await.status == STATUS_PASSED;
+                    worktree_clean_checked = true;
+                }
+                if worktree_clean {
+                    use_persist = true;
+                    store_persist = true;
+                    if valid_shas {
+                        use_hist = true;
+                        store_hist = true;
+                        if c.pr_gate_cache.is_some() {
+                            if input.staging {
+                                use_t2 = true;
+                            } else {
+                                store_t2 = true;
+                            }
+                        }
                     }
                 }
+            } else if input.staging && worktree.is_some() {
+                use_persist = true;
+                store_persist = true;
             }
         }
         // Say up front why staging can't reuse the self-check, so the push
@@ -2032,26 +2358,46 @@ impl Runner {
         let mut build_lanes = HashMap::new();
         if p.build {
             for cmd in match_changed_commands(&resolved.config.commands.build, &changed_paths) {
-                build_lanes
-                    .entry(crate::prgates::config::effective_lane(&cmd))
-                    .or_insert_with(CancellationToken::new);
+                if !cmd.run_where.eq_ignore_ascii_case("ci") {
+                    build_lanes
+                        .entry(crate::prgates::config::effective_lane(&cmd))
+                        .or_insert_with(CancellationToken::new);
+                }
             }
         }
+        let ws_key = ws_id(&c.run);
+        let repo_key = super::pr_gates_v2::compute_repo_key(&input.repo_url, &ws_key, &input.dir);
+        let artifacts = super::pr_gates_v2::ArtifactManager::new(
+            &resolved,
+            repo_key.clone(),
+            input.head_sha.clone(),
+            verify_dir.clone(),
+        );
         let t2 = Tier2 {
             run: &run,
             resolved: &resolved,
             changed_paths: &changed_paths,
             verify_dir: &verify_dir,
-            ws_key: ws_id(&c.run),
+            ws_key,
+            repo_key,
+            runner_commit,
             can_use_tier2_cache: use_t2,
             can_store_tier2_cache: store_t2,
             can_use_command_history: use_hist,
             can_store_command_history: store_hist,
+            can_use_persistent_cache: use_persist,
+            can_store_persistent_cache: store_persist,
             pending_cache: Mutex::new(Vec::new()),
             pending_cmd_cache: Mutex::new(Vec::new()),
+            pending_db_results: Mutex::new(Vec::new()),
             commit_diffs: tokio::sync::Mutex::new(HashMap::new()),
             code_graph: OnceCell::new(),
             affected_tests: OnceCell::new(),
+            guest_mem_mb: OnceCell::new(),
+            toolchain_hash: OnceCell::new(),
+            head_ls_tree: OnceCell::new(),
+            probes: super::pr_gates_v2::CapabilityProbes::default(),
+            artifacts,
             build_lanes,
             lane_locks: Mutex::new(HashMap::new()),
         };
@@ -2113,32 +2459,46 @@ impl Runner {
         // 2 ran before exposing results to staging and later turns.
         let pending_cache = std::mem::take(&mut *lock(&t2.pending_cache));
         let pending_cmds = std::mem::take(&mut *lock(&t2.pending_cmd_cache));
+        let pending_db = std::mem::take(&mut *lock(&t2.pending_db_results));
         drop(t2);
         let mut moved_during_run = false;
-        if (store_t2 && !pending_cache.is_empty()) || (store_hist && !pending_cmds.is_empty()) {
-            let post_head = self
-                .gate_git_line(
-                    ctx,
-                    c.run.id,
-                    &input.dir,
-                    &["rev-parse", "--verify", "-q", "HEAD"],
-                )
-                .await;
-            if post_head == input.head_sha
-                && self.check_clean_worktree(ctx, c, &input.dir).await.status == STATUS_PASSED
-            {
-                if store_t2 && let Some(cache) = c.pr_gate_cache.as_deref() {
-                    for (key, res) in pending_cache {
-                        cache.put(&key, res);
-                    }
-                }
-                if store_hist {
-                    for (key, entry) in pending_cmds {
-                        self.pr_gate_hist.put(&key, entry);
-                    }
+        let has_pending_stores = (store_t2 && !pending_cache.is_empty())
+            || (store_hist && !pending_cmds.is_empty())
+            || (store_persist && !pending_db.is_empty());
+        if has_pending_stores {
+            if worktree.is_some() {
+                if store_persist && !pending_db.is_empty() {
+                    super::pr_gates_v2::flush_persistent_gate_results(self, ctx, &pending_db).await;
                 }
             } else {
-                moved_during_run = true;
+                let post_head = self
+                    .gate_git_line(
+                        ctx,
+                        c.run.id,
+                        &input.dir,
+                        &["rev-parse", "--verify", "-q", "HEAD"],
+                    )
+                    .await;
+                if post_head == input.head_sha
+                    && self.check_clean_worktree(ctx, c, &input.dir).await.status == STATUS_PASSED
+                {
+                    if store_t2 && let Some(cache) = c.pr_gate_cache.as_deref() {
+                        for (key, res) in pending_cache {
+                            cache.put(&key, res);
+                        }
+                    }
+                    if store_hist {
+                        for (key, entry) in pending_cmds {
+                            self.pr_gate_hist.put(&key, entry);
+                        }
+                    }
+                    if store_persist && !pending_db.is_empty() {
+                        super::pr_gates_v2::flush_persistent_gate_results(self, ctx, &pending_db)
+                            .await;
+                    }
+                } else {
+                    moved_during_run = true;
+                }
             }
         }
 
@@ -2429,20 +2789,46 @@ impl Runner {
         }
         env.insert("VESPER_BASE_SHA".into(), base_sha.into());
         env.insert("VESPER_HEAD_SHA".into(), head_sha.into());
+        env.insert("CARGO_INCREMENTAL".into(), "0".into());
+        let cargo_jobs = hooks.default_cargo_jobs(&env).await;
+        env.insert("CARGO_BUILD_JOBS".into(), cargo_jobs.into());
 
         let gate_start = Utc::now();
         let mut subcmds: Vec<SubcommandResult> = Vec::with_capacity(cmds.len());
         let mut reused_notes = vec![String::new(); cmds.len()];
         let mut reused_count = 0;
+        let mut deferred_count = 0;
         let mut all_from_run_tool = true;
         let mut lane_order: Vec<String> = Vec::new();
         let mut lane_indices: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, cmd) in cmds.iter().enumerate() {
+            if cmd.run_where.eq_ignore_ascii_case("ci") {
+                let ci_label = if cmd.ci_job.is_empty() {
+                    "where: ci".into()
+                } else {
+                    format!("ci: {}", cmd.ci_job)
+                };
+                subcmds.push(SubcommandResult {
+                    name: cmd.name.clone(),
+                    command: ci_label,
+                    status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_DEFERRED.into(),
+                    ..SubcommandResult::default()
+                });
+                if let Some(n) = reused_notes.get_mut(i) {
+                    *n = "deferred to CI".into();
+                }
+                deferred_count += 1;
+                continue;
+            }
             if let Some(hit) = hooks.lookup(cmd).await {
                 let mut sub = hit.sub;
                 sub.name = cmd.name.clone();
                 sub.command = cmd.run.clone();
                 sub.status = STATUS_PASSED.into();
+                if sub.outcome.is_empty() {
+                    sub.outcome = OUTCOME_PASS.into();
+                }
                 sub.active_detail.clear();
                 subcmds.push(sub);
                 if let Some(n) = reused_notes.get_mut(i) {
@@ -2467,24 +2853,64 @@ impl Runner {
             lane_indices.entry(lane).or_default().push(i);
         }
 
-        if reused_count == cmds.len() {
+        if deferred_count == cmds.len() {
             for cmd in cmds {
                 hooks.done_lane(&crate::prgates::config::effective_lane(cmd));
             }
             let names: Vec<&str> = cmds.iter().map(|c| c.name.as_str()).collect();
+            return GateResult {
+                status: STATUS_SKIPPED.into(),
+                outcome: OUTCOME_DEFERRED.into(),
+                summary: format!("Deferred to GitHub CI ({})", names.join(", ")),
+                source: source.into(),
+                started_at: Some(gate_start),
+                last_output_at: Some(gate_start),
+                subcommands: subcmds,
+                ..GateResult::default()
+            };
+        }
+
+        if reused_count + deferred_count == cmds.len() {
+            for cmd in cmds {
+                hooks.done_lane(&crate::prgates::config::effective_lane(cmd));
+            }
             let tag = if all_from_run_tool {
                 "(reused from run_pr_gates)"
             } else {
                 "(reused — unchanged inputs)"
             };
-            return GateResult {
-                status: STATUS_PASSED.into(),
-                summary: format!(
+            let summary = if deferred_count == 0 {
+                let names: Vec<&str> = cmds.iter().map(|c| c.name.as_str()).collect();
+                format!(
                     "{}/{} passed ({}) {tag}",
                     cmds.len(),
                     cmds.len(),
                     names.join(", ")
-                ),
+                )
+            } else {
+                let labels: Vec<String> = cmds
+                    .iter()
+                    .zip(&reused_notes)
+                    .map(|(c, note)| {
+                        if note.is_empty() {
+                            c.name.clone()
+                        } else {
+                            format!("{} [{note}]", c.name)
+                        }
+                    })
+                    .collect();
+                format!(
+                    "{}/{} passed, {} deferred to CI ({}) {tag}",
+                    reused_count,
+                    reused_count,
+                    deferred_count,
+                    labels.join(", ")
+                )
+            };
+            return GateResult {
+                status: STATUS_PASSED.into(),
+                outcome: OUTCOME_PASS.into(),
+                summary,
                 source: source.into(),
                 started_at: Some(gate_start),
                 last_output_at: Some(gate_start),
@@ -2494,7 +2920,7 @@ impl Runner {
             };
         }
 
-        // Signal lanes whose commands were all satisfied from cache.
+        // Signal lanes whose commands were all satisfied from cache or deferred.
         for cmd in cmds {
             let lane = crate::prgates::config::effective_lane(cmd);
             if lane_indices.get(&lane).is_none_or(Vec::is_empty) {
@@ -2535,6 +2961,7 @@ impl Runner {
             fail.last_output_at = Some(st.last_out);
             return fail;
         }
+        let any_retried = st.subcmds.iter().any(|s| s.retried);
         let passed: Vec<String> = cmds
             .iter()
             .zip(&reused_notes)
@@ -2546,14 +2973,28 @@ impl Runner {
                 }
             })
             .collect();
-        GateResult {
-            status: STATUS_PASSED.into(),
-            summary: format!(
+        let local_total = cmds.len().saturating_sub(deferred_count);
+        let summary = if deferred_count == 0 {
+            format!(
                 "{}/{} passed ({})",
                 passed.len(),
                 cmds.len(),
                 passed.join(", ")
-            ),
+            )
+        } else {
+            format!(
+                "{}/{} passed, {} deferred to CI ({})",
+                local_total,
+                local_total,
+                deferred_count,
+                passed.join(", ")
+            )
+        };
+        GateResult {
+            status: STATUS_PASSED.into(),
+            outcome: OUTCOME_PASS.into(),
+            retried: any_retried,
+            summary,
             source: source.into(),
             started_at: Some(gate_start),
             last_output_at: Some(st.last_out),
@@ -2562,11 +3003,11 @@ impl Runner {
         }
     }
 
-    /// Runs a gate script with a timeout, streaming its output lines to
-    /// `on_line`, and returns its redacted output and any failure (Go
-    /// `runGateScriptStreaming`).
+    /// Runs a gate script with a timeout, returning
+    /// `(redacted_output, exit_code, timed_out, err_msg)` so v2 classification
+    /// can distinguish exit codes, timeouts, and OOM/infra errors.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_gate_script_streaming(
+    pub(crate) async fn run_gate_script_streaming_v2(
         &self,
         ctx: &Ctx,
         run_id: Uuid,
@@ -2576,7 +3017,7 @@ impl Runner {
         networks: &[String],
         timeout: Duration,
         on_line: Option<LineFn>,
-    ) -> (String, Option<String>) {
+    ) -> (String, Option<i32>, bool, Option<String>) {
         let sctx = ctx.child();
         let expired = Arc::new(AtomicBool::new(false));
         let timer = {
@@ -2591,23 +3032,39 @@ impl Runner {
             .run_gate_script_in(&sctx, run_id, name, script, env, networks, on_line)
             .await;
         timer.abort();
+        let timed_out = expired.load(Ordering::SeqCst) && !ctx.is_cancelled();
         let (output, code, err) = match r {
             Ok(v) => v,
-            Err(err) => return (String::new(), Some(err)),
+            Err(err) => {
+                if timed_out {
+                    return (
+                        String::new(),
+                        None,
+                        true,
+                        Some(format!("timed out after {}", go_duration(timeout))),
+                    );
+                }
+                return (String::new(), None, false, Some(err));
+            }
         };
-        if let Some(err) = err {
-            return (output, Some(err));
-        }
-        if expired.load(Ordering::SeqCst) {
+        if timed_out {
+            let exit_code = (code >= 0).then_some(code);
             return (
                 output,
+                exit_code,
+                true,
                 Some(format!("timed out after {}", go_duration(timeout))),
             );
         }
-        if code != 0 {
-            return (output, Some(format!("exit {code}")));
+        if let Some(err) = err {
+            let exit_code = (code > 0).then_some(code);
+            return (output, exit_code, false, Some(err));
         }
-        (output, None)
+        if code != 0 {
+            let exit_code = (code >= 0).then_some(code);
+            return (output, exit_code, false, Some(format!("exit {code}")));
+        }
+        (output, Some(0), false, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2741,11 +3198,9 @@ struct CmdRun<'a> {
 
 impl CmdRun<'_> {
     async fn run_lane(&self, lane: &str, idxs: Vec<usize>) {
-        if self.hooks.wait_lane(self.gate_ctx, lane).await
-            && let Some(_guard) = self.hooks.acquire_lane(self.gate_ctx, lane).await
-        {
+        if self.hooks.wait_lane(self.gate_ctx, lane).await {
             for idx in idxs {
-                if self.gate_ctx.is_cancelled() || !self.run_one(idx).await {
+                if self.gate_ctx.is_cancelled() || !self.run_one(lane, idx).await {
                     break;
                 }
             }
@@ -2800,10 +3255,80 @@ impl CmdRun<'_> {
     }
 
     /// Runs command `i`; false when it failed or was cancelled.
-    async fn run_one(&self, i: usize) -> bool {
+    async fn run_one(&self, lane: &str, i: usize) -> bool {
         let Some(cmd) = self.cmds.get(i) else {
             return false;
         };
+        let cmd_start = Utc::now();
+        if let Some(sub) = lock(self.state).subcmds.get_mut(i) {
+            sub.status = STATUS_RUNNING.into();
+        }
+
+        // Probe declared `needs` and prepare shared `artifact:*` outputs BEFORE
+        // acquiring this command's own lane lock so lock nesting depth stays 1.
+        if !cmd.needs.is_empty()
+            && let Err(probe_err) = self
+                .hooks
+                .prepare_command(self.gate_ctx, cmd, self.env, self.networks)
+                .await
+        {
+            let mut st = lock(self.state);
+            let last_out = st.last_out;
+            let has_fail = st.first_fail.is_some();
+            if let Some(sub) = st.subcmds.get_mut(i) {
+                sub.duration_ms = since_ms(cmd_start);
+                sub.active_detail.clear();
+                if has_fail && self.gate_ctx.is_cancelled() && !self.ctx.is_cancelled() {
+                    sub.status = STATUS_SKIPPED.into();
+                    sub.outcome = OUTCOME_NOT_APPLICABLE.into();
+                    return false;
+                }
+                sub.status = STATUS_FAILED.into();
+                sub.outcome = OUTCOME_ERROR.into();
+                sub.cause_code = "probe_failed".into();
+            }
+            if !has_fail {
+                st.first_fail = Some(GateResult {
+                    status: STATUS_FAILED.into(),
+                    outcome: OUTCOME_ERROR.into(),
+                    cause_code: "probe_failed".into(),
+                    summary: format!("{} could not run ({probe_err})", cmd.name),
+                    detail: probe_err,
+                    command: cmd.run.clone(),
+                    source: self.source.into(),
+                    started_at: Some(self.gate_start),
+                    last_output_at: Some(last_out),
+                    ..GateResult::default()
+                });
+            }
+            drop(st);
+            self.gate_ctx.cancel.cancel();
+            return false;
+        }
+
+        let Some(_lane_guard) = self.hooks.acquire_lane(self.gate_ctx, lane).await else {
+            let mut st = lock(self.state);
+            if st.first_fail.is_some()
+                && !self.ctx.is_cancelled()
+                && let Some(sub) = st.subcmds.get_mut(i)
+            {
+                sub.status = STATUS_SKIPPED.into();
+                sub.outcome = OUTCOME_NOT_APPLICABLE.into();
+            }
+            return false;
+        };
+        if self.gate_ctx.is_cancelled() {
+            let mut st = lock(self.state);
+            if st.first_fail.is_some()
+                && !self.ctx.is_cancelled()
+                && let Some(sub) = st.subcmds.get_mut(i)
+            {
+                sub.status = STATUS_SKIPPED.into();
+                sub.outcome = OUTCOME_NOT_APPLICABLE.into();
+            }
+            return false;
+        }
+
         let timeout = if cmd.timeout_seconds > 0 {
             cmd.timeout_seconds
         } else {
@@ -2825,51 +3350,95 @@ impl CmdRun<'_> {
         script.push_str(&cmd.run);
         script.push('\n');
 
-        let cmd_start = Utc::now();
-        if let Some(sub) = lock(self.state).subcmds.get_mut(i) {
-            sub.status = STATUS_RUNNING.into();
-        }
         let tracker = Arc::new(LiveCommandTracker::new(self.env.clone()));
         self.push_live(i, &tracker, cmd_start, true).await;
 
-        let stop = CancellationToken::new();
-        let on_line: LineFn = {
-            let t = Arc::clone(&tracker);
-            Arc::new(move |line: &str| t.observe_line(line))
-        };
-        let run = async {
-            let r = self
-                .r
-                .run_gate_script_streaming(
-                    self.gate_ctx,
-                    self.run_id,
-                    "vesper-pr-gate",
-                    &script,
-                    self.env,
-                    self.networks,
-                    timeout,
-                    Some(on_line),
-                )
-                .await;
-            stop.cancel();
-            r
-        };
-        let ticker = async {
-            let start = tokio::time::Instant::now() + PR_GATE_LIVE_PROGRESS_INTERVAL;
-            let mut tk = tokio::time::interval_at(start, PR_GATE_LIVE_PROGRESS_INTERVAL);
-            loop {
-                tokio::select! {
-                    () = stop.cancelled() => return,
-                    () = self.gate_ctx.cancel.cancelled() => return,
-                    _ = tk.tick() => {
-                        if tracker.consume_dirty() {
-                            self.push_live(i, &tracker, cmd_start, false).await;
+        let mut already_retried = false;
+        let (out, exit_code, timed_out, err) = loop {
+            let retry_env_owned;
+            let attempt_env = if already_retried {
+                let mut e = self.env.clone();
+                e.insert("CARGO_BUILD_JOBS".into(), "1".into());
+                retry_env_owned = e;
+                &retry_env_owned
+            } else {
+                self.env
+            };
+            let stop = CancellationToken::new();
+            let on_line: LineFn = {
+                let t = Arc::clone(&tracker);
+                Arc::new(move |line: &str| t.observe_line(line))
+            };
+            let run = async {
+                let r = self
+                    .r
+                    .run_gate_script_streaming_v2(
+                        self.gate_ctx,
+                        self.run_id,
+                        "vesper-pr-gate",
+                        &script,
+                        attempt_env,
+                        self.networks,
+                        timeout,
+                        Some(on_line),
+                    )
+                    .await;
+                stop.cancel();
+                r
+            };
+            let ticker = async {
+                let start = tokio::time::Instant::now() + PR_GATE_LIVE_PROGRESS_INTERVAL;
+                let mut tk = tokio::time::interval_at(start, PR_GATE_LIVE_PROGRESS_INTERVAL);
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        () = self.gate_ctx.cancel.cancelled() => return,
+                        _ = tk.tick() => {
+                            if tracker.consume_dirty() {
+                                self.push_live(i, &tracker, cmd_start, false).await;
+                            }
                         }
                     }
                 }
+            };
+            let (res, ()) = tokio::join!(run, ticker);
+            if let Some(ref err_str) = res.3
+                && !already_retried
+                && !self.ctx.is_cancelled()
+                && !self.gate_ctx.is_cancelled()
+            {
+                let oom_killed = err_str.contains("out of memory: killed at the")
+                    || res.0.contains("out of memory: killed at the");
+                let signal = if !res.2 {
+                    match res.1 {
+                        Some(code) if (129..=159).contains(&code) => Some(code - 128),
+                        _ if err_str.contains("signal: killed") => Some(9),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let (outcome, cause_code) = classify_command_failure(
+                    res.1,
+                    signal,
+                    res.2,
+                    oom_killed,
+                    &res.0,
+                    Some(err_str.as_str()),
+                );
+                if outcome == OUTCOME_ERROR
+                    && matches!(
+                        cause_code,
+                        "oom_or_signal" | "lock_timeout" | "timeout" | "infra_fault"
+                    )
+                {
+                    already_retried = true;
+                    continue;
+                }
             }
+            break res;
         };
-        let ((out, err), ()) = tokio::join!(run, ticker);
+        drop(_lane_guard);
 
         let final_snap = tracker.snapshot(0);
         let passed_sub;
@@ -2891,20 +3460,66 @@ impl CmdRun<'_> {
             sub.progress_total = final_snap.progress_total;
             sub.active_detail.clear();
             if let Some(err) = err {
-                if has_fail && self.gate_ctx.is_cancelled() && !self.ctx.is_cancelled() {
+                if has_fail
+                    && !timed_out
+                    && self.gate_ctx.is_cancelled()
+                    && !self.ctx.is_cancelled()
+                {
                     // Cancelled because a sibling lane failed first.
                     sub.status = STATUS_SKIPPED.into();
+                    sub.outcome = OUTCOME_NOT_APPLICABLE.into();
                     return false;
                 }
+                let oom_killed = err.contains("out of memory: killed at the")
+                    || out.contains("out of memory: killed at the");
+                let signal = if !timed_out {
+                    match exit_code {
+                        Some(code) if (129..=159).contains(&code) => Some(code - 128),
+                        _ if err.contains("signal: killed") => Some(9),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let (outcome, cause_code) = classify_command_failure(
+                    exit_code,
+                    signal,
+                    timed_out,
+                    oom_killed,
+                    &out,
+                    Some(&err),
+                );
                 sub.status = STATUS_FAILED.into();
-                let mut detail = clip_tail(&out, PR_GATE_OUTPUT_TAIL_SIZE);
-                if detail.is_empty() {
-                    detail = err.clone();
-                }
-                if !has_fail {
+                sub.outcome = outcome.into();
+                sub.cause_code = cause_code.into();
+                sub.exit_code = exit_code;
+                sub.signal = signal;
+                sub.timed_out = timed_out;
+                sub.retried = already_retried;
+
+                let detail =
+                    super::pr_gates_v2::format_failure_detail(&out, &err, PR_GATE_OUTPUT_TAIL_SIZE);
+                let reason_line = if super::pr_gates_v2::is_plain_exit_err(&err) {
+                    last_line(&out, Some(&err))
+                } else {
+                    last_line(&err, Some(&err))
+                };
+                // Genuine code failures (`OUTCOME_FAIL`) take priority over
+                // infrastructure faults (`OUTCOME_ERROR`) if two lanes fail concurrently.
+                let replace_fail = match &st.first_fail {
+                    None => true,
+                    Some(existing) => existing.outcome == OUTCOME_ERROR && outcome == OUTCOME_FAIL,
+                };
+                if replace_fail {
                     st.first_fail = Some(GateResult {
                         status: STATUS_FAILED.into(),
-                        summary: format!("{} failed ({})", cmd.name, last_line(&out, Some(&err))),
+                        outcome: outcome.into(),
+                        cause_code: cause_code.into(),
+                        exit_code,
+                        signal,
+                        timed_out,
+                        retried: already_retried,
+                        summary: format!("{} failed ({reason_line})", cmd.name),
                         detail,
                         command: cmd.run.clone(),
                         source: self.source.into(),
@@ -2918,11 +3533,13 @@ impl CmdRun<'_> {
                 return false;
             }
             sub.status = STATUS_PASSED.into();
+            sub.outcome = OUTCOME_PASS.into();
+            sub.retried = already_retried;
             passed_sub = sub.clone();
             subs = st.subcmds.clone();
             last_at = st.last_out;
         }
-        self.hooks.record_pass(cmd, &passed_sub);
+        self.hooks.record_pass(cmd, &passed_sub).await;
         if self.cmds.len() > 1 {
             self.hooks
                 .on_progress(
@@ -3155,6 +3772,24 @@ pub fn pr_gate_event_payload(
             if ch.reused {
                 put("reused", json!(true));
             }
+            if !ch.outcome.is_empty() {
+                put("outcome", json!(ch.outcome));
+            }
+            if !ch.cause_code.is_empty() {
+                put("cause_code", json!(ch.cause_code));
+            }
+            if let Some(code) = ch.exit_code {
+                put("exit_code", json!(code));
+            }
+            if let Some(sig) = ch.signal {
+                put("signal", json!(sig));
+            }
+            if ch.timed_out {
+                put("timed_out", json!(true));
+            }
+            if ch.retried {
+                put("retried", json!(true));
+            }
             if !ch.subcommands.is_empty() {
                 let subs: Vec<Value> = ch
                     .subcommands
@@ -3180,6 +3815,24 @@ pub fn pr_gate_event_payload(
                         }
                         if !sc.active_detail.is_empty() {
                             sm.insert("active_detail".into(), json!(sc.active_detail));
+                        }
+                        if !sc.outcome.is_empty() {
+                            sm.insert("outcome".into(), json!(sc.outcome));
+                        }
+                        if !sc.cause_code.is_empty() {
+                            sm.insert("cause_code".into(), json!(sc.cause_code));
+                        }
+                        if let Some(code) = sc.exit_code {
+                            sm.insert("exit_code".into(), json!(code));
+                        }
+                        if let Some(sig) = sc.signal {
+                            sm.insert("signal".into(), json!(sig));
+                        }
+                        if sc.timed_out {
+                            sm.insert("timed_out".into(), json!(true));
+                        }
+                        if sc.retried {
+                            sm.insert("retried".into(), json!(true));
                         }
                         Value::Object(sm)
                     })
@@ -3212,6 +3865,21 @@ pub fn pr_gate_event_payload(
     }
     if !report.head_sha.is_empty() {
         payload.insert("head_sha".into(), json!(report.head_sha));
+    }
+    if !report.verdict.is_empty() {
+        payload.insert("verdict".into(), json!(report.verdict));
+    }
+    if report.error_count > 0 {
+        payload.insert("error_count".into(), json!(report.error_count));
+    }
+    if report.deferred_count > 0 {
+        payload.insert("deferred_count".into(), json!(report.deferred_count));
+    }
+    if !report.runner_commit.is_empty() {
+        payload.insert("runner_commit".into(), json!(report.runner_commit));
+    }
+    if report.base_not_current {
+        payload.insert("base_not_current".into(), json!(true));
     }
     if !report.draft_pr_url.is_empty() {
         payload.insert("draft_pr_url".into(), json!(report.draft_pr_url));

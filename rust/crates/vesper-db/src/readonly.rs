@@ -139,6 +139,7 @@ const READ_ONLY_ALLOWED_TABLES: &[&str] = &[
     "pr_file_views",
     "pr_gate_jobs",
     "pr_gate_proposals",
+    "pr_gate_results",
     "pr_prereview_runs",
     "pr_review_comments",
     "pr_reviews",

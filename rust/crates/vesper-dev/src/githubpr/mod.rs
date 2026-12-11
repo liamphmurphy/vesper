@@ -55,6 +55,7 @@ where
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use chrono::Utc;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -254,6 +255,178 @@ mod tests {
             .expect("merge");
         assert!(merged.merged);
         assert_eq!(merged.method, "squash");
+    }
+
+    #[tokio::test]
+    async fn merge_pr_enforces_ci_and_vesper_gates_unless_allow_non_green() {
+        let merge_puts = Arc::new(AtomicUsize::new(0));
+        let merge_puts_c = Arc::clone(&merge_puts);
+        let base_url = spawn_mock_github(move |method, path, _body| match (method, path) {
+            ("GET", p) if p.contains("/commits/sha_gate_fail/check-runs") => (
+                200,
+                r#"{"total_count":1,"check_runs":[{"id":1,"name":"ci/build","status":"completed","conclusion":"success","html_url":"https://github.com/acme/vesper/runs/1"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_gate_fail/status") => (
+                200,
+                r#"{"statuses":[{"context":"vesper/gates","state":"failure","description":"PR quality gates failed"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_check_fail/check-runs") => (
+                200,
+                r#"{"total_count":1,"check_runs":[{"id":2,"name":"ci/test","status":"completed","conclusion":"failure","html_url":"https://github.com/acme/vesper/runs/2"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_check_fail/status") => (
+                200,
+                r#"{"statuses":[{"context":"vesper/gates","state":"success","description":"PR quality gates passed"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_pending/check-runs") => (
+                200,
+                r#"{"total_count":1,"check_runs":[{"id":3,"name":"ci/lint","status":"in_progress","conclusion":"","html_url":"https://github.com/acme/vesper/runs/3"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_pending/status") => (
+                200,
+                r#"{"statuses":[{"context":"vesper/gates","state":"pending","description":"Running PR quality gates"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_all_green/check-runs") => (
+                200,
+                r#"{"total_count":1,"check_runs":[{"id":4,"name":"ci/test","status":"completed","conclusion":"success","html_url":"https://github.com/acme/vesper/runs/4"}]}"#
+                    .into(),
+            ),
+            ("GET", p) if p.contains("/commits/sha_all_green/status") => (
+                200,
+                r#"{"statuses":[{"context":"vesper/gates","state":"success","description":"PR quality gates passed"}]}"#
+                    .into(),
+            ),
+            ("PUT", p) if p.ends_with("/pulls/9/merge") => {
+                merge_puts_c.fetch_add(1, Ordering::SeqCst);
+                (
+                    200,
+                    r#"{"merged":true,"sha":"deadbeef","message":"Pull Request successfully merged"}"#
+                        .into(),
+                )
+            }
+            _ => (404, r#"{"message":"not found"}"#.into()),
+        })
+        .await;
+
+        let svc = Service::new(base_url);
+
+        // 1. Failing vesper/gates commit status blocks merge without calling PUT /merge.
+        let err = svc
+            .merge_pr(
+                "tok",
+                "acme",
+                "vesper",
+                9,
+                MergeInput {
+                    method: MERGE_METHOD_SQUASH.into(),
+                    expected_head_sha: "sha_gate_fail".into(),
+                    allow_non_green: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("failing vesper/gates status must block merge");
+        assert!(
+            matches!(err, GitHubPrError::App(_)),
+            "expected AppError conflict, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains(
+                "cannot merge while CI or vesper/gates is failing (1 failing of 2 checks)"
+            )
+        );
+        assert_eq!(merge_puts.load(Ordering::SeqCst), 0);
+
+        // 2. Failing check-run blocks merge without calling PUT /merge.
+        let err = svc
+            .merge_pr(
+                "tok",
+                "acme",
+                "vesper",
+                9,
+                MergeInput {
+                    method: MERGE_METHOD_SQUASH.into(),
+                    expected_head_sha: "sha_check_fail".into(),
+                    allow_non_green: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("failing check-run must block merge");
+        assert!(matches!(err, GitHubPrError::App(_)));
+        assert!(
+            err.to_string().contains(
+                "cannot merge while CI or vesper/gates is failing (1 failing of 2 checks)"
+            )
+        );
+        assert_eq!(merge_puts.load(Ordering::SeqCst), 0);
+
+        // 3. Pending check-run / commit status blocks merge without calling PUT /merge.
+        let err = svc
+            .merge_pr(
+                "tok",
+                "acme",
+                "vesper",
+                9,
+                MergeInput {
+                    method: MERGE_METHOD_SQUASH.into(),
+                    expected_head_sha: "sha_pending".into(),
+                    allow_non_green: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("pending CI/gates must block merge");
+        assert!(matches!(err, GitHubPrError::App(_)));
+        assert!(err.to_string().contains(
+            "cannot merge while CI or vesper/gates is still pending (2 pending of 2 checks)"
+        ));
+        assert_eq!(merge_puts.load(Ordering::SeqCst), 0);
+
+        // 4. allow_non_green = true overrides failing status and merges.
+        let overridden = svc
+            .merge_pr(
+                "tok",
+                "acme",
+                "vesper",
+                9,
+                MergeInput {
+                    method: MERGE_METHOD_SQUASH.into(),
+                    expected_head_sha: "sha_gate_fail".into(),
+                    allow_non_green: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("override merge");
+        assert!(overridden.merged);
+        assert_eq!(merge_puts.load(Ordering::SeqCst), 1);
+
+        // 5. Green check-runs + green vesper/gates status merges with allow_non_green = false.
+        let green = svc
+            .merge_pr(
+                "tok",
+                "acme",
+                "vesper",
+                9,
+                MergeInput {
+                    method: MERGE_METHOD_REBASE.into(),
+                    expected_head_sha: "sha_all_green".into(),
+                    allow_non_green: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("green merge");
+        assert!(green.merged);
+        assert_eq!(green.method, "rebase");
+        assert_eq!(merge_puts.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

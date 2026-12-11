@@ -1,109 +1,172 @@
-version: 1
+version: 2
 
-# Vesper repository PR quality gates configuration.
-# Shares the exact same Makefile targets invoked by `.github/workflows/ci.yml`
-# and documented in AGENTS.md so local runs, persona PR gates, and GitHub CI
-# never drift.
+# Vesper repository PR quality gates manifest (Schema v2).
+# Uses inverted `skip_if_only` path sets so unknown new files/directories run
+# checks by default, declares `rust-ffi` once as a shared artifact, and keeps
+# explicit `ci_job` parity with `.github/workflows/ci.yml` (verified by
+# `scripts/check-gates-ci-parity.py`).
 #
 # Evaluated strictly from the base branch during push staging; modifying this
 # file in a PR flags config_modified and blocks auto-push for human review.
 
-commands:
-  build:
-    - name: Rust server build
-      run: make build-rust-server
-      when_changed:
-        - "rust/**"
-        - "rust-toolchain.toml"
-        - "migrations/**"
-        - "api/openapi.yaml"
-      timeout_seconds: 600
-    - name: macOS Swift build
-      run: |
-        if [ "${VESPER_MACOS:-}" = "1" ]; then
-          scripts/mac-rust-ffi.sh && mac make -C macos build
-        else
-          echo "skipping macOS build (VESPER_MACOS not set)"
-        fi
-      when_changed:
-        - "macos/**"
-        - "api/openapi.yaml"
-        - "rust/vesper-client/**"
-        - "rust/crates/vesper-design/**"
-        - "rust/crates/vesper-proto/**"
-        - "rust/Cargo.lock"
-        - "rust-toolchain.toml"
-        - "scripts/build-rust-apple.sh"
-      timeout_seconds: 900
-    - name: iOS Simulator build
-      run: |
-        if [ "${VESPER_MACOS:-}" = "1" ]; then
-          scripts/mac-rust-ffi.sh && mac make build-ios
-        else
-          echo "skipping iOS build (VESPER_MACOS not set)"
-        fi
-      when_changed:
-        - "ios/**"
-        - "macos/Sources/VesperCore/**"
-        - "api/openapi.yaml"
-        - "rust/vesper-client/**"
-        - "rust/crates/vesper-design/**"
-        - "rust/crates/vesper-proto/**"
-        - "rust/Cargo.lock"
-        - "rust-toolchain.toml"
-        - "scripts/build-rust-apple.sh"
-      timeout_seconds: 900
+paths:
+  # Pure human documentation only. Excludes `protocol/**` and
+  # `docs/slides/fixtures/**`, which Rust crates embed via `include_str!`.
+  docs-only:
+    - "docs/*.md"
+    - "docs/dev/**"
+    - "docs/knowledge/**"
+    - "docs/product/**"
+    - "README.md"
+    - "AGENTS.md"
+    - "CLAUDE.md"
+    - "LICENSE*"
 
-  lint:
-    - name: Swift entrypoint lint
-      run: make lint-macos
-      when_changed:
-        - "macos/**"
-        - "ios/**"
-      timeout_seconds: 60
-    - name: Rust fmt & clippy
-      run: make lint-rust
-      when_changed:
-        - "rust/**"
-        - "rust-toolchain.toml"
-      timeout_seconds: 600
-    - name: Vendor-agnostic tooling lint
-      run: make lint-vendor-agnostic
-      when_changed:
-        - "rust/crates/**"
-        - "rust/bins/**"
-        - "macos/Sources/**"
-        - "ios/**"
-        - "scripts/lint-vendor-agnostic.sh"
-      timeout_seconds: 60
+  # Pure Swift/Xcode sources and manifests. Excludes JSON/font resources under
+  # `macos/Sources/VesperCore/Resources/**` embedded by Rust `vesper-design`.
+  swift-only:
+    - "macos/Sources/**/*.swift"
+    - "macos/Tests/**/*.swift"
+    - "macos/Package.swift"
+    - "macos/Package.resolved"
+    - "macos/Makefile"
+    - "ios/**"
 
-  tests:
-    - name: Rust tests
-      run: make test-rust
-      when_changed:
-        - "rust/**"
-        - "rust-toolchain.toml"
-        - "migrations/**"
-        - "protocol/markdown/**"
-        - "api/openapi.yaml"
-      timeout_seconds: 900
-    - name: Changed macOS Swift tests
-      run: |
-        if [ "${VESPER_MACOS:-}" = "1" ]; then
-          scripts/mac-rust-ffi.sh && mac make test-mac-changed
-        else
-          echo "skipping macOS tests (VESPER_MACOS not set)"
-        fi
-      when_changed:
-        - "macos/**"
-        - "api/openapi.yaml"
-        - "rust/vesper-client/**"
-        - "rust/crates/vesper-design/**"
-        - "rust/crates/vesper-proto/**"
-        - "rust/Cargo.lock"
-        - "rust-toolchain.toml"
-        - "scripts/build-rust-apple.sh"
-      timeout_seconds: 900
+  # Backend-only Rust crates, binaries, and SQL migrations that are not linked
+  # into `VesperClientFFI` (`rust/vesper-client`).
+  rust-server-only:
+    - "rust/crates/vesper-db/**"
+    - "rust/crates/vesper-http/**"
+    - "rust/crates/vesper-mcp/**"
+    - "rust/crates/vesper-runner/**"
+    - "rust/crates/vesper-comms/**"
+    - "rust/crates/vesper-customapps/**"
+    - "rust/crates/vesper-dev/**"
+    - "rust/bins/**"
+    - "migrations/**"
+
+artifacts:
+  - id: rust-ffi
+    build: scripts/build-rust-apple.sh
+    key: scripts/build-rust-apple.sh --print-stamp
+    outputs:
+      - "macos/staged/rust-ffi"
+    needs:
+      - linux
+      - apple-sysroot
+    timeout: 15m
+
+checks:
+  - id: swift-entrypoint-lint
+    name: Swift entrypoint lint
+    gate: lint
+    run: make lint-macos
+    needs: [linux]
+    pool: light
+    skip_if_only: [docs-only, rust-server-only]
+    timeout: 1m
+    ci_job: lint
+
+  - id: vendor-agnostic-lint
+    name: Vendor-agnostic tooling lint
+    gate: lint
+    run: make lint-vendor-agnostic
+    needs: [linux]
+    pool: light
+    skip_if_only: [docs-only]
+    timeout: 1m
+    ci_job: lint
+
+  - id: gates-ci-parity
+    name: PR gates & CI parity lint
+    gate: lint
+    run: python3 scripts/check-gates-ci-parity.py
+    needs: [linux]
+    pool: light
+    timeout: 1m
+    ci_job: lint
+
+  - id: rust-lint
+    name: Rust fmt & clippy
+    gate: lint
+    run: make lint-rust
+    needs: [linux, toolchain]
+    pool: linux-rust
+    skip_if_only: [docs-only, swift-only]
+    timeout: 15m
+    ci_job: rust
+
+  - id: rust-bins-build
+    name: Rust binaries build
+    gate: build
+    run: make build-rust-bins
+    needs: [linux, toolchain]
+    pool: linux-rust
+    skip_if_only: [docs-only, swift-only]
+    timeout: 15m
+    ci_job: rust
+
+  - id: mac-build
+    name: macOS Swift build
+    gate: build
+    run: mac make -C macos build
+    needs: [mac, "artifact:rust-ffi"]
+    pool: mac
+    skip_if_only: [docs-only, rust-server-only]
+    timeout: 15m
+    ci_job: macos
+
+  - id: ios-build
+    name: iOS Simulator build
+    gate: build
+    run: mac make build-ios
+    needs: [mac, "artifact:rust-ffi"]
+    pool: mac
+    skip_if_only: [docs-only, rust-server-only]
+    timeout: 15m
+    ci_job: ios
+
+  - id: rust-tests
+    name: Rust tests
+    gate: tests
+    run: make test-rust
+    needs: [linux, toolchain, test-db]
+    pool: linux-rust
+    skip_if_only: [docs-only, swift-only]
+    timeout: 15m
+    ci_job: rust
+
+  - id: rust-sql-check
+    name: Rust SQL schema check
+    gate: tests
+    run: make check-rust-sql
+    needs: [linux, toolchain, test-db]
+    pool: linux-rust
+    skip_if_only: [docs-only, swift-only]
+    timeout: 10m
+    ci_job: rust
+
+  - id: mac-tests
+    name: Changed macOS Swift tests
+    gate: tests
+    run: mac make test-mac-changed
+    needs: [mac, "artifact:rust-ffi"]
+    pool: mac
+    skip_if_only: [docs-only, rust-server-only]
+    timeout: 15m
+    ci_job: macos
+
+  - id: live-stack-e2e
+    name: Live stack end-to-end tests
+    gate: tests
+    where: ci
+    ci_job: macos-e2e
+
+  - id: macos-runner-sandbox
+    name: macOS runner sandbox tests
+    gate: tests
+    where: ci
+    ci_job: macos-e2e
 
 forbidden_patterns:
   - id: no-at-main-in-main-swift

@@ -31,6 +31,7 @@ pub mod models;
 pub mod personas;
 pub mod playgrounds;
 pub mod pr_feedback;
+pub mod pr_gate_results;
 pub mod pr_gates;
 pub mod repositories;
 pub mod research;

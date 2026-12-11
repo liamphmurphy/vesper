@@ -537,8 +537,9 @@ fn runner_with_backup(e: &Env, backup: Arc<FakeBackup>) -> Arc<Runner> {
 }
 
 // run_pr_gates in a turn runs the checked-in gates against the branch's
-// commit, finalizes its job, and caches the passing Tier 2 result; staging
-// the same clean commit reuses it, backs the branch up as a draft PR first
+// commit, finalizes its job without opening a premature draft PR, and caches
+// the passing Tier 2 result; non-draft staging reuses Tier 2 without opening a
+// draft PR, while draft staging backs the branch up as a draft PR before Tier 2
 // and streams its report to the push card.
 #[tokio::test]
 async fn in_turn_run_job_then_staging_reuses_tier2() {
@@ -557,12 +558,13 @@ async fn in_turn_run_job_then_staging_reuses_tier2() {
     .unwrap();
     c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
 
-    let policy = json!({"preset": "custom", "tests": true, "clean_worktree": true});
+    let policy =
+        json!({"preset": "custom", "tests": true, "clean_worktree": true, "draft_exempt": false});
     let job = queue_job(
         &e,
         c.run.id,
         "run",
-        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "policy": policy, "user_id": e.me.to_string()}),
+        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "draft": true, "policy": policy, "user_id": e.me.to_string()}),
     )
     .await;
     let stop = r.start_pr_gates_worker(&e.ctx, &c, ".").await;
@@ -579,7 +581,14 @@ async fn in_turn_run_job_then_staging_reuses_tier2() {
     let tests = rep.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
     assert_eq!(tests.status, STATUS_PASSED, "{tests:?}");
     assert!(!tests.reused);
-    assert_eq!(rep.draft_pr_url, "https://github.com/acme/demo/pull/7");
+    assert!(
+        rep.draft_pr_url.is_empty(),
+        "in-turn run_pr_gates must never open a draft PR: {rep:?}"
+    );
+    assert!(
+        backup.calls.lock().unwrap().is_empty(),
+        "in-turn run_pr_gates must not invoke draft backup"
+    );
     let rec = c
         .pr_gate_cache
         .as_deref()
@@ -591,7 +600,7 @@ async fn in_turn_run_job_then_staging_reuses_tier2() {
         "{rec:?}"
     );
 
-    // Staging: the speaker persona runs the same gates on the same commit.
+    // Non-draft staging: reuses Tier 2 from run_pr_gates without opening a draft PR.
     let persona: Uuid = sqlx::query_scalar(
         "INSERT INTO personas (workspace_id, user_id, name, pr_gates) VALUES ($1, $2, 'Judy', $3) RETURNING id",
     )
@@ -653,17 +662,52 @@ async fn in_turn_run_job_then_staging_reuses_tier2() {
     );
     assert!(staged.self_check.is_some());
     assert_eq!(staged.reuse_miss_reason, "");
+    assert!(
+        backup.calls.lock().unwrap().is_empty(),
+        "non-draft staging must not open a draft PR"
+    );
+
+    // Explicit draft staging (`draft = true`): backs up the draft PR before Tier 2.
+    let draft_pr_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, body, draft, state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Add main (draft)', 'body', true, 'staging') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat_id)
+    .bind(c.run.agent_id)
+    .bind(persona)
+    .bind(REPO)
+    .bind(BRANCH)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let draft_req = get_push_request(&e.pool, draft_pr_id, e.ws, e.me)
+        .await
+        .unwrap()
+        .unwrap();
+    let raw_draft = r
+        .evaluate_push_gates(
+            &e.ctx, &c, &draft_req, ".", "main", &base, &head, "tok", &changes, false, &gb,
+        )
+        .await
+        .expect("a draft report");
+    let staged_draft: Report = serde_json::from_value(raw_draft).unwrap();
+    assert_eq!(staged_draft.status, STATUS_PASSED, "{staged_draft:?}");
+    assert_eq!(
+        staged_draft.draft_pr_url,
+        "https://github.com/acme/demo/pull/7"
+    );
 
     let calls = backup.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 2, "both passes back the branch up");
-    assert!(!calls[0].staging && calls[0].git_token.is_empty());
-    assert!(calls[1].staging && calls[1].git_token == "tok" && calls[1].base_branch == "main");
+    assert_eq!(calls.len(), 1, "only draft staging backs the branch up");
+    assert!(calls[0].staging && calls[0].git_token == "tok" && calls[0].base_branch == "main");
     assert!(
-        !format!("{:?}", calls[1]).contains("tok"),
+        !format!("{:?}", calls[0]).contains("tok"),
         "the token stays out of Debug"
     );
 
-    let stored = get_push_request(&e.pool, pr_id, e.ws, e.me)
+    let stored = get_push_request(&e.pool, draft_pr_id, e.ws, e.me)
         .await
         .unwrap()
         .unwrap();
@@ -1232,5 +1276,495 @@ commands:
         assert_eq!(ch.status, STATUS_PASSED, "{id} failed: {ch:?}");
     }
     assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    e.finish().await;
+}
+
+// Seeded v2 fault classification separates genuine code failures (OUTCOME_FAIL,
+// auto-remediable) from environment/resource errors (OUTCOME_ERROR,
+// VERDICT_INCONCLUSIVE, never auto-remediated), retries OOM once with
+// CARGO_BUILD_JOBS=1, and preserves both output tail and OOM details.
+#[tokio::test]
+async fn seeded_fault_classification_distinguishes_code_failures_from_infra_errors_and_retries_oom()
+{
+    use crate::prgates::eval::{VERDICT_FAILED, VERDICT_INCONCLUSIVE, VERDICT_PASSED};
+
+    let Some(e) = setup().await else { return };
+    let (c, _ws, _base, _head) = gated_repo(&e).await;
+
+    sqlx::query(
+        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, gate_config)
+         VALUES ($1, $2, $3, '{}'::jsonb)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(REPO)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    let run_with_cfg = |gate_id: &'static str, cfg: Value| {
+        let e_pool = e.pool.clone();
+        let me = e.me;
+        let runner = Arc::clone(&e.runner);
+        let ctx = e.ctx.clone();
+        let c_clone = c.clone();
+        async move {
+            sqlx::query(
+                "UPDATE repository_push_policies SET gate_config = $1 WHERE user_id = $2 AND repo_url = $3",
+            )
+            .bind(cfg)
+            .bind(me)
+            .bind(REPO)
+            .execute(&e_pool)
+            .await
+            .unwrap();
+            let pol_json = match gate_id {
+                GATE_LINT => json!({"preset": "custom", "lint": true}),
+                _ => json!({"preset": "custom", "tests": true}),
+            };
+            let params = PrGateRunJobParams {
+                repository: REPO.into(),
+                branch: BRANCH.into(),
+                policy: parse_policy(&pol_json),
+                user_id: me.to_string(),
+                ..PrGateRunJobParams::default()
+            };
+            runner
+                .run_in_turn_pr_gates(&ctx, &c_clone, me, &params, ".")
+                .await
+        }
+    };
+
+    // 1. Code failures: exit 1 (fmt), exit 101 (rustc/clippy diagnostic), exit 100 (test failure).
+    for (label, gate_id, script, expected_code) in [
+        (
+            "fmt error",
+            GATE_LINT,
+            "echo 'Diff in src/lib.rs:12' && exit 1",
+            1,
+        ),
+        (
+            "clippy diagnostic",
+            GATE_LINT,
+            "echo 'error: unneeded return statement' >&2 && exit 101",
+            101,
+        ),
+        (
+            "unit test assertion",
+            GATE_TESTS,
+            "echo 'test engine::it_works ... FAILED' && exit 100",
+            100,
+        ),
+    ] {
+        let cat_key = if gate_id == GATE_LINT {
+            "lint"
+        } else {
+            "tests"
+        };
+        let rep = run_with_cfg(
+            gate_id,
+            json!({
+                "version": 1,
+                "commands": {
+                    cat_key: [{"name": label, "run": script}]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(rep.status, STATUS_FAILED, "{label}: {rep:?}");
+        assert_eq!(rep.verdict, VERDICT_FAILED, "{label}: {rep:?}");
+        assert_eq!(rep.failed_count, 1, "{label}: {rep:?}");
+        assert_eq!(rep.error_count, 0, "{label}: {rep:?}");
+        assert!(
+            can_auto_remediate(&rep),
+            "{label} should auto-remediate: {rep:?}"
+        );
+        let ch = rep.checks.iter().find(|g| g.id == gate_id).unwrap();
+        assert_eq!(ch.outcome, OUTCOME_FAIL, "{label}: {ch:?}");
+        assert_eq!(ch.cause_code, "code_failure", "{label}: {ch:?}");
+        assert_eq!(ch.exit_code, Some(expected_code), "{label}: {ch:?}");
+        assert!(!ch.retried, "{label} must not retry code failures");
+    }
+
+    // 2. Missing tool (exit 127) -> OUTCOME_ERROR, missing_tool, inconclusive, no retry.
+    let rep = run_with_cfg(
+        GATE_LINT,
+        json!({
+            "version": 1,
+            "commands": {
+                "lint": [{"name": "Missing linter", "run": "echo 'cargo-foo: command not found' >&2; exit 127"}]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rep.verdict, VERDICT_INCONCLUSIVE, "{rep:?}");
+    assert_eq!((rep.failed_count, rep.error_count), (0, 1), "{rep:?}");
+    assert!(!can_auto_remediate(&rep), "{rep:?}");
+    let ch = rep.checks.iter().find(|g| g.id == GATE_LINT).unwrap();
+    assert_eq!(ch.outcome, OUTCOME_ERROR);
+    assert_eq!(ch.cause_code, "missing_tool");
+    assert_eq!(ch.exit_code, Some(127));
+    assert!(!ch.retried);
+
+    // 3. OOM kill on multi-job lint build that succeeds on automatic 1-job retry.
+    let rep = run_with_cfg(
+        GATE_LINT,
+        json!({
+            "version": 1,
+            "commands": {
+                "lint": [{
+                    "name": "Clippy OOM then pass",
+                    "run": "if [ \"${CARGO_BUILD_JOBS:-}\" != \"1\" ]; then echo \"out of memory: killed at the 8 GiB memory limit\" >&2; exit 137; fi; echo ok"
+                }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    assert_eq!(rep.verdict, VERDICT_PASSED, "{rep:?}");
+    assert_eq!((rep.failed_count, rep.error_count), (0, 0));
+    let ch = rep.checks.iter().find(|g| g.id == GATE_LINT).unwrap();
+    assert_eq!(ch.outcome, OUTCOME_PASS);
+    assert!(ch.retried, "expected automatic retry: {ch:?}");
+    assert!(ch.subcommands[0].retried);
+
+    // 4. Persistent OOM -> OUTCOME_ERROR, oom_or_signal, retried == true, preserves output + OOM.
+    let rep = run_with_cfg(
+        GATE_LINT,
+        json!({
+            "version": 1,
+            "commands": {
+                "lint": [{
+                    "name": "Persistent OOM",
+                    "run": "echo \"Compiling big-crate\"; echo \"out of memory: killed at the 8 GiB memory limit\" >&2; exit 137"
+                }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rep.verdict, VERDICT_INCONCLUSIVE, "{rep:?}");
+    assert_eq!((rep.failed_count, rep.error_count), (0, 1));
+    assert!(!can_auto_remediate(&rep));
+    let ch = rep.checks.iter().find(|g| g.id == GATE_LINT).unwrap();
+    assert_eq!(ch.outcome, OUTCOME_ERROR);
+    assert_eq!(ch.cause_code, "oom_or_signal");
+    assert!(ch.retried);
+    assert!(
+        ch.detail.contains("Compiling big-crate") && ch.detail.contains("out of memory"),
+        "detail must preserve both compiler output and OOM diagnostics: {:?}",
+        ch.detail
+    );
+
+    // 5. Timeout (timeout_seconds: 1 with sleep 10) -> OUTCOME_ERROR, timeout, timed_out == true.
+    let rep = run_with_cfg(
+        GATE_TESTS,
+        json!({
+            "version": 1,
+            "commands": {
+                "tests": [{
+                    "name": "Hung test",
+                    "run": "echo starting-hung-test && sleep 10",
+                    "timeout_seconds": 1
+                }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rep.verdict, VERDICT_INCONCLUSIVE, "{rep:?}");
+    assert_eq!((rep.failed_count, rep.error_count), (0, 1));
+    assert!(!can_auto_remediate(&rep));
+    let ch = rep.checks.iter().find(|g| g.id == GATE_TESTS).unwrap();
+    assert_eq!(ch.outcome, OUTCOME_ERROR);
+    assert_eq!(ch.cause_code, "timeout");
+    assert!(ch.timed_out, "{ch:?}");
+    assert!(ch.retried, "{ch:?}");
+
+    e.finish().await;
+}
+
+// A version: 2 manifest defers `where: ci` checks without running a local shell
+// and fails `needs: [mac]` checks fast (<2s) with OUTCOME_ERROR / probe_failed
+// when VESPER_MACOS is not enabled.
+#[tokio::test]
+async fn v2_manifest_probes_unmet_mac_need_fast_and_defers_ci_only_checks() {
+    use crate::prgates::eval::{VERDICT_INCONCLUSIVE, VERDICT_PASSED};
+
+    let Some(e) = setup().await else { return };
+    let v2_ci_yaml = r#"version: 2
+checks:
+  - id: linux-build
+    gate: build
+    needs: [linux]
+    run: echo linux-build-ok
+  - id: browser-e2e
+    gate: tests
+    where: ci
+    ci_job: playwright-e2e
+    run: touch .vesper-run/ci-ran-locally && exit 99
+"#;
+    let (c, ws, _base, _head) = gated_repo_with(&e, v2_ci_yaml).await;
+    let params = PrGateRunJobParams {
+        repository: REPO.into(),
+        branch: BRANCH.into(),
+        policy: parse_policy(
+            &json!({"preset": "custom", "clean_worktree": true, "build": true, "tests": true}),
+        ),
+        user_id: e.me.to_string(),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, e.me, &params, ".")
+        .await;
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    assert_eq!(rep.verdict, VERDICT_PASSED, "{rep:?}");
+    assert_eq!(rep.deferred_count, 1, "{rep:?}");
+    assert!(
+        !ws.join(".vesper-run/ci-ran-locally").exists(),
+        "where: ci check must never execute locally"
+    );
+    let tests_ch = rep.checks.iter().find(|g| g.id == GATE_TESTS).unwrap();
+    assert_eq!(tests_ch.status, STATUS_SKIPPED);
+    assert_eq!(tests_ch.outcome, OUTCOME_DEFERRED);
+    assert_eq!(tests_ch.subcommands[0].outcome, OUTCOME_DEFERRED);
+    assert_eq!(tests_ch.subcommands[0].command, "ci: playwright-e2e");
+
+    // Now enforce a v2 `needs: [mac]` check when VESPER_MACOS is unset: must fail
+    // fast in <2s with OUTCOME_ERROR and cause_code == "probe_failed".
+    let mac_cfg = crate::prgates::config::parse_yaml(
+        br#"version: 2
+checks:
+  - id: mac-swift-build
+    gate: build
+    pool: mac
+    needs: [mac]
+    run: touch .vesper-run/mac-fake-green && exit 0
+"#,
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, gate_config)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(REPO)
+    .bind(serde_json::to_value(&mac_cfg).unwrap())
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    let started = Instant::now();
+    let mac_params = PrGateRunJobParams {
+        repository: REPO.into(),
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "build": true})),
+        user_id: e.me.to_string(),
+        ..PrGateRunJobParams::default()
+    };
+    let mac_rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, e.me, &mac_params, ".")
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "unmet mac capability probe took {:?} (>= 2s)",
+        started.elapsed()
+    );
+    assert!(
+        !ws.join(".vesper-run/mac-fake-green").exists(),
+        "unmet mac check must not execute cmd.run"
+    );
+    assert_eq!(mac_rep.verdict, VERDICT_INCONCLUSIVE, "{mac_rep:?}");
+    assert_eq!((mac_rep.failed_count, mac_rep.error_count), (0, 1));
+    assert!(!can_auto_remediate(&mac_rep));
+    let build_ch = mac_rep.checks.iter().find(|g| g.id == GATE_BUILD).unwrap();
+    assert_eq!(build_ch.outcome, OUTCOME_ERROR);
+    assert_eq!(build_ch.cause_code, "probe_failed");
+
+    e.finish().await;
+}
+
+// Passing hermetic checks persist in Postgres `pr_gate_results` keyed by
+// filtered git input tree hash (excluding `skip_if_only` globs), surviving
+// runner restarts across doc-only edits and invalidating when code changes.
+#[tokio::test]
+async fn persistent_pr_gate_results_survive_runner_restart_and_ignore_skipped_doc_edits() {
+    use crate::prgates::eval::VERDICT_PASSED;
+
+    let Some(e) = setup().await else { return };
+    let v2_yaml = r#"version: 2
+paths:
+  docs-only:
+    - "docs/**"
+    - "*.md"
+checks:
+  - id: rust-tests
+    gate: tests
+    pool: linux-rust
+    skip_if_only:
+      - docs-only
+    run: mkdir -p .vesper-run && echo ran >> .vesper-run/exec-log
+"#;
+    let (c, ws, _base, _head1) = repo_with_files(
+        &e,
+        &[
+            (".vesper/gates.yaml", v2_yaml),
+            ("src/lib.rs", "pub fn val() -> i32 { 1 }\n"),
+            ("docs/notes.md", "# Notes\n"),
+        ],
+    )
+    .await;
+    std::fs::write(ws.join("src/lib.rs"), "pub fn val() -> i32 { 2 }\n").unwrap();
+    git(&ws, &["add", "src/lib.rs"]);
+    git(&ws, &["commit", "-qm", "update src/lib.rs"]);
+
+    let params = PrGateRunJobParams {
+        repository: REPO.into(),
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "clean_worktree": true, "tests": true})),
+        user_id: e.me.to_string(),
+        ..PrGateRunJobParams::default()
+    };
+
+    // Runner #1 executes the check and writes to Postgres `pr_gate_results`.
+    let r1 = Runner::new(
+        e.runner.cfg.clone(),
+        e.pool.clone(),
+        Arc::clone(&e.runner.backend),
+    );
+    let rep1 = r1
+        .run_in_turn_pr_gates(&e.ctx, &c, e.me, &params, ".")
+        .await;
+    assert_eq!(rep1.verdict, VERDICT_PASSED, "{rep1:?}");
+    let exec_count = || -> usize {
+        std::fs::read_to_string(ws.join(".vesper-run/exec-log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    assert_eq!(exec_count(), 1);
+    let stored_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pr_gate_results")
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored_rows, 1);
+
+    // New commit editing `docs/notes.md` (which matches `skip_if_only: [docs-only]`,
+    // while the branch as a whole still modifies `src/lib.rs` relative to `main`).
+    std::fs::write(ws.join("docs/notes.md"), "# Notes\nUpdated docs.\n").unwrap();
+    git(&ws, &["add", "docs/notes.md"]);
+    git(&ws, &["commit", "-qm", "edit docs"]);
+
+    // Brand-new Runner #2 with empty in-memory caches reuses the Postgres verdict!
+    let r2 = Runner::new(
+        e.runner.cfg.clone(),
+        e.pool.clone(),
+        Arc::clone(&e.runner.backend),
+    );
+    let c2 = r2.load(c.run.id).await.unwrap();
+    assert!(c2.pr_gate_cache.is_none());
+    let rep2 = r2
+        .run_in_turn_pr_gates(&e.ctx, &c2, e.me, &params, ".")
+        .await;
+    assert_eq!(rep2.verdict, VERDICT_PASSED, "{rep2:?}");
+    let tests2 = rep2.checks.iter().find(|g| g.id == GATE_TESTS).unwrap();
+    assert!(tests2.reused, "expected Postgres cache hit: {tests2:?}");
+    assert_eq!(
+        exec_count(),
+        1,
+        "shell command must not re-run on skipped doc edit"
+    );
+
+    // Modifying `src/lib.rs` changes the filtered input tree hash and re-executes.
+    std::fs::write(ws.join("src/lib.rs"), "pub fn val() -> i32 { 3 }\n").unwrap();
+    git(&ws, &["add", "src/lib.rs"]);
+    git(&ws, &["commit", "-qm", "edit src/lib.rs again"]);
+
+    let rep3 = r2
+        .run_in_turn_pr_gates(&e.ctx, &c2, e.me, &params, ".")
+        .await;
+    assert_eq!(rep3.verdict, VERDICT_PASSED, "{rep3:?}");
+    let tests3 = rep3.checks.iter().find(|g| g.id == GATE_TESTS).unwrap();
+    assert!(
+        !tests3.reused,
+        "expected re-execution on code edit: {tests3:?}"
+    );
+    assert_eq!(exec_count(), 2);
+
+    e.finish().await;
+}
+
+// Tier 1 `base_is_current` blocks a work branch when `origin/main` advances
+// ahead of the fork point, and passes once `origin/main` is merged in.
+#[tokio::test]
+async fn tier1_base_is_current_blocks_branch_behind_origin_main() {
+    use crate::prgates::eval::{VERDICT_FAILED, VERDICT_PASSED};
+
+    let Some(e) = setup().await else { return };
+    let (c, ws, _base, _head) = gated_repo(&e).await;
+
+    let origin_dir = std::env::temp_dir().join(format!("vesper-gate-origin-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&origin_dir).unwrap();
+    git(&origin_dir, &["init", "-q", "--bare", "-b", "main"]);
+    git(
+        &ws,
+        &["remote", "add", "origin", origin_dir.to_str().unwrap()],
+    );
+    git(&ws, &["push", "-q", "origin", "main:main"]);
+
+    // Advance `main` on `origin` by one commit after `feat/gate-check` forked.
+    git(&ws, &["checkout", "-q", "main"]);
+    std::fs::write(ws.join("upstream.txt"), "new upstream commit\n").unwrap();
+    git(&ws, &["add", "upstream.txt"]);
+    git(&ws, &["commit", "-qm", "advance main"]);
+    git(&ws, &["push", "-q", "origin", "main:main"]);
+    git(&ws, &["fetch", "-q", "origin"]);
+    git(
+        &ws,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(&ws, &["checkout", "-q", BRANCH]);
+
+    let params = PrGateRunJobParams {
+        repository: REPO.into(),
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "clean_worktree": true, "tests": true})),
+        user_id: e.me.to_string(),
+        ..PrGateRunJobParams::default()
+    };
+
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, e.me, &params, ".")
+        .await;
+    assert!(rep.base_not_current, "{rep:?}");
+    assert_eq!(rep.status, STATUS_FAILED, "{rep:?}");
+    assert_eq!(rep.verdict, VERDICT_FAILED, "{rep:?}");
+    let bic = rep
+        .checks
+        .iter()
+        .find(|g| g.id == GATE_BASE_IS_CURRENT)
+        .expect("base_is_current check");
+    assert_eq!(bic.status, STATUS_FAILED);
+    assert_eq!(bic.outcome, OUTCOME_FAIL);
+    assert_eq!(bic.cause_code, "stale_base");
+
+    // Merging `origin/main` brings the branch current and clears `base_is_current`.
+    git(&ws, &["merge", "--no-edit", "-q", "origin/main"]);
+    let rep2 = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, e.me, &params, ".")
+        .await;
+    assert!(!rep2.base_not_current, "{rep2:?}");
+    assert!(rep2.checks.iter().all(|g| g.id != GATE_BASE_IS_CURRENT));
+    assert_eq!(rep2.status, STATUS_PASSED, "{rep2:?}");
+    assert_eq!(rep2.verdict, VERDICT_PASSED, "{rep2:?}");
+
+    let _ = std::fs::remove_dir_all(&origin_dir);
     e.finish().await;
 }

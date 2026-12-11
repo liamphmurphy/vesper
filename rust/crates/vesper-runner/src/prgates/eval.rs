@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use vesper_harness::gocompat::{go_quote, is_false, is_zero_i64, null_default};
 
 use super::config::{
-    CommandSpec, DEFAULT_IGNORE_GLOBS, DEFAULT_TEST_GLOBS, RepoConfig, compile_pattern,
-    match_any_glob, merge_unique_strings,
+    CommandSpec, DEFAULT_IGNORE_GLOBS, DEFAULT_TEST_GLOBS, RepoConfig, command_matches_changed,
+    compile_pattern, match_any_glob, merge_unique_strings,
 };
 use super::{
     GATE_DIFF_BUDGET, GATE_NO_SECRETS_AND_PATTERNS, GATE_PR_CONTRACT, GATE_TEST_PAIRED,
@@ -29,6 +29,24 @@ pub const STATUS_RUNNING: &str = "running";
 pub const STATUS_PASSED: &str = "passed";
 pub const STATUS_FAILED: &str = "failed";
 pub const STATUS_SKIPPED: &str = "skipped";
+
+/// Additive v2 check outcomes (`SubcommandResult::outcome`, `GateResult::outcome`).
+pub const OUTCOME_PASS: &str = "pass";
+pub const OUTCOME_FAIL: &str = "fail";
+pub const OUTCOME_ERROR: &str = "error";
+pub const OUTCOME_DEFERRED: &str = "deferred";
+pub const OUTCOME_NOT_APPLICABLE: &str = "not_applicable";
+
+/// Additive v2 report verdicts (`Report::verdict`), while `Report::status`
+/// stays within the wire-compatible `[running, passed, failed, skipped]` enum.
+pub const VERDICT_RUNNING: &str = "running";
+pub const VERDICT_PASSED: &str = "passed";
+pub const VERDICT_FAILED: &str = "failed";
+pub const VERDICT_INCONCLUSIVE: &str = "inconclusive";
+pub const VERDICT_SKIPPED: &str = "skipped";
+
+/// Tier 1 structure check ID emitted when HEAD is behind the target base tip.
+pub const GATE_BASE_IS_CURRENT: &str = "base_is_current";
 
 fn is_zero_usize(v: &usize) -> bool {
     *v == 0
@@ -53,6 +71,18 @@ pub struct SubcommandResult {
     pub progress_total: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timed_out: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retried: bool,
 }
 
 /// The outcome of one check-listable gate (Go `GateResult`).
@@ -108,6 +138,18 @@ pub struct GateResult {
         deserialize_with = "null_default"
     )]
     pub subcommands: Vec<SubcommandResult>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timed_out: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retried: bool,
 }
 
 /// The live progress snapshot and final receipt of a PR quality gate
@@ -180,6 +222,22 @@ pub struct Report {
     /// Why staging re-ran slow gates the self-check had already passed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reuse_miss_reason: String,
+
+    /// Additive v2 overall verdict (`running`, `passed`, `failed`, `inconclusive`, `skipped`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verdict: String,
+    /// Number of checks that ended with `OUTCOME_ERROR` (infrastructure/capability fault).
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub error_count: i64,
+    /// Number of checks deferred to CI (`where: ci`, `OUTCOME_DEFERRED`).
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub deferred_count: i64,
+    /// Git commit or build identifier of the runner that executed these gates.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runner_commit: String,
+    /// Set when the candidate branch does not contain the target branch tip.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub base_not_current: bool,
 }
 
 /// An in-turn run_pr_gates pass for one branch (Go `SelfCheck`).
@@ -286,13 +344,14 @@ impl Report {
                 }
             })
             .collect();
+        let initial_status = if checks.is_empty() {
+            STATUS_SKIPPED
+        } else {
+            STATUS_RUNNING
+        };
         Report {
-            status: if checks.is_empty() {
-                STATUS_SKIPPED
-            } else {
-                STATUS_RUNNING
-            }
-            .into(),
+            status: initial_status.into(),
+            verdict: initial_status.into(),
             preset: p.preset.clone(),
             persona_name: persona_name.to_string(),
             repository: repo.to_string(),
@@ -306,20 +365,68 @@ impl Report {
         }
     }
 
-    /// Refreshes the counters and overall status from the checks.
+    /// Refreshes the counters, wire-compatible `status`, and v2 `verdict` from the checks.
     pub fn recount(&mut self, finished: bool) {
-        let (mut passed, mut failed, mut skipped, mut running, mut pending) = (0, 0, 0, 0, 0);
-        for c in &self.checks {
+        let (
+            mut passed,
+            mut failed,
+            mut errors,
+            mut deferred,
+            mut skipped,
+            mut running,
+            mut pending,
+        ) = (0, 0, 0, 0, 0, 0, 0);
+        for c in &mut self.checks {
+            if c.status.is_empty() && !c.outcome.is_empty() {
+                c.status = match c.outcome.as_str() {
+                    OUTCOME_PASS => STATUS_PASSED,
+                    OUTCOME_FAIL | OUTCOME_ERROR => STATUS_FAILED,
+                    OUTCOME_DEFERRED | OUTCOME_NOT_APPLICABLE => STATUS_SKIPPED,
+                    _ => STATUS_PENDING,
+                }
+                .into();
+            } else if c.status != STATUS_RUNNING && c.status != STATUS_PENDING {
+                match c.outcome.as_str() {
+                    OUTCOME_ERROR => c.status = STATUS_FAILED.into(),
+                    OUTCOME_DEFERRED | OUTCOME_NOT_APPLICABLE => c.status = STATUS_SKIPPED.into(),
+                    _ => {}
+                }
+            }
+
+            let eff_outcome = if !c.outcome.is_empty() {
+                c.outcome.as_str()
+            } else {
+                match c.status.as_str() {
+                    STATUS_PASSED => OUTCOME_PASS,
+                    STATUS_FAILED => OUTCOME_FAIL,
+                    STATUS_SKIPPED => OUTCOME_NOT_APPLICABLE,
+                    _ => "",
+                }
+            };
+
             match c.status.as_str() {
-                STATUS_PASSED => passed += 1,
-                STATUS_FAILED => failed += 1,
-                STATUS_SKIPPED => skipped += 1,
                 STATUS_RUNNING => running += 1,
+                STATUS_PASSED => passed += 1,
+                STATUS_FAILED => {
+                    if eff_outcome == OUTCOME_ERROR {
+                        errors += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                STATUS_SKIPPED => {
+                    skipped += 1;
+                    if eff_outcome == OUTCOME_DEFERRED {
+                        deferred += 1;
+                    }
+                }
                 _ => pending += 1,
             }
         }
         self.passed_count = passed;
         self.failed_count = failed;
+        self.error_count = errors;
+        self.deferred_count = deferred;
         self.skipped_count = skipped;
         self.running_count = running;
         self.total_count = self.checks.len() as i64;
@@ -329,28 +436,46 @@ impl Report {
             if let Some(started) = self.started_at {
                 self.duration_ms = (now - started).num_milliseconds().max(0);
             }
-            self.status = if self.total_count == 0 {
-                STATUS_SKIPPED
+            if self.total_count == 0 {
+                self.status = STATUS_SKIPPED.into();
+                self.verdict = VERDICT_SKIPPED.into();
             } else if self.failed_count > 0 {
-                STATUS_FAILED
-            } else if self.gates_skipped {
-                STATUS_SKIPPED
+                self.status = STATUS_FAILED.into();
+                self.verdict = VERDICT_FAILED.into();
+            } else if self.error_count > 0 {
+                self.status = STATUS_FAILED.into();
+                self.verdict = VERDICT_INCONCLUSIVE.into();
+            } else if self.running_count > 0 {
+                self.status = STATUS_RUNNING.into();
+                self.verdict = VERDICT_RUNNING.into();
+            } else if self.gates_skipped || (self.passed_count == 0 && self.skipped_count > 0) {
+                self.status = STATUS_SKIPPED.into();
+                self.verdict = VERDICT_SKIPPED.into();
             } else {
-                STATUS_PASSED
+                self.status = STATUS_PASSED.into();
+                self.verdict = VERDICT_PASSED.into();
             }
-            .into();
             return;
         }
-        self.status = if self.running_count > 0 || pending > 0 {
-            STATUS_RUNNING
+        if self.running_count > 0 || pending > 0 {
+            self.status = STATUS_RUNNING.into();
+            self.verdict = VERDICT_RUNNING.into();
         } else if self.failed_count > 0 {
-            STATUS_FAILED
-        } else if self.total_count == 0 {
-            STATUS_SKIPPED
+            self.status = STATUS_FAILED.into();
+            self.verdict = VERDICT_FAILED.into();
+        } else if self.error_count > 0 {
+            self.status = STATUS_FAILED.into();
+            self.verdict = VERDICT_INCONCLUSIVE.into();
+        } else if self.total_count == 0
+            || self.gates_skipped
+            || (self.passed_count == 0 && self.skipped_count > 0)
+        {
+            self.status = STATUS_SKIPPED.into();
+            self.verdict = VERDICT_SKIPPED.into();
         } else {
-            STATUS_PASSED
+            self.status = STATUS_PASSED.into();
+            self.verdict = VERDICT_PASSED.into();
         }
-        .into();
     }
 
     /// Updates the matching check in place (or appends it) and recounts.
@@ -724,13 +849,11 @@ fn extract_added_lines(patch: &str) -> Vec<&str> {
         .collect()
 }
 
-/// A category's commands whose `when_changed` globs match a changed file
-/// (or that have none, which always run).
+/// A category's commands that match `changed` according to v2 `skip_if_only`
+/// (inverted path exclusion) and v1 `when_changed` (positive path filter).
 pub fn match_changed_commands(cmds: &[CommandSpec], changed: &[String]) -> Vec<CommandSpec> {
     cmds.iter()
-        .filter(|c| {
-            c.when_changed.is_empty() || changed.iter().any(|p| match_any_glob(&c.when_changed, p))
-        })
+        .filter(|c| command_matches_changed(c, changed))
         .cloned()
         .collect()
 }
@@ -815,4 +938,113 @@ pub fn clip_tail(s: &str, max_bytes: usize) -> String {
         start += 1;
     }
     format!("…\n{}", s.get(start..).unwrap_or_default().trim())
+}
+
+/// Classifies a failed command execution into `(outcome, cause_code)` so
+/// infrastructure or environment faults (`OUTCOME_ERROR`) never masquerade as
+/// code regressions (`OUTCOME_FAIL`).
+pub fn classify_command_failure(
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    timed_out: bool,
+    oom_killed: bool,
+    output: &str,
+    err_msg: Option<&str>,
+) -> (&'static str, &'static str) {
+    let err_text = err_msg.unwrap_or("");
+    let has_str = |needle: &str| output.contains(needle) || err_text.contains(needle);
+    let has_ci = |needle: &str| {
+        let n = needle.to_ascii_lowercase();
+        output.to_ascii_lowercase().contains(&n) || err_text.to_ascii_lowercase().contains(&n)
+    };
+
+    // 1. OOM killer or external SIGKILL (when not sent by our timeout watchdog).
+    if oom_killed
+        || has_str("out of memory: killed at the")
+        || has_str("Cannot allocate memory")
+        || (signal == Some(9) && !timed_out)
+    {
+        return (OUTCOME_ERROR, "oom_or_signal");
+    }
+
+    // 2. Missing tool or non-executable command.
+    if matches!(exit_code, Some(126 | 127)) || has_ci("command not found") {
+        return (OUTCOME_ERROR, "missing_tool");
+    }
+
+    // 3. Command timeout (distinguishing build/package lock contention).
+    if timed_out {
+        if has_str("Blocking waiting for file lock on build directory")
+            || has_str("Blocking waiting for file lock on package cache")
+        {
+            return (OUTCOME_ERROR, "lock_timeout");
+        }
+        return (OUTCOME_ERROR, "timeout");
+    }
+
+    // 4. Killed by signal (direct signal or shell 128+sig exit codes 129..=159).
+    if signal.is_some() || matches!(exit_code, Some(129..=159)) {
+        return (OUTCOME_ERROR, "oom_or_signal");
+    }
+
+    // 5. Known sandbox, license, toolchain, sccache, or file-lock infrastructure faults.
+    let readonly_cache_fault = has_str("Read-only file system")
+        || (has_str("ReadOnly")
+            && (has_ci("sccache") || has_ci("storage") || has_ci("webdav") || has_ci("opendal")));
+    let has_code_or_test_failure = has_str("error[E")
+        || has_str("error: could not compile")
+        || has_str("test result: FAILED")
+        || has_str("FAIL [");
+    let lock_infra_fault = has_str("Blocking waiting for file lock") && !has_code_or_test_failure;
+    if has_str("sandbox-exec:")
+        || has_str("Operation not permitted")
+        || has_str("Xcode license")
+        || has_str("the Rust standard library for ")
+        || readonly_cache_fault
+        || lock_infra_fault
+    {
+        return (OUTCOME_ERROR, "infra_fault");
+    }
+
+    // 6. Default: genuine code, lint, or test failure.
+    (OUTCOME_FAIL, "code_failure")
+}
+
+/// Tier 1 structure check ensuring the candidate branch HEAD contains the
+/// latest tip of the target base branch. Returns `Some(GateResult)` with
+/// `OUTCOME_FAIL` when `head_contains_target_tip == Some(false)`, or `None`
+/// when up to date (`Some(true)`) or unknown (`None`).
+pub fn check_base_is_current(
+    head_contains_target_tip: Option<bool>,
+    target_branch: &str,
+    target_tip_sha: &str,
+) -> Option<GateResult> {
+    if head_contains_target_tip != Some(false) {
+        return None;
+    }
+    let branch = match target_branch.trim() {
+        "" => "main",
+        s => s,
+    };
+    let short_sha: String = target_tip_sha.trim().chars().take(12).collect();
+    let tip_desc = if short_sha.is_empty() {
+        format!("origin/{branch}")
+    } else {
+        format!("origin/{branch} ({short_sha})")
+    };
+    Some(GateResult {
+        id: GATE_BASE_IS_CURRENT.into(),
+        name: "Base branch is current".into(),
+        tier: 1,
+        category: "structure".into(),
+        status: STATUS_FAILED.into(),
+        outcome: OUTCOME_FAIL.into(),
+        cause_code: "stale_base".into(),
+        summary: format!("Branch is behind {tip_desc}; merge origin/{branch} before running gates"),
+        detail: format!(
+            "HEAD does not contain the current target branch tip {tip_desc}. Fetch and merge `origin/{branch}` into your branch, resolve any conflicts, and re-run `run_pr_gates`."
+        ),
+        blocking: true,
+        ..GateResult::default()
+    })
 }

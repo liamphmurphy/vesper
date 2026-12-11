@@ -59,9 +59,9 @@ use super::microvm_backend::{GitProxy, MicroVm, path_clean, path_join, proxy_cli
 use super::pr_gates::{PR_GATE_MAX_FILE_BYTES, PushGateBase, split_non_empty_lines};
 use super::push_staging::{
     BASE_MARKER, BUNDLE_MARKER, HostGitPusher, PUSH_ROOT, STAGED_MARKER, WORKFLOWS_MARKER,
-    bundle_path, bundle_script, https_url, last_line, marker_value, parse_repo, push_bundle_script,
-    push_checkpoint_bundle_script, push_error_detail, redact_and_budget_code_changes, stage_dir,
-    staging_branch,
+    bundle_path, bundle_script, https_url, last_line, marker_value, parse_repo,
+    parse_target_tip_markers, push_bundle_script, push_checkpoint_bundle_script, push_error_detail,
+    redact_and_budget_code_changes, stage_dir, staging_branch,
 };
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::subagent_worktree::last_lines;
@@ -1575,9 +1575,15 @@ pub fn path_or_dot(dir: &str, suffix: &str) -> String {
 struct HostBaseTree {
     bare_dir: PathBuf,
     base: String,
+    target_tip_sha: String,
+    head_contains_target_tip: Option<bool>,
 }
 
 impl PushGateBase for HostBaseTree {
+    fn target_tip_status(&self) -> (String, Option<bool>) {
+        (self.target_tip_sha.clone(), self.head_contains_target_tip)
+    }
+
     fn read_base_file<'a>(
         &'a self,
         ctx: &'a Ctx,
@@ -1821,9 +1827,28 @@ impl Runner {
                     (Vec::new(), Vec::new())
                 }
             };
+        let (target_tip_sha, mut head_contains_target_tip) = parse_target_tip_markers(&out);
+        if head_contains_target_tip == Some(false) && is_commit(&target_tip_sha) {
+            let ws_git_dir = if dir == "." { "" } else { dir };
+            if let Ok((_, _, 0)) = self
+                .git_cmd(
+                    ctx,
+                    &c.run.id.to_string(),
+                    ws_git_dir,
+                    None,
+                    1024,
+                    &["merge-base", "--is-ancestor", &target_tip_sha, &head],
+                )
+                .await
+            {
+                head_contains_target_tip = Some(true);
+            }
+        }
         let tree = HostBaseTree {
             bare_dir: host_bare,
             base: base.clone(),
+            target_tip_sha,
+            head_contains_target_tip,
         };
         let gate_report = self
             .evaluate_push_gates(

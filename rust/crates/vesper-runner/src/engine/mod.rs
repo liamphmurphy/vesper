@@ -47,6 +47,7 @@ pub mod mail_triage;
 pub mod model_listings;
 pub mod playgrounds;
 pub mod pr_gates;
+pub mod pr_gates_v2;
 pub mod prepare;
 pub mod presynth;
 pub mod process;

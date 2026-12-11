@@ -3,7 +3,7 @@
 # on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-rust build-rust-server vesper-tui reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -124,14 +124,20 @@ check-rust-sql: ## Check every Rust SQL literal against the migrated schema (nee
 	@psql=$${PSQL:-psql}; export PGOPTIONS='-c client_min_messages=warning'; \
 	db=$$(python3 -c 'import os, urllib.parse as u; p = u.urlsplit(os.environ["TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/vesper_sqlcheck")))'); \
 	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck' -c 'CREATE DATABASE vesper_sqlcheck' && \
-	{ DATABASE_URL="$$db" cargo run -q --manifest-path rust/Cargo.toml -p vesper -- migrate >/dev/null 2>/tmp/vesper-sqlcheck-migrate.log || { cat /tmp/vesper-sqlcheck-migrate.log; false; }; } && \
+	{ DATABASE_URL="$$db" CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo run -q --manifest-path rust/Cargo.toml -p vesper -- migrate >/dev/null 2>/tmp/vesper-sqlcheck-migrate.log || { cat /tmp/vesper-sqlcheck-migrate.log; false; }; } && \
 	PSQL=$$psql scripts/check-rust-sql.py "$$db"; rc=$$?; \
 	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck'; exit $$rc
 
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@scripts/lint-vendor-agnostic.sh
 
-lint: lint-rust lint-macos lint-vendor-agnostic ## Run all static lint and formatting checks
+lint-gates-parity: ## Verify .vesper/gates.yaml v2 checks, embedded Rust paths, and CI parity
+	@python3 scripts/check-gates-ci-parity.py
+
+lint: lint-rust lint-macos lint-vendor-agnostic lint-gates-parity ## Run all static lint and formatting checks
+
+build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo build --manifest-path rust/Cargo.toml --bins
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins

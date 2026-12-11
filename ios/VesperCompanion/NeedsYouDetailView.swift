@@ -373,8 +373,9 @@ private struct PushRequestDetail: View {
                 }
             }
             Section {
+                let isInconclusiveEnv = PRGateConfigDisplay.isInconclusiveEnvironmentReport(request.gateReport)
                 let gatesBlocked = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
-                let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true
+                let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true || isInconclusiveEnv
                 let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
                 if canFixGates {
                     ActionButton(
@@ -387,8 +388,12 @@ private struct PushRequestDetail: View {
                     }
                 }
                 ActionButton(
-                    title: gatesBlocked ? "Override Gates & Push" : "Approve & Push",
-                    systemImage: gatesBlocked ? "exclamationmark.shield.fill" : "arrow.up.circle.fill",
+                    title: isInconclusiveEnv
+                        ? "Proceed (CI Verifies)"
+                        : (gatesBlocked ? "Override Gates & Push" : "Approve & Push"),
+                    systemImage: isInconclusiveEnv
+                        ? "exclamationmark.triangle.fill"
+                        : (gatesBlocked ? "exclamationmark.shield.fill" : "arrow.up.circle.fill"),
                     prominent: !canFixGates,
                     disabled: busy
                 ) {

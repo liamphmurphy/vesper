@@ -1,15 +1,14 @@
 name: ci
 
-# Backend and Mac app tests, as independent jobs. Every job calls
-# the shared Makefile targets (`make lint-macos`, `make lint-vendor-agnostic`,
-# `make lint-rust`, `make test-rust`, `make test-mac`),
-# which `.vesper/gates.yaml` and personas also invoke so a red CI job
-# reproduces locally with one command.
+# Backend and Apple client tests, split into focused parallel jobs. Every job
+# calls the shared Makefile targets (`make lint-macos`, `make lint-vendor-agnostic`,
+# `make lint-rust`, `make test-rust`, `make check-rust-sql`, `make test-mac`,
+# `make build-ios`), which `.vesper/gates.yaml` and personas also invoke so a
+# red CI job reproduces locally with one command.
 #
 # Runner: ubuntu-24.04-arm is the largest free GitHub-hosted runner (4 vCPU,
-# 16 GB on public repositories, the same as ubuntu-latest). Its vCPUs are
-# physical Cobalt 100 cores rather than hyperthreads, which helps the CPU-bound
-# Rust suite. Larger runners are billed even for public repositories.
+# 16 GB on public repositories). It also cross-compiles `VesperClientFFI` once
+# in `rust-apple-ffi` so the downstream `macos-26` jobs skip Rust compilation.
 
 on:
   push:
@@ -25,6 +24,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: detect docs-only changes
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Detect docs-only pull request
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" || -z "${BASE_SHA}" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only "${BASE_SHA}...HEAD")" || [[ -z "${changed}" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docs_only=true
+          while IFS= read -r file; do
+            [[ -z "${file}" ]] && continue
+            case "${file}" in
+              protocol/*) docs_only=false; break ;;
+              docs/*|*.md) ;;
+              *) docs_only=false; break ;;
+            esac
+          done <<< "${changed}"
+          echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
+
   lint:
     name: swift entrypoint and vendor-agnostic lint
     runs-on: ubuntu-24.04-arm
@@ -33,16 +68,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Swift entrypoint and vendor-agnostic lint
+      - name: Swift entrypoint, vendor-agnostic, and gates parity lint
         env:
           VESPER_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           VESPER_HEAD_SHA: ${{ github.sha }}
-        run: make lint-macos lint-vendor-agnostic
+        run: |
+          make lint-macos lint-vendor-agnostic
+          if [ -f scripts/check-gates-ci-parity.py ]; then
+            python3 scripts/check-gates-ci-parity.py
+          fi
 
   rust:
     name: rust workspace (fmt, clippy, test)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    needs: [changes]
+    timeout-minutes: 25
     # The Rust server crates (vesper-db, vesper-realtime, vesper-http, vesper-runner)
     # test against Postgres.
     services:
@@ -60,61 +100,210 @@ jobs:
       TEST_DATABASE_URL: postgres://vesper:vesper@localhost:5432/vesper?sslmode=disable
       CARGO_BUILD_JOBS: 4
     steps:
+      - name: Fast-pass docs-only pull request
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request; skipping heavy Rust workspace steps."
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.docs_only != 'true'
       - name: Read pinned Rust toolchain
+        if: needs.changes.outputs.docs_only != 'true'
         id: rust-toolchain
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt, clippy
       - uses: rui314/setup-mold@v1
+        if: needs.changes.outputs.docs_only != 'true'
       - uses: taiki-e/install-action@nextest
+        if: needs.changes.outputs.docs_only != 'true'
       - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           workspaces: rust
-      - name: Lint and test the Rust workspace
-        run: make lint-rust test-rust
+          cache-on-failure: true
+      - name: Ensure postgresql-client is installed
+        if: needs.changes.outputs.docs_only != 'true'
+        run: command -v psql >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: Lint, test, SQL-check, and build Rust binaries
+        if: needs.changes.outputs.docs_only != 'true'
+        run: make lint-rust test-rust check-rust-sql build-rust-bins
 
-  # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target. No stack is needed:
-  # the integration test that starts the real stack only runs with VESPER_STACK_IT=1. macOS runners
-  # use more billable minutes than Linux ones; drop this job if that matters.
-  macos:
-    name: macos app tests
-    # macOS 26 with Xcode 26: the app targets macOS 26 (Live Voice's SpeechAnalyzer).
-    runs-on: macos-26
-    timeout-minutes: 30
+  rust-apple-ffi:
+    name: rust apple ffi
+    runs-on: ubuntu-24.04-arm
+    needs: [changes]
+    timeout-minutes: 15
     env:
       CARGO_BUILD_JOBS: 4
     steps:
+      - name: Fast-pass docs-only pull request
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request; skipping Apple Rust FFI build."
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+        if: needs.changes.outputs.docs_only != 'true'
+      - name: Compute VesperClientFFI input stamp
+        if: needs.changes.outputs.docs_only != 'true'
+        id: stamp
+        run: echo "stamp=$(scripts/build-rust-apple.sh --print-stamp)" >> "$GITHUB_OUTPUT"
+      - name: Restore staged VesperClientFFI cache
+        if: needs.changes.outputs.docs_only != 'true'
+        id: ffi-cache
+        uses: actions/cache@v4
         with:
-          path: macos/.build
-          key: swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-${{ hashFiles('macos/Sources/**', 'macos/Tests/**') }}
-          restore-keys: |
-            swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
-            swiftpm-ci-${{ runner.os }}-
-      # VesperCore links rust/vesper-client (scripts/build-rust-apple.sh, run by the make targets).
+          path: macos/staged/rust-ffi
+          key: vesper-rust-ffi-v2-${{ steps.stamp.outputs.stamp }}
       - name: Read pinned Rust toolchain
+        if: needs.changes.outputs.docs_only != 'true' && steps.ffi-cache.outputs.cache-hit != 'true'
         id: rust-toolchain
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
+        if: needs.changes.outputs.docs_only != 'true' && steps.ffi-cache.outputs.cache-hit != 'true'
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.docs_only != 'true' && steps.ffi-cache.outputs.cache-hit != 'true'
         with:
           workspaces: rust
-      - name: Build and test
-        run: make test-mac
-      - name: Build iOS companion (Simulator)
-        run: make build-ios
-      - name: Build Rust sidecars for live stack E2E
-        run: cargo build --manifest-path rust/Cargo.toml --bins
-      - name: Swift VesperCore ↔ live Rust stack + fake-harness E2E
+          key: apple-ffi
+          cache-on-failure: true
+      - name: Build VesperClientFFI xcframework and Swift bindings
+        if: needs.changes.outputs.docs_only != 'true' && steps.ffi-cache.outputs.cache-hit != 'true'
+        run: CARGO_BUILD_JOBS=4 scripts/build-rust-apple.sh
+      - name: Upload staged VesperClientFFI artifact
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-ffi
+          path: macos/staged/rust-ffi
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target,
+  # consuming the prebuilt VesperClientFFI artifact from `rust-apple-ffi`.
+  macos:
+    name: macos app tests
+    # macOS 26 with Xcode 26: the app targets macOS 26 (Live Voice's SpeechAnalyzer).
+    runs-on: macos-26
+    needs: [changes, rust-apple-ffi]
+    timeout-minutes: 15
+    steps:
+      - name: Fast-pass docs-only pull request
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request; skipping macOS app tests."
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.docs_only != 'true'
+      - name: Download prebuilt VesperClientFFI
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-ffi
+          path: macos/staged/rust-ffi
+      - uses: actions/cache@v4
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          path: macos/.build
+          key: swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/staged/rust-ffi/.stamp') }}-${{ hashFiles('macos/Sources/**', 'macos/Tests/**') }}
+          restore-keys: |
+            swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/staged/rust-ffi/.stamp') }}-
+            swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
+            swiftpm-ci-${{ runner.os }}-
+      - name: Record Swift and Xcode versions
+        if: needs.changes.outputs.docs_only != 'true'
         run: |
-          brew install postgresql@17
+          {
+            echo "### macOS Toolchain"
+            echo '```'
+            swift --version
+            xcodebuild -version
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and test
+        if: needs.changes.outputs.docs_only != 'true'
+        run: make test-mac
+
+  ios:
+    name: ios companion build
+    runs-on: macos-26
+    needs: [changes, rust-apple-ffi]
+    timeout-minutes: 15
+    steps:
+      - name: Fast-pass docs-only pull request
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request; skipping iOS companion build."
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.docs_only != 'true'
+      - name: Download prebuilt VesperClientFFI
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-ffi
+          path: macos/staged/rust-ffi
+      - name: Build iOS companion (Simulator)
+        if: needs.changes.outputs.docs_only != 'true'
+        run: make build-ios
+
+  macos-e2e:
+    name: macos live-stack e2e and sandbox tests
+    runs-on: macos-26
+    needs: [changes, rust-apple-ffi]
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - name: Fast-pass docs-only pull request
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request; skipping macOS live-stack E2E and sandbox tests."
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.docs_only != 'true'
+      - name: Download prebuilt VesperClientFFI
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-ffi
+          path: macos/staged/rust-ffi
+      - uses: actions/cache/restore@v4
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          path: macos/.build
+          key: swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/staged/rust-ffi/.stamp') }}-${{ hashFiles('macos/Sources/**', 'macos/Tests/**') }}
+          restore-keys: |
+            swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/staged/rust-ffi/.stamp') }}-
+            swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
+            swiftpm-ci-${{ runner.os }}-
+      - name: Read pinned Rust toolchain
+        if: needs.changes.outputs.docs_only != 'true'
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          workspaces: rust
+          key: macos-e2e
+          cache-on-failure: true
+      - name: Test Seatbelt profiles against real macOS sandbox-exec
+        if: needs.changes.outputs.docs_only != 'true'
+        run: cargo test --manifest-path rust/Cargo.toml -p vesper-runner mac_sandbox
+      - name: Build Rust sidecars for live stack E2E
+        if: needs.changes.outputs.docs_only != 'true'
+        run: cargo build --manifest-path rust/Cargo.toml --bins
+      - name: Cache Homebrew bottles for Postgres 17
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: homebrew-pg17-${{ runner.os }}-${{ runner.arch }}
+      - name: Swift VesperCore ↔ live Rust stack + fake-harness E2E
+        if: needs.changes.outputs.docs_only != 'true'
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew list postgresql@17 >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install postgresql@17
           pgbin="$(brew --prefix postgresql@17)/bin"
           pgdata="$(mktemp -d)"
           trap '"$pgbin/pg_ctl" -D "$pgdata" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$pgdata"' EXIT

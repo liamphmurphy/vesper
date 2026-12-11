@@ -166,7 +166,12 @@ fn infer_reports_an_existing_gates_yaml() {
     assert!(res.has_existing_yaml && res.existing_valid);
     assert_eq!(res.existing_path, ".vesper/gates.yaml");
     assert!(!res.ask_storage_location);
-    let bad = infer(&files(&[(".vesper/gates.yml", "version: 2\n")]));
+    let v2 = infer(&files(&[(
+        ".vesper/gates.yaml",
+        "version: 2\nchecks:\n  - id: go-test\n    gate: tests\n    run: go test ./...\n",
+    )]));
+    assert!(v2.has_existing_yaml && v2.existing_valid);
+    let bad = infer(&files(&[(".vesper/gates.yml", "version: 99\n")]));
     assert!(bad.has_existing_yaml && !bad.existing_valid && !bad.existing_error.is_empty());
 }
 

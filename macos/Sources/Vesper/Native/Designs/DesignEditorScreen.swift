@@ -1281,10 +1281,10 @@ private struct DesignPropertiesInspectorView: View {
         }
     }
 
-    private func numField(_ label: String, value: Double, onChange: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
+    private func numField(_ label: String, value: Double, onChange: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 4) {
             Text(label).font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 28, alignment: .leading)
-            TextField("", value: Binding(get: { value }, set: onChange), format: .number)
+            TextField("", value: Binding(get: { value }, set: { newValue in onChange(newValue) }), format: .number)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11, design: .monospaced))
                 .disabled(readOnly)
