@@ -15,11 +15,6 @@ use regex::Regex;
 /// Ratchet downward at the end of Waves 3 and 4 toward the ~5,800 LOC Apple-only floor.
 pub const VESPER_CORE_MAX_LOC: usize = 64_500;
 
-/// Transition shim kept solely while base-branch `.vesper/gates.yaml` invokes
-/// `python3 scripts/check-gates-ci-parity.py`. Remove once base `.vesper/gates.yaml`
-/// invokes `make lint-gates-parity` directly.
-const ALLOWED_SCRIPT_SHIMS: &[&str] = &["scripts/check-gates-ci-parity.py"];
-
 pub fn run(repo_root: &Path) -> Result<bool> {
     let mut errors: Vec<String> = Vec::new();
 
@@ -159,11 +154,7 @@ fn check_no_node_or_python_scripts(repo_root: &Path, errors: &mut Vec<String>) -
             if !banned_exts.contains(&ext) {
                 continue;
             }
-            let rel = rel_posix(repo_root, &path);
-            if ALLOWED_SCRIPT_SHIMS.contains(&rel.as_str()) {
-                continue;
-            }
-            offenders.push(rel);
+            offenders.push(rel_posix(repo_root, &path));
         }
     }
     if !offenders.is_empty() {
@@ -234,10 +225,13 @@ mod tests {
         let scripts = tmp.path().join("scripts");
         fs::create_dir_all(&scripts).unwrap();
         fs::write(scripts.join("bad.py"), "print(1)\n").unwrap();
-        fs::write(scripts.join("check-gates-ci-parity.py"), "# shim\n").unwrap();
+        let mac_scripts = tmp.path().join("macos/scripts");
+        fs::create_dir_all(&mac_scripts).unwrap();
+        fs::write(mac_scripts.join("gen.mjs"), "console.log(1)\n").unwrap();
         let mut script_errs = Vec::new();
         check_no_node_or_python_scripts(tmp.path(), &mut script_errs).unwrap();
         assert_eq!(script_errs.len(), 1);
         assert!(script_errs[0].contains("scripts/bad.py"));
+        assert!(script_errs[0].contains("macos/scripts/gen.mjs"));
     }
 }
