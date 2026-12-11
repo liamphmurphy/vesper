@@ -1,0 +1,12 @@
+[package]
+name = "vesper-client-foundation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared portable leaf primitives for Vesper client crates (FFI panic guards, ELK layout, embedded block classification, RGBA, RFC 3339)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+uniffi = "0.33"

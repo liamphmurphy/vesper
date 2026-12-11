@@ -9,7 +9,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
-use vesper_client::store::query_offline::{OqOfflineQueue, QsSnapshotCache};
+use vesper_client_store::query_offline::{OqOfflineQueue, QsSnapshotCache};
 use vesper_transport::{SseConfig, SseEvent, VesperHttpClient, spawn_sse_stream};
 
 use crate::api::VesperApi;
@@ -309,7 +309,7 @@ mod tests {
         // SSE chat.updated invalidates `/chats` and notifies observers.
         runtime.query().add_observer(&r1.key.canonical, true);
         let mut inv_rx = runtime.subscribe_invalidations();
-        let sse_ev = vesper_client::store::sse_monitors::sse::SeServerEvent {
+        let sse_ev = vesper_client_store::sse_monitors::sse::SeServerEvent {
             event_type: "chat.updated".to_string(),
             ids: vec!["c1".to_string()],
             chat_delta: None,

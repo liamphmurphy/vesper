@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
-use vesper_client::api::client::ApiAuthMethod;
+use vesper_client_api::client::ApiAuthMethod;
 
 use crate::error::{Result, TransportError};
 

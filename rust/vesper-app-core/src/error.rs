@@ -1,7 +1,7 @@
 //! Error types for `vesper-app-core`.
 
 use thiserror::Error;
-use vesper_client::store::query_offline::{OqQueueError, QsCacheError};
+use vesper_client_store::query_offline::{OqQueueError, QsCacheError};
 use vesper_transport::TransportError;
 
 pub type Result<T> = std::result::Result<T, AppCoreError>;

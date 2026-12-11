@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use vesper_client::store::turn_activity::TaRunEvent;
+use vesper_client_store::turn_activity::TaRunEvent;
 use vesper_transport::{Method, Result, VesperHttpClient};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

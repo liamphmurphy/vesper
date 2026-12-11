@@ -3200,7 +3200,10 @@ impl CmdRun<'_> {
     async fn run_lane(&self, lane: &str, idxs: Vec<usize>) {
         if self.hooks.wait_lane(self.gate_ctx, lane).await {
             for idx in idxs {
-                if self.gate_ctx.is_cancelled() || !self.run_one(lane, idx).await {
+                if self.gate_ctx.is_cancelled() {
+                    break;
+                }
+                if !self.run_one(lane, idx).await && self.gate_ctx.is_cancelled() {
                     break;
                 }
             }
@@ -3302,7 +3305,9 @@ impl CmdRun<'_> {
                 });
             }
             drop(st);
-            self.gate_ctx.cancel.cancel();
+            // Do NOT cancel sibling pools on an infrastructure probe error: healthy
+            // lanes (e.g. linux-rust) should finish verifying code and surface any
+            // real `OUTCOME_FAIL` (which takes precedence over `OUTCOME_ERROR`).
             return false;
         }
 
@@ -3529,7 +3534,9 @@ impl CmdRun<'_> {
                     });
                 }
                 drop(st);
-                self.gate_ctx.cancel.cancel();
+                if outcome != OUTCOME_ERROR {
+                    self.gate_ctx.cancel.cancel();
+                }
                 return false;
             }
             sub.status = STATUS_PASSED.into();

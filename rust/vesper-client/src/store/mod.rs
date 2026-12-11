@@ -1,7 +1,0 @@
-//! Portable client state stores, SQLite offline cache/queue, SSE event framing, and chat
-//! stream/transcript/turn-activity reducers (`Step 3`).
-
-pub mod chat_stream;
-pub mod query_offline;
-pub mod sse_monitors;
-pub mod turn_activity;

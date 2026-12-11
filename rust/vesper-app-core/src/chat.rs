@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::watch;
-use vesper_client::rich_blocks::streaming::RbStreamingMarkdownDisplay;
-use vesper_client::store::chat_stream::stream_store::{
+use vesper_client_rich_blocks::streaming::RbStreamingMarkdownDisplay;
+use vesper_client_store::chat_stream::stream_store::{
     CsDeltaInput, CsMessageRef, CsRunEventAction, CsRunEventPushInput, CsStreamStore,
 };
-use vesper_client::store::sse_monitors::sse::SeServerEvent;
-use vesper_client::store::turn_activity::{TaRunEvent, TaTurnActivity, ta_fold_turn_activity};
+use vesper_client_store::sse_monitors::sse::SeServerEvent;
+use vesper_client_store::turn_activity::{TaRunEvent, TaTurnActivity, ta_fold_turn_activity};
 use vesper_transport::SseEvent;
 
 use crate::api::ChatMessageItem;

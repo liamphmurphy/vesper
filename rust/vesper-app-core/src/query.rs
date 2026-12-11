@@ -8,14 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use tokio::sync::broadcast;
 use tracing::debug;
-use vesper_client::store::query_offline::{
+use vesper_client_store::query_offline::{
     QsInvalidation, QsInvalidationEffect, QsQueryCoordinator, QsQueryKey, QsScopedEntity,
     QsSessionReset, QsSnapshotCache, qs_normalize_key,
 };
-use vesper_client::store::sse_monitors::live_updates::{
+use vesper_client_store::sse_monitors::live_updates::{
     SeQueryInvalidation, se_live_update_invalidation,
 };
-use vesper_client::store::sse_monitors::sse::SeServerEvent;
+use vesper_client_store::sse_monitors::sse::SeServerEvent;
 use vesper_transport::{Method, VesperHttpClient};
 
 use crate::error::Result;

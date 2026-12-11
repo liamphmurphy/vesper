@@ -19,7 +19,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 tokio-tungstenite.workspace = true
 toml = "1"
 url = "2"
-vesper-client = { path = "../vesper-client" }
+vesper-client-api.workspace = true
+vesper-client-store.workspace = true
 vesper-proto.workspace = true
 
 [dev-dependencies]
