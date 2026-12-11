@@ -200,6 +200,25 @@ pub struct Artifact {
     pub sheet_workbook_id: Option<Uuid>,
 }
 
+/// An `auth_profiles` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct AuthProfile {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub display_name: String,
+    pub kind: String,
+    pub source: String,
+    pub access_mode: String,
+    pub config: serde_json::Value,
+    pub secret_id: Option<Uuid>,
+    pub egress_allow: Vec<String>,
+    pub discovered_from: Option<String>,
+    pub created_by_user_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// A `automation_events` row (Go `store.AutomationEvent`).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct AutomationEvent {
@@ -773,6 +792,15 @@ pub struct ChatSpace {
     pub coordinator_max_parallel: i32,
     pub vm_deps: serde_json::Value,
     pub pr_gates: serde_json::Value,
+}
+
+/// A `chat_space_auth_profiles` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChatSpaceAuthProfile {
+    pub space_id: Uuid,
+    pub auth_profile_id: Uuid,
+    pub access_mode_override: Option<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// A `chat_steers` row (Go `store.ChatSteer`).
@@ -3563,6 +3591,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("artifact_sections", &[("id", "uuid", false), ("version_id", "uuid", false), ("position", "int4", false), ("level", "int4", false), ("anchor", "text", false), ("heading", "text", false)]),
     ("artifact_versions", &[("id", "uuid", false), ("artifact_id", "uuid", false), ("seq", "int4", false), ("label", "text", false), ("body_md", "text", true), ("blob_key", "text", true), ("filename", "text", true), ("content_type", "text", false), ("size_bytes", "int8", false), ("note", "text", false), ("created_by_type", "text", false), ("created_by_id", "uuid", false), ("created_at", "timestamptz", false), ("state", "text", false), ("based_on_version_id", "uuid", true), ("decided_by_id", "uuid", true), ("decided_at", "timestamptz", true), ("review_state", "text", true), ("reviewed_by_user_id", "uuid", true), ("reviewed_at", "timestamptz", true), ("review_note", "text", false), ("review_pins", "jsonb", false), ("properties", "jsonb", false), ("changes", "jsonb", false), ("source_canvas_version_id", "uuid", true), ("review_snapshot_key", "text", true), ("review_snapshot_renderer", "text", true), ("review_snapshot_sha256", "text", true), ("word_count", "int4", false)]),
     ("artifacts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("type", "text", false), ("title", "text", false), ("number", "int4", true), ("summary", "text", false), ("author_type", "text", false), ("author_id", "uuid", false), ("current_version_id", "uuid", true), ("search_text", "text", false), ("search", "tsvector", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("path", "text", true), ("audience", "text", false), ("owner_user_id", "uuid", true), ("persona_direct", "bool", false), ("persona_paused", "bool", false), ("chat_session_id", "uuid", true), ("canvas_id", "uuid", true), ("sheet_workbook_id", "uuid", true)]),
+    ("auth_profiles", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("display_name", "text", false), ("kind", "text", false), ("source", "text", false), ("access_mode", "text", false), ("config", "jsonb", false), ("secret_id", "uuid", true), ("egress_allow", "_text", false), ("discovered_from", "text", true), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("automation_events", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("trigger_id", "uuid", false), ("workflow_run_id", "uuid", true), ("event_kind", "text", false), ("dedup_key", "text", false), ("causation_depth", "int4", false), ("origin_run_id", "uuid", true), ("status", "text", false), ("detail", "text", false), ("payload_json", "jsonb", false), ("created_at", "timestamptz", false)]),
     ("backup_encryption", &[("workspace_id", "uuid", false), ("nonce", "bytea", false), ("ciphertext", "bytea", false), ("updated_at", "timestamptz", false)]),
     ("browser_copilot_commands", &[("id", "uuid", false), ("share_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("persona_id", "uuid", true), ("kind", "text", false), ("payload", "jsonb", false), ("status", "text", false), ("gate_reason", "text", false), ("gate_summary", "text", false), ("result", "jsonb", false), ("error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
@@ -3591,6 +3620,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("chat_participants", &[("chat_id", "uuid", false), ("persona_id", "uuid", false), ("joined_at", "timestamptz", false)]),
     ("chat_repositories", &[("chat_id", "uuid", false), ("repo_url", "text", false), ("directory", "text", false), ("work_branches", "_text", false), ("checkpoint_branch", "text", true), ("fork_branch", "text", true)]),
     ("chat_sessions", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("title", "text", false), ("created_by", "uuid", false), ("agent_id", "uuid", false), ("harness", "text", false), ("model", "text", false), ("current_run_id", "uuid", true), ("state", "text", false), ("archived", "bool", false), ("revision", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("last_message_at", "timestamptz", true), ("persona_id", "uuid", true), ("repo_url", "text", true), ("effort", "text", false), ("speaker_persona_id", "uuid", true), ("queued_persona_ids", "_uuid", false), ("relay_turns", "int4", false), ("relay_limit", "int4", false), ("interrupt_message_id", "uuid", true), ("last_read_seq", "int8", false), ("hidden", "bool", false), ("connector_ids", "_uuid", true), ("space_id", "uuid", true), ("work_branches", "_text", false), ("commit_email", "text", true), ("secret_ids", "_uuid", true), ("temporary", "bool", false), ("pending_repo_url", "text", true), ("parent_chat_id", "uuid", true), ("auto_model", "bool", false), ("anchor_message_id", "uuid", true), ("second_opinion", "bool", false), ("last_assistant_seq", "int8", false), ("compact_pending", "bool", false), ("compact_focus", "text", false), ("auto_rollover_tokens", "int8", true), ("forked_from_chat_id", "uuid", true), ("forked_from_message_id", "uuid", true), ("local_only", "bool", false), ("parent_coordinator_chat_id", "uuid", true), ("coordinator_state", "text", true), ("coordinator_brief", "text", true), ("coordinator_tier", "text", true), ("coordinator_resolution_note", "text", true), ("coordinator_digest", "jsonb", true), ("token_budget_cap", "int8", true), ("budget_paused_reason", "text", true)]),
+    ("chat_space_auth_profiles", &[("space_id", "uuid", false), ("auth_profile_id", "uuid", false), ("access_mode_override", "text", true), ("created_at", "timestamptz", false)]),
     ("chat_space_knowledge_links", &[("id", "uuid", false), ("space_id", "uuid", false), ("kind", "text", false), ("path", "text", false), ("is_default_target", "bool", false), ("pinned", "bool", false), ("created_at", "timestamptz", false)]),
     ("chat_space_repositories", &[("id", "uuid", false), ("space_id", "uuid", false), ("repo_url", "text", false), ("read_only", "bool", false), ("created_at", "timestamptz", false)]),
     ("chat_space_sources", &[("id", "uuid", false), ("space_id", "uuid", false), ("kind", "text", false), ("title", "text", false), ("url", "text", true), ("body", "text", false), ("filename", "text", true), ("content_type", "text", false), ("size_bytes", "int8", false), ("blob_key", "text", true), ("tokens", "int4", false), ("created_at", "timestamptz", false), ("research_job_id", "uuid", true), ("chat_id", "uuid", true)]),

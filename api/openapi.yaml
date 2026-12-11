@@ -599,6 +599,124 @@ paths:
           description: Backup encryption disabled
         default: { $ref: "#/components/responses/Error" }
 
+  /auth-profiles:
+    get:
+      operationId: listAuthProfiles
+      summary: List configured cloud and infrastructure auth profiles (metadata only)
+      tags: [secrets]
+      responses:
+        "200":
+          description: Auth profiles
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthProfileList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createAuthProfile
+      summary: Create a host-local or vault-backed auth profile
+      tags: [secrets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAuthProfileRequest" }
+      responses:
+        "201":
+          description: Created auth profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthProfile" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth-profiles/discover:
+    post:
+      operationId: discoverAuthProfiles
+      summary: Scan host CLI configs (~/.aws, ~/.config/gcloud, ~/.kube) in read-only metadata mode
+      tags: [secrets]
+      responses:
+        "200":
+          description: Discovered host auth profile candidates and stale profile IDs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthProfileDiscoveryReport" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth-profiles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getAuthProfile
+      summary: Get one auth profile by ID
+      tags: [secrets]
+      responses:
+        "200":
+          description: Auth profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthProfile" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateAuthProfile
+      summary: Update an auth profile's name, access mode, config, or egress allowlist
+      tags: [secrets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAuthProfileRequest" }
+      responses:
+        "200":
+          description: Updated auth profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthProfile" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAuthProfile
+      summary: Delete an auth profile and remove its Space attachments
+      tags: [secrets]
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+
+  /chat-spaces/{id}/auth-profiles:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listSpaceAuthProfiles
+      summary: List auth profiles attached to a Space
+      tags: [spaces]
+      responses:
+        "200":
+          description: Attached auth profiles
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceAuthProfileList" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: replaceSpaceAuthProfiles
+      summary: Replace the auth profiles attached to a Space
+      tags: [spaces]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReplaceSpaceAuthProfilesRequest" }
+      responses:
+        "200":
+          description: Updated Space auth profiles
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceAuthProfileList" }
+        default: { $ref: "#/components/responses/Error" }
+
   /secrets:
     get:
       operationId: listSecrets
@@ -8001,6 +8119,107 @@ components:
       required: [environments]
       properties:
         environments: { type: array, items: { $ref: "#/components/schemas/TestEnvironment" } }
+    AuthProfile:
+      type: object
+      description: Non-secret metadata and policy for a cloud or infrastructure auth profile.
+      required: [id, name, display_name, kind, source, access_mode, config, egress_allow, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        display_name: { type: string }
+        kind: { type: string, enum: [aws, gcp, k8s, generic] }
+        source: { type: string, enum: [host_local, vault] }
+        access_mode: { type: string, enum: [read_only, read_write] }
+        config: { type: object, additionalProperties: true }
+        secret_id: { type: string, format: uuid }
+        egress_allow: { type: array, items: { type: string } }
+        discovered_from: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AuthProfileList:
+      type: object
+      required: [profiles]
+      properties:
+        profiles: { type: array, items: { $ref: "#/components/schemas/AuthProfile" } }
+    CreateAuthProfileRequest:
+      type: object
+      required: [name, kind, source]
+      properties:
+        name: { type: string }
+        display_name: { type: string }
+        kind: { type: string, enum: [aws, gcp, k8s, generic] }
+        source: { type: string, enum: [host_local, vault] }
+        access_mode: { type: string, enum: [read_only, read_write] }
+        config: { type: object, additionalProperties: true }
+        secret_id: { type: string, format: uuid }
+        egress_allow: { type: array, items: { type: string } }
+        discovered_from: { type: string }
+    UpdateAuthProfileRequest:
+      type: object
+      properties:
+        name: { type: string }
+        display_name: { type: string }
+        access_mode: { type: string, enum: [read_only, read_write] }
+        config: { type: object, additionalProperties: true }
+        secret_id: { type: string, format: uuid }
+        egress_allow: { type: array, items: { type: string } }
+    DiscoveredAuthProfile:
+      type: object
+      required: [suggested_name, display_name, kind, auth_kind, discovered_from, config, has_adc, requires_proxy, already_registered]
+      properties:
+        suggested_name: { type: string }
+        display_name: { type: string }
+        kind: { type: string, enum: [aws, gcp, k8s, generic] }
+        auth_kind: { type: string }
+        discovered_from: { type: string }
+        config: { type: object, additionalProperties: true }
+        region: { type: string }
+        account: { type: string }
+        project: { type: string }
+        server_url: { type: string }
+        has_adc: { type: boolean }
+        requires_proxy: { type: boolean }
+        already_registered: { type: boolean }
+        registered_profile_id: { type: string, format: uuid }
+    AuthProfileDiscoveryReport:
+      type: object
+      required: [candidates, stale_profile_ids]
+      properties:
+        candidates: { type: array, items: { $ref: "#/components/schemas/DiscoveredAuthProfile" } }
+        stale_profile_ids: { type: array, items: { type: string, format: uuid } }
+    SpaceAuthProfile:
+      type: object
+      required: [auth_profile_id, name, display_name, kind, source, access_mode, effective_access_mode, config, egress_allow, attached_at]
+      properties:
+        auth_profile_id: { type: string, format: uuid }
+        name: { type: string }
+        display_name: { type: string }
+        kind: { type: string, enum: [aws, gcp, k8s, generic] }
+        source: { type: string, enum: [host_local, vault] }
+        access_mode: { type: string, enum: [read_only, read_write] }
+        access_mode_override: { type: string, enum: [read_only, read_write] }
+        effective_access_mode: { type: string, enum: [read_only, read_write] }
+        config: { type: object, additionalProperties: true }
+        secret_id: { type: string, format: uuid }
+        egress_allow: { type: array, items: { type: string } }
+        discovered_from: { type: string }
+        attached_at: { type: string, format: date-time }
+    SpaceAuthProfileList:
+      type: object
+      required: [profiles]
+      properties:
+        profiles: { type: array, items: { $ref: "#/components/schemas/SpaceAuthProfile" } }
+    SpaceAuthProfileAttachment:
+      type: object
+      required: [auth_profile_id]
+      properties:
+        auth_profile_id: { type: string, format: uuid }
+        access_mode_override: { type: string, enum: [read_only, read_write] }
+    ReplaceSpaceAuthProfilesRequest:
+      type: object
+      required: [profiles]
+      properties:
+        profiles: { type: array, items: { $ref: "#/components/schemas/SpaceAuthProfileAttachment" } }
     SecretInfo:
       type: object
       description: Secret metadata. Values are write-only; no part of a value is ever returned.

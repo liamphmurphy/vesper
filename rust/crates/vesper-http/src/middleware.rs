@@ -263,6 +263,7 @@ const COMPANION_BLOCKED_PREFIXES: &[&str] = &[
     "/api/v1/sign-in",
     "/api/v1/sign-ins",
     "/api/v1/auth",
+    "/api/v1/auth-profiles",
     "/api/v1/browser-extension-token",
     "/api/v1/runner",
     "/api/v1/vm-deps",

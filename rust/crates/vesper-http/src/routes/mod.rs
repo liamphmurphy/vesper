@@ -3,6 +3,7 @@
 //! Each module owns a disjoint group of Go `server/internal/httpapi/*.go`
 //! files so parallel helpers can implement them without merge conflicts.
 
+pub mod auth_profiles;
 pub mod canvas_actions;
 pub mod chats_runs;
 pub mod comms;
@@ -34,6 +35,7 @@ use crate::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(chats_runs::router())
+        .merge(auth_profiles::router())
         .merge(personas_workflows::router())
         .merge(companion_auth::router())
         .merge(dev_infra::router())
@@ -61,6 +63,7 @@ pub fn router() -> Router<AppState> {
 pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     out.extend_from_slice(chats_runs::OPENAPI_ROUTES);
+    out.extend_from_slice(auth_profiles::OPENAPI_ROUTES);
     out.extend_from_slice(personas_workflows::OPENAPI_ROUTES);
     out.extend_from_slice(companion_auth::OPENAPI_ROUTES);
     out.extend_from_slice(dev_infra::OPENAPI_ROUTES);

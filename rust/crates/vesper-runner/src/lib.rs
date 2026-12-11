@@ -7,6 +7,7 @@
 //! Postgres run/turn orchestration.
 
 pub mod agents;
+pub mod auth_profiles;
 pub mod capprofile;
 pub mod chatmodels;
 pub mod codegraph;

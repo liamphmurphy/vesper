@@ -232,6 +232,13 @@ pub struct DesktopVmInfo {
     pub nix_packages: Vec<String>,
     #[serde(default)]
     pub host_shares: Vec<String>,
+    /// Explicit Auth Profile IDs attached to this Desktop VM.
+    #[serde(default)]
+    pub auth_profile_ids: Vec<uuid::Uuid>,
+    /// Per-VM toggle: when true, expose all discovered `host_local` auth
+    /// profiles through the host credential broker (`auth.vesper.internal`).
+    #[serde(default)]
+    pub mirror_host_auth: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -275,6 +282,10 @@ pub struct CreateDesktopSpec {
     pub nix_packages: Vec<String>,
     #[serde(default)]
     pub host_shares: Vec<String>,
+    #[serde(default)]
+    pub auth_profile_ids: Vec<uuid::Uuid>,
+    #[serde(default)]
+    pub mirror_host_auth: bool,
     #[serde(default)]
     pub chat_id: Option<String>,
     #[serde(default)]
@@ -784,6 +795,8 @@ impl DesktopVmBackend for DesktopVmManager {
                 },
                 nix_packages: spec.nix_packages,
                 host_shares: spec.host_shares,
+                auth_profile_ids: spec.auth_profile_ids,
+                mirror_host_auth: spec.mirror_host_auth,
                 chat_id: spec.chat_id,
                 created_at: Utc::now(),
                 error: None,
@@ -2338,10 +2351,13 @@ mod tests {
         );
 
         // Create and auto-start a Linux desktop VM (Solo-First default: You).
+        let attached_auth_id = uuid::Uuid::new_v4();
         let vm = mgr
             .create_desktop(CreateDesktopSpec {
                 name: "ubuntu-dev-gui".into(),
                 os: DesktopOs::Linux,
+                auth_profile_ids: vec![attached_auth_id],
+                mirror_host_auth: true,
                 auto_start: true,
                 ..Default::default()
             })
@@ -2350,6 +2366,8 @@ mod tests {
         assert_eq!(vm.state, DesktopVmState::Running);
         assert_eq!(vm.control_mode, DesktopControlMode::You);
         assert_eq!(vm.transport, DesktopTransportKind::Vsock);
+        assert_eq!(vm.auth_profile_ids, vec![attached_auth_id]);
+        assert!(vm.mirror_host_auth);
 
         // Dial PORT_DISPLAY through the OS-agnostic ByteStream seam.
         let mut stream = mgr.open_display_stream(&vm.id).await.unwrap();

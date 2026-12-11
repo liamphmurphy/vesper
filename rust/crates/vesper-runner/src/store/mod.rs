@@ -8,6 +8,7 @@
 
 pub mod artifacts;
 pub mod attention;
+pub mod auth_profiles;
 pub mod automations;
 pub mod chat;
 pub mod chat_audio;

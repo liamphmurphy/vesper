@@ -487,6 +487,8 @@ mod tests {
                     memory_mb: 4096,
                     nix_packages: spec.nix_packages,
                     host_shares: spec.host_shares,
+                    auth_profile_ids: spec.auth_profile_ids,
+                    mirror_host_auth: spec.mirror_host_auth,
                     chat_id: spec.chat_id,
                     created_at: Utc::now(),
                     error: None,
