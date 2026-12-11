@@ -15,6 +15,9 @@
     <keybind key="W-Return">
       <action name="Execute" command="foot"/>
     </keybind>
+    <keybind key="W-b">
+      <action name="Execute" command="chromium --no-sandbox"/>
+    </keybind>
     <keybind key="A-F4">
       <action name="Close"/>
     </keybind>

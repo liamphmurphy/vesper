@@ -21,6 +21,7 @@ struct DesktopScreen: View {
     @State private var connection = DesktopConnection()
     @State private var connectedDesktopId: String?
     @State private var popoutWindow: NSWindow?
+    @State private var frameSentNotice = false
 
     private var selectedId: String? {
         context.match.params["id"]
@@ -134,6 +135,42 @@ struct DesktopScreen: View {
                 // Explicit 3-state control pill: You | Watch | Co-Pilot
                 controlModePicker(desktop)
 
+                if desktop.controlMode != "you" {
+                    Button("Take Over") {
+                        Task { await setControlMode(desktop.id, mode: "you") }
+                    }
+                    .foregroundStyle(.orange)
+                    .help("Immediately snap control back to private solo mode (You)")
+                }
+
+                if isRunning && viewMode == .desktop {
+                    Button {
+                        connection.audioMuted.toggle()
+                    } label: {
+                        Image(systemName: connection.audioMuted ? "speaker.slash" : "speaker.wave.2")
+                    }
+                    .help(connection.audioMuted ? "Unmute guest PipeWire audio" : "Mute guest PipeWire audio")
+
+                    Menu(connection.codecPreference.label) {
+                        ForEach(DesktopConnection.CodecPreference.allCases, id: \.self) { pref in
+                            Button(pref.label) {
+                                connection.codecPreference = pref
+                                connectedDesktopId = nil
+                                syncConnectionForSelection()
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Adaptive frame codec (Auto uses Raw over local vsock and JPEG over Tailscale/WAN)")
+
+                    Button(frameSentNotice ? "Frame Sent" : "Send Frame") {
+                        Task { await sendFrameToChat(desktop) }
+                    }
+                    .disabled(actionPending || connection.state != .connected)
+                    .help("Capture current desktop frame as PNG and attach it to artifacts/clipboard for Chat")
+                }
+
                 if isRunning {
                     Button("Dev Overlay") {
                         showOverlaySheet = true
@@ -181,7 +218,8 @@ struct DesktopScreen: View {
                         .foregroundStyle(.orange)
                     Text(err)
                         .font(.system(size: theme.pointSize(.small)))
-                        .lineLimit(2)
+                        .lineLimit(4)
+                        .textSelection(.enabled)
                     Spacer()
                 }
                 .padding(.horizontal, 12)
@@ -199,6 +237,7 @@ struct DesktopScreen: View {
                     terminalModel: terminalModel,
                     terminalReconnectSeq: terminalReconnectSeq,
                     interactive: isInteractive,
+                    autoTakeOverOnInput: desktop.controlMode == "co_pilot",
                     client: context.store.client,
                     onTakeOver: {
                         Task { await setControlMode(desktop.id, mode: "you") }
@@ -474,6 +513,7 @@ struct DesktopScreen: View {
         let view = DesktopCanvasView(
             connection: connection,
             interactive: desktop.controlMode != "watch",
+            autoTakeOverOnInput: desktop.controlMode == "co_pilot",
             onTakeOver: { Task { await setControlMode(desktop.id, mode: "you") } }
         )
         let host = NSHostingController(rootView: view)
@@ -537,16 +577,21 @@ struct DesktopScreen: View {
         )
     }
 
+    private static func formatError(_ error: Error) -> String {
+        (error as? APIError)?.userMessage ?? error.localizedDescription
+    }
+
     private func ensureDesktopSession(_ id: String) async {
         guard let client = context.store.client else { return }
         actionPending = true
         defer { actionPending = false }
         do {
-            _ = try await client.request("POST", "/api/v1/desktops/\(id)/desktop-session", timeout: 30)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/desktop-session", timeout: 60)
             await refreshFleet()
             syncConnectionForSelection()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 
@@ -565,19 +610,21 @@ struct DesktopScreen: View {
             await refreshFleet()
             terminalReconnectSeq += 1
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
-    private func refreshFleet() async {
+    private func refreshFleet(clearError: Bool = true) async {
         guard let client = context.store.client else { return }
         loading = true
         defer { loading = false }
         do {
             fleet = try await client.get("/api/v1/desktops", as: DesktopListDTO.self)
-            errorMessage = nil
+            if clearError {
+                errorMessage = nil
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -606,12 +653,13 @@ struct DesktopScreen: View {
         ]
         do {
             let body = try JSONSerialization.data(withJSONObject: payload)
-            let data = try await client.request("POST", "/api/v1/desktops", body: body)
+            let data = try await client.request("POST", "/api/v1/desktops", body: body, timeout: 60)
             let created = try JSONDecoder().decode(DesktopVmDTO.self, from: data)
             await refreshFleet()
             context.navigate("/desktops/\(created.id)")
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 
@@ -620,11 +668,12 @@ struct DesktopScreen: View {
         actionPending = true
         defer { actionPending = false }
         do {
-            _ = try await client.request("POST", "/api/v1/desktops/\(id)/start", timeout: 30)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/start", timeout: 60)
             await refreshFleet()
             syncConnectionForSelection()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 
@@ -638,7 +687,7 @@ struct DesktopScreen: View {
             _ = try await client.request("POST", "/api/v1/desktops/\(id)/stop")
             await refreshFleet()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -655,7 +704,7 @@ struct DesktopScreen: View {
             await refreshFleet()
             if selectedId == id { context.navigate("/desktops") }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -666,7 +715,37 @@ struct DesktopScreen: View {
             _ = try await client.request("PATCH", "/api/v1/desktops/\(id)/control", body: body)
             await refreshFleet()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+        }
+    }
+
+    private func sendFrameToChat(_ desktop: DesktopVmDTO) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        var payload: [String: Any] = [
+            "caption": "Frame from \(desktop.name)",
+        ]
+        if let chatId = desktop.chatId, !chatId.isEmpty {
+            payload["chat_id"] = chatId
+        }
+        if let png = connection.capturePngData() {
+            payload["png_base64"] = png.base64EncodedString()
+            if let img = NSImage(data: png) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects([img])
+            }
+        }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            _ = try await client.request("POST", "/api/v1/desktops/\(desktop.id)/send-frame", body: body)
+            frameSentNotice = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                frameSentNotice = false
+            }
+        } catch {
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -679,7 +758,7 @@ struct DesktopScreen: View {
             _ = try await client.request("POST", "/api/v1/desktops/\(desktop.id)/snapshots", body: body)
             await refreshFleet()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -692,11 +771,12 @@ struct DesktopScreen: View {
             connectedDesktopId = nil
         }
         do {
-            _ = try await client.request("POST", "/api/v1/desktops/\(id)/snapshots/\(snapshotId)/restore", timeout: 30)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/snapshots/\(snapshotId)/restore", timeout: 60)
             await refreshFleet()
             syncConnectionForSelection()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 }

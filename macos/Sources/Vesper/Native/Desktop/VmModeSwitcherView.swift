@@ -61,6 +61,7 @@ struct VmModeStageView: View {
     let terminalModel: DevTerminalModel
     let terminalReconnectSeq: Int
     let interactive: Bool
+    var autoTakeOverOnInput: Bool = false
     let client: APIClient?
     let onTakeOver: () -> Void
     let onToggleFullscreen: () -> Void
@@ -71,6 +72,7 @@ struct VmModeStageView: View {
             DesktopCanvasView(
                 connection: desktopConnection,
                 interactive: interactive,
+                autoTakeOverOnInput: autoTakeOverOnInput,
                 onTakeOver: onTakeOver
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

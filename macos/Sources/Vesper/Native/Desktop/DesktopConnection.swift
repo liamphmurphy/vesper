@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import VesperCore
 
@@ -17,6 +18,34 @@ final class DesktopConnection {
         case failed(String)
     }
 
+    enum CodecPreference: String, CaseIterable, Equatable {
+        case auto
+        case raw
+        case zlib
+        case jpeg
+        case webp
+
+        var label: String {
+            switch self {
+            case .auto: return "Auto"
+            case .raw: return "Raw (Local)"
+            case .zlib: return "Zlib"
+            case .jpeg: return "JPEG (WAN)"
+            case .webp: return "WebP"
+            }
+        }
+
+        func wireCode(isLoopback: Bool) -> UInt8 {
+            switch self {
+            case .auto: return isLoopback ? 0 : 2
+            case .raw: return 0
+            case .zlib: return 1
+            case .jpeg: return 2
+            case .webp: return 3
+            }
+        }
+    }
+
     private(set) var state: State = .disconnected
     private(set) var width: Int = 1280
     private(set) var height: Int = 800
@@ -24,8 +53,14 @@ final class DesktopConnection {
     private(set) var latencyMs: Double?
     private(set) var fps: Double = 0
     private(set) var lastError: String?
+    var codecPreference: CodecPreference = .auto
+    var audioMuted: Bool = false {
+        didSet { audioPlayer.muted = audioMuted }
+    }
 
     @ObservationIgnored let decoder = DtDesktopDecoder()
+    @ObservationIgnored private let audioPlayer = DesktopAudioPlayer()
+    @ObservationIgnored private var isLoopbackHost = true
     @ObservationIgnored private var frameObservers: [UUID: ([DtTileRect], Bool) -> Void] = [:]
 
     func addFrameObserver(_ observer: @escaping ([DtTileRect], Bool) -> Void) -> UUID {
@@ -56,20 +91,41 @@ final class DesktopConnection {
         scaleX100: Int,
         client: APIClient
     ) {
-        close()
         guard let urlStr = dtStreamWsUrl(baseUrl: base.absoluteString, desktopId: desktopId),
               let url = URL(string: urlStr) else {
+            close()
             state = .failed("Invalid desktop stream URL")
             return
         }
+        connect(
+            url: url,
+            origin: DevTerminalLogic.origin(of: base),
+            width: width,
+            height: height,
+            scaleX100: scaleX100,
+            client: client
+        )
+    }
+
+    func connect(
+        url: URL,
+        origin: String?,
+        width: Int,
+        height: Int,
+        scaleX100: Int,
+        client: APIClient
+    ) {
+        close()
         self.width = max(320, width)
         self.height = max(240, height)
         self.scaleX100 = max(100, scaleX100)
+        let host = (url.host ?? "").lowercased()
+        self.isLoopbackHost = host == "127.0.0.1" || host == "localhost" || host == "::1"
         lastError = nil
 
         var request = URLRequest(url: url)
         client.authorize(&request)
-        if let origin = DevTerminalLogic.origin(of: base) {
+        if let origin {
             request.setValue(origin, forHTTPHeaderField: "Origin")
         }
 
@@ -89,11 +145,16 @@ final class DesktopConnection {
         receiving = Task { [weak self] in await self?.receiveLoop(task: task) }
     }
 
+    func capturePngData() -> Data? {
+        try? decoder.framebufferPng()
+    }
+
     func close() {
         receiving?.cancel()
         receiving = nil
         pinging?.cancel()
         pinging = nil
+        audioPlayer.stop()
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         session?.invalidateAndCancel()
@@ -178,10 +239,12 @@ final class DesktopConnection {
     private func opened(_ task: URLSessionWebSocketTask) {
         guard task === self.task else { return }
         state = .connected
-        let hello = dtEncodeClientHello(
+        let hello = dtEncodeClientHelloWithOptions(
             width: UInt32(width),
             height: UInt32(height),
-            scaleX100: UInt16(scaleX100)
+            scaleX100: UInt16(scaleX100),
+            preferredEncoding: codecPreference.wireCode(isLoopback: isLoopbackHost),
+            enableAudio: !audioMuted
         )
         sendBinary(hello)
         sendBinary(dtEncodeRequestKeyframe())
@@ -194,6 +257,7 @@ final class DesktopConnection {
         receiving = nil
         pinging?.cancel()
         pinging = nil
+        audioPlayer.stop()
         self.task = nil
         session?.finishTasksAndInvalidate()
         session = nil
@@ -255,6 +319,14 @@ final class DesktopConnection {
                     lastReceivedClipboard = text
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
+                }
+            case .audioPacket(_, let sampleRate, let channels, let codec, let payload):
+                if codec == 1 && !audioMuted {
+                    audioPlayer.enqueuePcmS16Le(
+                        data: payload,
+                        sampleRate: Double(sampleRate),
+                        channels: AVAudioChannelCount(channels)
+                    )
                 }
             case .pong(let nonce, _):
                 if let sent = pendingPings.removeValue(forKey: nonce) {

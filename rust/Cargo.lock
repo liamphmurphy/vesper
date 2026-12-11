@@ -5760,6 +5760,8 @@ version = "0.1.0"
 dependencies = [
  "comrak",
  "fancy-regex 0.21.0",
+ "flate2",
+ "image",
  "regex",
  "rusqlite",
  "serde",
@@ -5984,11 +5986,13 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "clap",
+ "flate2",
  "futures-util",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "libc",
  "serde",
  "serde_json",
@@ -6141,6 +6145,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "futures-util",
  "http",
@@ -6162,6 +6167,7 @@ dependencies = [
  "vesper-customapps",
  "vesper-db",
  "vesper-dev",
+ "vesper-guest-proto",
  "vesper-harness",
  "vesper-knowledge",
  "vesper-proto",

@@ -38,6 +38,8 @@ vesper-realtime.workspace = true
 vesper-runner.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 vesper-db = { workspace = true, features = ["testdb"] }
+vesper-guest-proto.workspace = true

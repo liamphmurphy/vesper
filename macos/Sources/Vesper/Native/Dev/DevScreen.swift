@@ -213,13 +213,33 @@ struct DevScreen: View {
                     .background(theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.1)))
                     .overlay(alignment: .bottom) { Rectangle().fill(theme.palette.border).frame(height: 1) }
             }
-            if stepMode == .desktop, let linked = linkedChatDesktop {
-                DesktopCanvasView(
-                    connection: chatDesktopConnection,
-                    interactive: linked.controlMode != "watch",
-                    onTakeOver: nil
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if stepMode == .desktop, (linkedChatDesktop != nil || port != nil) {
+                VStack(spacing: 0) {
+                    if let err = chatDesktopConnection.lastError, !err.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .vesperText(.small, theme)
+                                .lineLimit(2)
+                            Spacer()
+                            Button("Back to Terminal") {
+                                stepMode = .terminal
+                                chatDesktopConnection.close()
+                            }
+                            .buttonStyle(.vesper())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.12))
+                    }
+                    DesktopCanvasView(
+                        connection: chatDesktopConnection,
+                        interactive: (linkedChatDesktop?.controlMode ?? "you") != "watch",
+                        onTakeOver: nil
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else if let port {
                 DevTerminalRepresentable(model: model, port: port, client: context.store.client) { toggleFullscreen() }
                     .id("chat-\(chatId)-\(port)-\(reconnectSeq)")
@@ -272,21 +292,37 @@ struct DevScreen: View {
             HStack(spacing: 6) {
                 VmModeSwitcherPill(
                     mode: stepMode,
-                    desktopEnabled: linkedChatDesktop != nil,
+                    desktopEnabled: linkedChatDesktop != nil || port != nil,
                     desktopHelp: linkedChatDesktop != nil
                         ? "Attach lazily to this chat's live Wayland desktop"
-                        : "Terminal-only coding run (headless agent-rootfs; no compositor running)"
+                        : port != nil
+                            ? "Attach lazily to this run microVM's live Wayland display (/display) without starting a new VM"
+                            : "Attach to the run terminal first before opening live desktop"
                 ) { next in
                     stepMode = next
-                    if next == .desktop, let linked = linkedChatDesktop, let client = context.store.client {
-                        chatDesktopConnection.connect(
-                            base: client.baseURL,
-                            desktopId: linked.id,
-                            width: linked.width,
-                            height: linked.height,
-                            scaleX100: linked.scaleX100,
-                            client: client
-                        )
+                    if next == .desktop, let client = context.store.client {
+                        if let linked = linkedChatDesktop {
+                            chatDesktopConnection.connect(
+                                base: client.baseURL,
+                                desktopId: linked.id,
+                                width: linked.width,
+                                height: linked.height,
+                                scaleX100: linked.scaleX100,
+                                client: client
+                            )
+                        } else if let port,
+                                  let termUrl = DevTerminalLogic.socketURL(base: client.baseURL, port: port, cols: 120, rows: 36),
+                                  let dispStr = dtStepIntoRunDisplayWsUrl(terminalUrl: termUrl.absoluteString),
+                                  let dispUrl = URL(string: dispStr) {
+                            chatDesktopConnection.connect(
+                                url: dispUrl,
+                                origin: DevTerminalLogic.origin(of: client.baseURL),
+                                width: 1280,
+                                height: 800,
+                                scaleX100: 200,
+                                client: client
+                            )
+                        }
                     } else {
                         chatDesktopConnection.close()
                     }

@@ -11,14 +11,20 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Cursor as IoCursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use image::{ColorType, ImageFormat};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+use vesper_guest_proto::display::{
+    CAP_JPEG, CAP_RAW_BGRA, CAP_WEBP, DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg,
+    FrameTiles, ScrollAxis, TileEncoding, read_server_msg, write_client_msg,
+};
 use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
 
 use crate::engine::disk;
@@ -124,6 +130,63 @@ pub struct DesktopOpenBranchReq {
 pub struct DesktopScriptResult {
     pub output: String,
     pub exit_code: i32,
+}
+
+/// One live PNG frame captured from a running desktop VM over `PORT_DISPLAY`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopFrameCapture {
+    pub width: u32,
+    pub height: u32,
+    pub scale_x100: u16,
+    pub png_bytes: Vec<u8>,
+}
+
+/// One structured Co-Pilot input action injected over `PORT_DISPLAY`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DesktopAction {
+    Move {
+        x: u32,
+        y: u32,
+    },
+    Click {
+        x: u32,
+        y: u32,
+    },
+    DoubleClick {
+        x: u32,
+        y: u32,
+    },
+    RightClick {
+        x: u32,
+        y: u32,
+    },
+    Drag {
+        x: u32,
+        y: u32,
+        to_x: u32,
+        to_y: u32,
+    },
+    Scroll {
+        x: u32,
+        y: u32,
+        #[serde(default)]
+        delta_x: i32,
+        #[serde(default)]
+        delta_y: i32,
+    },
+    Type {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+    Hotkey {
+        keys: Vec<String>,
+    },
+    Wait {
+        ms: u64,
+    },
 }
 
 /// Lifecycle state of a desktop VM.
@@ -272,6 +335,96 @@ pub trait DesktopVmBackend: Send + Sync {
     ) -> BoxFuture<'_, Result<DesktopScriptResult, String>>;
     /// Opens a raw binary `PORT_DISPLAY` byte stream to a running desktop VM.
     fn open_display_stream(&self, id: &str) -> BoxFuture<'_, Result<Box<dyn ByteStream>, String>>;
+
+    /// Captures one PNG frame from a running desktop VM over `PORT_DISPLAY`
+    /// without checking `control_mode` (used by human-initiated Send Frame and
+    /// internally by [`observe_desktop`](Self::observe_desktop)).
+    fn capture_frame_png(&self, id: &str) -> BoxFuture<'_, Result<DesktopFrameCapture, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let dims = self
+                .get_desktop(&id)
+                .await
+                .map(|i| (i.width, i.height, i.scale_x100))
+                .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_SCALE_X100));
+            let mut stream = self.open_display_stream(&id).await?;
+            capture_one_frame_png(&mut stream, dims.0, dims.1, dims.2).await
+        })
+    }
+
+    /// Captures a live PNG observation while strictly enforcing the
+    /// `you | watch | co_pilot` privacy boundary (`You` is always rejected).
+    fn observe_desktop(
+        &self,
+        id: &str,
+    ) -> BoxFuture<'_, Result<(DesktopVmInfo, DesktopFrameCapture), String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let info = self
+                .get_desktop(&id)
+                .await
+                .ok_or_else(|| format!("desktop {id} not found"))?;
+            if info.control_mode == DesktopControlMode::You {
+                return Err(
+                    "desktop is in private 'you' mode; switch control mode to 'watch' or 'co_pilot' to allow agent observation"
+                        .to_owned(),
+                );
+            }
+            let frame = self.capture_frame_png(&id).await?;
+            Ok((info, frame))
+        })
+    }
+
+    /// Injects one Co-Pilot input action over `PORT_DISPLAY`, strictly requiring
+    /// `control_mode == DesktopControlMode::CoPilot` and aborting immediately if
+    /// the human triggers Take Over (`You`) before execution.
+    fn inject_action(
+        &self,
+        id: &str,
+        action: DesktopAction,
+    ) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let info = self
+                .get_desktop(&id)
+                .await
+                .ok_or_else(|| format!("desktop {id} not found"))?;
+            if info.control_mode != DesktopControlMode::CoPilot {
+                let mode = match info.control_mode {
+                    DesktopControlMode::You => "you",
+                    DesktopControlMode::Watch => "watch",
+                    DesktopControlMode::CoPilot => "co_pilot",
+                };
+                return Err(format!(
+                    "desktop is in '{mode}' mode; switch control mode to 'co_pilot' to allow input injection"
+                ));
+            }
+            if let DesktopAction::Wait { ms } = action {
+                tokio::time::sleep(Duration::from_millis(ms.clamp(50, 10_000))).await;
+                return self
+                    .get_desktop(&id)
+                    .await
+                    .ok_or_else(|| format!("desktop {id} not found"));
+            }
+            let mut stream = self.open_display_stream(&id).await?;
+            let (extent_w, extent_h) =
+                handshake_display_client(&mut stream, info.width, info.height, info.scale_x100)
+                    .await?;
+            // Re-verify Co-Pilot lock right before dispatching input in case human pressed Take Over.
+            let fresh = self
+                .get_desktop(&id)
+                .await
+                .ok_or_else(|| format!("desktop {id} not found"))?;
+            if fresh.control_mode != DesktopControlMode::CoPilot {
+                return Err(
+                    "co-pilot action aborted: human took over control (switched back to 'you')"
+                        .to_owned(),
+                );
+            }
+            dispatch_desktop_action(&mut stream, &action, extent_w.max(1), extent_h.max(1)).await?;
+            Ok(fresh)
+        })
+    }
 }
 
 /// Configuration for [`DesktopVmManager`].
@@ -421,6 +574,18 @@ impl DesktopVmManager {
         }
     }
 
+    fn resolved_desktop_rootfs_path(&self) -> PathBuf {
+        if self
+            .cfg
+            .desktop_rootfs_path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return self.cfg.desktop_rootfs_path.clone();
+        }
+        resolve_desktop_rootfs_path(&self.cfg.desktop_rootfs_path)
+    }
+
     async fn boot_linux_vm(
         &self,
         info: &DesktopVmInfo,
@@ -432,16 +597,19 @@ impl DesktopVmManager {
                 self.cfg.kernel_path.display()
             ));
         }
-        if !self.cfg.desktop_rootfs_path.exists() {
+        let desktop_rootfs_path = self.resolved_desktop_rootfs_path();
+        if !desktop_rootfs_path.exists() {
             return Err(format!(
                 "desktop rootfs image missing at {} — run deploy/microvm/build-images.sh --desktop-rootfs",
-                self.cfg.desktop_rootfs_path.display()
+                desktop_rootfs_path.display()
             ));
         }
         let overlay = self.ensure_overlay_disk(&info.id)?;
+        let needs_overlay_format =
+            !self.cfg.driver.is_memory() && !vm_runtime::has_ext4_magic(&overlay);
         let mut drives = vec![
             DriveSpec {
-                path: self.cfg.desktop_rootfs_path.clone(),
+                path: desktop_rootfs_path,
                 read_only: true,
             },
             DriveSpec {
@@ -460,8 +628,9 @@ impl DesktopVmManager {
 
         let vm_cfg = VmConfig {
             kernel_path: self.cfg.kernel_path.clone(),
-            command_line: "console=hvc0 root=/dev/vda ro rootfstype=erofs init=/sbin/init quiet"
-                .to_owned(),
+            // Leave empty so the driver (VesperVZ / KVM) uses its tested default
+            // kernel command line with console diagnostics instead of `quiet`.
+            command_line: String::new(),
             macos: None,
             cpus: info.cpus.clamp(1, 16),
             memory_bytes: info.memory_mb.clamp(512, 65536) << 20,
@@ -476,6 +645,11 @@ impl DesktopVmManager {
             .start(vm_cfg)
             .await
             .map_err(|e| format!("boot desktop microVM: {e}"))?;
+
+        if needs_overlay_format && let Err(e) = format_and_mount_home_overlay(&vm).await {
+            let _ = vm.stop().await;
+            return Err(e);
+        }
 
         if let Some(rt) = &self.cfg.runtime
             && let Err(e) = vm_runtime::bootstrap_guest_runtime(&vm, rt).await
@@ -508,7 +682,7 @@ impl DesktopVmManager {
 
 impl DesktopVmBackend for DesktopVmManager {
     fn capabilities(&self) -> DesktopCapabilities {
-        let has_image = self.cfg.desktop_rootfs_path.exists();
+        let has_image = self.resolved_desktop_rootfs_path().exists();
         DesktopCapabilities {
             available: true,
             has_desktop_image: has_image,
@@ -1306,18 +1480,726 @@ fi
     ))
 }
 
-/// Resolves the default `desktop-base.erofs` image path adjacent to `agent-base.erofs`
-/// (or overridden via `VESPER_DESKTOP_ROOTFS_PATH`).
+/// Formats an uninitialized sparse `/dev/vdb` overlay disk as `ext4` (`vesper-home`)
+/// inside the newly booted guest (needed on macOS hosts lacking `mkfs.ext4`) and
+/// mounts it on `/home/node` immediately so even the first session persists.
+async fn format_and_mount_home_overlay(vm: &Arc<dyn Vm>) -> Result<(), String> {
+    let client = vm.client();
+    let mut proc = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.start_exec(&ExecReq {
+            argv: vec![
+                "/bin/sh".into(),
+                "-ec".into(),
+                "/sbin/mkfs.ext4 -L vesper-home -F -q /dev/vdb && mkdir -p /home/node && mount -t ext4 -o noatime,nosuid,nodev /dev/vdb /home/node && chown 1000:1000 /home/node".into(),
+            ],
+            ..ExecReq::default()
+        }),
+    )
+    .await
+    .map_err(|_| "timed out starting ext4 overlay formatter".to_owned())?
+    .map_err(|e| format!("start ext4 overlay formatter: {e}"))?;
+
+    let mut out_rx = proc.take_stdout();
+    let mut err_rx = proc.take_stderr();
+    let out_task = tokio::spawn(async move {
+        if let Some(ref mut r) = out_rx {
+            let _ = tokio::io::copy(r, &mut tokio::io::sink()).await;
+        }
+    });
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = err_rx {
+            use tokio::io::AsyncReadExt;
+            let _ = r.take(16 << 10).read_to_end(&mut buf).await;
+        }
+        buf
+    });
+
+    let exit = tokio::time::timeout(Duration::from_secs(30), proc.wait())
+        .await
+        .map_err(|_| "timed out formatting desktop home overlay (/dev/vdb)".to_owned())?
+        .map_err(|e| format!("wait for ext4 overlay formatter: {e}"))?;
+    let _ = out_task.await;
+    let err_bytes = err_task.await.unwrap_or_default();
+    if exit.code != 0 {
+        let stderr = String::from_utf8_lossy(&err_bytes);
+        return Err(format!(
+            "format desktop home overlay (/dev/vdb) exited {}: {}",
+            exit.code,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the `desktop-base.erofs` image path:
+/// 1. Explicit `VESPER_DESKTOP_ROOTFS_PATH` env var override
+/// 2. Sibling `desktop-base.erofs` adjacent to `agent-base.erofs` (if present)
+/// 3. `$VESPER_IMAGES_DIR/desktop-base.erofs` (if set and present)
+/// 4. `~/.cache/vesper/images/desktop-base.erofs` built by `make mac-app` / `build-images.sh`
+/// 5. Fallback sibling path adjacent to `agent-base.erofs`
 pub fn resolve_desktop_rootfs_path(agent_rootfs_path: &Path) -> PathBuf {
     if let Ok(override_path) = std::env::var("VESPER_DESKTOP_ROOTFS_PATH")
         && !override_path.trim().is_empty()
     {
         return PathBuf::from(override_path.trim());
     }
-    agent_rootfs_path.parent().map_or_else(
+    let sibling = agent_rootfs_path.parent().map_or_else(
         || PathBuf::from("desktop-base.erofs"),
         |p| p.join("desktop-base.erofs"),
+    );
+    if sibling.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return sibling;
+    }
+    if let Ok(images_dir) = std::env::var("VESPER_IMAGES_DIR")
+        && !images_dir.trim().is_empty()
+    {
+        let candidate = PathBuf::from(images_dir.trim()).join("desktop-base.erofs");
+        if candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return candidate;
+        }
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        let cached = PathBuf::from(home.trim())
+            .join(".cache")
+            .join("vesper")
+            .join("images")
+            .join("desktop-base.erofs");
+        if cached.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return cached;
+        }
+    }
+    sibling
+}
+
+const EVDEV_BTN_LEFT: u32 = 0x110;
+const EVDEV_BTN_RIGHT: u32 = 0x111;
+const EVDEV_KEY_LEFTSHIFT: u32 = 42;
+const EVDEV_KEY_LEFTCTRL: u32 = 29;
+const EVDEV_KEY_LEFTALT: u32 = 56;
+const EVDEV_KEY_LEFTMETA: u32 = 125;
+
+async fn handshake_display_client(
+    stream: &mut Box<dyn ByteStream>,
+    width: u32,
+    height: u32,
+    scale_x100: u16,
+) -> Result<(u32, u32), String> {
+    write_client_msg(
+        stream,
+        &DisplayClientMsg::ClientHello {
+            proto_version: DISPLAY_PROTO_VERSION,
+            width: if width == 0 { DEFAULT_WIDTH } else { width },
+            height: if height == 0 { DEFAULT_HEIGHT } else { height },
+            scale_x100: if scale_x100 == 0 {
+                DEFAULT_SCALE_X100
+            } else {
+                scale_x100
+            },
+            preferred_encoding: TileEncoding::RawBgra,
+            capabilities: CAP_RAW_BGRA | CAP_JPEG | CAP_WEBP,
+        },
     )
+    .await
+    .map_err(|e| format!("send ClientHello: {e}"))?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remain.is_zero() {
+            return Err("timed out waiting for ServerHello".to_owned());
+        }
+        let msg = tokio::time::timeout(remain, read_server_msg(stream))
+            .await
+            .map_err(|_| "timed out reading ServerHello".to_owned())?
+            .map_err(|e| format!("read ServerHello: {e}"))?;
+        match msg {
+            DisplayServerMsg::ServerHello { width, height, .. } => return Ok((width, height)),
+            DisplayServerMsg::ErrorNotice { code, message } => {
+                return Err(format!("guest display error {code}: {message}"));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Handshakes over `PORT_DISPLAY`, requests a keyframe, and encodes the first
+/// received `FrameTiles` message as PNG bytes.
+pub async fn capture_one_frame_png(
+    stream: &mut Box<dyn ByteStream>,
+    width: u32,
+    height: u32,
+    scale_x100: u16,
+) -> Result<DesktopFrameCapture, String> {
+    let _ = handshake_display_client(stream, width, height, scale_x100).await?;
+    write_client_msg(stream, &DisplayClientMsg::RequestKeyframe)
+        .await
+        .map_err(|e| format!("send RequestKeyframe: {e}"))?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remain.is_zero() {
+            return Err("timed out waiting for guest desktop frame".to_owned());
+        }
+        let msg = tokio::time::timeout(remain, read_server_msg(stream))
+            .await
+            .map_err(|_| "timed out reading guest desktop frame".to_owned())?
+            .map_err(|e| format!("read guest desktop frame: {e}"))?;
+        match msg {
+            DisplayServerMsg::FrameTiles(ft) => return render_frame_tiles_to_png(&ft),
+            DisplayServerMsg::ErrorNotice { code, message } => {
+                return Err(format!("guest display error {code}: {message}"));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Composites a [`FrameTiles`] message into an RGBA8 canvas and encodes it as PNG.
+pub fn render_frame_tiles_to_png(ft: &FrameTiles) -> Result<DesktopFrameCapture, String> {
+    if ft.width == 0 || ft.height == 0 {
+        return Err("guest sent empty frame dimensions".to_owned());
+    }
+    let w = usize::try_from(ft.width).map_err(|_| "frame width overflow".to_owned())?;
+    let h = usize::try_from(ft.height).map_err(|_| "frame height overflow".to_owned())?;
+    let total = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "frame buffer size overflow".to_owned())?;
+    let mut rgba = vec![0u8; total];
+    let fb_stride = w * 4;
+
+    for tile in &ft.tiles {
+        let tw = usize::try_from(tile.width).map_err(|_| "tile width overflow".to_owned())?;
+        let th = usize::try_from(tile.height).map_err(|_| "tile height overflow".to_owned())?;
+        let tx = usize::try_from(tile.x).map_err(|_| "tile x overflow".to_owned())?;
+        let ty = usize::try_from(tile.y).map_err(|_| "tile y overflow".to_owned())?;
+        if tx.saturating_add(tw) > w || ty.saturating_add(th) > h {
+            return Err("tile exceeds framebuffer bounds".to_owned());
+        }
+        match tile.encoding {
+            TileEncoding::RawBgra => {
+                let stride =
+                    usize::try_from(tile.stride).map_err(|_| "tile stride overflow".to_owned())?;
+                let row_bytes = tw * 4;
+                if stride < row_bytes || tile.data.len() < stride.saturating_mul(th) {
+                    return Err("raw tile payload truncated".to_owned());
+                }
+                for row in 0..th {
+                    let src_row = &tile.data[row * stride..row * stride + row_bytes];
+                    let dst_off = (ty + row) * fb_stride + tx * 4;
+                    for px in 0..tw {
+                        let s = px * 4;
+                        let d = dst_off + s;
+                        rgba[d] = src_row[s + 2]; // R
+                        rgba[d + 1] = src_row[s + 1]; // G
+                        rgba[d + 2] = src_row[s]; // B
+                        rgba[d + 3] = src_row[s + 3]; // A
+                    }
+                }
+            }
+            TileEncoding::Jpeg | TileEncoding::Webp => {
+                let fmt = if tile.encoding == TileEncoding::Jpeg {
+                    ImageFormat::Jpeg
+                } else {
+                    ImageFormat::WebP
+                };
+                let decoded = image::load_from_memory_with_format(&tile.data, fmt)
+                    .map_err(|e| format!("decode compressed tile: {e}"))?
+                    .to_rgba8();
+                let raw = decoded.as_raw();
+                let copy_w = tw.min(decoded.width() as usize);
+                let copy_h = th.min(decoded.height() as usize);
+                for row in 0..copy_h {
+                    let src_off = row * (decoded.width() as usize) * 4;
+                    let dst_off = (ty + row) * fb_stride + tx * 4;
+                    rgba[dst_off..dst_off + copy_w * 4]
+                        .copy_from_slice(&raw[src_off..src_off + copy_w * 4]);
+                }
+            }
+            TileEncoding::ZlibBgra => {
+                return Err("unexpected ZlibBgra tile when client negotiated RawBgra".to_owned());
+            }
+        }
+    }
+
+    let mut out = IoCursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut out,
+        &rgba,
+        ft.width,
+        ft.height,
+        ColorType::Rgba8,
+        ImageFormat::Png,
+    )
+    .map_err(|e| format!("encode frame PNG: {e}"))?;
+
+    Ok(DesktopFrameCapture {
+        width: ft.width,
+        height: ft.height,
+        scale_x100: ft.scale_x100,
+        png_bytes: out.into_inner(),
+    })
+}
+
+async fn send_client_msg(
+    stream: &mut Box<dyn ByteStream>,
+    msg: DisplayClientMsg,
+) -> Result<(), String> {
+    write_client_msg(stream, &msg)
+        .await
+        .map_err(|e| format!("send input message: {e}"))
+}
+
+async fn dispatch_desktop_action(
+    stream: &mut Box<dyn ByteStream>,
+    action: &DesktopAction,
+    extent_w: u32,
+    extent_h: u32,
+) -> Result<(), String> {
+    match action {
+        DesktopAction::Move { x, y } => {
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*x).min(extent_w),
+                    y: (*y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+        }
+        DesktopAction::Click { x, y } => {
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*x).min(extent_w),
+                    y: (*y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerButton {
+                    button: EVDEV_BTN_LEFT,
+                    pressed: true,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerButton {
+                    button: EVDEV_BTN_LEFT,
+                    pressed: false,
+                },
+            )
+            .await?;
+        }
+        DesktopAction::DoubleClick { x, y } => {
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*x).min(extent_w),
+                    y: (*y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+            for _ in 0..2 {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::PointerButton {
+                        button: EVDEV_BTN_LEFT,
+                        pressed: true,
+                    },
+                )
+                .await?;
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::PointerButton {
+                        button: EVDEV_BTN_LEFT,
+                        pressed: false,
+                    },
+                )
+                .await?;
+            }
+        }
+        DesktopAction::RightClick { x, y } => {
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*x).min(extent_w),
+                    y: (*y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerButton {
+                    button: EVDEV_BTN_RIGHT,
+                    pressed: true,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerButton {
+                    button: EVDEV_BTN_RIGHT,
+                    pressed: false,
+                },
+            )
+            .await?;
+        }
+        DesktopAction::Drag { x, y, to_x, to_y } => {
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*x).min(extent_w),
+                    y: (*y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerButton {
+                    button: EVDEV_BTN_LEFT,
+                    pressed: true,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*to_x).min(extent_w),
+                    y: (*to_y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerButton {
+                    button: EVDEV_BTN_LEFT,
+                    pressed: false,
+                },
+            )
+            .await?;
+        }
+        DesktopAction::Scroll {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => {
+            send_client_msg(
+                stream,
+                DisplayClientMsg::PointerMove {
+                    x: (*x).min(extent_w),
+                    y: (*y).min(extent_h),
+                    extent_w,
+                    extent_h,
+                },
+            )
+            .await?;
+            if *delta_y != 0 {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::PointerScroll {
+                        axis: ScrollAxis::Vertical,
+                        delta_120: *delta_y,
+                    },
+                )
+                .await?;
+            }
+            if *delta_x != 0 {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::PointerScroll {
+                        axis: ScrollAxis::Horizontal,
+                        delta_120: *delta_x,
+                    },
+                )
+                .await?;
+            }
+        }
+        DesktopAction::Type { text } => {
+            for ch in text.chars().take(1024) {
+                let Some((code, shift)) = ascii_char_to_evdev(ch) else {
+                    continue;
+                };
+                if shift {
+                    send_client_msg(
+                        stream,
+                        DisplayClientMsg::KeyEvent {
+                            evdev_keycode: EVDEV_KEY_LEFTSHIFT,
+                            pressed: true,
+                        },
+                    )
+                    .await?;
+                    send_client_msg(
+                        stream,
+                        DisplayClientMsg::Modifiers {
+                            depressed: 1,
+                            latched: 0,
+                            locked: 0,
+                            group: 0,
+                        },
+                    )
+                    .await?;
+                }
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::KeyEvent {
+                        evdev_keycode: code,
+                        pressed: true,
+                    },
+                )
+                .await?;
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::KeyEvent {
+                        evdev_keycode: code,
+                        pressed: false,
+                    },
+                )
+                .await?;
+                if shift {
+                    send_client_msg(
+                        stream,
+                        DisplayClientMsg::KeyEvent {
+                            evdev_keycode: EVDEV_KEY_LEFTSHIFT,
+                            pressed: false,
+                        },
+                    )
+                    .await?;
+                    send_client_msg(
+                        stream,
+                        DisplayClientMsg::Modifiers {
+                            depressed: 0,
+                            latched: 0,
+                            locked: 0,
+                            group: 0,
+                        },
+                    )
+                    .await?;
+                }
+            }
+        }
+        DesktopAction::Key { key } => {
+            let code = key_name_to_evdev(key)
+                .ok_or_else(|| format!("unsupported desktop key name: {key}"))?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::KeyEvent {
+                    evdev_keycode: code,
+                    pressed: true,
+                },
+            )
+            .await?;
+            send_client_msg(
+                stream,
+                DisplayClientMsg::KeyEvent {
+                    evdev_keycode: code,
+                    pressed: false,
+                },
+            )
+            .await?;
+        }
+        DesktopAction::Hotkey { keys } => {
+            if keys.is_empty() {
+                return Err("hotkey requires at least one key".to_owned());
+            }
+            let mut codes = Vec::with_capacity(keys.len());
+            let mut mod_mask = 0u32;
+            for k in keys {
+                let code = key_name_to_evdev(k)
+                    .ok_or_else(|| format!("unsupported desktop key name: {k}"))?;
+                mod_mask |= evdev_modifier_bit(code);
+                codes.push(code);
+            }
+            for &code in &codes {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::KeyEvent {
+                        evdev_keycode: code,
+                        pressed: true,
+                    },
+                )
+                .await?;
+            }
+            if mod_mask != 0 {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::Modifiers {
+                        depressed: mod_mask,
+                        latched: 0,
+                        locked: 0,
+                        group: 0,
+                    },
+                )
+                .await?;
+            }
+            for &code in codes.iter().rev() {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::KeyEvent {
+                        evdev_keycode: code,
+                        pressed: false,
+                    },
+                )
+                .await?;
+            }
+            if mod_mask != 0 {
+                send_client_msg(
+                    stream,
+                    DisplayClientMsg::Modifiers {
+                        depressed: 0,
+                        latched: 0,
+                        locked: 0,
+                        group: 0,
+                    },
+                )
+                .await?;
+            }
+        }
+        DesktopAction::Wait { .. } => {}
+    }
+    Ok(())
+}
+
+fn evdev_modifier_bit(evdev: u32) -> u32 {
+    match evdev {
+        EVDEV_KEY_LEFTSHIFT | 54 => 1 << 0,
+        EVDEV_KEY_LEFTCTRL | 97 => 1 << 2,
+        EVDEV_KEY_LEFTALT | 100 => 1 << 3,
+        EVDEV_KEY_LEFTMETA | 126 => 1 << 6,
+        _ => 0,
+    }
+}
+
+/// Maps common key names (case-insensitive) to Linux evdev keycodes.
+pub fn key_name_to_evdev(name: &str) -> Option<u32> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.len() == 1
+        && let Some(ch) = lower.chars().next()
+        && let Some((code, _)) = ascii_char_to_evdev(ch)
+    {
+        return Some(code);
+    }
+    let code = match lower.as_str() {
+        "escape" | "esc" => 1,
+        "backspace" | "bksp" => 14,
+        "tab" => 15,
+        "return" | "enter" => 28,
+        "ctrl" | "control" | "leftctrl" => EVDEV_KEY_LEFTCTRL,
+        "shift" | "leftshift" => EVDEV_KEY_LEFTSHIFT,
+        "alt" | "option" | "leftalt" => EVDEV_KEY_LEFTALT,
+        "meta" | "super" | "cmd" | "command" | "win" => EVDEV_KEY_LEFTMETA,
+        "space" => 57,
+        "f1" => 59,
+        "f2" => 60,
+        "f3" => 61,
+        "f4" => 62,
+        "f5" => 63,
+        "f6" => 64,
+        "f7" => 65,
+        "f8" => 66,
+        "f9" => 67,
+        "f10" => 68,
+        "f11" => 87,
+        "f12" => 88,
+        "home" => 102,
+        "up" | "arrowup" => 103,
+        "pageup" | "pgup" => 104,
+        "left" | "arrowleft" => 105,
+        "right" | "arrowright" => 106,
+        "end" => 107,
+        "down" | "arrowdown" => 108,
+        "pagedown" | "pgdn" => 109,
+        "delete" | "del" => 111,
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Maps printable US-ANSI ASCII characters + newline/tab to `(evdev_keycode, shift)`.
+pub fn ascii_char_to_evdev(ch: char) -> Option<(u32, bool)> {
+    let pair = match ch {
+        'a'..='z' => {
+            let codes = [
+                30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22,
+                47, 17, 45, 21, 44,
+            ];
+            (codes[(ch as usize) - ('a' as usize)], false)
+        }
+        'A'..='Z' => {
+            let (code, _) = ascii_char_to_evdev(ch.to_ascii_lowercase())?;
+            (code, true)
+        }
+        '1' => (2, false),
+        '2' => (3, false),
+        '3' => (4, false),
+        '4' => (5, false),
+        '5' => (6, false),
+        '6' => (7, false),
+        '7' => (8, false),
+        '8' => (9, false),
+        '9' => (10, false),
+        '0' => (11, false),
+        '!' => (2, true),
+        '@' => (3, true),
+        '#' => (4, true),
+        '$' => (5, true),
+        '%' => (6, true),
+        '^' => (7, true),
+        '&' => (8, true),
+        '*' => (9, true),
+        '(' => (10, true),
+        ')' => (11, true),
+        '-' => (12, false),
+        '_' => (12, true),
+        '=' => (13, false),
+        '+' => (13, true),
+        '[' => (26, false),
+        '{' => (26, true),
+        ']' => (27, false),
+        '}' => (27, true),
+        ';' => (39, false),
+        ':' => (39, true),
+        '\'' => (40, false),
+        '"' => (40, true),
+        '`' => (41, false),
+        '~' => (41, true),
+        '\\' => (43, false),
+        '|' => (43, true),
+        ',' => (51, false),
+        '<' => (51, true),
+        '.' => (52, false),
+        '>' => (52, true),
+        '/' => (53, false),
+        '?' => (53, true),
+        ' ' => (57, false),
+        '\n' | '\r' => (28, false),
+        '\t' => (15, false),
+        _ => return None,
+    };
+    Some(pair)
 }
 
 #[cfg(test)]
@@ -1645,5 +2527,25 @@ mod tests {
         assert!(script.contains("refs/pull/42/head"));
         assert!(script.contains("tmux new-window -t main"));
         assert!(!script.contains("nvim"));
+    }
+
+    #[test]
+    fn capabilities_pick_up_desktop_rootfs_built_after_manager_init() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = tmp.path().join("vmlinux");
+        let rootfs = tmp.path().join("desktop-base.erofs");
+        fs::write(&kernel, b"fake-kernel").unwrap();
+
+        let mgr = DesktopVmManager::new(DesktopVmManagerConfig {
+            driver: Arc::new(MemDriver::new()),
+            state_dir: tmp.path().join("state"),
+            kernel_path: kernel,
+            desktop_rootfs_path: rootfs.clone(),
+            runtime: None,
+        });
+        assert!(!mgr.capabilities().has_desktop_image);
+
+        fs::write(&rootfs, b"fake-erofs").unwrap();
+        assert!(mgr.capabilities().has_desktop_image);
     }
 }

@@ -8,6 +8,7 @@ pub mod chat;
 pub mod codemode;
 pub mod comms;
 pub mod customapps;
+pub mod desktop_copilot;
 pub mod dev_phase2;
 pub mod dev_tools;
 pub mod knowledge;
@@ -94,7 +95,7 @@ pub const ASIDE_TOOLS: &[&str] = &[
     "fetch_url", "list_messaging_bridges", "list_turn_checkpoints", "list_skill_proposals",
     "list_skill_mining_jobs", "get_pr_gate_config", "validate_gates_yaml",
     "list_installed_packages", "sync_workspace_edits", "list_home_feed",
-    "get_runner_storage",
+    "get_runner_storage", "desktop_observe", "desktop_screenshot",
 ];
 
 /// Default-deny MCP surface of a Space Coordinator run (`runs.CoordinatorTools`).
@@ -149,6 +150,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "playground_status", "stop_playground", "set_playground_openapi",
     "get_video_transcript", "propose_persona", "propose_persona_character",
     "list_saved_links", "save_link", "browser_snapshot", "browser_observe", "browser_act",
+    "desktop_observe", "desktop_screenshot", "desktop_act",
     "search_library", "read_library_item", "list_inbox", "clear_inbox", "canvas_create",
     "canvas_patch", "canvas_read", "canvas_list", "canvas_comment", "canvas_reply",
     "design_list", "design_outline", "design_read", "design_render", "design_patch",
@@ -991,6 +993,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     comms::register(reg);
     customapps::register(reg);
     dev_phase2::register(reg);
+    desktop_copilot::register(reg);
     parity::register(reg);
 }
 

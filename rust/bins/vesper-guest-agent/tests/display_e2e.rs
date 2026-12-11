@@ -21,9 +21,9 @@ use vesper_guest_agent::display::wayland::{
 };
 use vesper_guest_agent::display::wl_wire::{WlBuilder, WlConn, WlReader};
 use vesper_guest_proto::display::{
-    CAP_CLIPBOARD, CAP_RAW_BGRA, CAP_RESIZE, DISPLAY_PROTO_VERSION, DisplayClientMsg,
-    DisplayServerMsg, PixelFormat, ScrollAxis, Tile, TileEncoding, read_server_msg,
-    write_client_msg,
+    CAP_AUDIO_OPUS, CAP_CLIPBOARD, CAP_JPEG, CAP_RAW_BGRA, CAP_RESIZE, CAP_WEBP, CAP_ZLIB_BGRA,
+    DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg, PixelFormat, ScrollAxis, Tile,
+    TileEncoding, read_server_msg, write_client_msg,
 };
 use vesper_guest_proto::{Client, Dial, PORT_DISPLAY, StartDesktopReq};
 
@@ -249,7 +249,13 @@ async fn start_desktop_rpc_and_display_session_round_trip() {
             height: 900,
             scale_x100: 200,
             pixel_format: PixelFormat::Bgra8888,
-            capabilities: CAP_RAW_BGRA | CAP_RESIZE | CAP_CLIPBOARD,
+            capabilities: CAP_RAW_BGRA
+                | CAP_ZLIB_BGRA
+                | CAP_JPEG
+                | CAP_WEBP
+                | CAP_RESIZE
+                | CAP_CLIPBOARD
+                | CAP_AUDIO_OPUS,
         }
     );
 
