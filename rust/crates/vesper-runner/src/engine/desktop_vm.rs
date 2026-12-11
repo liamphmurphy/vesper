@@ -642,7 +642,6 @@ impl DesktopVmManager {
             // Leave empty so the driver (VesperVZ / KVM) uses its tested default
             // kernel command line with console diagnostics instead of `quiet`.
             command_line: String::new(),
-            macos: None,
             cpus: info.cpus.clamp(1, 16),
             memory_bytes: info.memory_mb.clamp(512, 65536) << 20,
             drives,

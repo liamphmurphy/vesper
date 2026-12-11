@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::execution::Ctx;
+use super::mac_backend::MACOS_ENV;
 use super::microvm_backend::{HOST_ALLOW_MAC_SANDBOX_ENV, HOST_REPO_KEY_ENV};
 use super::microvm_docker::{ServiceNotice, ServiceNoticeFn};
-use super::microvm_macos::MACOS_ENV;
 use super::process::CONTROL_TIMEOUT;
 use super::runner::StopFn;
 use super::runner_lifecycle::{RunCtx, Runner};

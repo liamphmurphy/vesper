@@ -1266,3 +1266,69 @@ async fn unscoped_helper_exec_preserves_mac_handler_policy() {
 
     b.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn micro_vm_turns_expose_macos_env_with_host_sandbox() {
+    use crate::engine::mac_backend::{MacBackendRouter, MacOsMode};
+    use crate::engine::mac_sandbox::{HostSandboxMac, HostSandboxMacConfig};
+
+    let seen: Arc<StdMutex<std::collections::BTreeMap<String, String>>> = Arc::default();
+    let seen_cb = Arc::clone(&seen);
+    let drv = Arc::new(scripted_driver(move |op, payload| {
+        if op == OP_EXEC_START
+            && let Ok(req) = serde_json::from_str::<ExecReq>(payload)
+        {
+            *lock(&seen_cb) = req.env;
+        }
+        GuestReply::ok()
+    }));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let sb = HostSandboxMac::new(HostSandboxMacConfig {
+        state_dir: tmp.path().to_path_buf(),
+        use_seatbelt: false,
+        ..HostSandboxMacConfig::default()
+    });
+    let mut cfg = test_cfg(drv, tmp.path());
+    cfg.macos = Some(MacBackendRouter::new(MacOsMode::Sandbox, Some(sb)));
+    let b = MicroVm::new(cfg);
+
+    run_true(&b, "run-mac-sandbox").await;
+    assert_eq!(
+        lock(&seen).get(MACOS_ENV).map(String::as_str),
+        Some("1"),
+        "turn env should expose {MACOS_ENV}=1 when host sandbox is configured"
+    );
+    b.remove_workspace(&CancellationToken::new(), "run-mac-sandbox")
+        .await
+        .expect("remove");
+    b.close().await.expect("close");
+}
+
+#[test]
+fn prune_legacy_macos_reclaims_run_disks_and_golden_image() {
+    use crate::engine::storage::RunnerStorageBackend;
+
+    let state_tmp = tempfile::tempdir().expect("state tempdir");
+    let vm_tmp = tempfile::tempdir().expect("vm tempdir");
+    let legacy_run_macos = state_tmp.path().join("runs").join("old-run").join("macos");
+    std::fs::create_dir_all(&legacy_run_macos).expect("mkdir run macos");
+    std::fs::write(legacy_run_macos.join("disk.img"), vec![1u8; 64 << 10]).expect("run disk");
+
+    let golden_dir = vm_tmp.path().join("macos-golden");
+    std::fs::create_dir_all(&golden_dir).expect("mkdir golden");
+    std::fs::write(golden_dir.join("disk.img"), vec![2u8; 128 << 10]).expect("golden disk");
+
+    let mut cfg = test_cfg(Arc::new(MemDriver::new()), state_tmp.path());
+    cfg.rootfs_path = vm_tmp.path().join("rootfs.ext4");
+    let b = MicroVm::new(cfg);
+
+    let res = b.prune_storage("legacy_macos").expect("prune");
+    assert_eq!(res.target, "legacy_macos");
+    assert_eq!(res.removed_items, 2);
+    assert!(res.freed_bytes > 0);
+    assert!(
+        !legacy_run_macos.exists(),
+        "legacy per-run macos dir removed"
+    );
+    assert!(!golden_dir.exists(), "retired macos-golden dir removed");
+}

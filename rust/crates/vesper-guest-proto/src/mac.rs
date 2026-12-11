@@ -1,7 +1,7 @@
-//! The mac API: how `mac` in a run's Linux VM reaches the host's macOS guest
-//! broker, over HTTP at `mac.vesper.internal`. A call is:
+//! The mac API: how `mac` in a run's Linux VM reaches the host's `sandbox-exec`
+//! macOS build broker (`HostSandboxMac`), over HTTP at `mac.vesper.internal`. A call is:
 //!
-//! 1. POST [`MAC_PATH_START`]: boot the run's macOS VM if it isn't running.
+//! 1. POST [`MAC_PATH_START`]: prepare the run's sandbox directories.
 //!    The response is NDJSON [`MacStatus`] lines, ending in "ready" or "error".
 //! 2. POST [`MAC_PATH_PLAN`] with a [`MacPlanReq`]: the files that changed
 //!    since the last sync. Read-only.
@@ -15,9 +15,8 @@
 //! 5. POST [`MAC_PATH_PULL`] with a [`MacPullReq`] (optional): a tar of those
 //!    paths, streamed as `FRAME_STDOUT` chunks, then `FRAME_EXEC_EXIT`.
 //!
-//! POST [`MAC_PATH_AGENT_LOG`], on its own, returns the end of the macOS guest
-//! agent's log and the start of the guest's newest kernel panic report as
-//! text, for when the guest itself misbehaves.
+//! POST [`MAC_PATH_AGENT_LOG`], on its own, returns host sandbox diagnostics
+//! (staging workspace and per-repo build cache paths).
 
 use std::collections::BTreeMap;
 
@@ -34,17 +33,6 @@ pub const MAC_PATH_UPLOAD: &str = "/v1/sync/upload";
 pub const MAC_PATH_EXEC: &str = "/v1/exec";
 pub const MAC_PATH_PULL: &str = "/v1/pull";
 pub const MAC_PATH_AGENT_LOG: &str = "/v1/agent-log";
-
-/// Where launchd writes the macOS guest agent's stderr (StandardErrorPath in
-/// deploy/microvm/macos-golden.sh).
-pub const MAC_AGENT_LOG_PATH: &str = "/var/log/vesper-guest-agent.log";
-
-/// Where macOS saves kernel panic reports, written on the boot after the
-/// panic. `mac --agent-log` shows the newest.
-pub const MAC_PANIC_REPORT_DIRS: &[&str] = &[
-    "/Library/Logs/DiagnosticReports",
-    "/private/var/db/PanicReporter",
-];
 
 /// Bounds a manifest: about 200k files of typical path length.
 pub const MAC_MAX_MANIFEST_BYTES: usize = 32 << 20;
@@ -90,7 +78,7 @@ pub struct MacPlanResp {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MacStatus {
-    /// "waiting" (no macOS VM slot free), "booting", "ready" or "error".
+    /// "ready", "error", or an optional progress status.
     pub status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,

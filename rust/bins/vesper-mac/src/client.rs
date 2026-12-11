@@ -1,4 +1,4 @@
-//! Linux-guest client for the macOS guest broker API (`mac.vesper.internal`),
+//! Linux-guest client for the host macOS build sandbox broker API (`mac.vesper.internal`),
 //! ported from `server/internal/macclient/macclient.go`.
 
 use std::fmt;
@@ -25,11 +25,11 @@ use vesper_guest_proto::{
     write_mac_manifest,
 };
 
-/// Hostname of the run's macOS guest broker inside the Linux microVM.
+/// Hostname of the run's host macOS build sandbox broker inside the Linux microVM.
 pub const INTERNAL_MAC_HOST: &str = "mac.vesper.internal";
 
-/// Returned when the host has no macOS golden image configured (HTTP 404).
-pub const ERR_NOT_ENABLED_MSG: &str = "macOS guest VMs aren't enabled on this Vesper (the host has no macOS golden image; see docs/dev/microvm-architecture.md)";
+/// Returned when the host has no macOS sandbox configured (HTTP 404).
+pub const ERR_NOT_ENABLED_MSG: &str = "macOS builds aren't enabled on this Vesper (host sandbox-exec is disabled or unavailable; see docs/dev/microvm-architecture.md)";
 
 /// Go's `fs.ModeSymlink` bit (`1 << (32 - 1 - 4)`).
 const GO_MODE_SYMLINK: u32 = 1 << 27;
@@ -72,7 +72,7 @@ impl From<vesper_guest_proto::Error> for MacClientError {
 
 pub type Result<T> = std::result::Result<T, MacClientError>;
 
-/// HTTP client talking to the run's macOS guest broker at `base_url`.
+/// HTTP client talking to the run's host macOS build sandbox broker at `base_url`.
 pub struct Client {
     base_url: String,
     http: HyperClient<HttpConnector, Full<Bytes>>,
@@ -134,7 +134,7 @@ impl Client {
         self.post(path, "application/json", Bytes::from(body)).await
     }
 
-    /// Boots the run's macOS VM if it isn't up, reporting progress lines to `status`.
+    /// Prepares the run's host macOS build sandbox, reporting progress lines to `status`.
     pub async fn start<W: Write + ?Sized>(&self, mut status: Option<&mut W>) -> Result<()> {
         let res = self
             .post(MAC_PATH_START, "application/json", Bytes::new())
@@ -164,11 +164,11 @@ impl Client {
             return Ok(());
         }
         Err(MacClientError::Message(
-            "the broker ended the start without saying the VM is ready".to_owned(),
+            "the broker ended the start without saying the macOS sandbox is ready".to_owned(),
         ))
     }
 
-    /// Returns the end of the macOS guest agent's own log (booting the VM if needed).
+    /// Returns diagnostic paths/status from the host macOS sandbox broker.
     pub async fn agent_log(&self) -> Result<String> {
         let res = self
             .post(MAC_PATH_AGENT_LOG, "application/json", Bytes::new())
@@ -204,7 +204,7 @@ impl Client {
         Ok(plan.need.len())
     }
 
-    /// Runs `req` in the macOS VM, streaming output to `stdout`/`stderr`, and
+    /// Runs `req` in the macOS sandbox, streaming output to `stdout`/`stderr`, and
     /// returns `(exit_code, optional_error)`.
     pub async fn exec<O: Write + ?Sized, E: Write + ?Sized>(
         &self,
@@ -220,7 +220,7 @@ impl Client {
         read_exec_stream(&mut reader, stdout, stderr).await
     }
 
-    /// Copies `paths` (relative to `workspace`) from the macOS VM into `workspace`.
+    /// Copies `paths` (relative to `workspace`) from the macOS sandbox into `workspace`.
     pub async fn pull<E: Write + ?Sized>(
         &self,
         workspace: &Path,
@@ -239,7 +239,7 @@ impl Client {
         };
         if code != 0 {
             return Err(MacClientError::Message(format!(
-                "tar in the macOS VM exited {code}"
+                "tar in the macOS sandbox exited {code}"
             )));
         }
         extract_tar(archive.as_slice(), workspace)
@@ -469,7 +469,7 @@ where
                 return Err((
                     -1,
                     MacClientError::Message(
-                        "the macOS VM connection ended before the command did".to_owned(),
+                        "the macOS sandbox connection ended before the command did".to_owned(),
                     ),
                 ));
             }
@@ -482,7 +482,7 @@ where
                 return Err((
                     -1,
                     MacClientError::Message(
-                        "the macOS VM connection ended before the command did".to_owned(),
+                        "the macOS sandbox connection ended before the command did".to_owned(),
                     ),
                 ));
             }
@@ -851,7 +851,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("without saying the VM is ready"),
+            err.to_string()
+                .contains("without saying the macOS sandbox is ready"),
             "{err}"
         );
     }

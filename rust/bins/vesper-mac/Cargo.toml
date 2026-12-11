@@ -1,6 +1,6 @@
 [package]
 name = "vesper-mac"
-description = "Guest CLI `mac` inside Linux microVMs: mirrors a git checkout into the run's macOS guest VM, runs commands there, and pulls artifacts back (ported from server/cmd/vesper-mac + server/internal/macclient)."
+description = "Guest CLI `mac` inside Linux microVMs: mirrors a git checkout into the host's macOS sandbox, runs commands there, and pulls artifacts back."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

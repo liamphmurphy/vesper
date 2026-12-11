@@ -3,11 +3,9 @@
 //! limits, guest file I/O, networking (transparent egress proxy, DNS stub,
 //! playground bridge), the Nix daemon, and dockerd behind a per-turn guard.
 //!
-//! Supports Linux microVMs (PID 1 init, cgroups, egress, Nix, Docker) and
-//! macOS guest VMs (LaunchDaemon over AF_VSOCK, process-group cleanup). On
-//! other platforms the init/network/docker hooks fail or no-op as
-//! `init_other.go` does, so the agent still runs on a host with
-//! `--listen-unix` for tests.
+//! Supports Linux microVMs (PID 1 init, cgroups, egress, Nix, Docker). On
+//! non-Linux hosts the init/network/docker hooks fail or no-op so the agent
+//! still compiles and runs with `--listen-unix` for host tests.
 
 pub mod agent; // agent.go: RPC dispatch, file ops, exec
 pub mod display; // headless Wayland (labwc) supervisor & PORT_DISPLAY streaming

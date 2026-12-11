@@ -532,12 +532,6 @@ impl KvmDriver {
 impl Driver for KvmDriver {
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>> {
         Box::pin(async move {
-            if cfg.macos.is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "microvm(kvm): macOS guests are not supported on Linux KVM",
-                ));
-            }
             if cfg.kernel_path.as_os_str().is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

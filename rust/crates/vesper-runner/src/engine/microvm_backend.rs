@@ -38,19 +38,18 @@ use super::backend::{
     CLAUDE_AUTH_SCOPE_ENV, CODEX_AUTH_ENV, CODEX_AUTH_SCOPE_ENV, ExecSpec, HostFolders, Process,
     ProcessReader, ProcessWriter,
 };
-use super::mac_backend::MacBackend;
+use super::mac_backend::{MACOS_ENV, MacBackend};
 use super::microvm_hostfolders::{
     ensure_host_workspace, ensure_safe_host_git_config, host_workspace_path, run_dir,
 };
-use super::microvm_macos::MACOS_ENV;
 
 /// Host-only env carrying the attached repository URL/key for per-repo caches
 /// (macOS sandbox cache and Rust build cache). Never forwarded into guest VMs.
 pub const HOST_REPO_KEY_ENV: &str = "VESPER_HOST_REPO_KEY";
 
 /// Host-only env controlling whether host `sandbox-exec` macOS builds are
-/// permitted for the current run's repository (`"0"` = untrusted, VM fallback
-/// or refuse; `"1"`/unset = trusted). Never forwarded into guest VMs.
+/// permitted for the current run's repository (`"0"` = untrusted, refuse `mac`;
+/// `"1"`/unset = trusted). Never forwarded into guest VMs.
 pub const HOST_ALLOW_MAC_SANDBOX_ENV: &str = "VESPER_HOST_ALLOW_MAC_SANDBOX";
 use super::microvm_spare::{
     PausedAt, SPARE_BOOT_TIMEOUT, SpareVm, SpareWarmer, discard_spare, idle_memory_mb, spares_dir,
@@ -211,8 +210,8 @@ pub struct MicroVmConfig {
     pub custom_app_max_vms: usize,
     pub custom_app_idle_pause_delay: Duration,
     pub custom_app_idle_stop_ttl: Duration,
-    /// Gives `mac` a macOS backend (host `sandbox-exec` or guest VM) in each
-    /// run's processes; `None` leaves it off.
+    /// Gives `mac` the host `sandbox-exec` macOS backend in each run's
+    /// processes; `None` leaves it off.
     pub macos: Option<Arc<dyn MacBackend>>,
 }
 
@@ -2601,6 +2600,44 @@ impl MicroVm {
             Err(_) => true,
         }
     }
+
+    fn remove_legacy_macos_golden_dirs(&self) -> io::Result<(u64, usize)> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if !self.cfg.state_dir.as_os_str().is_empty() {
+            candidates.push(self.cfg.state_dir.join("macos-golden"));
+        }
+        if let Some(vm_dir) = self
+            .cfg
+            .rootfs_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let golden = vm_dir.join("macos-golden");
+            if !candidates.contains(&golden) {
+                candidates.push(golden);
+            }
+        }
+        let mut freed = 0u64;
+        let mut removed = 0usize;
+        for dir in candidates {
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            let bytes = super::disk::allocated_bytes(&dir).unwrap_or(0);
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => {
+                    freed = freed.saturating_add(bytes);
+                    removed += 1;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((freed, removed))
+    }
 }
 
 impl super::storage::RunnerStorageBackend for MicroVm {
@@ -2736,6 +2773,9 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                         removed_items += 1;
                     }
                 }
+                let (gf, gr) = self.remove_legacy_macos_golden_dirs()?;
+                freed_bytes = freed_bytes.saturating_add(gf);
+                removed_items += gr;
             }
             "mac_sandbox" => {
                 for entry in self.list_mac_sandbox_run_dirs()? {
@@ -2754,6 +2794,9 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                         removed_items += 1;
                     }
                 }
+                let (gf, gr) = self.remove_legacy_macos_golden_dirs()?;
+                freed_bytes = freed_bytes.saturating_add(gf);
+                removed_items += gr;
                 for entry in self.list_mac_sandbox_run_dirs()? {
                     if !entry.active {
                         let f = self.remove_mac_sandbox_run_dir(&entry.name)?;

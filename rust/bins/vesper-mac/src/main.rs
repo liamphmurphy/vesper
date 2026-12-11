@@ -1,7 +1,7 @@
 //! Command `vesper-mac` is `mac` in a run's Linux VM: it mirrors the git
-//! checkout into the run's macOS guest VM, runs a command in the matching
-//! relative directory there, and optionally captures screenshots or pulls
-//! build artifacts back (ported from `server/cmd/vesper-mac/main.go`).
+//! checkout into the host's network-disabled macOS `sandbox-exec` build
+//! sandbox, runs a command in the matching relative directory there, and
+//! optionally pulls build artifacts back.
 
 mod client;
 
@@ -18,39 +18,29 @@ use crate::client::{Client, INTERNAL_MAC_HOST, list_files, rel_dir};
 const WORKSPACE_ROOT: &str = "/workspace";
 
 const USAGE: &str = "\
-usage: mac [-e KEY=VALUE]... [--pull PATH]... [--screenshot PATH] [--no-sync] [--] COMMAND [ARG...]
-       mac --screenshot PATH
+usage: mac [-e KEY=VALUE]... [--pull PATH]... [--no-sync] [--] COMMAND [ARG...]
        mac --agent-log
 
-Runs COMMAND in this run's macOS VM, in the directory matching the current
-one. Before it runs, the git checkout you're in is mirrored there (tracked
-files plus untracked ones git doesn't ignore; only what changed is sent).
-Ignored files (build output, .build, DerivedData) stay on each side.
+Runs COMMAND in this run's host macOS sandbox (Seatbelt), in the directory
+matching the current one. Before it runs, the git checkout you're in is
+mirrored there (tracked files plus untracked ones git doesn't ignore; only
+what changed is sent). Ignored files (build output, .build, DerivedData)
+stay on each side.
 
-The first call in a run boots macOS, which can take a minute; later calls
-reuse it. The macOS VM has no network access.
+The macOS sandbox has no network access and only exposes Apple developer
+toolchains, this run's workspace, and the repository's build cache.
 
   -e KEY=VALUE   set an environment variable for COMMAND (repeatable)
   --pull PATH    after COMMAND, copy PATH (relative to the current directory)
-                 back from the macOS VM (repeatable; even if COMMAND fails)
-  --screenshot PATH
-                 after COMMAND (or on its own), save a PNG of the macOS VM's
-                 display to PATH (relative to the current directory) here, to
-                 look at an app you changed. Open the app first: a window
-                 started with open(1) stays up between calls.
+                 back from the macOS sandbox (repeatable; even if COMMAND fails)
   --no-sync      skip mirroring the checkout
-  --agent-log    print the end of the macOS VM's guest agent log and its newest
-                 kernel panic report, then exit, to see why mac itself is
-                 failing (booting the VM if needed)
+  --agent-log    print the host macOS sandbox paths/status, then exit
 
 Examples:
-  mac make -C macos mac-test
+  mac make -C macos test
   mac swift test --package-path macos
   mac --pull macos/.build/test-results.xml xcodebuild test ...
-  mac open build/MyApp.app && sleep 3 && mac --no-sync --screenshot shot.png
 ";
-
-const SCREENSHOT_SCRIPT: &str = include_str!("../screenshot.sh");
 
 #[derive(Default)]
 struct ParsedArgs {
@@ -186,24 +176,16 @@ async fn run<O: Write, E: Write>(args: &[String], stdout: &mut O, stderr: &mut E
         }
     }
 
-    if parsed.argv.is_empty() && parsed.screenshot.is_empty() {
-        let _ = stderr.write_all(USAGE.as_bytes());
-        return 2;
-    }
-    if parsed.argv.is_empty() && (!parsed.envs.is_empty() || !parsed.pulls.is_empty()) {
-        let _ = writeln!(stderr, "mac: -e and --pull need a COMMAND");
-        return 2;
-    }
-    if !parsed.screenshot.is_empty()
-        && !Path::new(&parsed.screenshot)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-    {
+    if !parsed.screenshot.is_empty() {
         let _ = writeln!(
             stderr,
-            "mac: --screenshot {}: the capture is a PNG, so name it .png",
-            parsed.screenshot
+            "mac: --screenshot is no longer supported (the macOS guest VM path was retired; host sandbox-exec builds do not run a virtual display)"
         );
+        return 2;
+    }
+
+    if parsed.argv.is_empty() {
+        let _ = stderr.write_all(USAGE.as_bytes());
         return 2;
     }
 
@@ -257,19 +239,6 @@ async fn run<O: Write, E: Write>(args: &[String], stdout: &mut O, stderr: &mut E
         }
     }
 
-    let shot_path = if !parsed.screenshot.is_empty() {
-        let joined = join_slash(&rel_cwd, &parsed.screenshot);
-        match clean_mac_path(&joined, false) {
-            Ok(rel) => Some(rel),
-            Err(e) => {
-                let _ = writeln!(stderr, "mac: --screenshot {}: {e}", parsed.screenshot);
-                return 2;
-            }
-        }
-    } else {
-        None
-    };
-
     let client = Client::new(format!("http://{INTERNAL_MAC_HOST}"));
     if let Err(e) = client.start(Some(stderr)).await {
         let _ = writeln!(stderr, "mac: {e}");
@@ -295,7 +264,7 @@ async fn run<O: Write, E: Write>(args: &[String], stdout: &mut O, stderr: &mut E
             }
         };
         if let Err(e) = client.sync(workspace, &manifest).await {
-            let _ = writeln!(stderr, "mac: sync to the macOS VM: {e}");
+            let _ = writeln!(stderr, "mac: sync to the macOS sandbox: {e}");
             return 1;
         }
     }
@@ -316,16 +285,6 @@ async fn run<O: Write, E: Write>(args: &[String], stdout: &mut O, stderr: &mut E
         }
     }
 
-    if let Some(shot) = &shot_path
-        && let Err(e) =
-            capture_display(&client, workspace, shot, &parsed.screenshot, stdout, stderr).await
-    {
-        let _ = writeln!(stderr, "mac: --screenshot: {e}");
-        if code == 0 {
-            code = 1;
-        }
-    }
-
     if !pull_paths.is_empty()
         && let Err(e) = client.pull(workspace, &pull_paths, stderr).await
     {
@@ -336,44 +295,6 @@ async fn run<O: Write, E: Write>(args: &[String], stdout: &mut O, stderr: &mut E
     }
 
     code
-}
-
-async fn capture_display<O: Write, E: Write>(
-    client: &Client,
-    workspace: &Path,
-    shot_path: &str,
-    name: &str,
-    stdout: &mut O,
-    stderr: &mut E,
-) -> client::Result<()> {
-    let mut size_buf = Vec::new();
-    let mut log_buf = Vec::new();
-    let req = MacExecReq {
-        argv: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            SCREENSHOT_SCRIPT.into(),
-            "sh".into(),
-            shot_path.into(),
-        ],
-        ..Default::default()
-    };
-    let code = match client.exec(&req, &mut size_buf, &mut log_buf).await {
-        Ok(c) => c,
-        Err((_c, err)) => return Err(err),
-    };
-    if code != 0 {
-        return Err(client::MacClientError::Message(format!(
-            "the capture in the macOS VM exited {code}: {}",
-            String::from_utf8_lossy(&log_buf).trim()
-        )));
-    }
-    client
-        .pull(workspace, &[shot_path.to_owned()], stderr)
-        .await?;
-    let size = String::from_utf8_lossy(&size_buf).trim().to_owned();
-    let _ = writeln!(stdout, "{name} ({size})");
-    Ok(())
 }
 
 async fn git_top_level(dir: &Path) -> std::result::Result<PathBuf, String> {
@@ -428,16 +349,16 @@ mod tests {
                 "--agent-log takes no command",
             ),
             (
-                "screenshot that isn't a png",
-                &["--screenshot", "shot.jpg"],
+                "screenshot is retired",
+                &["--screenshot", "shot.png"],
                 2,
-                "name it .png",
+                "--screenshot is no longer supported",
             ),
             (
                 "pull without a command",
-                &["--screenshot", "a.png", "--pull", "out.xml"],
+                &["--pull", "out.xml"],
                 2,
-                "need a COMMAND",
+                "usage: mac",
             ),
         ];
 

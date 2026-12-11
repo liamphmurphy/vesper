@@ -29,10 +29,6 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-#[cfg(unix)]
-use base64::Engine as _;
-#[cfg(unix)]
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use tokio::io::Interest;
@@ -145,21 +141,11 @@ pub struct VirtioFsSpecWire {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MacOsBootWire {
-    /// Base64-encoded `VZMacHardwareModel` data representation.
-    pub hardware_model: String,
-    pub aux_storage_path: String,
-    pub machine_id_path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartParams {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kernel_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command_line: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub macos: Option<MacOsBootWire>,
     pub cpus: u32,
     pub memory_bytes: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -621,7 +607,7 @@ impl VzDriver {
 impl Driver for VzDriver {
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>> {
         Box::pin(async move {
-            if cfg.kernel_path.as_os_str().is_empty() && cfg.macos.is_none() {
+            if cfg.kernel_path.as_os_str().is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "microvm: kernel_path is required",
@@ -648,11 +634,6 @@ impl Driver for VzDriver {
             let params = StartParams {
                 kernel_path: cfg.kernel_path.to_string_lossy().into_owned(),
                 command_line: cfg.command_line,
-                macos: cfg.macos.map(|m| MacOsBootWire {
-                    hardware_model: BASE64_STANDARD.encode(&m.hardware_model),
-                    aux_storage_path: m.aux_storage_path.to_string_lossy().into_owned(),
-                    machine_id_path: m.machine_id_path.to_string_lossy().into_owned(),
-                }),
                 cpus: if cfg.cpus < 1 { 2 } else { cfg.cpus },
                 memory_bytes: cfg.memory_bytes.max(256 << 20),
                 drives: cfg

@@ -78,22 +78,6 @@ pub struct VirtioFsSpec {
     pub read_only: bool,
 }
 
-/// Boots a macOS guest from an installed disk instead of a Linux kernel.
-/// Its first drive is the macOS disk.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MacOsBoot {
-    /// `VZMacHardwareModel`'s data representation, from the golden image the
-    /// disk was installed with.
-    pub hardware_model: Vec<u8>,
-    /// The VM's own copy of the golden image's auxiliary storage (NVRAM).
-    /// The VM writes to it.
-    pub aux_storage_path: PathBuf,
-    /// Holds `VZMacMachineIdentifier`'s data representation; the driver creates
-    /// a new identifier there when the file doesn't exist. Two VMs running at
-    /// once must not share one.
-    pub machine_id_path: PathBuf,
-}
-
 /// Virtual hardware and boot configuration for a microVM.
 ///
 /// MicroVMs deliberately attach zero virtio-net devices; all external
@@ -102,9 +86,6 @@ pub struct MacOsBoot {
 pub struct VmConfig {
     pub kernel_path: PathBuf,
     pub command_line: String,
-    /// When set, boots a macOS guest; `kernel_path` and `command_line` are
-    /// then unused.
-    pub macos: Option<MacOsBoot>,
     pub cpus: u32,
     pub memory_bytes: u64,
     pub drives: Vec<DriveSpec>,
@@ -121,7 +102,6 @@ impl fmt::Debug for VmConfig {
         f.debug_struct("VmConfig")
             .field("kernel_path", &self.kernel_path)
             .field("command_line", &self.command_line)
-            .field("macos", &self.macos)
             .field("cpus", &self.cpus)
             .field("memory_bytes", &self.memory_bytes)
             .field("drives", &self.drives)

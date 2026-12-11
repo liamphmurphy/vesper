@@ -87,7 +87,6 @@ pub mod microvm_backend;
 pub mod microvm_customapp;
 pub mod microvm_docker;
 pub mod microvm_git;
-pub mod microvm_macos;
 pub mod microvm_playground;
 pub mod microvm_step_into_run;
 pub mod microvm_utility;
