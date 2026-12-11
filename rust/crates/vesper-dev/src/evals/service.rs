@@ -18,7 +18,52 @@ use super::scorer::{
     evaluate_assertions,
 };
 
-const DEFAULT_CASE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bounds a single eval case turn (matches War Room's 4-minute turn budget so
+/// real multi-tool harness turns on Claude Code, Codex, and Antigravity have
+/// headroom to complete).
+const DEFAULT_CASE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
+
+/// Normalizes Eval Lab harness names and aliases to Vesper's canonical
+/// harness identifiers (`vesper_harness::agentdef::HarnessKind`), plus
+/// `dry-run` / `recorded`.
+pub fn normalize_harness(raw: &str) -> String {
+    let h = raw.trim().to_ascii_lowercase();
+    match h.as_str() {
+        "" | "dry-run" | "dry_run" | "dryrun" => "dry-run".into(),
+        "recorded" => "recorded".into(),
+        _ => vesper_harness::agentdef::HarnessKind::from_alias(&h)
+            .map(|k| k.as_str().to_owned())
+            .unwrap_or(h),
+    }
+}
+
+/// Reports whether `harness` scores recorded outputs without invoking a model
+/// or runner.
+pub fn is_dry_run_harness(harness: &str) -> bool {
+    matches!(normalize_harness(harness).as_str(), "dry-run" | "recorded")
+}
+
+/// Executes a case locally without invoking a harness (`dry-run` / `recorded`).
+pub fn dry_run_execute(req: &ExecRequest) -> ExecResponse {
+    let output = if req.case.expected_output.trim().is_empty() {
+        format!(
+            "[dry-run {}/{}] {}",
+            req.harness, req.model, req.case.prompt
+        )
+    } else {
+        req.case.expected_output.clone()
+    };
+    let in_tok = estimate_tokens(&req.case.system_prompt) + estimate_tokens(&req.case.prompt);
+    let out_tok = estimate_tokens(&output);
+    ExecResponse {
+        output,
+        input_tokens: in_tok,
+        output_tokens: out_tok,
+        cache_read_tokens: 0,
+        latency_ms: 0,
+        model: req.model.clone(),
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExecRequest {
@@ -44,6 +89,10 @@ pub struct ExecResponse {
     pub cache_read_tokens: i64,
     #[serde(default)]
     pub latency_ms: i64,
+    /// Optional resolved model identifier reported by the executor (used for
+    /// cost estimation when the run's `model` input was left blank).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 /// Runs a single eval case against a target harness/model (Go `evals.CaseExecutor`).
@@ -103,6 +152,7 @@ pub struct RunInput {
 }
 
 /// Manages eval suites, chat capture, benchmark runs, and comparisons.
+#[derive(Clone)]
 pub struct Service {
     pub pool: PgPool,
     pub executor: Option<Arc<dyn CaseExecutor>>,
@@ -122,6 +172,12 @@ impl Service {
             local_model_url: String::new(),
             http_client: reqwest::Client::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_executor(mut self, executor: Arc<dyn CaseExecutor>) -> Self {
+        self.executor = Some(executor);
+        self
     }
 
     pub async fn list_suites(&self, ws: Uuid, user: Uuid) -> Result<Vec<Suite>, AppError> {
@@ -535,14 +591,7 @@ impl Service {
         input: RunInput,
     ) -> Result<RunDetail, AppError> {
         let su = self.get_suite(ws, user, suite_id).await?;
-        let harness = {
-            let h = input.harness.trim();
-            if h.is_empty() {
-                "dry-run".to_string()
-            } else {
-                h.to_string()
-            }
-        };
+        let harness = normalize_harness(&input.harness);
         let model = input.model.trim().to_string();
         let effort = input.effort.trim().to_string();
         let label = input.label.trim().to_string();
@@ -637,9 +686,14 @@ impl Service {
             } else {
                 elapsed_ms
             };
+            let cost_model = if model.is_empty() {
+                resp.model.as_str()
+            } else {
+                model.as_str()
+            };
             let cost_usd = estimate_cost_usd(
                 &harness,
-                &model,
+                cost_model,
                 resp.input_tokens,
                 resp.output_tokens,
                 resp.cache_read_tokens,
@@ -719,26 +773,16 @@ impl Service {
     }
 
     async fn default_executor(&self, req: ExecRequest) -> Result<ExecResponse, String> {
+        if is_dry_run_harness(&req.harness) {
+            return Ok(dry_run_execute(&req));
+        }
         if req.harness.eq_ignore_ascii_case("local") && !self.local_model_url.trim().is_empty() {
             return self.exec_local_openai(&req).await;
         }
-        let output = if req.case.expected_output.trim().is_empty() {
-            format!(
-                "[dry-run {}/{}] {}",
-                req.harness, req.model, req.case.prompt
-            )
-        } else {
-            req.case.expected_output.clone()
-        };
-        let in_tok = estimate_tokens(&req.case.system_prompt) + estimate_tokens(&req.case.prompt);
-        let out_tok = estimate_tokens(&output);
-        Ok(ExecResponse {
-            output,
-            input_tokens: in_tok,
-            output_tokens: out_tok,
-            cache_read_tokens: 0,
-            latency_ms: 0,
-        })
+        Err(format!(
+            "eval harness {:?} requires a configured chat-turn executor (use \"dry-run\" to score recorded outputs)",
+            req.harness
+        ))
     }
 
     async fn exec_local_openai(&self, req: &ExecRequest) -> Result<ExecResponse, String> {
@@ -806,6 +850,7 @@ impl Service {
             output_tokens: parsed.usage.completion_tokens,
             cache_read_tokens: 0,
             latency_ms: 0,
+            model: req.model.clone(),
         })
     }
 }

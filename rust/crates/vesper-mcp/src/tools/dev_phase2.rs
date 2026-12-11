@@ -627,6 +627,10 @@ pub fn register(reg: &mut ToolRegistry) {
                     "type": "string",
                     "description": "Optional reasoning effort (low, medium, high)"
                 },
+                "persona_id": {
+                    "type": "string",
+                    "description": "Optional persona UUID to run the eval as (defaults to the current chat's persona)"
+                },
                 "code_mode": {
                     "type": "boolean",
                     "description": "Optional per-run Code Mode override (true enables run_script, false disables it for sequential MCP baseline; omit for persona default)"
@@ -2444,6 +2448,8 @@ struct RunEvalIn {
     #[serde(default)]
     effort: String,
     #[serde(default)]
+    persona_id: Option<String>,
+    #[serde(default)]
     code_mode: Option<bool>,
 }
 
@@ -2453,6 +2459,17 @@ async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
     let svc = evals_service(&ctx.deps);
     let suite_id = Uuid::parse_str(input.suite_id.trim())
         .map_err(|_| McpError::invalid("suite_id: must be a UUID"))?;
+    let persona_id = match input
+        .persona_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            Uuid::parse_str(raw).map_err(|_| McpError::invalid("persona_id: must be a UUID"))?,
+        ),
+        None => scope.persona_id,
+    };
 
     let detail = svc
         .execute_run(
@@ -2464,7 +2481,7 @@ async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
                 harness: input.harness,
                 model: input.model,
                 effort: input.effort,
-                persona_id: scope.persona_id,
+                persona_id,
                 code_mode: input.code_mode,
             },
         )

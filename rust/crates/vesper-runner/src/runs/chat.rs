@@ -26,7 +26,7 @@ use uuid::Uuid;
 use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE,
+    CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_EVAL,
     OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH, Resolved, ResolvedScope, SECRETS_MCP_NAME, Source,
     caps_of, code_mode_on, mode_for,
 };
@@ -631,10 +631,39 @@ pub struct ChatMessageInput {
 }
 
 /// How a turn treats the conversation before it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ChatTurnOptions {
     pub(crate) fresh_context: bool,
     pub(crate) skip_first_turn_note: bool,
+    /// Optional per-turn Code Mode override (used by Eval Lab A/B runs).
+    pub(crate) code_mode_override: Option<bool>,
+    /// Marks the segment as an Eval Lab turn (`OPTION_EVAL`).
+    pub(crate) eval: bool,
+    /// Optional extra system instructions appended to `spec.instructions`.
+    pub(crate) system_prompt: String,
+}
+
+/// Inputs for running a single Eval Lab case as a hidden `purpose = 'chat'` turn.
+#[derive(Clone, Debug, Default)]
+pub struct EvalTurnInput {
+    pub title: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub persona_id: Option<Uuid>,
+    pub code_mode: Option<bool>,
+    pub system_prompt: String,
+    pub prompt: String,
+}
+
+/// Identifiers of a queued Eval Lab chat turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalTurnHandle {
+    pub chat_id: Uuid,
+    pub run_id: Uuid,
+    pub turn_id: Uuid,
+    pub harness: String,
+    pub model: String,
 }
 
 /// Something a person attached to a chat message, stored as-is in
@@ -762,6 +791,172 @@ impl Service {
             .await?;
         tx.commit().await.map_err(db)?;
         Ok(out)
+    }
+
+    /// Creates a hidden `purpose = 'chat'` session and queues a single Eval Lab
+    /// turn atomically with optional persona, harness/model/effort, Code Mode,
+    /// and system-prompt overrides.
+    pub async fn start_eval_turn(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        input: EvalTurnInput,
+    ) -> Result<EvalTurnHandle, AppError> {
+        let prompt = input.prompt.trim();
+        if prompt.is_empty() || prompt.chars().count() > 100_000 {
+            return Err(AppError::invalid("prompt", "provide 1–100000 characters"));
+        }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let a = ensure_assistant(&mut tx, ws).await?;
+        let base_spec = resolve(&mut tx, &a).await?;
+        let persona = match input.persona_id {
+            Some(pid) => {
+                let held: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM personas WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR KEY SHARE",
+                )
+                .bind(pid)
+                .bind(ws)
+                .bind(user)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+                if held.is_none() {
+                    return Err(AppError::invalid("persona_id", "unknown persona"));
+                }
+                Some(one(get_persona(&mut *tx, pid, ws, user).await)?)
+            }
+            None => default_persona(&mut *tx, ws, user).await.map_err(db)?,
+        };
+        let mut base = Selection {
+            harness: base_spec.harness.clone(),
+            model: base_spec.model.clone(),
+            ..Selection::default()
+        };
+        if let Some(p) = &persona {
+            if !p.default_harness.is_empty() && !p.default_model.is_empty() {
+                base.harness = p.default_harness.clone();
+                base.model = p.default_model.clone();
+            }
+            if !p.default_effort.is_empty() {
+                base.effort = p.default_effort.clone();
+            }
+        }
+        let req = Selection {
+            harness: input.harness.trim().to_owned(),
+            model: input.model.trim().to_owned(),
+            effort: input.effort.trim().to_owned(),
+            auto_model: false,
+        };
+        let sel = self
+            .chat_catalog()
+            .resolve(Some(&mut *tx), ws, &base, &req)
+            .await?;
+        let persona_id = persona.as_ref().map(|p| p.id);
+        let chat_input = ChatInput {
+            persona_id,
+            hidden: true,
+            temporary: false,
+            ..ChatInput::default()
+        };
+        let repos = attached_repos(&mut tx, persona.as_ref(), &chat_input, None).await?;
+        let mut title = input.title.trim().to_owned();
+        if title.is_empty() {
+            title = format!("Eval: {}", first_line(prompt, 70));
+        } else if title.chars().count() > 200 {
+            title = title.chars().take(200).collect();
+        }
+        let mut chat = one(qc::create_chat_session(
+            &mut *tx,
+            &CreateChatSessionParams {
+                workspace_id: ws,
+                title,
+                created_by: user,
+                agent_id: a.id,
+                harness: sel.harness.clone(),
+                model: sel.model.clone(),
+                effort: sel.effort.clone(),
+                auto_model: sel.auto_model,
+                persona_id,
+                hidden: true,
+                space_id: None,
+                temporary: false,
+            },
+        )
+        .await)?;
+        if let Some(primary) = repos.first() {
+            chat = one(qc::set_chat_repo(&mut *tx, chat.id, Some(primary)).await)?;
+            let mut used_dirs: HashSet<String> = HashSet::from([".".to_owned()]);
+            for (i, r) in repos.iter().enumerate() {
+                let mut dir = ".".to_owned();
+                if i > 0 {
+                    dir = repositories::directory(r);
+                    let mut n = 2;
+                    while used_dirs.contains(&dir) {
+                        dir = format!("{}-{n}", repositories::directory(r));
+                        n += 1;
+                    }
+                    used_dirs.insert(dir.clone());
+                }
+                sqlx::query(
+                    "INSERT INTO chat_repositories (chat_id, repo_url, directory) VALUES ($1, $2, $3)
+                     ON CONFLICT (chat_id, repo_url) DO UPDATE SET repo_url = excluded.repo_url RETURNING *",
+                )
+                .bind(chat.id)
+                .bind(r)
+                .bind(&dir)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+        }
+        chat = one(qc::set_chat_speaker(
+            &mut *tx,
+            &SetChatSpeakerParams {
+                speaker_persona_id: persona_id,
+                queued_persona_ids: Vec::new(),
+                relay_turns: 0,
+                relay_limit: 0,
+                id: chat.id,
+            },
+        )
+        .await)?;
+        let opts = ChatTurnOptions {
+            fresh_context: false,
+            skip_first_turn_note: true,
+            code_mode_override: input.code_mode,
+            eval: true,
+            system_prompt: input.system_prompt,
+        };
+        let (chat, run, turn) = self
+            .start_chat_turn(
+                &mut tx,
+                chat,
+                prompt,
+                "medium",
+                false,
+                self.handoff_budget(),
+                0,
+                opts,
+            )
+            .await?;
+        one(qc::append_chat_message(
+            &mut *tx,
+            &AppendChatMessageParams {
+                harness: Some(run.harness.clone()),
+                model: Some(run.model.clone()),
+                run_turn_id: Some(turn.id),
+                ..message_params(&chat, "user", prompt, Some(run.id), json!([]))
+            },
+        )
+        .await)?;
+        tx.commit().await.map_err(db)?;
+        Ok(EvalTurnHandle {
+            chat_id: chat.id,
+            run_id: run.id,
+            turn_id: turn.id,
+            harness: run.harness,
+            model: run.model,
+        })
     }
 
     /// Creates a chat in the caller's transaction, returning its first
@@ -1136,6 +1331,7 @@ impl Service {
         let opts = ChatTurnOptions {
             fresh_context: input.fresh_context,
             skip_first_turn_note: input.skip_first_turn_note,
+            ..ChatTurnOptions::default()
         };
         let (chat, run, turn) = if input.research {
             self.start_chat_turn(
@@ -1528,10 +1724,21 @@ impl Service {
                 .map_err(db)?;
             chat.agent_id = a.id;
         }
-        let caps = chat_caps(conn, chat).await?;
+        let mut caps = chat_caps(conn, chat).await?;
+        if let Some(code_mode) = opts.code_mode_override {
+            caps.code_mode = code_mode;
+        }
         base.harness = chat.harness.clone();
         base.model = chat.model.clone();
         let mut spec = build_spec(&base, &caps);
+        if opts.eval {
+            spec.harness_options
+                .insert(OPTION_EVAL.to_owned(), "true".to_owned());
+        }
+        if !opts.system_prompt.trim().is_empty() {
+            spec.instructions.push_str("\n\n## Eval Instructions\n\n");
+            spec.instructions.push_str(opts.system_prompt.trim());
+        }
         if !effort.is_empty() {
             spec.harness_options
                 .insert("effort".to_owned(), effort.to_owned());

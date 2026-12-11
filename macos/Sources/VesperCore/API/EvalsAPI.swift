@@ -92,12 +92,13 @@ public enum EvalsAPI {
         harness: String = "dry-run",
         model: String = "",
         effort: String = "",
-        personaId: String? = nil
+        personaId: String? = nil,
+        codeMode: Bool? = nil
     ) -> APIRequest<EvalRunDetail> {
         .post(
             routePath("suite_runs", id: suiteId, fallback: "/evals/suites/\(APIPath.escape(suiteId))/runs"),
             template: "/evals/suites/{id}/runs",
-            body: .json(ExecuteEvalRunBody(label: label, harness: harness, model: model, effort: effort, personaId: personaId))
+            body: .json(ExecuteEvalRunBody(label: label, harness: harness, model: model, effort: effort, personaId: personaId, codeMode: codeMode))
         )
     }
 

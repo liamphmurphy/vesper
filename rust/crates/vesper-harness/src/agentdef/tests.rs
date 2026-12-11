@@ -1048,6 +1048,20 @@ fn code_mode_option() {
 }
 
 #[test]
+fn eval_option_is_assistant_only() {
+    let eval = Resolved {
+        harness_options: opts(&[(OPTION_EVAL, "true")]),
+        ..Resolved::default()
+    };
+    assert!(is_eval_spec(&eval));
+    assert!(!is_eval_spec(&Resolved::default()));
+
+    let err = valid_options("harness_options", &opts(&[(OPTION_EVAL, "true")]))
+        .expect_err("user definitions must not set eval option");
+    assert!(err.msg.contains(OPTION_EVAL), "unexpected error: {err}");
+}
+
+#[test]
 fn subagent_types_per_harness_and_option() {
     let both = vec![EXPLORER_AGENT, HELPER_AGENT];
     let helper = vec![HELPER_AGENT];
