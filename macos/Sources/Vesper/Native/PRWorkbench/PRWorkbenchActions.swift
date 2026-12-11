@@ -384,6 +384,38 @@ extension PRWorkbenchScreen {
         }
     }
 
+    func fileContentCacheKey(path: String, ref: String) -> String {
+        "\(ref):\(path)"
+    }
+
+    func loadFileContent(target: PRTarget, path: String, ref: String) async -> Result<PRFileContent, Error> {
+        guard !ref.isEmpty else {
+            return .failure(APIError.http(status: 422, message: "Missing commit SHA for this file."))
+        }
+        let key = fileContentCacheKey(path: path, ref: ref)
+        if let cached = fileContentsByKey[key] {
+            return .success(cached)
+        }
+        guard let client = context.store.client else {
+            return .failure(APIError.unreachable)
+        }
+        do {
+            let content = try await client.send(
+                PRWorkbenchAPI.getFileContent(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    path: path,
+                    ref: ref
+                )
+            )
+            fileContentsByKey[key] = content
+            return .success(content)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func launchFixLoop(target: PRTarget, mode: FixLoopMode, extra: String) async {
         launchingFixLoop = true
         actionError = nil

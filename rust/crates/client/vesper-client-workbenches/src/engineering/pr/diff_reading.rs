@@ -188,7 +188,7 @@ pub fn changed_ranges(old: &str, new: &str) -> ChangedRangesOutput {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
 pub struct EnPrDiffRow {
     pub id: i64,
@@ -325,6 +325,8 @@ pub fn split_rows(row_kinds: &[String]) -> Vec<SplitRowIndices> {
 pub struct EnPrDiffHunk {
     pub id: i64,
     #[serde(default)]
+    pub old_start: i64,
+    #[serde(default)]
     pub new_start: i64,
     #[serde(default)]
     pub rows: Vec<EnPrDiffRow>,
@@ -435,6 +437,212 @@ pub fn hunk_context(header: &str) -> String {
     }
     let rest = parts.get(2..).unwrap_or_default();
     rest.join("@@").trim().to_string()
+}
+
+pub const DEFAULT_GAP_EXPAND_STEP: i64 = 20;
+pub const TRAILING_GAP_HUNK_ID: i64 = -1;
+const EXPANDED_ROW_ID_OFFSET: i64 = 1_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct EnPrDiffGap {
+    /// Hunk ID this gap precedes, or `-1` (`TRAILING_GAP_HUNK_ID`) for the trailing gap after the last hunk.
+    pub hunk_id: i64,
+    /// First hidden 1-based line number in the new file.
+    pub new_start: i64,
+    /// Exclusive end 1-based line number in the new file.
+    pub new_end: i64,
+    /// Offset from new line number to old line number: `old_line = new_line + old_offset`.
+    pub old_offset: i64,
+    /// Whether there is a preceding hunk (expanding downward from the top of the gap is valid).
+    pub can_expand_down: bool,
+    /// Whether there is a following hunk (expanding upward from the bottom of the gap is valid).
+    pub can_expand_up: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct EnPrGapExpansion {
+    /// Number of lines revealed from the top of the gap (immediately below the previous hunk).
+    pub top: i64,
+    /// Number of lines revealed from the bottom of the gap (immediately above the next hunk).
+    pub bottom: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrExpandedGapRows {
+    /// Context rows revealed at the top of the gap (render immediately after the previous hunk).
+    pub top_rows: Vec<EnPrDiffRow>,
+    /// Context rows revealed at the bottom of the gap (render immediately before the next hunk).
+    pub bottom_rows: Vec<EnPrDiffRow>,
+    /// Unchanged lines still hidden inside this gap.
+    pub remaining: i64,
+}
+
+/// Computes every hidden unchanged-line gap in a parsed diff, including an optional
+/// trailing gap after the last hunk when `total_new_lines` is known.
+pub fn diff_gaps(hunks: &[DiffHunkLite], total_new_lines: Option<i64>) -> Vec<EnPrDiffGap> {
+    let mut out = Vec::new();
+    if hunks.is_empty() {
+        return out;
+    }
+
+    let mut next_new_line: i64 = 1;
+    let mut next_old_line: i64 = 1;
+
+    for (index, hunk) in hunks.iter().enumerate() {
+        let gap_end = hunk.new_start;
+        if gap_end > next_new_line && next_new_line >= 1 {
+            let old_offset = if index == 0 {
+                hunk.old_start - hunk.new_start
+            } else {
+                next_old_line - next_new_line
+            };
+            out.push(EnPrDiffGap {
+                hunk_id: hunk.id,
+                new_start: next_new_line,
+                new_end: gap_end,
+                old_offset,
+                can_expand_down: index > 0,
+                can_expand_up: true,
+            });
+        }
+        let new_lines = hunk
+            .rows
+            .iter()
+            .filter(|r| r.kind == "context" || r.kind == "addition")
+            .count() as i64;
+        let old_lines = hunk
+            .rows
+            .iter()
+            .filter(|r| r.kind == "context" || r.kind == "deletion")
+            .count() as i64;
+        next_new_line = if hunk.new_start == 0 && new_lines == 0 {
+            1
+        } else {
+            hunk.new_start + new_lines
+        };
+        next_old_line = if hunk.old_start == 0 && old_lines == 0 {
+            1
+        } else {
+            hunk.old_start + old_lines
+        };
+    }
+
+    if let Some(total) = total_new_lines
+        && next_new_line >= 1
+        && total >= next_new_line
+    {
+        out.push(EnPrDiffGap {
+            hunk_id: TRAILING_GAP_HUNK_ID,
+            new_start: next_new_line,
+            new_end: total + 1,
+            old_offset: next_old_line - next_new_line,
+            can_expand_down: true,
+            can_expand_up: false,
+        });
+    }
+
+    out
+}
+
+pub fn gap_total_lines(gap: &EnPrDiffGap) -> i64 {
+    (gap.new_end - gap.new_start).max(0)
+}
+
+pub fn gap_remaining(gap: &EnPrDiffGap, expansion: EnPrGapExpansion) -> i64 {
+    let total = gap_total_lines(gap);
+    let top = expansion.top.clamp(0, total);
+    let bottom = expansion.bottom.clamp(0, total - top);
+    (total - top - bottom).max(0)
+}
+
+/// Applies an expansion action (`"up"`, `"down"`, or `"all"`) to a gap without letting
+/// top and bottom expansions overlap.
+pub fn expand_gap(
+    gap: &EnPrDiffGap,
+    current: EnPrGapExpansion,
+    direction: &str,
+    step: i64,
+) -> EnPrGapExpansion {
+    let total = gap_total_lines(gap);
+    if total == 0 {
+        return EnPrGapExpansion::default();
+    }
+    let step = if step > 0 {
+        step
+    } else {
+        DEFAULT_GAP_EXPAND_STEP
+    };
+    let mut top = current.top.clamp(0, total);
+    let mut bottom = current.bottom.clamp(0, total - top);
+    let remaining = total - top - bottom;
+    if remaining <= 0 {
+        return EnPrGapExpansion { top, bottom };
+    }
+    match direction {
+        "down" => {
+            if gap.can_expand_down {
+                top += step.min(remaining);
+            } else {
+                bottom += step.min(remaining);
+            }
+        }
+        "up" => {
+            if gap.can_expand_up {
+                bottom += step.min(remaining);
+            } else {
+                top += step.min(remaining);
+            }
+        }
+        _ => {
+            if gap.can_expand_up && !gap.can_expand_down {
+                bottom = total - top;
+            } else {
+                top = total - bottom;
+            }
+        }
+    }
+    EnPrGapExpansion { top, bottom }
+}
+
+/// Builds synthetic context `EnPrDiffRow` slices for the expanded top and bottom portions
+/// of a gap using 1-based indexing into `file_lines`.
+pub fn gap_expanded_rows(
+    gap: &EnPrDiffGap,
+    expansion: EnPrGapExpansion,
+    file_lines: &[String],
+) -> EnPrExpandedGapRows {
+    let total = gap_total_lines(gap);
+    let top = expansion.top.clamp(0, total);
+    let bottom = expansion.bottom.clamp(0, total - top);
+    let remaining = (total - top - bottom).max(0);
+
+    let make_row = |new_line: i64| -> Option<EnPrDiffRow> {
+        let idx = usize::try_from(new_line - 1).ok()?;
+        let text = file_lines.get(idx)?.clone();
+        let old_line = new_line + gap.old_offset;
+        Some(EnPrDiffRow {
+            id: -(new_line + EXPANDED_ROW_ID_OFFSET),
+            kind: "context".to_string(),
+            text,
+            old_line: if old_line > 0 { Some(old_line) } else { None },
+            new_line: Some(new_line),
+        })
+    };
+
+    let top_rows = (gap.new_start..gap.new_start + top)
+        .filter_map(make_row)
+        .collect();
+    let bottom_rows = (gap.new_end - bottom..gap.new_end)
+        .filter_map(make_row)
+        .collect();
+
+    EnPrExpandedGapRows {
+        top_rows,
+        bottom_rows,
+        remaining,
+    }
 }
 
 pub fn hidden_lines_before(hunks: &[DiffHunkLite]) -> Vec<[i64; 2]> {
@@ -617,6 +825,35 @@ pub fn en_pr_diff_hidden_lines_before(hunks: Vec<EnPrDiffHunk>) -> Vec<EnPrIntPa
         .into_iter()
         .map(|[first, second]| EnPrIntPair { first, second })
         .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_gaps(hunks: Vec<EnPrDiffHunk>, total_new_lines: Option<i64>) -> Vec<EnPrDiffGap> {
+    diff_gaps(&hunks, total_new_lines)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_expand_gap(
+    gap: EnPrDiffGap,
+    current: EnPrGapExpansion,
+    direction: String,
+    step: i64,
+) -> EnPrGapExpansion {
+    expand_gap(&gap, current, &direction, step)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_gap_remaining(gap: EnPrDiffGap, expansion: EnPrGapExpansion) -> i64 {
+    gap_remaining(&gap, expansion)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_gap_expanded_rows(
+    gap: EnPrDiffGap,
+    expansion: EnPrGapExpansion,
+    file_lines: Vec<String>,
+) -> EnPrExpandedGapRows {
+    gap_expanded_rows(&gap, expansion, &file_lines)
 }
 
 #[uniffi::export]
@@ -932,6 +1169,7 @@ mod tests {
 
         let hunks = vec![DiffHunkLite {
             id: 0,
+            old_start: 41,
             new_start: 41,
             rows: vec![
                 DiffRowLite {
@@ -993,5 +1231,126 @@ mod tests {
             8.0,
         );
         assert_eq!(tops, vec![100.0, 188.0, 236.0, 600.0]);
+    }
+
+    #[test]
+    fn diff_gaps_and_expansion_preserve_old_line_offsets() {
+        // Hunk 0: @@ -10,2 +10,4 @@ (adds 2 lines -> old ends at 12, new ends at 14, offset = -2)
+        // Hunk 1: @@ -50,2 +52,2 @@ (gap is new 14..52 = 38 lines, old 12..50)
+        let hunks = vec![
+            DiffHunkLite {
+                id: 0,
+                old_start: 10,
+                new_start: 10,
+                rows: vec![
+                    DiffRowLite {
+                        id: 1,
+                        kind: "context".into(),
+                        text: "l10".into(),
+                        old_line: Some(10),
+                        new_line: Some(10),
+                    },
+                    DiffRowLite {
+                        id: 2,
+                        kind: "addition".into(),
+                        text: "add1".into(),
+                        old_line: None,
+                        new_line: Some(11),
+                    },
+                    DiffRowLite {
+                        id: 3,
+                        kind: "addition".into(),
+                        text: "add2".into(),
+                        old_line: None,
+                        new_line: Some(12),
+                    },
+                    DiffRowLite {
+                        id: 4,
+                        kind: "context".into(),
+                        text: "l11".into(),
+                        old_line: Some(11),
+                        new_line: Some(13),
+                    },
+                ],
+            },
+            DiffHunkLite {
+                id: 1,
+                old_start: 50,
+                new_start: 52,
+                rows: vec![
+                    DiffRowLite {
+                        id: 5,
+                        kind: "context".into(),
+                        text: "l52".into(),
+                        old_line: Some(50),
+                        new_line: Some(52),
+                    },
+                    DiffRowLite {
+                        id: 6,
+                        kind: "context".into(),
+                        text: "l53".into(),
+                        old_line: Some(51),
+                        new_line: Some(53),
+                    },
+                ],
+            },
+        ];
+
+        let gaps = diff_gaps(&hunks, Some(60));
+        assert_eq!(gaps.len(), 3);
+
+        // Top gap: new 1..10 (9 lines), only expand up.
+        assert_eq!(gaps[0].hunk_id, 0);
+        assert_eq!(gaps[0].new_start, 1);
+        assert_eq!(gaps[0].new_end, 10);
+        assert_eq!(gaps[0].old_offset, 0);
+        assert!(!gaps[0].can_expand_down);
+        assert!(gaps[0].can_expand_up);
+
+        // Middle gap: new 14..52 (38 lines), old_offset = -2, expand both ways.
+        assert_eq!(gaps[1].hunk_id, 1);
+        assert_eq!(gaps[1].new_start, 14);
+        assert_eq!(gaps[1].new_end, 52);
+        assert_eq!(gaps[1].old_offset, -2);
+        assert!(gaps[1].can_expand_down);
+        assert!(gaps[1].can_expand_up);
+
+        // Trailing gap: new 54..61 (7 lines), old_offset = -2, only expand down.
+        assert_eq!(gaps[2].hunk_id, TRAILING_GAP_HUNK_ID);
+        assert_eq!(gaps[2].new_start, 54);
+        assert_eq!(gaps[2].new_end, 61);
+        assert_eq!(gaps[2].old_offset, -2);
+        assert!(gaps[2].can_expand_down);
+        assert!(!gaps[2].can_expand_up);
+
+        // Expand middle gap 20 down, then 20 up (clamps to remaining 18 so no overlap).
+        let e1 = expand_gap(&gaps[1], EnPrGapExpansion::default(), "down", 20);
+        assert_eq!(e1, EnPrGapExpansion { top: 20, bottom: 0 });
+        assert_eq!(gap_remaining(&gaps[1], e1), 18);
+
+        let e2 = expand_gap(&gaps[1], e1, "up", 20);
+        assert_eq!(
+            e2,
+            EnPrGapExpansion {
+                top: 20,
+                bottom: 18
+            }
+        );
+        assert_eq!(gap_remaining(&gaps[1], e2), 0);
+
+        let lines: Vec<String> = (1..=60).map(|n| format!("line-{n}")).collect();
+        let rows = gap_expanded_rows(&gaps[1], e2, &lines);
+        assert_eq!(rows.remaining, 0);
+        assert_eq!(rows.top_rows.len(), 20);
+        assert_eq!(rows.bottom_rows.len(), 18);
+        assert_eq!(rows.top_rows[0].new_line, Some(14));
+        assert_eq!(rows.top_rows[0].old_line, Some(12));
+        assert_eq!(rows.top_rows[0].text, "line-14");
+        assert_eq!(rows.bottom_rows.last().unwrap().new_line, Some(51));
+        assert_eq!(rows.bottom_rows.last().unwrap().old_line, Some(49));
+        assert_eq!(rows.bottom_rows.last().unwrap().text, "line-51");
+        // No duplicate line numbers between top and bottom slices.
+        assert_eq!(rows.top_rows.last().unwrap().new_line, Some(33));
+        assert_eq!(rows.bottom_rows[0].new_line, Some(34));
     }
 }

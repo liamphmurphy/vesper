@@ -22,7 +22,7 @@ use vesper_dev::githubpr::{
     AddCommentInput, DraftReviewInput, GUIDE_VIEW_UNVIEWED, GUIDE_VIEW_VIEWED, GitHubPrError,
     MergeInput, PRCheckRun, PRDetail, PRReviewThreadItem, Service as GitHubPrService,
     SubmitReviewComment, SubmitReviewInput, UpdateCommentInput, WorkbenchStore, build_review_guide,
-    run_parallel_pre_review,
+    run_parallel_pre_review, validate_git_ref, validate_repo_file_path,
 };
 use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
 
@@ -41,6 +41,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/github/prs/{owner}/{repo}/{number}/viewed",
             put(set_viewed),
+        )
+        .route(
+            "/api/v1/github/prs/{owner}/{repo}/{number}/file",
+            get(file_content),
         )
         .route(
             "/api/v1/github/prs/{owner}/{repo}/{number}/checks/{check_id}/log",
@@ -465,6 +469,37 @@ async fn set_viewed(
         StatusCode::OK,
         &json!({ "path": body.path.trim(), "view": view }),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// GET .../file
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FileContentQuery {
+    path: String,
+    #[serde(rename = "ref")]
+    git_ref: String,
+}
+
+async fn file_content(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path((owner, repo, number)): Path<(String, String, String)>,
+    Query(query): Query<FileContentQuery>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let ws = user.workspace_id;
+    let (owner, repo, _) = parse_pr_params(&owner, &repo, &number)?;
+    let path = validate_repo_file_path(&query.path).map_err(app_err)?;
+    let git_ref = validate_git_ref(&query.git_ref).map_err(app_err)?;
+    let token = require_github_token(&state, ws).await?;
+    let content = github_service()
+        .get_file_content(&token, &owner, &repo, &path, &git_ref)
+        .await
+        .map_err(gh_err)?;
+    Ok(respond(StatusCode::OK, &content))
 }
 
 // ---------------------------------------------------------------------------

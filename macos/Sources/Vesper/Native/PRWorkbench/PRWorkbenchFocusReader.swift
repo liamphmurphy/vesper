@@ -126,6 +126,7 @@ extension PRWorkbenchScreen {
                         VStack(alignment: .leading, spacing: 12) {
                             Color.clear.frame(height: 0).id(Self.readerTopId)
                             whyLookHere(file: file, guideFile: guideFile, guide: guide, p: p)
+                            let contentRef = file.status == "removed" ? pr.baseSha : pr.headSha
                             PRDiffView(
                                 file: file,
                                 comments: active.comments,
@@ -134,7 +135,8 @@ extension PRWorkbenchScreen {
                                 notesInMargin: PRDiffReadingLogic.notesFitInMargin(width: Double(diffAreaWidth) - 32, split: diffMode == .split),
                                 focusedAnchor: focusedAnchor(in: file),
                                 commentRequest: commentRequest,
-                                actions: diffActions(target: target, pr: pr, active: active)
+                                cachedFileContent: fileContentsByKey[fileContentCacheKey(path: file.filename, ref: contentRef)],
+                                actions: diffActions(target: target, pr: pr, active: active, contentRef: contentRef)
                             )
                             upNext(after: file.filename, order: order, guide: guide, p: p)
                         }
@@ -188,7 +190,7 @@ extension PRWorkbenchScreen {
         return PRDiffReadingLogic.anchorKey(side: location.side, line: location.line)
     }
 
-    private func diffActions(target: PRTarget, pr: PRDetail, active: PRActiveReviewState) -> PRDiffActions {
+    private func diffActions(target: PRTarget, pr: PRDetail, active: PRActiveReviewState, contentRef: String) -> PRDiffActions {
         PRDiffActions(
             onAddComment: { path, line, side, body in
                 await addInlineComment(target: target, pr: pr, draftId: active.draft?.id, path: path, line: line, side: side, body: body)
@@ -210,6 +212,9 @@ extension PRWorkbenchScreen {
             },
             onResolveThread: { threadNodeId, resolved in
                 await resolveThread(target: target, threadNodeId: threadNodeId, resolved: resolved)
+            },
+            onLoadFileContent: { path in
+                await loadFileContent(target: target, path: path, ref: contentRef)
             }
         )
     }

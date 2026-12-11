@@ -7366,6 +7366,29 @@ structs:
         json_key: "blob_url"
         init_default: "\"\""
         decode_fallback: "\"\""
+  - name: "PRFileContent"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "path"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "gitRef"
+        type: "String"
+        json_key: "ref"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "lines"
+        type: "[String]"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "truncated"
+        type: "Bool"
+        init_default: "false"
+        decode_fallback: "false"
   - name: "PRFileViewedResponse"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true

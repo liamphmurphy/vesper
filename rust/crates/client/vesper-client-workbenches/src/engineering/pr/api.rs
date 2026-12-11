@@ -22,6 +22,7 @@ pub fn route_path(
         "list_prs" => "/github/prs".to_string(),
         "pr_detail" => format!("/github/prs/{esc_owner}/{esc_repo}/{num}"),
         "set_file_viewed" => format!("/github/prs/{esc_owner}/{esc_repo}/{num}/viewed"),
+        "file_content" => format!("/github/prs/{esc_owner}/{esc_repo}/{num}/file"),
         "check_log" => {
             let cid = check_id.unwrap_or_default();
             format!("/github/prs/{esc_owner}/{esc_repo}/{num}/checks/{cid}/log")
@@ -240,6 +241,18 @@ mod tests {
             )
             .unwrap(),
             "/github/prs/acme/vesper/7/viewed"
+        );
+        assert_eq!(
+            route_path(
+                "file_content",
+                Some("acme"),
+                Some("vesper"),
+                Some(7),
+                None,
+                None
+            )
+            .unwrap(),
+            "/github/prs/acme/vesper/7/file"
         );
         assert_eq!(
             route_path(

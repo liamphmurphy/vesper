@@ -18,6 +18,7 @@ use super::null_default;
 use super::review_requests::{GitHubPrError, SEARCH_QUERY, Service, path_escape};
 
 const MAX_CHECK_LOG_BYTES: usize = 32 * 1024;
+const MAX_FILE_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
 static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)").ok()
@@ -235,6 +236,15 @@ pub struct CheckRunLog {
     pub conclusion: String,
     pub source: String,
     pub log: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PRFileContent {
+    pub path: String,
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    pub lines: Vec<String>,
     pub truncated: bool,
 }
 
@@ -1573,6 +1583,82 @@ impl Service {
         })
     }
 
+    /// Fetches a text file from GitHub at `git_ref` and returns its lines for
+    /// expanding unchanged context in PR Workbench diff gaps.
+    pub async fn get_file_content(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<PRFileContent, GitHubPrError> {
+        let owner = owner.trim();
+        let repo = repo.trim();
+        if owner.is_empty() || repo.is_empty() {
+            return Err(vesper_core::error::AppError::invalid(
+                "pull_request",
+                "owner and repo are required",
+            )
+            .into());
+        }
+        let path = validate_repo_file_path(path)?;
+        let git_ref = validate_git_ref(git_ref)?;
+
+        let esc_owner = path_escape(owner);
+        let esc_repo = path_escape(repo);
+        let esc_path = path
+            .split('/')
+            .map(path_escape)
+            .collect::<Vec<_>>()
+            .join("/");
+        let esc_ref = path_escape(&git_ref);
+        let url = format!(
+            "{}/repos/{esc_owner}/{esc_repo}/contents/{esc_path}?ref={esc_ref}",
+            self.effective_base_url()
+        );
+
+        let mut req = self
+            .client
+            .get(&url)
+            .header("Accept", "application/vnd.github.raw+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "vesper");
+        if !token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| GitHubPrError::Message(format!("GitHub request failed: {e}")))?;
+        let status = res.status().as_u16();
+        let bytes = res.bytes().await?;
+        if status == 404 {
+            return Err(vesper_core::error::AppError::not_found().into());
+        }
+        if !(200..300).contains(&status) {
+            #[derive(Deserialize)]
+            struct ApiErr {
+                #[serde(default)]
+                message: String,
+            }
+            let msg = serde_json::from_slice::<ApiErr>(&bytes)
+                .ok()
+                .filter(|e| !e.message.is_empty())
+                .map(|e| format!("GitHub answered {status}: {}", e.message))
+                .unwrap_or_else(|| format!("GitHub answered {status}"));
+            return Err(GitHubPrError::Message(msg));
+        }
+
+        let (lines, truncated) = split_file_lines(&bytes, MAX_FILE_CONTENT_BYTES)?;
+        Ok(PRFileContent {
+            path,
+            git_ref,
+            lines,
+            truncated,
+        })
+    }
+
     /// Submits a pull request review (`APPROVE`, `REQUEST_CHANGES`, or `COMMENT`)
     /// with optional inline comments to GitHub.
     pub async fn submit_pr_review(
@@ -1792,6 +1878,82 @@ impl Service {
     }
 }
 
+/// Validates a repository-relative file path before interpolating it into a
+/// GitHub Contents API path. Refuses empty paths, leading slashes, backslashes,
+/// control characters, and `.`/`..` path-traversal segments.
+pub fn validate_repo_file_path(raw: &str) -> Result<String, vesper_core::error::AppError> {
+    let path = raw.trim();
+    if path.is_empty()
+        || path.len() > 1024
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(vesper_core::error::AppError::invalid(
+            "path",
+            "a valid repository-relative file path is required",
+        ));
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(vesper_core::error::AppError::invalid(
+                "path",
+                "a valid repository-relative file path is required",
+            ));
+        }
+    }
+    Ok(path.to_owned())
+}
+
+/// Validates a Git commit SHA or ref name before passing it as `?ref=`.
+pub fn validate_git_ref(raw: &str) -> Result<String, vesper_core::error::AppError> {
+    let git_ref = raw.trim();
+    if git_ref.is_empty()
+        || git_ref.len() > 256
+        || git_ref.contains("..")
+        || git_ref
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || b == b'?' || b == b'#' || b == b'\\')
+    {
+        return Err(vesper_core::error::AppError::invalid(
+            "ref",
+            "a valid git ref or commit SHA is required",
+        ));
+    }
+    Ok(git_ref.to_owned())
+}
+
+fn split_file_lines(
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<(Vec<String>, bool), vesper_core::error::AppError> {
+    let probe_len = raw.len().min(8192);
+    if raw[..probe_len].contains(&0) {
+        return Err(vesper_core::error::AppError::invalid(
+            "path",
+            "binary files cannot be expanded inline",
+        ));
+    }
+    let truncated = raw.len() > max_bytes;
+    let slice = if truncated { &raw[..max_bytes] } else { raw };
+    let text = String::from_utf8_lossy(slice);
+    if text.is_empty() {
+        return Ok((Vec::new(), truncated));
+    }
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+        .collect();
+    if truncated {
+        if lines.len() > 1 {
+            lines.pop();
+        }
+    } else if text.ends_with('\n') {
+        lines.pop();
+    }
+    Ok((lines, truncated))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1883,5 +2045,86 @@ mod tests {
         assert_eq!(threads[0].comments.len(), 1);
         assert_eq!(threads[0].comments[0].author_login, "ghost");
         assert!(threads[1].comments.is_empty());
+    }
+
+    #[test]
+    fn validate_file_path_and_ref_reject_traversal() {
+        assert_eq!(
+            validate_repo_file_path("src/main.rs").unwrap(),
+            "src/main.rs"
+        );
+        assert!(validate_repo_file_path("").is_err());
+        assert!(validate_repo_file_path("/etc/passwd").is_err());
+        assert!(validate_repo_file_path("../secret").is_err());
+        assert!(validate_repo_file_path("a/../b").is_err());
+        assert!(validate_repo_file_path("a//b").is_err());
+
+        assert_eq!(validate_git_ref("abc1234").unwrap(), "abc1234");
+        assert!(validate_git_ref("").is_err());
+        assert!(validate_git_ref("main?foo=1").is_err());
+        assert!(validate_git_ref("a..b").is_err());
+    }
+
+    #[test]
+    fn split_file_lines_normalizes_crlf_and_rejects_binary() {
+        let (lines, trunc) = split_file_lines(b"one\r\ntwo\r\nthree\r\n", 1024).unwrap();
+        assert_eq!(lines, vec!["one", "two", "three"]);
+        assert!(!trunc);
+
+        let (lines, trunc) = split_file_lines(b"one\ntwo\nthree\n", 10).unwrap();
+        assert_eq!(lines, vec!["one", "two"]);
+        assert!(trunc);
+
+        assert!(split_file_lines(b"abc\0def", 1024).is_err());
+    }
+
+    #[tokio::test]
+    async fn get_file_content_fetches_raw_lines_and_handles_404() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32768];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let first = raw.lines().next().unwrap_or_default();
+                    let path = first.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, body) = if path
+                        == "/repos/acme/vesper/contents/src/hello%20world.rs?ref=deadbeef"
+                        && raw.contains("accept: application/vnd.github.raw+json")
+                    {
+                        (200, "fn main() {\r\n    println!(\"hi\");\r\n}\r\n")
+                    } else if path.contains("missing.rs") {
+                        (404, r#"{"message":"Not Found"}"#)
+                    } else {
+                        (400, r#"{"message":"unexpected request"}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let svc = Service::new(format!("http://{addr}"));
+        let content = svc
+            .get_file_content("tok", "acme", "vesper", "src/hello world.rs", "deadbeef")
+            .await
+            .expect("file content");
+        assert_eq!(content.path, "src/hello world.rs");
+        assert_eq!(content.git_ref, "deadbeef");
+        assert_eq!(
+            content.lines,
+            vec!["fn main() {", "    println!(\"hi\");", "}"]
+        );
+        assert!(!content.truncated);
+
+        let err = svc
+            .get_file_content("tok", "acme", "vesper", "src/missing.rs", "deadbeef")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GitHubPrError::App(_)));
     }
 }

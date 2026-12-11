@@ -16,7 +16,22 @@ public enum PRDiffReadingLogic: Sendable {
     }
 
     private static func rustHunk(_ hunk: RunFilesLogic.DiffHunk) -> EnPrDiffHunk {
-        EnPrDiffHunk(id: Int64(hunk.id), newStart: Int64(hunk.newStart), rows: hunk.rows.map(rustRow))
+        EnPrDiffHunk(
+            id: Int64(hunk.id),
+            oldStart: Int64(hunk.oldStart),
+            newStart: Int64(hunk.newStart),
+            rows: hunk.rows.map(rustRow)
+        )
+    }
+
+    private static func swiftRow(_ row: EnPrDiffRow) -> RunFilesLogic.DiffRow {
+        RunFilesLogic.DiffRow(
+            id: Int(row.id),
+            kind: RunFilesLogic.DiffRowKind(rawValue: row.kind) ?? .context,
+            text: row.text,
+            oldLine: row.oldLine.map(Int.init),
+            newLine: row.newLine.map(Int.init)
+        )
     }
 
     private static func toRanges(_ raw: [EnPrIntRange]) -> [Range<Int>] {
@@ -184,6 +199,72 @@ public enum PRDiffReadingLogic: Sendable {
             out[Int(entry.first)] = Int(entry.second)
         }
         return out
+    }
+
+    /// Default number of unchanged lines revealed per incremental gap expansion click.
+    public static let defaultGapExpandStep = 20
+
+    /// Synthetic hunk ID representing the trailing unchanged-line gap after the last hunk.
+    public static let trailingGapHunkId = -1
+
+    public typealias Gap = EnPrDiffGap
+    public typealias GapExpansion = EnPrGapExpansion
+
+    public enum GapExpandDirection: String, Sendable {
+        case up
+        case down
+        case all
+    }
+
+    public struct ExpandedGapRows: Sendable, Equatable {
+        public var topRows: [RunFilesLogic.DiffRow]
+        public var bottomRows: [RunFilesLogic.DiffRow]
+        public var remaining: Int
+
+        public init(
+            topRows: [RunFilesLogic.DiffRow] = [],
+            bottomRows: [RunFilesLogic.DiffRow] = [],
+            remaining: Int = 0
+        ) {
+            self.topRows = topRows
+            self.bottomRows = bottomRows
+            self.remaining = remaining
+        }
+    }
+
+    /// Computes every hidden unchanged-line gap in `hunks`, plus a trailing gap after the
+    /// last hunk when `totalNewLines` is known and extends past it.
+    public static func diffGaps(_ hunks: [RunFilesLogic.DiffHunk], totalNewLines: Int? = nil) -> [Gap] {
+        enPrDiffGaps(hunks: hunks.map(rustHunk), totalNewLines: totalNewLines.map(Int64.init))
+    }
+
+    /// Advances a gap's expansion state without overlapping top and bottom slices.
+    public static func expandGap(
+        _ gap: Gap,
+        current: GapExpansion = GapExpansion(top: 0, bottom: 0),
+        direction: GapExpandDirection,
+        step: Int = defaultGapExpandStep
+    ) -> GapExpansion {
+        enPrDiffExpandGap(gap: gap, current: current, direction: direction.rawValue, step: Int64(step))
+    }
+
+    /// Unchanged lines still hidden inside `gap` under `expansion`.
+    public static func gapRemaining(_ gap: Gap, expansion: GapExpansion) -> Int {
+        Int(enPrDiffGapRemaining(gap: gap, expansion: expansion))
+    }
+
+    /// Builds synthetic `.context` diff rows for the expanded top and bottom slices of `gap`.
+    public static func gapExpandedRows(
+        _ gap: Gap,
+        expansion: GapExpansion,
+        fileLines: [String]
+    ) -> ExpandedGapRows {
+        let out = enPrDiffGapExpandedRows(gap: gap, expansion: expansion, fileLines: fileLines)
+        return ExpandedGapRows(
+            topRows: out.topRows.map(swiftRow),
+            bottomRows: out.bottomRows.map(swiftRow),
+            remaining: Int(out.remaining)
+        )
     }
 
     // MARK: - Margin notes

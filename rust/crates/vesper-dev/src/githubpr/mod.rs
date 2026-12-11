@@ -35,9 +35,10 @@ pub use review_store::{
     PreReviewRunRecord, ProposeReviewInput, UpdateCommentInput, WorkbenchStore,
 };
 pub use workbench::{
-    CheckRunLog, PRCheckRun, PRCommit, PRDetail, PRFile, PRReviewCommentItem, PRReviewSummary,
-    PRReviewThreadItem, SubmitReviewComment, SubmitReviewInput, SubmittedReview, WorkbenchFeed,
-    WorkbenchPRItem, sanitize_and_cap_log,
+    CheckRunLog, PRCheckRun, PRCommit, PRDetail, PRFile, PRFileContent, PRReviewCommentItem,
+    PRReviewSummary, PRReviewThreadItem, SubmitReviewComment, SubmitReviewInput, SubmittedReview,
+    WorkbenchFeed, WorkbenchPRItem, sanitize_and_cap_log, validate_git_ref,
+    validate_repo_file_path,
 };
 
 /// Decodes JSON `null` as the type's default, as Go's decoder does: GitHub

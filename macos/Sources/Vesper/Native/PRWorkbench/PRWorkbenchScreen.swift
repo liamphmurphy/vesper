@@ -107,6 +107,9 @@ struct PRWorkbenchScreen: View {
     @State var loadingCheckLogId: Int64? = nil
     @State var checkLogError: String? = nil
 
+    // Expanded diff context file-content cache, keyed by "\(ref):\(path)"
+    @State var fileContentsByKey: [String: PRFileContent] = [:]
+
     // Fix loop state
     @State var fixLoopMode: FixLoopMode = .all
     @State var fixLoopExtra = ""
@@ -257,6 +260,7 @@ struct PRWorkbenchScreen: View {
             selectedCheckId = nil
             checkLogsById = [:]
             checkLogError = nil
+            fileContentsByKey = [:]
             lastFixLoopResult = nil
             syncedDraftReviewId = nil
             actionError = nil

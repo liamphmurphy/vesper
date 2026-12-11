@@ -10,6 +10,7 @@ struct PRDiffActions {
     var onDismissSuggestion: @MainActor (_ commentId: String) async -> Bool
     var onReplyThread: @MainActor (_ inReplyToId: Int64, _ body: String) async -> Bool
     var onResolveThread: @MainActor (_ threadNodeId: String, _ resolved: Bool) async -> Bool
+    var onLoadFileContent: @MainActor (_ path: String) async -> Result<PRFileContent, Error>
 }
 
 /// The focus reader's diff of one `PRFile`: unified or before/after split, with the words that
@@ -56,6 +57,7 @@ struct PRDiffView: View {
     /// The line the reader is on, as a `PRDiffReadingLogic.anchorKey`.
     var focusedAnchor: String?
     var commentRequest: CommentRequest?
+    var cachedFileContent: PRFileContent? = nil
     let actions: PRDiffActions
 
     static let coordinateSpace = "pr-diff"
@@ -83,6 +85,12 @@ struct PRDiffView: View {
     @State private var highlightedLines: [String: [[CodeToken]]] = [:]
     @State private var parseCache = ParsedPatchCache()
 
+    @State private var loadedFileContent: PRFileContent? = nil
+    @State private var gapExpansions: [Int: PRDiffReadingLogic.GapExpansion] = [:]
+    @State private var loadingGapId: Int? = nil
+    @State private var gapError: (gapId: Int, message: String)? = nil
+    @State private var expandedHighlights: [Int: [CodeToken]] = [:]
+
     private struct ComposerTarget: Equatable {
         var line: Int
         var side: String
@@ -91,7 +99,6 @@ struct PRDiffView: View {
     /// One parse of the patch and everything the reader derives from it.
     struct ParsedPatch {
         var hunks: [RunFilesLogic.DiffHunk] = []
-        var hiddenBefore: [Int: Int] = [:]
         /// Word-level changes by hunk id, then row id.
         var wordChanges: [Int: [Int: [Range<Int>]]] = [:]
         /// Each row's index into its hunk's highlighted lines, by hunk id, then row id.
@@ -109,7 +116,6 @@ struct PRDiffView: View {
             self.key = key
             var next = ParsedPatch()
             next.hunks = RunFilesLogic.parseHunks(patch)
-            next.hiddenBefore = PRDiffReadingLogic.hiddenLinesBefore(next.hunks)
             for hunk in next.hunks {
                 next.wordChanges[hunk.id] = PRDiffReadingLogic.wordChanges(hunk.rows)
                 next.splitRows[hunk.id] = PRDiffReadingLogic.splitRows(hunk.rows)
@@ -196,6 +202,13 @@ struct PRDiffView: View {
             composerTarget = ComposerTarget(line: request.line, side: request.side)
             composerText = ""
         }
+        .onChange(of: patchKey) { _, _ in
+            loadedFileContent = nil
+            gapExpansions = [:]
+            loadingGapId = nil
+            gapError = nil
+            expandedHighlights = [:]
+        }
     }
 
     private var codeFont: Font {
@@ -231,6 +244,10 @@ struct PRDiffView: View {
 
     // MARK: - Code column
 
+    private var activeFileContent: PRFileContent? {
+        loadedFileContent ?? cachedFileContent
+    }
+
     @ViewBuilder
     private func codeColumn(
         parsed: ParsedPatch,
@@ -239,9 +256,52 @@ struct PRDiffView: View {
         p: NativePalette
     ) -> some View {
         let palette = CodePalette(theme: theme)
+        let fileContent = activeFileContent
+        let fileLines = fileContent?.lines ?? []
+        let gaps = PRDiffReadingLogic.diffGaps(parsed.hunks, totalNewLines: fileContent.map { $0.lines.count })
+        let gapsByHunkId = Dictionary(uniqueKeysWithValues: gaps.map { (Int($0.hunkId), $0) })
+        let expandedByGapId: [Int: PRDiffReadingLogic.ExpandedGapRows] = Dictionary(
+            uniqueKeysWithValues: gaps.map { gap in
+                let gapId = Int(gap.hunkId)
+                let expansion = gapExpansions[gapId] ?? PRDiffReadingLogic.GapExpansion(top: 0, bottom: 0)
+                if expansion.top == 0 && expansion.bottom == 0 {
+                    return (gapId, PRDiffReadingLogic.ExpandedGapRows(remaining: Int(max(0, gap.newEnd - gap.newStart))))
+                }
+                return (gapId, PRDiffReadingLogic.gapExpandedRows(gap, expansion: expansion, fileLines: fileLines))
+            }
+        )
+        let allExpandedRows = expandedByGapId.values.flatMap { $0.topRows + $0.bottomRows }
+        let trailingGap = gapsByHunkId[PRDiffReadingLogic.trailingGapHunkId]
+        let canLoadTrailing = fileContent == nil && file.status != "removed" && file.status != "added" && !parsed.hunks.isEmpty
+
         let rows = VStack(alignment: .leading, spacing: 0) {
             ForEach(parsed.hunks) { hunk in
-                hunkHeader(hunk, hidden: parsed.hiddenBefore[hunk.id] ?? 0, p: p)
+                let gap = gapsByHunkId[hunk.id]
+                let expanded = expandedByGapId[hunk.id]
+                let enclosing = PRDiffReadingLogic.hunkContext(hunk.header)
+
+                if let topRows = expanded?.topRows, !topRows.isEmpty {
+                    expandedContextRows(topRows, annotationsByLine: annotationsByLine, palette: palette, p: p)
+                }
+
+                if let gap, let expanded {
+                    if expanded.remaining > 0 {
+                        hunkGapBar(
+                            gap: gap,
+                            remaining: expanded.remaining,
+                            enclosing: enclosing,
+                            parsed: parsed,
+                            p: p
+                        )
+                    }
+                } else if !enclosing.isEmpty {
+                    hunkEnclosingHeader(enclosing, p: p)
+                }
+
+                if let bottomRows = expanded?.bottomRows, !bottomRows.isEmpty {
+                    expandedContextRows(bottomRows, annotationsByLine: annotationsByLine, palette: palette, p: p)
+                }
+
                 let tokenLines = highlights["hunk:\(hunk.id)"]
                 let changes = parsed.wordChanges[hunk.id] ?? [:]
                 let indices = parsed.tokenIndex[hunk.id] ?? [:]
@@ -268,8 +328,25 @@ struct PRDiffView: View {
                 }
             }
 
+            if let trailingGap, let expanded = expandedByGapId[PRDiffReadingLogic.trailingGapHunkId] {
+                if !expanded.topRows.isEmpty {
+                    expandedContextRows(expanded.topRows, annotationsByLine: annotationsByLine, palette: palette, p: p)
+                }
+                if expanded.remaining > 0 {
+                    hunkGapBar(
+                        gap: trailingGap,
+                        remaining: expanded.remaining,
+                        enclosing: "",
+                        parsed: parsed,
+                        p: p
+                    )
+                }
+            } else if canLoadTrailing {
+                trailingLoadGapBar(parsed: parsed, p: p)
+            }
+
             if !notesInMargin {
-                let orphans = orphanAnnotations(annotationsByLine, hunks: parsed.hunks)
+                let orphans = orphanAnnotations(annotationsByLine, hunks: parsed.hunks, expandedRows: allExpandedRows)
                 if !orphans.isEmpty {
                     orphanAnnotationsSection(orphans, p: p)
                 }
@@ -291,15 +368,113 @@ struct PRDiffView: View {
         }
     }
 
-    private func hunkHeader(_ hunk: RunFilesLogic.DiffHunk, hidden: Int, p: NativePalette) -> some View {
-        let enclosing = PRDiffReadingLogic.hunkContext(hunk.header)
-        return HStack(spacing: 10) {
-            if hidden > 0 {
-                Label("\(hidden) unchanged \(hidden == 1 ? "line" : "lines")", systemImage: "arrow.up.and.down")
+    @ViewBuilder
+    private func expandedContextRows(
+        _ rows: [RunFilesLogic.DiffRow],
+        annotationsByLine: [Int: PRLineAnnotationBucket],
+        palette: CodePalette,
+        p: NativePalette
+    ) -> some View {
+        let tokens: (RunFilesLogic.DiffRow) -> [CodeToken]? = { row in
+            row.newLine.flatMap { expandedHighlights[$0] }
+        }
+        switch mode {
+        case .unified:
+            ForEach(rows) { row in
+                unifiedRowSection(
+                    row: row,
+                    tokens: tokens(row),
+                    changed: [],
+                    annotationsByLine: annotationsByLine,
+                    palette: palette,
+                    p: p
+                )
+            }
+        case .split:
+            ForEach(rows) { row in
+                splitRowSection(
+                    splitRow: PRDiffReadingLogic.SplitRow(left: row, right: row),
+                    tokens: tokens,
+                    changes: [:],
+                    annotationsByLine: annotationsByLine,
+                    palette: palette,
+                    p: p
+                )
+            }
+        }
+    }
+
+    private func hunkEnclosingHeader(_ enclosing: String, p: NativePalette) -> some View {
+        HStack(spacing: 10) {
+            Text(enclosing)
+                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                .foregroundStyle(p.tertiaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(sunken)
+    }
+
+    private func hunkGapBar(
+        gap: PRDiffReadingLogic.Gap,
+        remaining: Int,
+        enclosing: String,
+        parsed: ParsedPatch,
+        p: NativePalette
+    ) -> some View {
+        let gapId = Int(gap.hunkId)
+        let isLoading = loadingGapId == gapId
+        let step = PRDiffReadingLogic.defaultGapExpandStep
+        let errorMsg = gapError?.gapId == gapId ? gapError?.message : nil
+
+        return HStack(spacing: 8) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Loading context\u{2026}")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(p.secondaryText)
-                    .labelStyle(.titleAndIcon)
+            } else if remaining <= step {
+                gapActionButton(
+                    label: "Expand \(remaining) unchanged \(remaining == 1 ? "line" : "lines")",
+                    systemImage: "arrow.up.and.down",
+                    p: p
+                ) {
+                    Task { await expandGap(gapId: gapId, direction: .all, parsed: parsed) }
+                }
+            } else {
+                Text("\(remaining) unchanged lines")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+
+                if gap.canExpandDown {
+                    gapActionButton(label: "\(step) down", systemImage: "arrow.down", p: p) {
+                        Task { await expandGap(gapId: gapId, direction: .down, parsed: parsed) }
+                    }
+                }
+                if gap.canExpandUp {
+                    gapActionButton(label: "\(step) up", systemImage: "arrow.up", p: p) {
+                        Task { await expandGap(gapId: gapId, direction: .up, parsed: parsed) }
+                    }
+                }
+                gapActionButton(label: "All", systemImage: "arrow.up.and.down", p: p) {
+                    Task { await expandGap(gapId: gapId, direction: .all, parsed: parsed) }
+                }
             }
+
+            if let errorMsg {
+                Text(errorMsg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(removeColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(errorMsg)
+            }
+
             if !enclosing.isEmpty {
                 Text(enclosing)
                     .font(.system(size: theme.pointSize(.mono), design: .monospaced))
@@ -310,10 +485,113 @@ struct PRDiffView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(sunken)
-        .accessibilityElement(children: .combine)
+    }
+
+    private func trailingLoadGapBar(parsed: ParsedPatch, p: NativePalette) -> some View {
+        let gapId = PRDiffReadingLogic.trailingGapHunkId
+        let isLoading = loadingGapId == gapId
+        let errorMsg = gapError?.gapId == gapId ? gapError?.message : nil
+
+        return HStack(spacing: 8) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Loading lines below\u{2026}")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+            } else {
+                gapActionButton(label: "Expand unchanged lines below", systemImage: "arrow.down", p: p) {
+                    Task { await expandGap(gapId: gapId, direction: .down, parsed: parsed) }
+                }
+            }
+            if let errorMsg {
+                Text(errorMsg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(removeColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(errorMsg)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(sunken)
+    }
+
+    private func gapActionButton(
+        label: String,
+        systemImage: String,
+        p: NativePalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(p.accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(p.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .disabled(loadingGapId != nil)
+    }
+
+    private func expandGap(
+        gapId: Int,
+        direction: PRDiffReadingLogic.GapExpandDirection,
+        parsed: ParsedPatch
+    ) async {
+        let content: PRFileContent
+        if let existing = activeFileContent {
+            content = existing
+        } else {
+            loadingGapId = gapId
+            gapError = nil
+            defer { loadingGapId = nil }
+            switch await actions.onLoadFileContent(file.filename) {
+            case .success(let fetched):
+                loadedFileContent = fetched
+                content = fetched
+            case .failure(let error):
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                gapError = (gapId, msg)
+                return
+            }
+        }
+
+        let gaps = PRDiffReadingLogic.diffGaps(parsed.hunks, totalNewLines: content.lines.count)
+        guard let gap = gaps.first(where: { Int($0.hunkId) == gapId }) else { return }
+        let current = gapExpansions[gapId] ?? PRDiffReadingLogic.GapExpansion(top: 0, bottom: 0)
+        let next = PRDiffReadingLogic.expandGap(gap, current: current, direction: direction)
+        gapExpansions[gapId] = next
+
+        let expanded = PRDiffReadingLogic.gapExpandedRows(gap, expansion: next, fileLines: content.lines)
+        await highlightExpandedRows(expanded.topRows + expanded.bottomRows)
+    }
+
+    private func highlightExpandedRows(_ rows: [RunFilesLogic.DiffRow]) async {
+        guard let language = RunFilesLogic.language(forPath: file.filename) else { return }
+        let unhighlighted = rows.filter { row in
+            guard let line = row.newLine else { return false }
+            return expandedHighlights[line] == nil
+        }
+        guard !unhighlighted.isEmpty else { return }
+        let code = unhighlighted.map(\.text).joined(separator: "\n")
+        guard let tokens = await CodeHighlighter.shared.highlight(code, language: language) else { return }
+        guard !Task.isCancelled else { return }
+        var updated = expandedHighlights
+        for (idx, row) in unhighlighted.enumerated() where idx < tokens.count {
+            if let line = row.newLine {
+                updated[line] = tokens[idx]
+            }
+        }
+        expandedHighlights = updated
     }
 
     // MARK: Unified rows
@@ -1064,7 +1342,8 @@ struct PRDiffView: View {
 
     private func orphanAnnotations(
         _ annotationsByLine: [Int: PRLineAnnotationBucket],
-        hunks: [RunFilesLogic.DiffHunk]
+        hunks: [RunFilesLogic.DiffHunk],
+        expandedRows: [RunFilesLogic.DiffRow] = []
     ) -> [(line: Int, bucket: PRLineAnnotationBucket)] {
         var rendered = Set<String>()
         for hunk in hunks {
@@ -1072,6 +1351,10 @@ struct PRDiffView: View {
                 if let old = row.oldLine, row.kind != .addition { rendered.insert(PRDiffReadingLogic.anchorKey(side: "LEFT", line: old)) }
                 if let new = row.newLine { rendered.insert(PRDiffReadingLogic.anchorKey(side: "RIGHT", line: new)) }
             }
+        }
+        for row in expandedRows {
+            if let old = row.oldLine { rendered.insert(PRDiffReadingLogic.anchorKey(side: "LEFT", line: old)) }
+            if let new = row.newLine { rendered.insert(PRDiffReadingLogic.anchorKey(side: "RIGHT", line: new)) }
         }
         var result: [(line: Int, bucket: PRLineAnnotationBucket)] = []
         for line in annotationsByLine.keys.sorted() {

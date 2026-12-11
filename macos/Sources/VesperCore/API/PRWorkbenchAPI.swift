@@ -261,6 +261,21 @@ public enum PRWorkbenchAPI {
         )
     }
 
+    /// 2c. `GET /api/v1/github/prs/{owner}/{repo}/{number}/file?path=...&ref=...`
+    public static func getFileContent(
+        owner: String,
+        repo: String,
+        number: Int,
+        path: String,
+        ref: String
+    ) -> APIRequest<PRFileContent> {
+        APIRequest.get(
+            routePath("file_content", owner: owner, repo: repo, number: number),
+            template: "/github/prs/{owner}/{repo}/{number}/file",
+            query: APIQuery.items(("path", path), ("ref", ref))
+        )
+    }
+
     /// 3. `GET /api/v1/github/prs/{owner}/{repo}/{number}/checks/{check_id}/log`
     public static func getCheckLog(owner: String, repo: String, number: Int, checkId: Int64) -> APIRequest<PRCheckRunLog> {
         APIRequest.get(

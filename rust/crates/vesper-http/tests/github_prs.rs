@@ -245,6 +245,7 @@ async fn every_route_is_registered() {
     let routes: Vec<(Method, String)> = vec![
         (Method::GET, "/api/v1/github/prs".into()),
         (Method::GET, pr.into()),
+        (Method::GET, format!("{pr}/file?path=a.rs&ref=abc")),
         (Method::GET, format!("{pr}/checks/55/log")),
         (Method::POST, format!("{pr}/comments")),
         (Method::POST, format!("{pr}/fix-loop")),
@@ -329,6 +330,26 @@ async fn without_a_token_list_is_unconfigured_and_the_rest_conflict() {
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(v["field"], "check_id");
+    let (st, v) = call(
+        &app,
+        Method::GET,
+        "/api/v1/github/prs/acme/vesper/7/file?path=../secret&ref=abc",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(v["field"], "path");
+    let (st, v) = call(
+        &app,
+        Method::GET,
+        "/api/v1/github/prs/acme/vesper/7/file?path=src/a.rs&ref=",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(v["field"], "ref");
 }
 
 #[tokio::test]
