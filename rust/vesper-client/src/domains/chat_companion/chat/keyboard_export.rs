@@ -81,12 +81,16 @@ pub fn cc_chat_keyboard_resolve_action(
         }
         return None;
     }
+    let ch = characters_ignoring_modifiers?.to_ascii_lowercase();
+    // ⇧⌘K is the app's Search Current View (scoped command palette); the
+    // chat monitor runs before the menu, so claiming it here would hide that.
+    if command && option && !shift && !control {
+        return (ch == "k").then_some(CcChatKeyboardAction::OpenContextCompact);
+    }
     if command && shift && !option && !control {
-        let ch = characters_ignoring_modifiers?.to_ascii_lowercase();
         return match ch.as_str() {
             "c" => Some(CcChatKeyboardAction::CopyLastReply),
             "o" => Some(CcChatKeyboardAction::ToggleOutline),
-            "k" => Some(CcChatKeyboardAction::OpenContextCompact),
             "l" => Some(CcChatKeyboardAction::ToggleLiveVoice),
             _ => None,
         };
@@ -303,6 +307,22 @@ mod tests {
         assert_eq!(
             cc_chat_keyboard_last_assistant_reply_body(msgs),
             Some("hello".into())
+        );
+    }
+
+    #[test]
+    fn leaves_shift_command_k_to_the_scoped_command_palette() {
+        assert_eq!(
+            cc_chat_keyboard_resolve_action(40, Some("K".into()), true, true, false, false),
+            None
+        );
+        assert_eq!(
+            cc_chat_keyboard_resolve_action(40, Some("k".into()), true, false, true, false),
+            Some(CcChatKeyboardAction::OpenContextCompact)
+        );
+        assert_eq!(
+            cc_chat_keyboard_resolve_action(40, Some("k".into()), true, true, true, false),
+            None
         );
     }
 

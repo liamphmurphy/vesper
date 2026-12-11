@@ -561,7 +561,7 @@ extension ChatScreen {
                 Text("⌥↑ / ⌥↓ — Jump between turns")
                 Text("⌘⇧C — Copy last reply")
                 Text("⌘⇧O — Toggle Outline")
-                Text("⌘⇧K — Open Context / Compact")
+                Text("⌥⌘K — Open Context / Compact")
                 Text("⌘⇧L — Toggle Live Voice")
             }
         } label: {
