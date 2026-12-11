@@ -8,6 +8,7 @@ pub mod companion_live;
 pub mod composer_commands;
 pub mod composer_modes;
 pub mod context_meter;
+pub mod debug_export;
 pub mod dock_chats;
 pub mod entity_ref;
 pub mod followup;
