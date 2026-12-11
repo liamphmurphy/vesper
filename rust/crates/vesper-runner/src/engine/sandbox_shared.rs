@@ -118,6 +118,73 @@ pub trait RunPtyBackend: Send + Sync {
             ))
         })
     }
+
+    /// Walks the chat run's microVM worktree directory and returns file/dir
+    /// metadata entries for live worktree sync.
+    fn walk_run_worktree<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+    ) -> BoxFuture<'a, io::Result<Vec<vesper_guest_proto::DirEntry>>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live worktree sync is not available on this run backend",
+            ))
+        })
+    }
+
+    /// Reads a single relative file from the chat run's microVM worktree
+    /// (capped at `max_bytes`).
+    fn read_run_file<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+        _rel_path: &'a str,
+        _max_bytes: i64,
+    ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live worktree sync is not available on this run backend",
+            ))
+        })
+    }
+
+    /// Writes a batch of relative files into the chat run's microVM worktree.
+    fn write_run_files<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+        _files: Vec<vesper_guest_proto::FileWrite>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live worktree sync is not available on this run backend",
+            ))
+        })
+    }
+
+    /// Unlinks a batch of relative file paths inside the chat run's microVM
+    /// worktree.
+    fn unlink_run_paths<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+        _rel_paths: Vec<String>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live worktree sync is not available on this run backend",
+            ))
+        })
+    }
 }
 
 /// Ends a turn's Docker API or services; safe to call more than once.

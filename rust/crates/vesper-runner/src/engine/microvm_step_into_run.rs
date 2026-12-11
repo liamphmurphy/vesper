@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
-use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
+use vesper_guest_proto::{DirEntry, ExecReq, FileWrite, PORT_DISPLAY, StartDesktopReq};
 
 use super::microvm_backend::{MicroVm, RunVm, guest_err, or_cancelled, path_clean, path_join};
 use super::microvm_dev_workspace::{GuestPty, collect_output, term_size};
@@ -217,6 +217,135 @@ impl MicroVm {
             },
         }
     }
+
+    /// Walks the run microVM worktree via `vesper-guest-agent` `walk_dir`.
+    pub async fn walk_run_worktree(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+    ) -> io::Result<Vec<DirEntry>> {
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = match self.leased_vm(&rvm).await {
+            Some(vm) => {
+                let dir = resolve_run_work_dir(work_dir);
+                or_cancelled(ctx, async {
+                    vm.client().walk_dir(&dir, 0).await.map_err(guest_err)
+                })
+                .await
+            }
+            None => Err(io::Error::other(format!(
+                "run microVM {run_id} is not running"
+            ))),
+        };
+        self.release_vm(&rvm).await;
+        res
+    }
+
+    /// Reads one relative file inside the run microVM worktree via `read_file`.
+    pub async fn read_run_file(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        rel_path: &str,
+        max_bytes: i64,
+    ) -> io::Result<Vec<u8>> {
+        let abs = join_worktree_rel(work_dir, rel_path)?;
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = match self.leased_vm(&rvm).await {
+            Some(vm) => {
+                or_cancelled(ctx, async {
+                    vm.client()
+                        .read_file(&abs, max_bytes)
+                        .await
+                        .map_err(guest_err)
+                })
+                .await
+            }
+            None => Err(io::Error::other(format!(
+                "run microVM {run_id} is not running"
+            ))),
+        };
+        self.release_vm(&rvm).await;
+        res
+    }
+
+    /// Writes a batch of relative files inside the run microVM worktree as uid/gid 1000.
+    pub async fn write_run_files(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        files: Vec<FileWrite>,
+    ) -> io::Result<()> {
+        let mut guest_files = Vec::with_capacity(files.len());
+        for f in files {
+            let abs = join_worktree_rel(work_dir, &f.path)?;
+            guest_files.push(FileWrite {
+                path: abs,
+                data: f.data,
+                mode: if f.mode == 0 { 0o644 } else { f.mode & 0o777 },
+                uid: 1000,
+                gid: 1000,
+            });
+        }
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = match self.leased_vm(&rvm).await {
+            Some(vm) => {
+                or_cancelled(ctx, async {
+                    vm.client()
+                        .write_files(guest_files)
+                        .await
+                        .map_err(guest_err)
+                })
+                .await
+            }
+            None => Err(io::Error::other(format!(
+                "run microVM {run_id} is not running"
+            ))),
+        };
+        self.release_vm(&rvm).await;
+        res
+    }
+
+    /// Unlinks relative file paths inside the run microVM worktree.
+    pub async fn unlink_run_paths(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        rel_paths: Vec<String>,
+    ) -> io::Result<()> {
+        let mut abs_paths = Vec::with_capacity(rel_paths.len());
+        for rel in rel_paths {
+            abs_paths.push(join_worktree_rel(work_dir, &rel)?);
+        }
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = match self.leased_vm(&rvm).await {
+            Some(vm) => {
+                or_cancelled(ctx, async {
+                    vm.client()
+                        .unlink_paths(abs_paths, false)
+                        .await
+                        .map_err(guest_err)
+                })
+                .await
+            }
+            None => Err(io::Error::other(format!(
+                "run microVM {run_id} is not running"
+            ))),
+        };
+        self.release_vm(&rvm).await;
+        res
+    }
+}
+
+fn join_worktree_rel(work_dir: &str, rel_path: &str) -> io::Result<String> {
+    let norm = super::worktree_sync::normalize_rel_path(rel_path)
+        .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+    let root = resolve_run_work_dir(work_dir);
+    Ok(path_clean(&path_join(&root, &norm)))
 }
 
 impl RunPtyBackend for MicroVm {
@@ -253,6 +382,52 @@ impl RunPtyBackend for MicroVm {
     ) -> BoxFuture<'a, io::Result<Box<dyn ByteStream>>> {
         Box::pin(MicroVm::open_run_display_stream(
             self, ctx, run_id, width, height, scale_x100,
+        ))
+    }
+
+    fn walk_run_worktree<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+    ) -> BoxFuture<'a, io::Result<Vec<DirEntry>>> {
+        Box::pin(MicroVm::walk_run_worktree(self, ctx, run_id, work_dir))
+    }
+
+    fn read_run_file<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        rel_path: &'a str,
+        max_bytes: i64,
+    ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+        Box::pin(MicroVm::read_run_file(
+            self, ctx, run_id, work_dir, rel_path, max_bytes,
+        ))
+    }
+
+    fn write_run_files<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        files: Vec<FileWrite>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::write_run_files(
+            self, ctx, run_id, work_dir, files,
+        ))
+    }
+
+    fn unlink_run_paths<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        rel_paths: Vec<String>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::unlink_run_paths(
+            self, ctx, run_id, work_dir, rel_paths,
         ))
     }
 }

@@ -14,6 +14,7 @@
 //! vesper local-harness  run a local-model harness turn
 //! vesper doctor         run local environment/DB/blob/harness health diagnostics
 //! vesper pack           inspect, install, or export vesper-pack.json bundles
+//! vesper sync           live bidirectional worktree sync with a chat microVM
 //! ```
 
 mod app_wiring;
@@ -26,6 +27,7 @@ mod subcommands;
 mod vz;
 mod wiring;
 mod workers;
+mod worktree_sync_cmd;
 
 use std::process::ExitCode;
 
@@ -33,6 +35,7 @@ use clap::{Parser, Subcommand};
 
 use commands::Shutdown;
 use subcommands::{AppArgs, AppImportArgs, DoctorArgs, ExportArgs, ImportArgs, PackArgs};
+use worktree_sync_cmd::SyncArgs;
 
 #[derive(Parser, Debug, PartialEq, Eq)]
 #[command(name = "vesper", about = "The Vesper server (Rust port)")]
@@ -79,6 +82,8 @@ enum Command {
     Doctor(DoctorArgs),
     /// Inspect, install, or export Vesper capability packs.
     Pack(PackArgs),
+    /// Live bidirectional worktree sync between a local folder and a chat microVM.
+    Sync(SyncArgs),
 }
 
 /// Go's `flag` package accepts single-dash long flags (e.g. `vesper app
@@ -178,6 +183,7 @@ fn main() -> ExitCode {
             Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
             Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
             Command::Pack(args) => subcommands::run_pack(args),
+            Command::Sync(args) => worktree_sync_cmd::run_sync(args, shutdown).await,
         };
         match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -296,6 +302,27 @@ mod tests {
                 },
             }))
         );
+
+        let cli = Cli::try_parse_from([
+            "vesper",
+            "sync",
+            "--dir",
+            "/tmp/game",
+            "--url",
+            "http://127.0.0.1:49100",
+            "--token",
+            "tok123",
+            "--direction",
+            "both",
+            "--conflict",
+            "keep-both",
+            "--once",
+        ])
+        .expect("sync");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sync(SyncArgs { once: true, .. }))
+        ));
 
         let cli =
             Cli::try_parse_from(["vesper", "doctor", "--json", "--repair", "reseed_defaults"])

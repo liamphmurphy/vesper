@@ -47,4 +47,5 @@ zip.workspace = true
 
 [dev-dependencies]
 vesper-db = { workspace = true, features = ["testdb"] }
+vesper-guest-proto.workspace = true
 tower.workspace = true
