@@ -81,7 +81,6 @@ resolve_swift_filter() {
   local touched_core=0
   local touched_app=0
   local touched_matte=0
-  local touched_embed=0
   local touched_pdf=0
   local touched_vz=0
 
@@ -100,9 +99,6 @@ resolve_swift_filter() {
         ;;
       macos/Sources/VesperMatte/*|macos/Tests/VesperMatteTests/*)
         touched_matte=1
-        ;;
-      macos/Sources/VesperEmbed/*|macos/Tests/VesperEmbedTests/*)
-        touched_embed=1
         ;;
       macos/Sources/VesperPDF/*|macos/Tests/VesperPDFTests/*)
         touched_pdf=1
@@ -171,7 +167,6 @@ resolve_swift_filter() {
   # Always include standalone helper test targets when their source changed.
   local target_filters=""
   [ "$touched_matte" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperMatteTests"
-  [ "$touched_embed" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperEmbedTests"
   [ "$touched_pdf" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperPDFTests"
   [ "$touched_vz" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperVZTests"
 

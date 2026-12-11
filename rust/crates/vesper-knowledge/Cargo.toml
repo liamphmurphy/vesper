@@ -12,6 +12,9 @@ workspace = true
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+candle-core.workspace = true
+candle-nn.workspace = true
+candle-transformers.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 csv.workspace = true
@@ -35,6 +38,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 vesper-core.workspace = true
@@ -44,6 +48,11 @@ vesper-harness.workspace = true
 vesper-proto.workspace = true
 vesper-realtime.workspace = true
 zip.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+candle-core = { workspace = true, features = ["metal", "accelerate"] }
+candle-nn = { workspace = true, features = ["metal", "accelerate"] }
+candle-transformers = { workspace = true, features = ["metal", "accelerate"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

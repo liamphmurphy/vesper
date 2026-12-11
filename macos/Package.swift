@@ -9,7 +9,6 @@ let package = Package(
         .library(name: "VesperCore", targets: ["VesperCore"]),
         .executable(name: "Vesper", targets: ["Vesper"]),
         .executable(name: "vesper-matte", targets: ["VesperMatte"]),
-        .executable(name: "vesper-embed", targets: ["VesperEmbed"]),
         .executable(name: "vesper-pdf", targets: ["VesperPDF"]),
         .executable(name: "vesper-vz", targets: ["VesperVZ"]),
     ],
@@ -89,17 +88,7 @@ let package = Package(
             dependencies: ["VesperMatte"],
             path: "Tests/VesperMatteTests"
         ),
-        // Apple Silicon on-device neural retrieval & NaturalLanguage embedding helper invoked by the Go server.
-        .executableTarget(
-            name: "VesperEmbed",
-            path: "Sources/VesperEmbed"
-        ),
-        .testTarget(
-            name: "VesperEmbedTests",
-            dependencies: ["VesperEmbed"],
-            path: "Tests/VesperEmbedTests"
-        ),
-        // Offline WebKit + PDFKit HTML-to-PDF helper invoked by the Go server (render_pdf).
+        // Offline WebKit + PDFKit HTML-to-PDF helper invoked by the Rust server (render_pdf).
         .executableTarget(
             name: "VesperPDF",
             path: "Sources/VesperPDF"

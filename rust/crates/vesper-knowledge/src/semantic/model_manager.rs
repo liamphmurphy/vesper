@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use vesper_core::error::AppError;
 
-use super::embedder::{Embedder, NativeMacEmbedder, probe_ok, resolve_native_embed_bin};
+use super::bert::LocalBertEmbedder;
+use super::embedder::{Embedder, probe_ok};
 use super::service::Service;
 
 /// One pinned weight/config file for a local retrieval model.
@@ -342,17 +343,18 @@ fn env_truthy(v: &str) -> bool {
 
 impl Service {
     /// Ensures the on-device neural retrieval bi-encoder is downloaded and
-    /// verified (macOS only), then atomically swaps the active embedder
-    /// without blocking app startup. Run it in a spawned task.
+    /// verified (on every platform: macOS and Linux), then atomically swaps
+    /// the active embedder to the in-process `candle` BERT encoder without
+    /// blocking app startup. Run it in a spawned task.
     pub async fn start_neural_model_upgrade(&self, data_dir: &Path) {
-        if !cfg!(target_os = "macos") {
-            return;
-        }
         if env_truthy(&std::env::var("VESPER_EMBED_OFFLINE").unwrap_or_default()) {
             return;
         }
+        if !env_trimmed("VESPER_EMBED_URL").is_empty() {
+            return;
+        }
         let backend = env_trimmed("VESPER_EMBED_BACKEND").to_lowercase();
-        if backend == "apple-nl" || backend == "local-concept" {
+        if backend == "local-concept" {
             return;
         }
         let Some(sw) = self.embedder.as_swappable() else {
@@ -362,9 +364,6 @@ impl Service {
         if is_neural_retrieval_model(&sw.model()) {
             return;
         }
-        let Some(bin) = resolve_native_embed_bin() else {
-            return;
-        };
 
         let dest_dir = default_neural_model_install_dir(data_dir, &spec.id);
         tracing::info!(model = %spec.id, dir = %dest_dir.display(), "downloading on-device semantic retrieval model");
@@ -385,24 +384,30 @@ impl Service {
             }
         };
 
-        let neural = Arc::new(NativeMacEmbedder::new_neural(
-            bin,
-            model_dir.to_string_lossy().into_owned(),
-            &spec.id,
-            &spec.query_prefix,
-        ));
+        let neural = match LocalBertEmbedder::load_async(
+            model_dir,
+            spec.id.clone(),
+            Some(spec.query_prefix.clone()),
+        )
+        .await
+        {
+            Ok(emb) => Arc::new(emb),
+            Err(err) => {
+                tracing::warn!(model = %spec.id, %err, "semantic neural model load failed; keeping fallback embedder");
+                return;
+            }
+        };
         let probed = tokio::time::timeout(Duration::from_secs(15), probe_ok(neural.as_ref()))
             .await
             .unwrap_or(false);
         if !probed {
-            let _ = neural.close().await;
             tracing::warn!(model = %spec.id, "semantic neural model probe failed; keeping fallback embedder");
             return;
         }
 
         let (model, dim) = (neural.model(), neural.dim());
         sw.swap(neural).await;
-        tracing::info!(%model, dim, "upgraded semantic embedder to local neural bi-encoder");
+        tracing::info!(%model, dim, "upgraded semantic embedder to in-process candle BERT bi-encoder");
     }
 }
 

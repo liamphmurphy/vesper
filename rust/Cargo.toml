@@ -116,6 +116,9 @@ axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.23"
 bytes = "1"
 calcard = "0.3"
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
@@ -154,6 +157,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 webpki-roots = "1"
@@ -164,8 +168,16 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # expansion and boa_engine compile cleanly inside 8 GiB VM/CI RAM budgets.
 debug = 0
 
+[profile.dev.package.gemm-f16]
+# gemm-common 0.19.0 uses #[inline] aarch64 fp16 inline asm inside
+# #[target_feature(enable = "fp16")] callers; opt-level >= 1 ensures inlining on rustc 1.99+.
+opt-level = 2
+
 [profile.test]
 debug = 0
+
+[profile.test.package.gemm-f16]
+opt-level = 2
 
 [profile.release]
 # Keep default codegen-units and omit LTO so boa_engine compiles cleanly within
