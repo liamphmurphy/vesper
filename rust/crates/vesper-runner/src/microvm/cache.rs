@@ -3642,4 +3642,150 @@ mod tests {
             .unwrap();
         assert_eq!(huge_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn build_cache_webdav_roundtrips_real_sccache_when_installed() {
+        let sccache_ok = std::process::Command::new("sccache")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let rustc_ok = std::process::Command::new("rustc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !sccache_ok || !rustc_ok {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cs = Arc::new(
+            CacheStore::new(CacheStoreConfig {
+                dir: dir.path().to_path_buf(),
+                ..CacheStoreConfig::default()
+            })
+            .unwrap(),
+        );
+        let scope = BuildCacheScope {
+            repo_key: build_cache_repo_hash("https://github.com/acme/sccache-live-roundtrip"),
+        };
+        let app = Arc::clone(&cs).router().layer(axum::Extension(scope));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let uds_path = dir.path().join("sccache.sock");
+        let endpoint = format!("http://{addr}/build/rust/");
+        let src_file = dir.path().join("lib.rs");
+        std::fs::write(
+            &src_file,
+            "pub fn sccache_webdav_probe(x: i32) -> i32 { x.wrapping_mul(7).wrapping_add(3) }\n",
+        )
+        .unwrap();
+        let out1 = dir.path().join("out1");
+        let out2 = dir.path().join("out2");
+        std::fs::create_dir_all(&out1).unwrap();
+        std::fs::create_dir_all(&out2).unwrap();
+
+        let run_sccache = |args: &[&str]| -> std::process::Output {
+            let mut cmd = std::process::Command::new("sccache");
+            cmd.args(args)
+                .env("SCCACHE_SERVER_UDS", &uds_path)
+                .env("SCCACHE_WEBDAV_ENDPOINT", &endpoint)
+                .env("SCCACHE_IDLE_TIMEOUT", "60")
+                .env("CARGO_INCREMENTAL", "0")
+                .env("NO_PROXY", "127.0.0.1,localhost")
+                .env_remove("HTTP_PROXY")
+                .env_remove("http_proxy")
+                .env_remove("SCCACHE_DIR")
+                .env_remove("SCCACHE_SERVER_PORT");
+            cmd.output().expect("spawn sccache")
+        };
+
+        let c1 = run_sccache(&[
+            "rustc",
+            "--edition=2021",
+            "--crate-name=probe",
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-C",
+            "metadata=1",
+            src_file.to_str().unwrap(),
+            "--out-dir",
+            out1.to_str().unwrap(),
+        ]);
+        assert!(
+            c1.status.success(),
+            "first sccache compile failed: {}",
+            String::from_utf8_lossy(&c1.stderr)
+        );
+
+        let c2 = run_sccache(&[
+            "rustc",
+            "--edition=2021",
+            "--crate-name=probe",
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-C",
+            "metadata=1",
+            src_file.to_str().unwrap(),
+            "--out-dir",
+            out2.to_str().unwrap(),
+        ]);
+        assert!(
+            c2.status.success(),
+            "second sccache compile failed: {}",
+            String::from_utf8_lossy(&c2.stderr)
+        );
+
+        let stats_out = run_sccache(&["--show-stats"]);
+        let _ = run_sccache(&["--stop-server"]);
+        srv.abort();
+
+        assert!(stats_out.status.success());
+        let stats = String::from_utf8_lossy(&stats_out.stdout);
+        let stat_val = |label: &str| -> u64 {
+            stats
+                .lines()
+                .find_map(|line| {
+                    let rest = line.trim().strip_prefix(label)?;
+                    if !rest.starts_with(char::is_whitespace) {
+                        return None;
+                    }
+                    rest.split_whitespace().next()?.parse::<u64>().ok()
+                })
+                .unwrap_or_else(|| panic!("missing {label:?} in sccache stats:\n{stats}"))
+        };
+
+        assert!(
+            !stats.to_ascii_lowercase().contains("read only"),
+            "sccache degraded to read-only WebDAV mode:\n{stats}"
+        );
+        assert_eq!(
+            stat_val("Cache write errors"),
+            0,
+            "sccache had WebDAV write errors:\n{stats}"
+        );
+        assert_eq!(
+            stat_val("Cache errors"),
+            0,
+            "sccache had WebDAV errors:\n{stats}"
+        );
+        assert_eq!(
+            stat_val("Cache misses"),
+            1,
+            "expected first compile to miss cache once:\n{stats}"
+        );
+        assert_eq!(
+            stat_val("Compilations"),
+            1,
+            "expected exactly one real compilation:\n{stats}"
+        );
+        assert_eq!(
+            stat_val("Cache hits"),
+            1,
+            "expected second compile to hit WebDAV cache:\n{stats}"
+        );
+    }
 }
