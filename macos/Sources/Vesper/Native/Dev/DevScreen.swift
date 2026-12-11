@@ -78,6 +78,8 @@ struct DevScreen: View {
     @Environment(\.vesperTheme) private var theme
     @State private var model = DevTerminalModel()
     @State private var reconnectSeq = 0
+    /// Step Into Run auto-attaches once per chat when its session is stopped.
+    @State private var autoStarted = false
     @State private var secureKeyboardEnabled = DevSecureKeyboardEntry.isEnabled
     /// Step Into Run defaults strictly to Terminal mode (never forcing labwc or
     /// spinning up a new VM); if the chat has an attached desktop VM, users can
