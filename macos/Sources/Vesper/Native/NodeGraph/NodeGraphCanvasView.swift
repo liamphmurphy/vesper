@@ -12,6 +12,8 @@ struct NodeGraphCanvasView: View {
     var interactive: Bool = false
     var showGrid: Bool = true
     var showControls: Bool = true
+    /// Optional pill badge rendered bottom-left on matching nodes (e.g. `"1 image"`).
+    var nodeBadgeById: [String: String] = [:]
 
     var onSelectNode: ((String?) -> Void)?
     var onActivateNode: ((String) -> Void)?
@@ -41,7 +43,7 @@ struct NodeGraphCanvasView: View {
                 Canvas { ctx, size in
                     drawCanvas(ctx: &ctx, size: size)
                 }
-                .background(theme.palette.surface)
+                .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface))
                 .contentShape(Rectangle())
                 .onCanvasScrollWheel { action in
                     switch action {
@@ -397,7 +399,19 @@ struct NodeGraphCanvasView: View {
 
         ctx.drawLayer { layer in
             layer.opacity = opacity
+            if node.shape == .card && node.tone == .human {
+                let haloRect = rect.insetBy(dx: -4 * viewport.scale, dy: -4 * viewport.scale)
+                let haloPath = Path(roundedRect: haloRect, cornerRadius: max(8, 12 * viewport.scale))
+                layer.fill(haloPath, with: .color(border.opacity(0.09)))
+            }
             layer.fill(shapePath, with: .color(bg))
+            if node.shape == .card && node.tone != .neutral {
+                layer.drawLayer { barLayer in
+                    barLayer.clip(to: shapePath)
+                    let barRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(2.5, 4 * viewport.scale))
+                    barLayer.fill(Path(barRect), with: .color(border))
+                }
+            }
             layer.stroke(shapePath, with: .color(border), style: strokeStyle)
 
             if viewport.scale >= 0.45 {
@@ -441,7 +455,26 @@ struct NodeGraphCanvasView: View {
             ctx.fill(Path(ellipseIn: dotRect), with: .color(theme.palette.accent))
         }
 
-        if !node.subtitle.isEmpty {
+        if let badge = nodeBadgeById[node.id], !badge.isEmpty {
+            let badgeFont = Font.system(size: max(8, 9.5 * scale), weight: .semibold)
+            let resolved = ctx.resolve(
+                Text(badge)
+                    .font(badgeFont)
+                    .foregroundStyle(theme.palette.accent)
+            )
+            let textSize = resolved.measure(in: CGSize(width: rect.width - pad * 2, height: 18 * scale))
+            let bPadX = 6 * scale
+            let bPadY = 2 * scale
+            let bRect = CGRect(
+                x: rect.minX + pad,
+                y: y + 15 * scale,
+                width: textSize.width + bPadX * 2,
+                height: textSize.height + bPadY * 2
+            )
+            let bPath = Path(roundedRect: bRect, cornerRadius: bRect.height * 0.5)
+            ctx.fill(bPath, with: .color(theme.swiftUIColor("accent-soft", fallback: theme.palette.accent.opacity(0.16))))
+            ctx.draw(resolved, at: CGPoint(x: bRect.midX, y: bRect.midY), anchor: .center)
+        } else if !node.subtitle.isEmpty {
             let sub = Text(node.subtitle)
                 .font(.system(size: max(8, 10.5 * scale)))
                 .foregroundStyle(theme.palette.secondaryText)
