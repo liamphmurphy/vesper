@@ -280,6 +280,27 @@ pub async fn open_page(
     Ok((a, v))
 }
 
+/// Like [`open_page`], but also finds a page that is only a suggestion so far
+/// (no published version), so its review can be listed or withdrawn.
+pub async fn open_page_for_review(
+    conn: &mut PgConnection,
+    ws: Uuid,
+    reference: &str,
+) -> Result<Artifact, AppError> {
+    match open_page(conn, ws, reference).await {
+        Err(AppError::NotFound) => {}
+        other => return other.map(|(a, _)| a),
+    }
+    let viewer = pageview::from().user_id;
+    let a = match Uuid::parse_str(reference) {
+        Ok(id) => get_artifact(conn, ws, id, viewer).await?,
+        Err(_) => {
+            links::get_note_by_path(conn, ws, &links::normalize_path(reference), viewer).await?
+        }
+    };
+    a.filter(|a| a.r#type == "note").ok_or(AppError::NotFound)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PagePatch {
     pub before: String,

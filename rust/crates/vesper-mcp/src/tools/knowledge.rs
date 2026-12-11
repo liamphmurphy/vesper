@@ -4446,7 +4446,8 @@ async fn list_page_reviews(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let input: PageRefIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "list_page_reviews").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
+    let a =
+        wiki::open_page_for_review(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let rows = fetch_page_reviews(&ctx.deps.pool, ws, a.id, Some(scope.user_id)).await?;
     let out: Vec<Value> = rows
         .iter()
@@ -4484,7 +4485,8 @@ async fn withdraw_suggestion(ctx: ToolContext, args: Value) -> Result<Value, Mcp
     let input: WithdrawIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "withdraw_suggestion").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
+    let a =
+        wiki::open_page_for_review(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let v = fetch_artifact_version(
         &ctx.deps.pool,
         ws,

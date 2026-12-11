@@ -14,6 +14,7 @@ use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use vesper_core::pageview;
 use vesper_harness::agentdef::RESERVED_MCP_NAME;
 use vesper_runner::agents::assistant::KIND_ASSISTANT;
 use vesper_runner::agents::tokens::{
@@ -94,6 +95,10 @@ pub async fn dispatch_tool(
         ));
     }
 
+    // The person a chat or coordinator run acts for: their private pages are
+    // visible and the page's persona controls (not forced suggestions) decide
+    // writes. Other runs see Knowledge as a run.
+    let mut person = None;
     if let Some(run_id) = caller.run_id {
         let run = run_store::get_run(&deps.pool, run_id, caller.agent.workspace_id)
             .await?
@@ -123,6 +128,7 @@ pub async fn dispatch_tool(
                 if session.workspace_id != caller.agent.workspace_id {
                     return Err(McpError::not_found("not found"));
                 }
+                person = Some(session.created_by);
                 if !ASIDE_TOOLS.contains(&name) && is_aside_run(&run) {
                     return Err(McpError::conflict(format!(
                         "{name} isn't available in an aside, which only reads"
@@ -144,6 +150,7 @@ pub async fn dispatch_tool(
                 if session.workspace_id != caller.agent.workspace_id {
                     return Err(McpError::not_found("not found"));
                 }
+                person = Some(session.created_by);
                 if TERMINAL.contains(&run.state.as_str()) {
                     return Err(McpError::conflict(format!(
                         "space coordinator run is {}",
@@ -189,13 +196,7 @@ pub async fn dispatch_tool(
         }
     }
 
-    let normalized_args = if args.is_null() { json!({}) } else { args };
-    let ctx = ToolContext {
-        deps: deps.clone(),
-        caller: caller.clone(),
-        tool_name: tool.name.clone(),
-    };
-    (tool.handler)(ctx, normalized_args).await
+    invoke(deps, caller, tool, args, person).await
 }
 
 /// Audited tool dispatch for callbacks issued from inside `run_script`.
@@ -237,13 +238,30 @@ pub(crate) async fn dispatch_script_tool(
         return Err(McpError::conflict(format!("{label} is {}", live_run.state)));
     }
 
+    invoke(deps, caller, tool, args, Some(session.created_by)).await
+}
+
+/// Calls `tool` as `person`'s chat when there is one, and otherwise as a run
+/// that never sees private pages (Go's `pageview.Run`, then
+/// `pageview.IncludeAgents(pageview.Person(..), true)` for chats).
+async fn invoke(
+    deps: &Deps,
+    caller: &Caller,
+    tool: &crate::ToolDef,
+    args: Value,
+    person: Option<Uuid>,
+) -> Result<Value, McpError> {
     let normalized_args = if args.is_null() { json!({}) } else { args };
     let ctx = ToolContext {
         deps: deps.clone(),
         caller: caller.clone(),
         tool_name: tool.name.clone(),
     };
-    (tool.handler)(ctx, normalized_args).await
+    let call = (tool.handler)(ctx, normalized_args);
+    match person {
+        Some(id) => pageview::person(id, pageview::include_agents(true, call)).await,
+        None => pageview::run(call).await,
+    }
 }
 
 // ---------------------------------------------------------------------------

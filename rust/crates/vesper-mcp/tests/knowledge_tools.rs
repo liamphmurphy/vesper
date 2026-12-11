@@ -185,6 +185,17 @@ impl Harness {
         (def.handler)(ctx, args).await
     }
 
+    /// Calls `tool` through the audited dispatch path, as `/mcp` does.
+    async fn dispatch(&self, tool: &str, args: Value) -> Result<Value, McpError> {
+        vesper_mcp::transport::dispatch_tool(
+            &self.deps,
+            &self.caller_for(Some(self.run_id)),
+            tool,
+            args,
+        )
+        .await
+    }
+
     async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
         self.call_with_deps(self.deps.clone(), Some(self.run_id), tool, args)
             .await
@@ -379,4 +390,81 @@ async fn canvas_read_reads_the_chat_canvas_and_its_versions() {
         .await
         .expect("canvas_read v1");
     assert_eq!(first["body"], "first");
+}
+
+#[tokio::test]
+async fn create_page_from_a_persons_chat_publishes_a_page_they_can_open() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let out = h
+        .dispatch(
+            "create_page",
+            json!({"title": "Haircut routine", "folder": "notes", "body": "Curtain flow."}),
+        )
+        .await
+        .expect("create_page");
+    assert_eq!(out["state"], "published", "{out}");
+    let id = out["id"].as_str().unwrap().to_owned();
+
+    let listed = h
+        .dispatch("list_pages", json!({"folder": "notes"}))
+        .await
+        .expect("list_pages");
+    assert!(listed.to_string().contains(&id), "{listed}");
+    let read = h
+        .dispatch("read_page", json!({"ref": "notes/Haircut routine"}))
+        .await
+        .expect("read_page by path");
+    assert!(read.to_string().contains("Curtain flow."), "{read}");
+
+    // The person's private pages are visible to their chat, as in Go.
+    let (private, _) = make_page(&h, "Private plans", "private", Some(h.user)).await;
+    let read = h
+        .dispatch("read_artifact", json!({"artifact": private.to_string()}))
+        .await
+        .expect("read_artifact private");
+    assert_eq!(read["title"], "Private plans", "{read}");
+}
+
+#[tokio::test]
+async fn a_suggested_new_page_can_be_reviewed_and_reaches_the_inbox() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let out = h
+        .dispatch(
+            "create_page",
+            json!({"title": "Proposal", "folder": "notes", "body": "Idea.", "suggest": true}),
+        )
+        .await
+        .expect("create_page suggest");
+    assert_eq!(out["state"], "suggested", "{out}");
+    let id = out["id"].as_str().unwrap().to_owned();
+    let version = out["version_id"].as_str().unwrap().to_owned();
+
+    for reference in [id.as_str(), "notes/Proposal"] {
+        let reviews = h
+            .dispatch("list_page_reviews", json!({"ref": reference}))
+            .await
+            .unwrap_or_else(|e| panic!("list_page_reviews {reference}: {e:?}"));
+        assert_eq!(reviews["page_id"], json!(id), "{reviews}");
+        assert!(reviews.to_string().contains(&version), "{reviews}");
+    }
+
+    let inbox = h
+        .dispatch("list_inbox", json!({}))
+        .await
+        .expect("list_inbox");
+    assert!(
+        inbox.to_string().contains(&format!("suggestion:{version}")),
+        "{inbox}"
+    );
+
+    h.dispatch(
+        "withdraw_suggestion",
+        json!({"ref": id, "version_id": version}),
+    )
+    .await
+    .expect("withdraw_suggestion");
 }
