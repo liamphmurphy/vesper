@@ -386,7 +386,15 @@ mod tests {
         assert_eq!(out["commands"]["lint"][0]["run"], "make lint");
         assert_eq!(PrGates.normalize_repo_config(&out).expect("again"), out);
 
-        let bad = json!({"version": 2});
+        let v2 = json!({
+            "version": 2,
+            "checks": [{"id": "lint-check", "gate": "lint", "run": " make lint "}]
+        });
+        let out_v2 = PrGates.normalize_repo_config(&v2).expect("normalized v2");
+        assert_eq!(out_v2["version"], 2);
+        assert_eq!(out_v2["commands"]["lint"][0]["run"], "make lint");
+
+        let bad = json!({"version": 99});
         assert!(PrGates.normalize_repo_config(&bad).is_err());
     }
 
