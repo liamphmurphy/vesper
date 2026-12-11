@@ -9,14 +9,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
-use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
+use vesper_guest_proto::{ExecReq, FileWrite, PORT_DISPLAY, StartDesktopReq};
 
 use super::microvm_backend::{MicroVm, RunVm, guest_err, or_cancelled, path_clean, path_join};
 use super::microvm_trust::apply_trust_env;
-use super::sandbox_shared::{DevPty, HOME_PATH, RunPtyBackend, ScriptOutcome, WORKSPACE_PATH};
+use super::sandbox_shared::{
+    DevPty, HOME_PATH, RunPtyBackend, ScriptOutcome, WORKSPACE_PATH, WorktreeFileEntry,
+    WorktreeFileWrite,
+};
 use super::terminal_shared::{
     DEV_PROFILE_PATH, DEV_TERMINAL_LANG, GuestPty, collect_output, term_size,
 };
+use super::worktree_sync::{is_reserved_sync_path, validate_sync_rel_path};
 use crate::microvm::Vm;
 use crate::microvm::driver::{BoxFuture, ByteStream};
 
@@ -245,6 +249,162 @@ impl MicroVm {
             },
         }
     }
+
+    /// Walks regular files inside the chat run's microVM worktree, excluding
+    /// reserved metadata directories (`.git`, `.vesper-run`, `.lazyagents`).
+    pub async fn walk_run_worktree(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+    ) -> io::Result<Vec<WorktreeFileEntry>> {
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = async {
+            let vm = self
+                .leased_vm(&rvm)
+                .await
+                .ok_or_else(|| io::Error::other(format!("run microVM {run_id} is not running")))?;
+            let root = resolve_run_work_dir(work_dir);
+            let entries = or_cancelled(ctx, async {
+                vm.client().walk_dir(&root, 0).await.map_err(guest_err)
+            })
+            .await?;
+            let mut out = Vec::new();
+            for e in entries {
+                if e.is_dir {
+                    continue;
+                }
+                let rel = e.rel.trim_start_matches("./").trim_start_matches('/');
+                if rel.is_empty() || is_reserved_sync_path(rel) {
+                    continue;
+                }
+                if validate_sync_rel_path(rel).is_err() {
+                    continue;
+                }
+                out.push(WorktreeFileEntry {
+                    path: rel.to_string(),
+                    size: u64::try_from(e.size).unwrap_or(0),
+                    mode: e.mode,
+                    mod_time_unix_ns: e.mod_time_unix_ns,
+                });
+            }
+            Ok(out)
+        }
+        .await;
+        self.release_vm(&rvm).await;
+        res
+    }
+
+    /// Reads one relative file from the chat run's microVM worktree.
+    pub async fn read_run_worktree_file(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        rel_path: &str,
+        limit: usize,
+    ) -> io::Result<Vec<u8>> {
+        let rel = validate_sync_rel_path(rel_path)
+            .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = async {
+            let vm = self
+                .leased_vm(&rvm)
+                .await
+                .ok_or_else(|| io::Error::other(format!("run microVM {run_id} is not running")))?;
+            let root = resolve_run_work_dir(work_dir);
+            let full = path_clean(&path_join(&root, &rel));
+            let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+            or_cancelled(ctx, async {
+                vm.client().read_file(&full, lim).await.map_err(guest_err)
+            })
+            .await
+        }
+        .await;
+        self.release_vm(&rvm).await;
+        res
+    }
+
+    /// Writes a batch of files into the chat run's microVM worktree as uid/gid 1000.
+    pub async fn write_run_worktree_files(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        files: Vec<WorktreeFileWrite>,
+    ) -> io::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let root = resolve_run_work_dir(work_dir);
+        let mut guest_files = Vec::with_capacity(files.len());
+        for f in files {
+            let rel = validate_sync_rel_path(&f.path)
+                .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+            let full = path_clean(&path_join(&root, &rel));
+            guest_files.push(FileWrite {
+                path: full,
+                data: f.data,
+                mode: if f.mode == 0 { 0o644 } else { f.mode & 0o777 },
+                uid: 1000,
+                gid: 1000,
+            });
+        }
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = async {
+            let vm = self
+                .leased_vm(&rvm)
+                .await
+                .ok_or_else(|| io::Error::other(format!("run microVM {run_id} is not running")))?;
+            or_cancelled(ctx, async {
+                vm.client()
+                    .write_files(guest_files)
+                    .await
+                    .map_err(guest_err)
+            })
+            .await
+        }
+        .await;
+        self.release_vm(&rvm).await;
+        res
+    }
+
+    /// Deletes a batch of relative paths from the chat run's microVM worktree.
+    pub async fn delete_run_worktree_files(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        rel_paths: Vec<String>,
+    ) -> io::Result<()> {
+        if rel_paths.is_empty() {
+            return Ok(());
+        }
+        let root = resolve_run_work_dir(work_dir);
+        let mut full_paths = Vec::with_capacity(rel_paths.len());
+        for p in rel_paths {
+            let rel = validate_sync_rel_path(&p)
+                .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+            full_paths.push(path_clean(&path_join(&root, &rel)));
+        }
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let res = async {
+            let vm = self
+                .leased_vm(&rvm)
+                .await
+                .ok_or_else(|| io::Error::other(format!("run microVM {run_id} is not running")))?;
+            or_cancelled(ctx, async {
+                vm.client()
+                    .unlink_paths(full_paths, false)
+                    .await
+                    .map_err(guest_err)
+            })
+            .await
+        }
+        .await;
+        self.release_vm(&rvm).await;
+        res
+    }
 }
 
 impl RunPtyBackend for MicroVm {
@@ -281,6 +441,52 @@ impl RunPtyBackend for MicroVm {
     ) -> BoxFuture<'a, io::Result<Box<dyn ByteStream>>> {
         Box::pin(MicroVm::open_run_display_stream(
             self, ctx, run_id, width, height, scale_x100,
+        ))
+    }
+
+    fn walk_run_worktree<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+    ) -> BoxFuture<'a, io::Result<Vec<WorktreeFileEntry>>> {
+        Box::pin(MicroVm::walk_run_worktree(self, ctx, run_id, work_dir))
+    }
+
+    fn read_run_worktree_file<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        rel_path: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+        Box::pin(MicroVm::read_run_worktree_file(
+            self, ctx, run_id, work_dir, rel_path, limit,
+        ))
+    }
+
+    fn write_run_worktree_files<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        files: Vec<WorktreeFileWrite>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::write_run_worktree_files(
+            self, ctx, run_id, work_dir, files,
+        ))
+    }
+
+    fn delete_run_worktree_files<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        rel_paths: Vec<String>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::delete_run_worktree_files(
+            self, ctx, run_id, work_dir, rel_paths,
         ))
     }
 }

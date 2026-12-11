@@ -187,4 +187,16 @@ final class DesktopViewerTests: XCTestCase {
         let timeoutErr: Error = APIError.timeout
         XCTAssertEqual(timeoutErr.localizedDescription, "Vesper didn't answer in time.")
     }
+
+    func testStepIntoRunSyncCommandFormatting() {
+        let base = URL(string: "https://vesper.tailnet.ts.net:8443")!
+        XCTAssertEqual(
+            DevTerminalLogic.syncCommand(base: base, port: 4102, chatId: "chat-abc"),
+            "vesper sync --url https://vesper.tailnet.ts.net:4102 --dir ."
+        )
+        XCTAssertEqual(
+            DevTerminalLogic.syncCommand(base: base, port: nil, chatId: "chat-abc"),
+            "vesper sync --api-url https://vesper.tailnet.ts.net:8443 --chat chat-abc --attach --dir ."
+        )
+    }
 }

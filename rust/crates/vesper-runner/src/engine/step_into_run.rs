@@ -16,6 +16,7 @@ use super::execution::Ctx;
 use super::runner_lifecycle::Runner;
 use super::sandbox_shared::RunPtyBackend;
 use super::terminal_shared::{OpenDisplayFn, OpenPtyFn, terminal_router_with_display};
+use super::worktree_sync::worktree_sync_router;
 use crate::runs::chat::ChatMessageInput;
 use crate::runs::chat_dev_session::{
     DevSessionEditedFile, HandBackPayload, MAX_HANDOFF_DIFF_BYTES, format_human_edits_handoff,
@@ -404,15 +405,17 @@ impl Runner {
         }
     }
 
-    /// HTTP/WebSocket router for a chat run's Step Into Run terminal (`/ws`)
-    /// and lazy live GUI (`/display` directly against the active run VM).
+    /// HTTP/WebSocket router for a chat run's Step Into Run terminal (`/ws`),
+    /// lazy live GUI (`/display` directly against the active run VM), and live
+    /// bidirectional worktree sync (`/sync/*`).
     pub fn chat_dev_session_handler(self: &Arc<Self>, run_id: String, repo_dir: String) -> Router {
         let r = Arc::clone(self);
         let pty_run_id = run_id.clone();
+        let pty_repo_dir = repo_dir.clone();
         let open_pty: OpenPtyFn = Arc::new(move |cancel, cols, rows| {
             let r = Arc::clone(&r);
             let run_id = pty_run_id.clone();
-            let repo_dir = repo_dir.clone();
+            let repo_dir = pty_repo_dir.clone();
             Box::pin(async move {
                 let rb = r
                     .caps
@@ -424,9 +427,10 @@ impl Runner {
             })
         });
         let rd = Arc::clone(self);
+        let disp_run_id = run_id.clone();
         let open_display: OpenDisplayFn = Arc::new(move |cancel| {
             let r = Arc::clone(&rd);
-            let run_id = run_id.clone();
+            let run_id = disp_run_id.clone();
             Box::pin(async move {
                 let rb = r
                     .caps
@@ -437,13 +441,23 @@ impl Runner {
                     .await
             })
         });
-        terminal_router_with_display(
+        let mut router = terminal_router_with_display(
             self.cfg.playgrounds.origins.clone(),
             self.terminal_auth.clone(),
             "[vesper] failed to attach run microVM terminal: ",
             open_pty,
             Some(open_display),
-        )
+        );
+        if let Some(rb) = self.caps.run_pty.clone() {
+            router = router.merge(worktree_sync_router(
+                rb,
+                run_id,
+                repo_dir,
+                self.cfg.playgrounds.origins.clone(),
+                self.terminal_auth.clone(),
+            ));
+        }
+        router
     }
 }
 

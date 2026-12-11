@@ -74,6 +74,54 @@ pub fn origin(scheme: Option<&str>, host: Option<&str>, port: Option<i64>) -> Op
     }
 }
 
+fn shell_quote_arg(raw: &str) -> String {
+    if !raw.is_empty()
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._/:@[]".contains(&b))
+    {
+        return raw.to_string();
+    }
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+/// Builds a copy-ready `vesper sync` CLI command for a Step Into Run session.
+///
+/// Prefers the direct attached dev session URL (`--url http(s)://host:port`)
+/// when `port` is active; otherwise falls back to `--api-url ... --chat ... --attach`.
+pub fn sync_command(
+    scheme: Option<&str>,
+    host: Option<&str>,
+    port: Option<i64>,
+    api_base_url: Option<&str>,
+    chat_id: Option<&str>,
+) -> Option<String> {
+    if let (Some(h), Some(p)) = (host.filter(|h| !h.is_empty()), port)
+        && (1..=65535).contains(&p)
+    {
+        let proto = if scheme.is_some_and(|s| s.eq_ignore_ascii_case("https")) {
+            "https"
+        } else {
+            "http"
+        };
+        let url = format!("{proto}://{}:{p}", bracket_host(h));
+        return Some(format!(
+            "vesper sync --url {} --dir .",
+            shell_quote_arg(&url)
+        ));
+    }
+    let api = api_base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .trim_end_matches('/');
+    let chat = chat_id.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(format!(
+        "vesper sync --api-url {} --chat {} --attach --dir .",
+        shell_quote_arg(api),
+        shell_quote_arg(chat)
+    ))
+}
+
 pub fn resize_message(cols: i64, rows: i64) -> String {
     format!(
         "{{\"type\":\"resize\",\"cols\":{},\"rows\":{}}}",
@@ -402,6 +450,23 @@ pub fn en_tl_term_origin(
     port: Option<i64>,
 ) -> Option<String> {
     origin(scheme.as_deref(), host.as_deref(), port)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_sync_command(
+    scheme: Option<String>,
+    host: Option<String>,
+    port: Option<i64>,
+    api_base_url: Option<String>,
+    chat_id: Option<String>,
+) -> Option<String> {
+    sync_command(
+        scheme.as_deref(),
+        host.as_deref(),
+        port,
+        api_base_url.as_deref(),
+        chat_id.as_deref(),
+    )
 }
 
 #[uniffi::export]
@@ -965,5 +1030,45 @@ mod tests {
             "2 files · +15 −3"
         );
         assert_eq!(edited_summary(&[]), "Clean working tree");
+    }
+
+    #[test]
+    fn sync_command_formats_direct_and_api_fallback() {
+        assert_eq!(
+            sync_command(
+                Some("http"),
+                Some("127.0.0.1"),
+                Some(4100),
+                Some("http://127.0.0.1:8080"),
+                Some("chat-123"),
+            )
+            .as_deref(),
+            Some("vesper sync --url http://127.0.0.1:4100 --dir .")
+        );
+        assert_eq!(
+            sync_command(
+                Some("https"),
+                Some("vesper.tailnet.ts.net"),
+                Some(4101),
+                None,
+                None,
+            )
+            .as_deref(),
+            Some("vesper sync --url https://vesper.tailnet.ts.net:4101 --dir .")
+        );
+        assert_eq!(
+            sync_command(
+                Some("https"),
+                Some("vesper.tailnet.ts.net"),
+                None,
+                Some("https://vesper.tailnet.ts.net/"),
+                Some("chat-123"),
+            )
+            .as_deref(),
+            Some(
+                "vesper sync --api-url https://vesper.tailnet.ts.net --chat chat-123 --attach --dir ."
+            )
+        );
+        assert_eq!(sync_command(None, None, None, None, Some("chat-123")), None);
     }
 }
