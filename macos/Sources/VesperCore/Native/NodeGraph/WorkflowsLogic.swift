@@ -338,8 +338,8 @@ public enum WorkflowsLogic {
                 id: "\(runStepPrefix)\(node.id)",
                 title: node.title,
                 subtitle: subtitle,
-                trailing: trailing,
-                status: tone
+                status: tone,
+                trailing: trailing
             )
         }
 
