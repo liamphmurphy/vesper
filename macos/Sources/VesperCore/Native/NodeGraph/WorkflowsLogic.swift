@@ -290,9 +290,10 @@ public enum WorkflowsLogic {
 
     public static func buildWorkflowRunNavModel(
         run: API.WorkflowRun,
-        selectedNodeId: String?
+        selectedNodeId: String?,
+        selectedArtifactId: String? = nil
     ) -> NavModel {
-        let stepByNodeId = Dictionary(run.steps.map { ($0.nodeId, $0) }, uniquingKeysWith: { _, latest in latest })
+        let progress = runProgress(for: run)
         let runTone: Tone = switch run.state {
         case .done: .done
         case .waiting: .human
@@ -307,8 +308,9 @@ public enum WorkflowsLogic {
             actions.append(NavAction(id: runOpenWorkflowAction, label: "Edit workflow", icon: "edit"))
         }
 
-        let stepItems: [NavItem] = run.graph.nodes.map { node in
-            let step = stepByNodeId[node.id]
+        let stepItems: [NavItem] = progress.items.map { item in
+            let node = item.node
+            let step = item.step
             let tone: Tone? = step.map { s in
                 switch s.state {
                 case .done: .done
@@ -323,36 +325,72 @@ public enum WorkflowsLogic {
                 let label = step.checkResult.isEmpty ? step.state.rawValue : step.checkResult
                 return step.attempt > 1 ? "\(label) \u{00B7} attempt \(step.attempt)" : label
             }()
+            let trailing: String? = {
+                if item.imageCount > 0 {
+                    return "\(item.imageCount) img"
+                }
+                if let secs = item.durationSeconds, item.state == .done {
+                    return "\(secs)s"
+                }
+                return nil
+            }()
             return NavItem(
                 id: "\(runStepPrefix)\(node.id)",
                 title: node.title,
                 subtitle: subtitle,
+                trailing: trailing,
                 status: tone
             )
+        }
+
+        let artifacts = runArtifacts(for: run)
+        var sections: [NavSection] = [
+            NavSection(id: "summary", items: [
+                NavItem(
+                    id: "run-state",
+                    title: "v\(run.version) \u{00B7} \(runStateLabel(run.state))",
+                    status: runTone,
+                    disabled: true
+                ),
+            ]),
+            NavSection(
+                id: "steps",
+                title: "Steps",
+                items: stepItems,
+                badge: stepItems.isEmpty ? nil : NavBadge(text: "\(progress.completedCount)/\(progress.totalCount)"),
+                emptyText: "No steps."
+            ),
+        ]
+
+        if !artifacts.isEmpty {
+            let artifactItems = artifacts.map { img in
+                NavItem(
+                    id: "\(runArtifactPrefix)\(img.id)",
+                    title: img.filename.isEmpty ? "Image \(img.id.prefix(6))" : img.filename,
+                    subtitle: ChatCardDisplay.formattedFileSize(img.sizeBytes),
+                    icon: "image"
+                )
+            }
+            sections.append(NavSection(
+                id: "artifacts",
+                title: "Artifacts",
+                items: artifactItems,
+                badge: NavBadge(text: "\(artifacts.count)")
+            ))
+        }
+
+        let selectedId: String? = if let selectedArtifactId, !selectedArtifactId.isEmpty {
+            "\(runArtifactPrefix)\(selectedArtifactId)"
+        } else {
+            selectedNodeId.map { "\(runStepPrefix)\($0)" }
         }
 
         return NavModel(
             id: workflowRunNavId,
             title: run.name,
             actions: actions,
-            sections: [
-                NavSection(id: "summary", items: [
-                    NavItem(
-                        id: "run-state",
-                        title: "v\(run.version) \u{00B7} \(runStateLabel(run.state))",
-                        status: runTone,
-                        disabled: true
-                    ),
-                ]),
-                NavSection(
-                    id: "steps",
-                    title: "Steps",
-                    items: stepItems,
-                    badge: stepItems.isEmpty ? nil : NavBadge(text: "\(stepItems.count)"),
-                    emptyText: "No steps."
-                ),
-            ],
-            selectedId: selectedNodeId.map { "\(runStepPrefix)\($0)" }
+            sections: sections,
+            selectedId: selectedId
         )
     }
 
@@ -360,6 +398,7 @@ public enum WorkflowsLogic {
         case back
         case openWorkflow
         case selectNode(String)
+        case selectArtifact(String)
     }
 
     public static func workflowRunNavAction(for command: NativeCommand) -> WorkflowRunNavAction? {
@@ -369,8 +408,13 @@ public enum WorkflowsLogic {
         case .navAction(workflowRunNavId, runOpenWorkflowAction, _, _):
             return .openWorkflow
         case .navActivate(workflowRunNavId, let itemId, _):
-            guard itemId.hasPrefix(runStepPrefix) else { return nil }
-            return .selectNode(String(itemId.dropFirst(runStepPrefix.count)))
+            if itemId.hasPrefix(runStepPrefix) {
+                return .selectNode(String(itemId.dropFirst(runStepPrefix.count)))
+            }
+            if itemId.hasPrefix(runArtifactPrefix) {
+                return .selectArtifact(String(itemId.dropFirst(runArtifactPrefix.count)))
+            }
+            return nil
         default:
             return nil
         }

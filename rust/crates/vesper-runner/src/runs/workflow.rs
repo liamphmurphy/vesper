@@ -172,11 +172,11 @@ impl Service {
     /// The engine over this service's pool, catalog and stand-ins (Go
     /// `workflows`).
     pub fn workflows(&self) -> WorkflowEngine {
-        WorkflowEngine::new(
-            self.pool.clone(),
-            self.chat_catalog(),
-            self.workflow_seams.clone().unwrap_or_default(),
-        )
+        let mut seams = self.workflow_seams.clone().unwrap_or_default();
+        if seams.gemini_image_status.is_none() {
+            seams.gemini_image_status = self.gemini_image_status.clone();
+        }
+        WorkflowEngine::new(self.pool.clone(), self.chat_catalog(), seams)
     }
 }
 

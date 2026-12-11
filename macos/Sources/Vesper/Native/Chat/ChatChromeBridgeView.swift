@@ -221,7 +221,7 @@ struct ChatChromeBridge: View {
                 connectorApprovals: context.store.entry(API.listConnectorApprovals(id: id)).data?.approvals ?? [],
                 secretApprovals: context.store.entry(API.listApiSecretApprovals(id: id)).data?.approvals ?? [],
                 vmDepRequests: context.store.entry(API.listChatVMDependencies(id: id)).data?.requests ?? []
-            )
+            ) || (context.store.entry(API.listChatWorkflowRuns(id: id)).data?.runs.contains { $0.state == .waiting } ?? false)
         } ?? false
         let tabActivity = TabStripLogic.chatTabActivity(
             state: session?.state,

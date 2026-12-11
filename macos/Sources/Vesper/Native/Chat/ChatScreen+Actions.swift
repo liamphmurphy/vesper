@@ -265,8 +265,9 @@ extension ChatScreen {
         do {
             _ = try await context.store.mutate(
                 API.startChatWorkflow(id: chatId, body: API.WorkflowRunStart(input: input, workflowId: workflowId)),
-                invalidating: QueryInvalidation(resources: ["chats", "workflows"])
+                invalidating: QueryInvalidation(resources: ["chats", "workflows", "workflow-runs"])
             )
+            _ = await context.store.refetch(API.listChatWorkflowRuns(id: chatId))
             return nil
         } catch {
             return (error as? APIError)?.userMessage ?? error.localizedDescription
