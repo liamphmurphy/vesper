@@ -129,6 +129,14 @@ struct WorkflowStatusPill: View {
                 theme.swiftUIColor("pill-neutral-bg", fallback: theme.palette.surface),
                 theme.palette.border
             )
+        default:
+            return (
+                labelOverride ?? state.rawValue.capitalized,
+                theme.palette.tertiaryText,
+                theme.swiftUIColor("pill-neutral-fg", fallback: theme.palette.secondaryText),
+                theme.swiftUIColor("pill-neutral-bg", fallback: theme.palette.surface),
+                theme.palette.border
+            )
         }
     }
 

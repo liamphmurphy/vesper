@@ -235,6 +235,7 @@ public extension WorkflowsLogic {
                 case .failed: return .failed
                 case .skipped: return .skipped
                 case .stale: return .pending
+                default: return .pending
                 }
             }()
             let duration: Int? = {
