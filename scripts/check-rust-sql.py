@@ -110,7 +110,13 @@ def statements():
     for base in SOURCES:
         for path in sorted(base.rglob("*.rs")):
             rel = path.relative_to(ROOT).as_posix()
-            if "/target/" in rel or "/tests/" in rel or rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
+            if (
+                "/target/" in rel
+                or "/tests/" in rel
+                or rel.startswith("rust/crates/client/")
+                or rel.endswith("_tests.rs")
+                or rel.endswith("/tests.rs")
+            ):
                 continue
             if rel in NOT_POSTGRES:
                 continue

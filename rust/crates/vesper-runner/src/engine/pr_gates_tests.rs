@@ -1529,12 +1529,24 @@ checks:
     assert_eq!(tests_ch.subcommands[0].outcome, OUTCOME_DEFERRED);
     assert_eq!(tests_ch.subcommands[0].command, "ci: playwright-e2e");
 
-    // Now enforce a v2 `needs: [mac]` check when VESPER_MACOS is unset: must fail
-    // fast in <2s with OUTCOME_ERROR and cause_code == "probe_failed".
+    // Now enforce a v2 `needs: [mac]` check alongside a sibling `linux-rust`
+    // check when VESPER_MACOS is unset: the unmet `mac` capability probe must
+    // fail fast with OUTCOME_ERROR (`probe_failed`) WITHOUT cancelling the
+    // healthy sibling `linux-rust` lane, and subsequent `mac` checks in the
+    // same lane must also resolve to `probe_failed` rather than staying pending.
     let mac_cfg = crate::prgates::config::parse_yaml(
         br#"version: 2
 checks:
+  - id: linux-rust-build
+    gate: build
+    pool: linux-rust
+    run: mkdir -p .vesper-run && sleep 0.15 && echo ok > .vesper-run/linux-sibling-ran
   - id: mac-swift-build
+    gate: build
+    pool: mac
+    needs: [mac]
+    run: touch .vesper-run/mac-fake-green && exit 0
+  - id: mac-ios-build
     gate: build
     pool: mac
     needs: [mac]
@@ -1575,12 +1587,23 @@ checks:
         !ws.join(".vesper-run/mac-fake-green").exists(),
         "unmet mac check must not execute cmd.run"
     );
+    assert!(
+        ws.join(".vesper-run/linux-sibling-ran").exists(),
+        "healthy linux-rust sibling lane must still run when mac probe fails"
+    );
     assert_eq!(mac_rep.verdict, VERDICT_INCONCLUSIVE, "{mac_rep:?}");
     assert_eq!((mac_rep.failed_count, mac_rep.error_count), (0, 1));
     assert!(!can_auto_remediate(&mac_rep));
     let build_ch = mac_rep.checks.iter().find(|g| g.id == GATE_BUILD).unwrap();
     assert_eq!(build_ch.outcome, OUTCOME_ERROR);
     assert_eq!(build_ch.cause_code, "probe_failed");
+    assert_eq!(build_ch.subcommands.len(), 3, "{build_ch:?}");
+    assert_eq!(build_ch.subcommands[0].status, STATUS_PASSED);
+    assert_eq!(build_ch.subcommands[0].outcome, OUTCOME_PASS);
+    assert_eq!(build_ch.subcommands[1].outcome, OUTCOME_ERROR);
+    assert_eq!(build_ch.subcommands[1].cause_code, "probe_failed");
+    assert_eq!(build_ch.subcommands[2].outcome, OUTCOME_ERROR);
+    assert_eq!(build_ch.subcommands[2].cause_code, "probe_failed");
 
     e.finish().await;
 }
