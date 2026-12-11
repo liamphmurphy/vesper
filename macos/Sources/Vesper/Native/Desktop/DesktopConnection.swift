@@ -46,6 +46,10 @@ final class DesktopConnection {
         }
     }
 
+    /// `MAX_DISPLAY_FRAME_SIZE` (32 MiB) plus the 6-byte display header, from
+    /// `rust/crates/vesper-guest-proto/src/display.rs`.
+    static let maxDisplayMessageSize = (32 << 20) + 6
+
     private(set) var state: State = .disconnected
     private(set) var width: Int = 1280
     private(set) var height: Int = 800
@@ -138,6 +142,9 @@ final class DesktopConnection {
         config.httpCookieStorage = nil
         let session = URLSession(configuration: config, delegate: events, delegateQueue: nil)
         let task = session.webSocketTask(with: request)
+        // URLSession defaults to 1 MiB per message; a full raw BGRA frame is
+        // width x height x 4 at device scale (16 MB at 2560x1600).
+        task.maximumMessageSize = Self.maxDisplayMessageSize
         self.session = session
         self.task = task
         state = .connecting
