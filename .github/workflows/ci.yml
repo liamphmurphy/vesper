@@ -68,15 +68,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: xtask-lint
+          cache-on-failure: true
       - name: Swift entrypoint, vendor-agnostic, and gates parity lint
         env:
           VESPER_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           VESPER_HEAD_SHA: ${{ github.sha }}
-        run: |
-          make lint-macos lint-vendor-agnostic
-          if [ -f scripts/check-gates-ci-parity.py ]; then
-            python3 scripts/check-gates-ci-parity.py
-          fi
+          XTASK_TARGET_DIR: ${{ github.workspace }}/rust/target
+        run: make lint-macos lint-vendor-agnostic lint-gates-parity
 
   rust:
     name: rust workspace (fmt, clippy, test)

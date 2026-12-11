@@ -2,7 +2,7 @@ import Foundation
 import VesperClient
 
 // Port of desktop/src/deeplink.ts: vesper:// links, strictly validated. Only these shapes pass:
-//   run/<uuid> ticket/<KEY-1> epic/<uuid> page/<uuid> chat/<uuid> space/<uuid> spaces inbox mission calendar maps capture
+//   run/<uuid> ticket/<KEY-1> epic/<uuid> page/<uuid> chat/<uuid> space/<uuid> spaces inbox mission capture
 
 public let vesperScheme = "vesper"
 
