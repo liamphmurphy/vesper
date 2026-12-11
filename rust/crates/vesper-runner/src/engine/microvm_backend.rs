@@ -276,8 +276,6 @@ pub(crate) struct State {
     pub(crate) list_sem: tokio::sync::Semaphore,
     /// Caps the throwaway utility VMs checking usage at once.
     pub(crate) usage_sem: tokio::sync::Semaphore,
-    pub(crate) dev_vms:
-        StdMutex<HashMap<uuid::Uuid, crate::engine::microvm_dev_workspace::DevWorkspaceVm>>,
     pub(crate) desktop_manager: StdMutex<Option<Arc<crate::engine::desktop_vm::DesktopVmManager>>>,
     pub(crate) custom_apps:
         StdMutex<HashMap<uuid::Uuid, Arc<crate::engine::microvm_customapp::CustomAppVm>>>,
@@ -623,7 +621,6 @@ impl MicroVm {
                 list_sem: tokio::sync::Semaphore::new(
                     crate::engine::microvm_utility::MAX_CONCURRENT_LISTINGS,
                 ),
-                dev_vms: StdMutex::new(HashMap::new()),
                 desktop_manager: StdMutex::new(None),
                 custom_apps: StdMutex::new(HashMap::new()),
                 custom_app_rpc: StdMutex::new(None),
@@ -1798,7 +1795,6 @@ impl MicroVm {
             self.stop_run_vm(ctx, &id).await;
         }
         self.cleanup_playgrounds(ctx).await;
-        self.cleanup_dev_workspaces(ctx).await;
         self.cleanup_custom_apps(ctx).await;
         self.stop_spares().await;
         if let Some(m) = &self.cfg.macos {

@@ -3,6 +3,7 @@
 //!
 //! Ported from `server/internal/runner/microvm_step_into_run.go`.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,8 +12,11 @@ use tokio_util::sync::CancellationToken;
 use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
 
 use super::microvm_backend::{MicroVm, RunVm, guest_err, or_cancelled, path_clean, path_join};
-use super::microvm_dev_workspace::{GuestPty, collect_output, term_size};
-use super::sandbox_shared::{DevPty, RunPtyBackend, ScriptOutcome, WORKSPACE_PATH};
+use super::microvm_trust::apply_trust_env;
+use super::sandbox_shared::{DevPty, HOME_PATH, RunPtyBackend, ScriptOutcome, WORKSPACE_PATH};
+use super::terminal_shared::{
+    DEV_PROFILE_PATH, DEV_TERMINAL_LANG, GuestPty, collect_output, term_size,
+};
 use crate::microvm::Vm;
 use crate::microvm::driver::{BoxFuture, ByteStream};
 
@@ -32,6 +36,30 @@ pub fn resolve_run_work_dir(repo_dir: &str) -> String {
 }
 
 impl MicroVm {
+    /// Environment for Step Into Run interactive PTY sessions.
+    pub(crate) fn dev_shell_env(&self) -> HashMap<String, String> {
+        let mut env: HashMap<String, String> = [
+            ("HOME", HOME_PATH.to_string()),
+            ("USER", "node".to_string()),
+            ("LOGNAME", "node".to_string()),
+            ("TMPDIR", "/tmp".to_string()),
+            ("LANG", DEV_TERMINAL_LANG.to_string()),
+            ("NIX_REMOTE", "daemon".to_string()),
+            (
+                "PATH",
+                format!(
+                    "{DEV_PROFILE_PATH}/bin:{HOME_PATH}/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin"
+                ),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        self.apply_cache_env(&mut env);
+        apply_trust_env(&self.cfg.extra_ca_certs, &mut env);
+        env
+    }
+
     async fn leased_vm(&self, rvm: &Arc<RunVm>) -> Option<Arc<dyn Vm>> {
         rvm.st.lock().await.vm.clone()
     }

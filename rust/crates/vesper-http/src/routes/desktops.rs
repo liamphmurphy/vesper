@@ -20,10 +20,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vesper_guest_proto::display::{DISPLAY_HEADER_SIZE, MAX_DISPLAY_FRAME_SIZE};
 use vesper_proto::error::ErrorCode;
 use vesper_runner::engine::desktop_vm::{
-    CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq, DesktopOs,
-    DesktopScriptResult, DesktopSnapshotInfo, DesktopVmBackend, DesktopVmInfo,
+    CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq,
+    DesktopOpenBranchReq, DesktopOs, DesktopScriptResult, DesktopSnapshotInfo, DesktopVmBackend,
+    DesktopVmInfo,
 };
-use vesper_runner::engine::dev_workspace::pump_pty_websocket;
+use vesper_runner::engine::terminal_shared::pump_pty_websocket;
 use vesper_runner::microvm::driver::ByteStream;
 
 use crate::error::ApiError;
@@ -49,6 +50,7 @@ pub fn router() -> Router<AppState> {
             post(ensure_desktop_session),
         )
         .route("/api/v1/desktops/{id}/dev-overlay", post(sync_dev_overlay))
+        .route("/api/v1/desktops/{id}/open-branch", post(open_branch))
         .route("/api/v1/desktops/{id}/pty", get(pty_desktop))
         .route("/api/v1/desktops/{id}/stream", get(stream_desktop))
 }
@@ -95,7 +97,7 @@ async fn require_backend(state: &AppState) -> Result<Arc<dyn DesktopVmBackend>, 
 fn map_backend_err(err: String) -> ApiError {
     if err.contains("not found") {
         ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, err)
-    } else if err.contains("planned for PR") || err.contains("missing") {
+    } else if err.contains("planned for PR") || err.contains("missing") || err.contains("invalid") {
         ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, err)
     } else {
         ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, err)
@@ -259,6 +261,21 @@ async fn sync_dev_overlay(
     let backend = require_backend(&state).await?;
     let res = backend
         .sync_dev_overlay(&id, req)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(Json(res))
+}
+
+async fn open_branch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+    Json(req): Json<DesktopOpenBranchReq>,
+) -> Result<Json<DesktopScriptResult>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let res = backend
+        .open_branch(&id, req)
         .await
         .map_err(map_backend_err)?;
     Ok(Json(res))
@@ -577,6 +594,28 @@ mod tests {
             })
         }
 
+        fn open_branch(
+            &self,
+            id: &str,
+            req: DesktopOpenBranchReq,
+        ) -> BoxFuture<'_, Result<DesktopScriptResult, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                if req.repo_url.trim().is_empty() || req.branch.trim().is_empty() {
+                    return Err("invalid repo_url or branch".into());
+                }
+                let g = self.vm.lock().await;
+                let _vm = g
+                    .as_ref()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                Ok(DesktopScriptResult {
+                    output: format!("checked out {}", req.branch),
+                    exit_code: 0,
+                })
+            })
+        }
+
         fn open_display_stream(
             &self,
             _id: &str,
@@ -677,6 +716,19 @@ mod tests {
             .uri("/api/v1/desktops/dt-1/dev-overlay")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"nix_packages":["ripgrep"]}"#))
+            .unwrap();
+        req.extensions_mut().insert(test_user.clone());
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Open a branch in the desktop VM.
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/desktops/dt-1/open-branch")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"repo_url":"https://github.com/liamphmurphy/vesper.git","branch":"feat/demo","pr_number":7}"#,
+            ))
             .unwrap();
         req.extensions_mut().insert(test_user);
         let resp = app.clone().oneshot(req).await.unwrap();

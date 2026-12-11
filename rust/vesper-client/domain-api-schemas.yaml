@@ -313,8 +313,6 @@ enums:
       - name: "localModels"
         raw: "local-models"
       - name: "runners"
-      - name: "devWorkspace"
-        raw: "dev-workspace"
       - name: "spaces"
       - name: "signIn"
         raw: "sign-in"

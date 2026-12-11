@@ -1,8 +1,7 @@
 import Foundation
 import VesperClient
 
-/// The Dev workspace terminal's rules: the Swift port of the terminal half of web/lib/dev-workspace.ts
-/// (the web's xterm.js terminal is gone; Settings still uses the rest of that file).
+/// Terminal & Step Into Run rules shared by Step Into Run and Desktop VM terminals.
 public enum DevTerminalLogic {
     /// The terminal socket's state, shown in the header pill and the full-screen overlay's dot.
     public typealias Connection = EnTlTermConnection
@@ -32,31 +31,10 @@ public enum DevTerminalLogic {
         )
     }
 
-    /// The control message that resizes the PTY (`rust/crates/vesper-runner/src/engine/dev_workspace.rs`). Sent as a text
+    /// The control message that resizes the PTY (`rust/crates/vesper-runner/src/engine/terminal_shared.rs`). Sent as a text
     /// frame; keystrokes go as binary frames so any byte reaches the shell.
     public static func resizeMessage(cols: Int, rows: Int) -> String {
         enTlTermResizeMessage(cols: Int64(cols), rows: Int64(rows))
-    }
-
-    // MARK: Status
-
-    public static func statusTone(_ state: API.DevWorkspace.State) -> String {
-        enTlTermStatusTone(state: state.rawValue)
-    }
-
-    public static func statusLabel(enabled: Bool, state: API.DevWorkspace.State, step: String?) -> String {
-        enTlTermStatusLabel(enabled: enabled, state: state.rawValue, step: step)
-    }
-
-    /// The header pill: the socket's state once it's open or opening, the workspace's otherwise.
-    public static func pill(connection: Connection, enabled: Bool, state: API.DevWorkspace.State, step: String?) -> (label: String, tone: String) {
-        let out = enTlTermPill(connection: connection, enabled: enabled, state: state.rawValue, step: step)
-        return (out.label, out.tone)
-    }
-
-    /// While the container starts or an action runs, the workspace is polled every 2 s (the web's BUSY_MS).
-    public static func isBusy(state: API.DevWorkspace.State, action: String?) -> Bool {
-        enTlTermIsBusy(state: state.rawValue, action: action)
     }
 
     // MARK: Keys
@@ -78,14 +56,9 @@ public enum DevTerminalLogic {
         }
     }
 
-    public static func tmuxPrefixLabel(_ prefix: API.DevWorkspace.TmuxPrefix?) -> String {
-        enTlTermTmuxPrefixLabel(prefix: prefix?.rawValue)
-    }
-
-    /// The Shortcuts sheet. LazyVim and tmux as on the web; the last group is the Mac app's (the web's
-    /// described the browser's keyboard lock, which a native view doesn't need).
-    public static func shortcutGroups(tmuxPrefix: API.DevWorkspace.TmuxPrefix?) -> [ShortcutGroup] {
-        enTlTermShortcutGroups(tmuxPrefix: tmuxPrefix?.rawValue).map { g in
+    /// The Shortcuts sheet (tmux + Mac app full-screen bindings).
+    public static func shortcutGroups(tmuxPrefix: String? = nil) -> [ShortcutGroup] {
+        enTlTermShortcutGroups(tmuxPrefix: tmuxPrefix).map { g in
             ShortcutGroup(title: g.title, items: g.items.map { ($0.keys, $0.description) })
         }
     }
@@ -203,71 +176,6 @@ public enum DevTerminalLogic {
     public static let startItem = "action:start"
     public static let fullscreenItem = "action:fullscreen"
     public static let shortcutsItem = "action:shortcuts"
-    public static let settingsItem = "action:settings"
-
-    public static func navModel(
-        workspace: API.DevWorkspace?,
-        connection: Connection,
-        actionPending: Bool = false
-    ) -> NavModel {
-        var sections: [NavSection] = []
-
-        if let ws = workspace {
-            let status = pill(connection: connection, enabled: ws.enabled, state: ws.state, step: ws.step?.value)
-            let tone: Tone = Tone(rawValue: status.tone) ?? .neutral
-            sections.append(NavSection(id: "status", items: [
-                NavItem(
-                    id: "workspace-status",
-                    title: status.label,
-                    subtitle: ws.enabled ? "/workspace \u{00B7} \(tmuxPrefixLabel(ws.tmuxPrefix))" : "Disabled in Settings",
-                    status: tone,
-                    disabled: true
-                ),
-            ]))
-
-            var actionItems: [NavItem] = []
-            let port = ws.state == .ready ? ws.port?.value : nil
-            if ws.enabled {
-                if port != nil {
-                    actionItems.append(NavItem(id: sendToChatItem, title: "Send to chat", icon: "msg"))
-                    if connection == .disconnected {
-                        actionItems.append(NavItem(id: reconnectItem, title: "Reconnect terminal", icon: "refresh"))
-                    }
-                    actionItems.append(NavItem(id: fullscreenItem, title: "Fullscreen", icon: "expand", trailing: fullscreenHint))
-                } else if ws.state != .starting {
-                    actionItems.append(NavItem(id: startItem, title: "Start container", icon: "play", disabled: actionPending))
-                }
-                actionItems.append(NavItem(id: shortcutsItem, title: "Keyboard shortcuts", icon: "bolt"))
-            }
-            actionItems.append(NavItem(id: settingsItem, title: "Workspace settings", icon: "gear", href: "/settings#dev-workspace"))
-            sections.append(NavSection(id: "actions", title: "Scratch workspace", items: actionItems))
-
-            if ws.enabled && !ws.repos.isEmpty {
-                sections.append(NavSection(
-                    id: "repos",
-                    title: "Repositories",
-                    items: ws.repos.map { repo in
-                        NavItem(
-                            id: "repo:\(repo.directory)",
-                            title: repo.directory,
-                            subtitle: repo.repoUrl,
-                            icon: "branch",
-                            disabled: true
-                        )
-                    },
-                    badge: NavBadge(text: "\(ws.repos.count)")
-                ))
-            }
-        } else {
-            sections.append(NavSection(id: "loading", items: [], emptyText: "Loading workspace\u{2026}"))
-        }
-
-        return NavModel(
-            id: navId,
-            title: "Dev workspace",
-            sections: sections
-        )
-    }
 
     public static func chatNavModel(
         session: API.ChatDevSession?,
@@ -363,7 +271,6 @@ extension EnTlTermNavAction: RawRepresentable {
         case .start: "start"
         case .fullscreen: "fullscreen"
         case .shortcuts: "shortcuts"
-        case .settings: "settings"
         }
     }
 
@@ -378,7 +285,6 @@ extension EnTlTermNavAction: RawRepresentable {
         case "start": self = .start
         case "fullscreen": self = .fullscreen
         case "shortcuts": self = .shortcuts
-        case "settings": self = .settings
         default: return nil
         }
     }

@@ -102,10 +102,7 @@ pub fn sh_ws_apps_legacy_redirect_path(path: String) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn sh_ws_apps_tool_entries(
-    dev_workspace_enabled: bool,
-    include_secondary: bool,
-) -> Vec<ShWsToolEntry> {
+pub fn sh_ws_apps_tool_entries(include_secondary: bool) -> Vec<ShWsToolEntry> {
     let tools = vec![
         ShWsToolEntry {
             href: "/mission".into(),
@@ -174,10 +171,6 @@ pub fn sh_ws_apps_tool_entries(
             tier: "secondary".into(),
         },
     ];
-    // Standalone /dev workspaces are unified under /desktops (Terminal | Desktop
-    // per VM). Keep the parameter for FFI stability; /dev/chat/:chatId remains
-    // the Step Into Run deep link.
-    let _ = dev_workspace_enabled;
     if include_secondary {
         tools
     } else {
@@ -187,11 +180,10 @@ pub fn sh_ws_apps_tool_entries(
 
 #[uniffi::export]
 pub fn sh_ws_apps_visible_secondary_tools(
-    dev_workspace_enabled: bool,
     show_all_secondary: bool,
     opted_in_hrefs: Vec<String>,
 ) -> Vec<ShWsToolEntry> {
-    let secondary: Vec<ShWsToolEntry> = sh_ws_apps_tool_entries(dev_workspace_enabled, true)
+    let secondary: Vec<ShWsToolEntry> = sh_ws_apps_tool_entries(true)
         .into_iter()
         .filter(|t| t.tier == "secondary")
         .collect();
@@ -352,12 +344,11 @@ mod tests {
             None
         );
 
-        let core = sh_ws_apps_tool_entries(true, false);
+        let core = sh_ws_apps_tool_entries(false);
         let hrefs: Vec<&str> = core.iter().map(|t| t.href.as_str()).collect();
         assert_eq!(hrefs, vec!["/mission", "/workflows"]);
 
         let opted = sh_ws_apps_visible_secondary_tools(
-            false,
             false,
             vec![
                 "/prs".into(),

@@ -13,10 +13,10 @@ use uuid::Uuid;
 
 use super::*;
 use crate::engine::backend::Fake;
-use crate::engine::dev_workspace::TerminalPorts;
 use crate::engine::microvm_step_into_run::resolve_run_work_dir;
 use crate::engine::runner_lifecycle::{Config, Runner};
 use crate::engine::sandbox_shared::{DevPty, RunPtyBackend, ScriptOutcome};
+use crate::engine::terminal_shared::TerminalPorts;
 use crate::engine::test_support;
 use crate::runs::chat_dev_session::HandBackPayload;
 use crate::store::chat::{self as qc, CreateChatSessionParams};

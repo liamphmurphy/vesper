@@ -213,7 +213,7 @@ struct ChatTurnInspectorView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Step Into Run: attach /dev (LazyVim & tmux) directly to this run's microVM (⌘⇧D)")
+                .help("Step Into Run: attach /dev (tmux terminal) directly to this run's microVM (⌘⇧D)")
             }
         }
         .padding(.horizontal, 12)

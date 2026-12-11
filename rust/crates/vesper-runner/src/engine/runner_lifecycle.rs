@@ -35,7 +35,6 @@ use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
 use super::codegraph_worker::{CodeGraphCache, CodeGraphEngine};
-use super::dev_workspace::{DevWorkspaceScripts, TerminalAuth, TerminalPorts};
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::mail_triage::MailMover;
 use super::microvm_docker::ServiceBackend;
@@ -48,12 +47,13 @@ use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
 use super::push_staging::{HostGitPusher, PushGitHub};
 use super::repomap::RepoMapCache;
-use super::sandbox_shared::{DevWorkspaceBackend, PlaygroundBackend, ProxyBackend, RunPtyBackend};
+use super::sandbox_shared::{PlaygroundBackend, ProxyBackend, RunPtyBackend};
 use super::services::TurnEnvironment;
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
 use super::storage::RunnerStorageBackend;
 use super::stream::{ChatDeltaStreamer, EventPublisher};
+use super::terminal_shared::{TerminalAuth, TerminalPorts};
 use super::turn_checkpoint::PreTurnCheckpoints;
 use super::turngate::TurnGateBackend;
 use super::usage_checks::UsageProber;
@@ -240,8 +240,6 @@ pub struct BackendCaps {
     pub cache_lru: Option<Arc<dyn CacheLruBackend>>,
     /// Starts and serves chat playgrounds (Go `PlaygroundBackend`).
     pub playground: Option<Arc<dyn PlaygroundBackend>>,
-    /// Persistent standalone dev-workspace VM backend (Go `DevWorkspaceBackend`).
-    pub dev_workspace: Option<Arc<dyn DevWorkspaceBackend>>,
     /// Interactive PTY and git inspection inside a chat run's microVM (Go `RunPTYBackend`).
     pub run_pty: Option<Arc<dyn RunPtyBackend>>,
     /// Host disk accounting, orphan reaping, and on-demand storage pruning.
@@ -364,8 +362,6 @@ pub struct Runner {
     pub terminal_ports: Option<Arc<dyn TerminalPorts>>,
     /// Session cookie validator for terminal WebSocket upgrades.
     pub terminal_auth: Option<Arc<dyn TerminalAuth>>,
-    /// Shell script generator for dev-workspace setup, sync, and branch checkout.
-    pub dev_workspace_scripts: Option<Arc<dyn DevWorkspaceScripts>>,
     /// Executes IMAP folder moves for triaged mail (a stand-in for Go's
     /// `mail.Service` / `mail.Client.MoveByUID`); `None` leaves moves to the
     /// mail poller.
@@ -431,8 +427,6 @@ pub struct Runner {
     /// When the last host Nix cache LRU sweep ran, in Unix nanoseconds (0:
     /// never).
     pub(crate) last_nix_lru_at: AtomicI64,
-    /// Keeps dev-workspace actions to one in flight (`dev_workspace.rs`).
-    pub(crate) dev_ws_busy: AtomicBool,
     /// Keeps Step Into Run actions/polls to one in flight (`step_into_run.rs`).
     pub(crate) chat_dev_busy: AtomicBool,
     /// Last Unix second attached chat dev sessions were refreshed (`step_into_run.rs`).
@@ -493,8 +487,9 @@ fn signal(tx: &mpsc::Sender<()>) {
 pub fn classify_runner_notify(channel: &str, payload: &str) -> (bool, bool, bool) {
     if channel == "vesper_work" {
         return match payload {
-            "sign_in" | "model_listing" | "usage_check" | "dev_workspace" | "war_room"
-            | "skill_mining" => (true, false, false),
+            "sign_in" | "model_listing" | "usage_check" | "war_room" | "skill_mining" => {
+                (true, false, false)
+            }
             "scheduled_task" => (false, true, false),
             "slot_limit" => (false, false, true),
             _ => (false, false, false),
@@ -577,7 +572,6 @@ impl Runner {
             playground_auth: None,
             terminal_ports: None,
             terminal_auth: None,
-            dev_workspace_scripts: None,
             mail_mover: None,
             on_heartbeat: None,
             nixpkgs_resolver: None,
@@ -604,7 +598,6 @@ impl Runner {
             cache_job_busy: AtomicBool::new(false),
             nixpkgs_refreshing: AtomicBool::new(false),
             last_nix_lru_at: AtomicI64::new(0),
-            dev_ws_busy: AtomicBool::new(false),
             chat_dev_busy: AtomicBool::new(false),
             chat_dev_poll_at: AtomicI64::new(0),
         }
@@ -699,7 +692,6 @@ impl Runner {
         self.refresh_nixpkgs_async(&ctx);
         self.expire_model_listings(&ctx).await;
         self.serve_playgrounds(&ctx).await;
-        self.init_dev_workspaces(&ctx).await;
         self.init_chat_dev_sessions(&ctx).await;
         let mut beat = ticker(HEARTBEAT_INTERVAL);
         let mut sweep = ticker(FAST_SWEEP_INTERVAL);
@@ -1046,7 +1038,6 @@ impl Runner {
         Box::pin(self.tick_usage_checks(ctx)).await;
         Box::pin(self.resume_held(ctx)).await;
         Box::pin(self.tick_playgrounds(ctx)).await;
-        Box::pin(self.tick_dev_workspace(ctx)).await;
         Box::pin(self.tick_chat_dev_session(ctx)).await;
         Box::pin(self.tick_vm_dependencies(ctx)).await;
         Box::pin(self.tick_runner_cache_jobs(ctx)).await;

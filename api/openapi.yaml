@@ -1023,71 +1023,6 @@ paths:
               schema: { $ref: "#/components/schemas/RunnerCacheJob" }
         default: { $ref: "#/components/responses/Error" }
 
-  /dev-workspace:
-    get:
-      operationId: getDevWorkspace
-      summary: Persistent Nix + LazyVim dev workspace settings and runtime state
-      tags: [runs]
-      responses:
-        "200":
-          description: Current dev workspace configuration and container state
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DevWorkspace" }
-        default: { $ref: "#/components/responses/Error" }
-    patch:
-      operationId: updateDevWorkspace
-      summary: Enable, disable, or update auto-cloned repositories for the dev workspace
-      tags: [runs]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/UpdateDevWorkspace" }
-      responses:
-        "200":
-          description: Updated dev workspace
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DevWorkspace" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /dev-workspace/action:
-    post:
-      operationId: devWorkspaceAction
-      summary: Trigger a dev workspace action (start, rebuild, sync, stop)
-      tags: [runs]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DevWorkspaceActionRequest" }
-      responses:
-        "200":
-          description: Updated dev workspace
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DevWorkspace" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /dev-workspace/open-branch:
-    post:
-      operationId: openDevWorkspaceBranch
-      summary: Pull a repository branch into the dev workspace and focus tmux in it
-      tags: [runs]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/OpenDevWorkspaceBranchRequest" }
-      responses:
-        "200":
-          description: Updated dev workspace
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DevWorkspace" }
-        default: { $ref: "#/components/responses/Error" }
-
   /runner/test-environments:
     get:
       operationId: listTestEnvironments
@@ -5835,7 +5770,7 @@ paths:
       - { $ref: "#/components/parameters/ChatId" }
     post:
       operationId: attachChatDevSession
-      summary: Step Into Run — pause an active turn at a checkpoint and attach /dev LazyVim & tmux to the run microVM
+      summary: Step Into Run — pause an active turn at a checkpoint and attach a /dev tmux terminal to the run microVM
       tags: [chats]
       requestBody:
         required: false
@@ -11410,54 +11345,6 @@ components:
         loopback_url: { type: string }
         content_type: { type: string }
         created_at: { type: string, format: date-time }
-    DevWorkspaceRepo:
-      type: object
-      required: [repo_url, directory]
-      properties:
-        repo_url: { type: string }
-        directory: { type: string }
-    DevWorkspace:
-      type: object
-      required: [enabled, nix_mode, repos, extra_packages, tmux_prefix, state, updated_at]
-      properties:
-        enabled: { type: boolean }
-        nix_mode: { type: string, enum: [default] }
-        repos: { type: array, items: { $ref: "#/components/schemas/DevWorkspaceRepo" } }
-        extra_packages: { type: array, items: { type: string } }
-        custom_zshrc: { type: string, nullable: true }
-        custom_tmux_conf: { type: string, nullable: true }
-        custom_gitconfig: { type: string, nullable: true }
-        tmux_prefix: { type: string, enum: [C-b, C-a, C-Space, C-s] }
-        state: { type: string, enum: [stopped, starting, ready, error] }
-        action: { type: string, nullable: true, enum: [start, rebuild, sync, stop, open_branch] }
-        step: { type: string, nullable: true }
-        error: { type: string, nullable: true }
-        port: { type: integer, nullable: true }
-        arch: { type: string, nullable: true }
-        updated_at: { type: string, format: date-time }
-    UpdateDevWorkspace:
-      type: object
-      properties:
-        enabled: { type: boolean }
-        nix_mode: { type: string, enum: [default] }
-        repos: { type: array, items: { type: string } }
-        extra_packages: { type: array, items: { type: string } }
-        custom_zshrc: { type: string, nullable: true }
-        custom_tmux_conf: { type: string, nullable: true }
-        custom_gitconfig: { type: string, nullable: true }
-        tmux_prefix: { type: string, enum: [C-b, C-a, C-Space, C-s] }
-    DevWorkspaceActionRequest:
-      type: object
-      required: [action]
-      properties:
-        action: { type: string, enum: [start, rebuild, sync, stop] }
-    OpenDevWorkspaceBranchRequest:
-      type: object
-      required: [repository, branch]
-      properties:
-        repository: { type: string }
-        branch: { type: string }
-        pr_number: { type: integer }
     MailAccount:
       type: object
       required:

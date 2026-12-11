@@ -34,7 +34,6 @@ use vesper_runner::engine::chat_images::{
     ImageGenerator as RunnerImageGenerator, ImageMedia, MediaError, MediaErrorKind, MediaImage,
     MediaImageRequest,
 };
-use vesper_runner::engine::dev_workspace::TerminalAuth;
 use vesper_runner::engine::mac_backend::{MacBackend, MacBackendRouter, MacOsMode};
 use vesper_runner::engine::mac_sandbox::{
     HostSandboxMac, HostSandboxMacConfig, host_macos_toolchain_available,
@@ -48,6 +47,7 @@ use vesper_runner::engine::microvm_customapp::{
 use vesper_runner::engine::microvm_macos::{MacOsGuests, MacOsGuestsConfig};
 use vesper_runner::engine::microvm_trust::load_extra_ca_certs;
 use vesper_runner::engine::playgrounds::PlaygroundAuth;
+use vesper_runner::engine::terminal_shared::TerminalAuth;
 use vesper_runner::heartbeat::Notifier as HeartbeatNotifier;
 use vesper_runner::microvm::{Driver, is_macos_image_missing, load_macos_image};
 use vesper_runner::runs::image_engine::GeminiImageStatusFn;

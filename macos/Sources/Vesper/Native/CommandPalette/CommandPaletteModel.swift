@@ -308,10 +308,6 @@ final class CommandPaletteModel {
         store?.entry(API.listCustomApps()).data?.apps ?? []
     }
 
-    var devEnabled: Bool {
-        store?.entry(API.getDevWorkspace()).data?.enabled ?? false
-    }
-
     var pageContext: CommandPalettePageContext? {
         CommandPaletteLogic.pageContext(path: hostPath)
     }
@@ -439,7 +435,6 @@ final class CommandPaletteModel {
         store.load(API.listChatSpaces())
         store.load(API.listPersonas())
         store.load(API.listCustomApps())
-        store.load(API.getDevWorkspace())
         store.load(API.listInbox())
         store.load(API.listChats(archived: false))
         if isKnowledgeMode {
@@ -1115,9 +1110,6 @@ final class CommandPaletteModel {
             AppJump(label: "Slides", href: "/knowledge?kind=deck", aliases: "decks presentations", kind: "in Knowledge", sfSymbol: "rectangle.stack"),
             AppJump(label: "Designs", href: "/knowledge?kind=design", aliases: "mockups wireframes", kind: "in Knowledge", sfSymbol: "square.on.circle"),
         ]
-        if devEnabled {
-            items.append(AppJump(label: "Dev Workspace", href: "/dev", aliases: "terminal lazyvim nvim tmux", kind: "tool", sfSymbol: "terminal"))
-        }
         for app in customApps {
             items.append(AppJump(
                 label: app.name,

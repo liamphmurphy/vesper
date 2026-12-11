@@ -915,7 +915,7 @@ impl PlaygroundHost {
     }
 }
 
-impl super::dev_workspace::TerminalPorts for PlaygroundHost {
+impl super::terminal_shared::TerminalPorts for PlaygroundHost {
     fn assign_port(&self, key: Uuid, handler: Router) -> Option<u16> {
         self.acquire_port(key, handler)
     }

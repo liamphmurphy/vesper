@@ -267,7 +267,6 @@ const COMPANION_BLOCKED_PREFIXES: &[&str] = &[
     "/api/v1/runner",
     "/api/v1/vm-deps",
     "/api/v1/vm-dependency-requests",
-    "/api/v1/dev-workspace",
     "/api/v1/repository-push-policies",
     "/api/v1/knowledge/folder-syncs",
     "/api/v1/knowledge/imports",

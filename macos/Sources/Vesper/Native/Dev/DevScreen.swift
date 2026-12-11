@@ -71,14 +71,13 @@ final class DevTerminalModel {
     }
 }
 
-/// /dev and /dev/chat/:chatId: native SwiftTerm terminal on either a chat run's live microVM PTY
-/// (Step Into Run) or the standalone scratch Nix + LazyVim container.
+/// /dev/chat/:chatId: native SwiftTerm terminal on a chat run's live microVM PTY (Step Into Run).
+/// Bare /dev points users to Desktops and recent coding chats.
 struct DevScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @State private var model = DevTerminalModel()
     @State private var reconnectSeq = 0
-    @State private var autoStarted = false
     @State private var secureKeyboardEnabled = DevSecureKeyboardEntry.isEnabled
     /// Step Into Run defaults strictly to Terminal mode (never forcing labwc or
     /// spinning up a new VM); if the chat has an attached desktop VM, users can
@@ -87,7 +86,6 @@ struct DevScreen: View {
     @State private var linkedChatDesktop: DesktopVmDTO?
     @State private var chatDesktopConnection = DesktopConnection()
 
-    private static let workspaceRequest = API.getDevWorkspace()
     private static let recentChatsRequest = API.listChats()
 
     private var chatId: String? {
@@ -339,7 +337,7 @@ struct DevScreen: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(gruvbox(DevTerminalTheme.foreground))
             Text(session.available
-                 ? "Attaching LazyVim + tmux directly into this chat run\u{2019}s microVM checkout with git checkpoint tracking."
+                 ? "Attaching tmux directly into this chat run\u{2019}s microVM checkout with git checkpoint tracking."
                  : "Attach a repository to this chat or run a coding turn first before stepping into its microVM.")
                 .font(.system(size: 13))
                 .foregroundStyle(gruvbox(DevTerminalTheme.mutedText))
@@ -358,55 +356,34 @@ struct DevScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Standalone Scratch Workspace (/dev)
+    // MARK: - Bare /dev Landing
 
     private var standaloneBody: some View {
-        let entry = context.store.entry(Self.workspaceRequest)
         let recentChats = context.store.entry(Self.recentChatsRequest).data?.chats ?? []
-        let codingChats = recentChats.filter { !($0.repoUrl ?? "").isEmpty || $0.currentRunId != nil }.prefix(4)
-        let currentChrome = buildChrome(workspace: entry.data)
+        let codingChats = Array(recentChats.filter { !($0.repoUrl ?? "").isEmpty || $0.currentRunId != nil }.prefix(4))
+        let currentChrome = buildLandingChrome()
 
-        return Group {
-            if let ws = entry.data {
-                if ws.enabled {
-                    workspace(ws, codingChats: Array(codingChats))
-                } else {
-                    disabled(codingChats: Array(codingChats))
-                }
-            } else if let error = entry.error {
-                QueryErrorView(message: "Couldn\u{2019}t load dev workspace: \(error.userMessage)") {
-                    Task { _ = await context.store.refetch(Self.workspaceRequest) }
-                }
-            } else {
-                GeometryReader { proxy in SkeletonBar(height: proxy.size.height) }.padding(16)
+        return VStack(spacing: 12) {
+            LibraryEmptyState(
+                icon: "terminal",
+                title: "Standalone workspaces moved to Desktops",
+                message: "Open a Desktop VM for an interactive terminal and GUI environment, or step directly into a coding chat\u{2019}s microVM below."
+            )
+            if !codingChats.isEmpty {
+                activeCodingChatsStrip(codingChats)
+                    .frame(maxWidth: 560)
             }
+            Button("Open Desktops \u{2192}") { context.navigate("/desktops") }
+                .buttonStyle(.vesper(.primary))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            context.store.load(Self.workspaceRequest)
             context.store.load(Self.recentChatsRequest)
-        }
-        .task(id: entry.data.map { "\($0.enabled)|\($0.state.rawValue)|\($0.action?.value?.rawValue ?? "")" } ?? "") {
-            // Start an enabled, stopped dev workspace on demand when the user opens /dev rather
-            // than booting its VM unconditionally at app launch.
-            guard !autoStarted, !model.actionPending,
-                  let ws = entry.data, ws.enabled, ws.state == .stopped, ws.action?.value == nil else { return }
-            autoStarted = true
-            run(.start)
-        }
-        .task(id: entry.data.map { DevTerminalLogic.isBusy(state: $0.state, action: $0.action?.value?.rawValue) } ?? false) {
-            // While the container starts or an action runs, poll as the web did (every 2 s).
-            guard let ws = entry.data, DevTerminalLogic.isBusy(state: ws.state, action: ws.action?.value?.rawValue) else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                if Task.isCancelled { return }
-                _ = await context.store.refetch(Self.workspaceRequest)
-            }
         }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
         .onAppear {
-            context.store.observe(Self.workspaceRequest)
             context.store.observe(Self.recentChatsRequest)
             context.chrome = currentChrome
             context.onCommand = { command in
@@ -415,35 +392,33 @@ struct DevScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
-            context.store.stopObserving(Self.workspaceRequest.key)
             context.store.stopObserving(Self.recentChatsRequest.key)
             setFullscreen(false)
         }
         .onReceive(NotificationCenter.default.publisher(for: DevSecureKeyboardEntry.didChange)) { _ in
             secureKeyboardEnabled = DevSecureKeyboardEntry.isEnabled
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-            // Leaving macOS full screen another way (the green button, ⌃⌘F) leaves the terminal's too.
-            guard model.fullscreen, model.enteredWindowFullScreen, (note.object as? NSWindow) === context.window()?.window else { return }
-            model.enteredWindowFullScreen = false
-            setFullscreen(false)
-        }
         .sheet(isPresented: $model.shortcutsOpen, onDismiss: { model.focus() }) {
-            DevShortcutsSheet(groups: DevTerminalLogic.shortcutGroups(tmuxPrefix: entry.data?.tmuxPrefix))
+            DevShortcutsSheet(groups: DevTerminalLogic.shortcutGroups(tmuxPrefix: nil))
         }
     }
 
     // MARK: Chrome
 
-    private func buildChrome(workspace: API.DevWorkspace?) -> NativeChrome {
+    private func buildLandingChrome() -> NativeChrome {
         NativeChrome(
-            title: "Dev workspace",
+            title: "Step Into Run",
             titleMenu: [MenuItem(id: "dev.secure-keyboard", label: "Secure Keyboard Entry", icon: "lock",
                                  checked: secureKeyboardEnabled)],
-            navigator: DevTerminalLogic.navModel(
-                workspace: workspace,
-                connection: model.connection,
-                actionPending: model.actionPending
+            navigator: NavModel(
+                id: DevTerminalLogic.navId,
+                title: "Step Into Run",
+                sections: [
+                    NavSection(id: "actions", title: "Terminals", items: [
+                        NavItem(id: "open-desktops", title: "Open Desktops", icon: "server", href: "/desktops"),
+                        NavItem(id: DevTerminalLogic.shortcutsItem, title: "Keyboard shortcuts", icon: "bolt"),
+                    ])
+                ]
             )
         )
     }
@@ -482,90 +457,13 @@ struct DevScreen: View {
         case .start:
             if let chatId {
                 attachToChatRun(chatId: chatId)
-            } else {
-                run(.start)
             }
         case .fullscreen: toggleFullscreen()
         case .shortcuts: model.shortcutsOpen = true
-        case .settings: context.navigate("/settings#dev-workspace")
         }
     }
 
     // MARK: States
-
-    private func disabled(codingChats: [API.ChatSession]) -> some View {
-        VStack(spacing: 12) {
-            LibraryEmptyState(icon: "terminal", title: "Scratch dev workspace is disabled",
-                              message: "Step Into Run attaches directly to any coding chat\u{2019}s microVM. Enable the scratch Nix + LazyVim container in Settings if you also want an ad-hoc terminal.")
-            if !codingChats.isEmpty {
-                activeCodingChatsStrip(codingChats)
-                    .frame(maxWidth: 560)
-            }
-            Button("Configure in Settings") { context.navigate("/settings#dev-workspace") }
-                .buttonStyle(.vesper(.primary))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func workspace(_ ws: API.DevWorkspace, codingChats: [API.ChatSession]) -> some View {
-        let port = ws.state == .ready ? ws.port?.value : nil
-        return VStack(spacing: 0) {
-            if !model.fullscreen {
-                header(ws, port: port)
-                unifiedFleetBanner
-                if !codingChats.isEmpty {
-                    activeCodingChatsStrip(codingChats)
-                }
-            }
-            if ws.state == .error, let error = ws.error?.value, !error.isEmpty {
-                Text(error)
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.1)))
-                    .overlay(alignment: .bottom) { Rectangle().fill(theme.palette.border).frame(height: 1) }
-            }
-            if let port {
-                DevTerminalRepresentable(model: model, port: port, client: context.store.client) { toggleFullscreen() }
-                    .id("\(port)-\(reconnectSeq)")
-                    .padding(4)
-            } else {
-                notReady(ws)
-            }
-        }
-        .background(gruvbox(DevTerminalTheme.chrome))
-        .clipShape(RoundedRectangle(cornerRadius: model.fullscreen ? 0 : 8))
-        .overlay {
-            if !model.fullscreen { RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border) }
-        }
-        .overlay(alignment: .topTrailing) {
-            if model.fullscreen { fullscreenOverlay(port: port) }
-        }
-        .padding(model.fullscreen ? 0 : 16)
-    }
-
-    private var unifiedFleetBanner: some View {
-        let p = theme.palette
-        return HStack(spacing: 8) {
-            Image(systemName: "server.rack")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(p.accent)
-            Text("Standalone workspaces are now unified under Desktops (Terminal + lazy Wayland GUI per VM).")
-                .font(.system(size: theme.pointSize(.micro)))
-                .foregroundStyle(p.secondaryText)
-            Spacer()
-            Button("Open Desktops →") {
-                context.navigate("/desktops")
-            }
-            .buttonStyle(.vesper())
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(p.accent.opacity(0.08))
-        .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
-    }
 
     private func activeCodingChatsStrip(_ chats: [API.ChatSession]) -> some View {
         let p = theme.palette
@@ -607,66 +505,6 @@ struct DevScreen: View {
         .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
     }
 
-    private func header(_ ws: API.DevWorkspace, port: Int?) -> some View {
-        let pill = DevTerminalLogic.pill(connection: model.connection, enabled: ws.enabled, state: ws.state, step: ws.step?.value)
-        return HStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Text("Scratch workspace").font(.system(size: theme.pointSize(.body), weight: .semibold))
-                Text("/workspace")
-                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                    .foregroundStyle(theme.palette.tertiaryText)
-                TonePill(label: pill.label, tone: pill.tone)
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                Button(model.sentNotice ? "Sent to chat" : "Send to chat", action: sendToChat)
-                    .disabled(port == nil)
-                    .help("Attach the visible terminal output (and any selected text) to a chat")
-                if port != nil && model.connection == .disconnected {
-                    Button("Reconnect") { reconnectSeq += 1 }
-                }
-                Button("Shortcuts") { model.shortcutsOpen = true }
-                Button("Settings") { context.navigate("/settings#dev-workspace") }
-                Button(action: toggleFullscreen) {
-                    HStack(spacing: 6) {
-                        Text("Fullscreen")
-                        Text(DevTerminalLogic.fullscreenHint).font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced)).opacity(0.7)
-                    }
-                }
-                .buttonStyle(.vesper(.primary))
-                .disabled(port == nil)
-                .help("Toggle fullscreen (\(DevTerminalLogic.fullscreenHint))")
-            }
-            .buttonStyle(.vesper())
-        }
-        .vesperText(.body, theme)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(theme.palette.surface)
-        .overlay(alignment: .bottom) { Rectangle().fill(theme.palette.border).frame(height: 1) }
-    }
-
-    private func notReady(_ ws: API.DevWorkspace) -> some View {
-        VStack(spacing: 12) {
-            Text(ws.state == .starting ? (ws.step?.value.flatMap { $0.isEmpty ? nil : $0 } ?? "Preparing Nix + LazyVim container…")
-                                       : "Dev workspace container is not ready yet.")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(gruvbox(DevTerminalTheme.foreground))
-            Text("First boot builds the Nix profile and clones configured repositories.")
-                .font(.system(size: 13))
-                .foregroundStyle(gruvbox(DevTerminalTheme.mutedText))
-            if ws.state != .starting {
-                Button("Start container") { run(.start) }
-                    .buttonStyle(.vesper(.primary))
-                    .disabled(model.actionPending)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: 420)
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     /// Full screen's floating bar: the socket's dot, Reconnect when it dropped, and Exit (web overlay).
     private func fullscreenOverlay(port: Int?) -> some View {
         let dot = switch model.connection {
@@ -701,20 +539,6 @@ struct DevScreen: View {
     }
 
     // MARK: Actions
-
-    private func run(_ action: API.DevWorkspaceActionRequest.Action) {
-        model.actionPending = true
-        Task {
-            defer { model.actionPending = false }
-            do {
-                let ws = try await context.store.mutate(API.devWorkspaceAction(body: .init(action: action)))
-                context.store.setData(ws, for: Self.workspaceRequest)
-            } catch {
-                context.showToast(ToastItemModel(id: "dev.action", title: "Couldn\u{2019}t start the container",
-                                                 description: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
-            }
-        }
-    }
 
     private func attachToChatRun(chatId: String) {
         model.actionPending = true
@@ -883,7 +707,7 @@ private struct DevOverlayButtonStyle: ButtonStyle {
     }
 }
 
-/// "Terminal & LazyVim shortcuts" (the web's dialog), grouped by tool.
+/// "Terminal shortcuts" dialog, grouped by tool.
 private struct DevShortcutsSheet: View {
     @Environment(\.vesperTheme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -892,7 +716,7 @@ private struct DevShortcutsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Terminal & LazyVim shortcuts").vesperText(.heading, theme)
+                Text("Terminal shortcuts").vesperText(.heading, theme)
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)

@@ -1359,61 +1359,6 @@ pub fn sh_set_setup_checklist(
     ]
 }
 
-// MARK: - Dev Workspace helpers
-
-#[uniffi::export]
-pub fn sh_set_dev_workspace_status_tone(state: String) -> String {
-    match state.as_str() {
-        "ready" => "done",
-        "starting" => "human",
-        "error" => "blocked",
-        _ => "neutral",
-    }
-    .to_string()
-}
-
-#[uniffi::export]
-pub fn sh_set_dev_workspace_status_label(
-    enabled: bool,
-    state: String,
-    step: Option<String>,
-) -> String {
-    if !enabled && state == "stopped" {
-        return "Stopped (not configured)".into();
-    }
-    match state.as_str() {
-        "starting" => {
-            if let Some(s) = step.as_deref().filter(|s| !s.is_empty()) {
-                format!("Starting · {s}")
-            } else {
-                "Starting…".into()
-            }
-        }
-        "ready" => "Ready".into(),
-        "error" => "Error".into(),
-        _ => "Stopped".into(),
-    }
-}
-
-#[uniffi::export]
-pub fn sh_set_dev_workspace_filter_indices(
-    repo_urls: Vec<String>,
-    directories: Vec<String>,
-    query: String,
-) -> Vec<u32> {
-    let len = repo_urls.len().min(directories.len());
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return (0..len as u32).collect();
-    }
-    (0..len)
-        .filter(|&i| {
-            repo_urls[i].to_lowercase().contains(&q) || directories[i].to_lowercase().contains(&q)
-        })
-        .map(|i| i as u32)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

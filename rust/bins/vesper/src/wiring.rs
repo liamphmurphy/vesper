@@ -13,10 +13,8 @@ use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_dev::devworkspace;
 use vesper_dev::pushreq::{self, GitHub, PullRequest, PushReqError};
 use vesper_dev::skillproposals;
-use vesper_runner::engine::dev_workspace::{DevWorkspaceScripts, RepoSpec};
 use vesper_runner::engine::execution::Ctx;
 use vesper_runner::engine::microvm_git::{
     MAX_HOST_BUNDLE_BYTES, copy_guest_file_to_host, run_host_push_bundle,
@@ -32,9 +30,8 @@ use vesper_runner::engine::skill_telemetry::SkillUsageRecorder;
 use vesper_runner::store::models::PushRequest as RunnerPushRequest;
 
 /// Sets the collaborators the binary can back with ported crates: GitHub
-/// shipping and checkpoint checks, draft PR backups, skill usage telemetry
-/// and the dev workspace scripts. `github_api_url` is `GITHUB_API_URL`
-/// ("" means api.github.com).
+/// shipping and checkpoint checks, draft PR backups, and skill usage
+/// telemetry. `github_api_url` is `GITHUB_API_URL` ("" means api.github.com).
 pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     let pool = runner.pool.clone();
     runner.push_github = Some(Arc::new(PushGitHubAdapter::new(
@@ -45,7 +42,6 @@ pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     runner.skill_usage = Some(Arc::new(SkillUsageAdapter(skillproposals::Service::new(
         Some(pool),
     ))));
-    runner.dev_workspace_scripts = Some(Arc::new(DevWorkspaceScriptsAdapter));
 }
 
 /// `GITHUB_API_URL`, read once when a runner is wired (as the API's
@@ -618,82 +614,6 @@ impl SkillUsageRecorder for SkillUsageAdapter {
     }
 }
 
-/// [`DevWorkspaceScripts`] over `vesper-dev`'s `devworkspace` builders.
-pub struct DevWorkspaceScriptsAdapter;
-
-fn to_dev_repos(repos: &[RepoSpec]) -> Vec<devworkspace::RepoSpec> {
-    repos
-        .iter()
-        .map(|r| devworkspace::RepoSpec {
-            repo_url: r.repo_url.clone(),
-            directory: r.directory.clone(),
-        })
-        .collect()
-}
-
-impl DevWorkspaceScripts for DevWorkspaceScriptsAdapter {
-    fn setup_nix_script(
-        &self,
-        rebuild: bool,
-        custom_zshrc: &str,
-        tmux_prefix: &str,
-        custom_tmux_conf: &str,
-        custom_gitconfig: &str,
-        extra_packages: &[String],
-    ) -> String {
-        devworkspace::setup_nix_script(
-            rebuild,
-            custom_zshrc,
-            tmux_prefix,
-            custom_tmux_conf,
-            custom_gitconfig,
-            extra_packages,
-        )
-    }
-
-    fn write_shell_config_script(
-        &self,
-        custom_zshrc: &str,
-        tmux_prefix: &str,
-        custom_tmux_conf: &str,
-        custom_gitconfig: &str,
-    ) -> String {
-        devworkspace::write_shell_config_script(
-            custom_zshrc,
-            tmux_prefix,
-            custom_tmux_conf,
-            custom_gitconfig,
-        )
-    }
-
-    fn sync_repos_script(&self, repos: &[RepoSpec], user_name: &str, user_email: &str) -> String {
-        devworkspace::sync_repos_script(&to_dev_repos(repos), user_name, user_email)
-    }
-
-    fn open_branch_script(
-        &self,
-        repos: &[RepoSpec],
-        repo_url: &str,
-        branch: &str,
-        pr_number: i32,
-        user_name: &str,
-        user_email: &str,
-    ) -> String {
-        devworkspace::open_branch_script(
-            &to_dev_repos(repos),
-            repo_url,
-            branch,
-            pr_number,
-            user_name,
-            user_email,
-        )
-    }
-
-    fn resolve_repo_dir(&self, repos: &[RepoSpec], repo_url: &str) -> String {
-        devworkspace::resolve_repo_dir(&to_dev_repos(repos), repo_url)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -902,7 +822,6 @@ mod tests {
         assert!(runner.push_github.is_some());
         assert!(runner.draft_pr_backup.is_some());
         assert!(runner.skill_usage.is_some());
-        assert!(runner.dev_workspace_scripts.is_some());
     }
 
     #[test]
