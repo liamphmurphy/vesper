@@ -115,9 +115,9 @@ pub fn harden_connection(conn: &Connection, opts: &HardenedSqliteOptions) -> rus
     }
 
     if opts.read_only {
-        conn.authorizer(Some(sqlite_ro_authorizer));
+        conn.authorizer(Some(sqlite_ro_authorizer))?;
     } else {
-        conn.authorizer(Some(sqlite_rw_authorizer));
+        conn.authorizer(Some(sqlite_rw_authorizer))?;
     }
     Ok(())
 }

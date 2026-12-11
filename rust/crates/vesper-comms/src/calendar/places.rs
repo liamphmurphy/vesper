@@ -86,12 +86,12 @@ impl Service {
         let k = kind.trim().to_lowercase();
         if !k.is_empty() {
             normalize_place_kind(&k)?;
-            return sqlx::query_as::<_, SavedPlace>(&format!(
+            return sqlx::query_as::<_, SavedPlace>(sqlx::AssertSqlSafe(format!(
                 "SELECT {PLACE_COLUMNS}
 			FROM saved_places
 			WHERE workspace_id = $1 AND user_id = $2 AND kind = $3
 			ORDER BY active_from DESC NULLS LAST, label ASC"
-            ))
+            )))
             .bind(ws)
             .bind(user)
             .bind(k)
@@ -99,7 +99,7 @@ impl Service {
             .await
             .map_err(db_err);
         }
-        sqlx::query_as::<_, SavedPlace>(&format!(
+        sqlx::query_as::<_, SavedPlace>(sqlx::AssertSqlSafe(format!(
             "SELECT {PLACE_COLUMNS}
 			FROM saved_places
 			WHERE workspace_id = $1 AND user_id = $2
@@ -112,7 +112,7 @@ impl Service {
 				END,
 				active_from DESC NULLS LAST,
 				label ASC"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .fetch_all(&self.pool)
@@ -169,14 +169,14 @@ impl Service {
         }
 
         if let Some(target) = target_id {
-            return sqlx::query_as::<_, SavedPlace>(&format!(
+            return sqlx::query_as::<_, SavedPlace>(sqlx::AssertSqlSafe(format!(
                 "UPDATE saved_places
 			SET label = $4, kind = $5, location_title = $6, address = $7,
 			    lat = $8, lng = $9, active_from = $10, active_to = $11,
 			    notes = $12, updated_at = now()
 			WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 			RETURNING {PLACE_COLUMNS}"
-            ))
+            )))
             .bind(target)
             .bind(ws)
             .bind(user)
@@ -195,13 +195,13 @@ impl Service {
             .ok_or(AppError::NotFound);
         }
 
-        sqlx::query_as::<_, SavedPlace>(&format!(
+        sqlx::query_as::<_, SavedPlace>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO saved_places (
 			workspace_id, user_id, label, kind, location_title, address,
 			lat, lng, active_from, active_to, notes
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING {PLACE_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(&label)

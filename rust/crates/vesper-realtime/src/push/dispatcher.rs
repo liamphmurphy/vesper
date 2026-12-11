@@ -845,7 +845,8 @@ mod tests {
         };
         let key_b64 = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
         let sbox = Arc::new(SecretBox::new(&key_b64).unwrap().unwrap());
-        let secret = SecretKey::random(&mut rand::rngs::OsRng);
+        use p256::elliptic_curve::Generate;
+        let secret = SecretKey::try_generate_from_rng(&mut rand::rngs::SysRng).unwrap();
         let pem = secret.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
 
         // Start a mock APNs server that returns 410 Unregistered for device1 and 200 OK for device2.

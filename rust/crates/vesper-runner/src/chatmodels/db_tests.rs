@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
-use rand::RngCore as _;
+use rand::Rng as _;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
@@ -79,7 +79,7 @@ async fn env() -> Option<Env> {
         .unwrap()
         .unwrap();
     let mut key = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut key);
+    rand::rng().fill_bytes(&mut key);
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(key);
     let secret_box = SecretBox::new(&b64).unwrap().unwrap();

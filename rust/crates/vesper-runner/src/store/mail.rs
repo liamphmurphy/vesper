@@ -167,7 +167,10 @@ pub async fn get_mail_account_by_id<'e>(
     id: Uuid,
 ) -> sqlx::Result<Option<MailAccount>> {
     let sql = format!("SELECT {MAIL_ACCOUNT_COLS} FROM mail_accounts WHERE id = $1");
-    sqlx::query_as(&sql).bind(id).fetch_optional(db).await
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_optional(db)
+        .await
 }
 
 /// UpsertMailAccount: creates or updates a mail account for `(workspace_id, user_id, email)`.
@@ -201,7 +204,7 @@ pub async fn upsert_mail_account<'e>(
            updated_at            = now()
          RETURNING {MAIL_ACCOUNT_COLS}"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(p.workspace_id)
         .bind(p.user_id)
         .bind(p.enabled)
@@ -237,7 +240,7 @@ pub async fn enqueue_mail_triage<'e>(
          ON CONFLICT (account_id, uid_validity, imap_uid) DO NOTHING
          RETURNING {MAIL_TRIAGE_QUEUE_COLS}"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(p.account_id)
         .bind(p.workspace_id)
         .bind(p.user_id)
@@ -309,7 +312,7 @@ pub async fn claim_mail_triage_batch<'e>(
          WHERE q.id = batch.id
          RETURNING {MAIL_TRIAGE_QUEUE_Q_COLS}"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(p.account_id)
         .bind(p.stale_before)
         .bind(p.max_attempts)
@@ -381,7 +384,7 @@ pub async fn list_decided_mail_triage_items<'e>(
          ORDER BY created_at ASC
          LIMIT $2::int"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(account_id)
         .bind(row_limit)
         .fetch_all(db)

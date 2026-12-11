@@ -807,14 +807,16 @@ impl Service {
             .await
             .map_err(|e| AppError::internal(format!("dbstudio: begin tx: {e}")))?;
 
-        sqlx::raw_sql(&format!("SET LOCAL statement_timeout = '{timeout_ms}ms'"))
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::internal(format!("dbstudio: set statement_timeout: {e}")))?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL statement_timeout = '{timeout_ms}ms'"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::internal(format!("dbstudio: set statement_timeout: {e}")))?;
 
         let start = Instant::now();
         {
-            let mut stream = tx.fetch_many(sql_text);
+            let mut stream = tx.fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql_text.to_owned())));
             let mut got_cols = false;
             while let Some(item) = stream.try_next().await.map_err(AppError::internal)? {
                 match item {
@@ -1169,7 +1171,7 @@ impl Service {
         };
         let full_sql = format!("{prefix}{sql_text}");
 
-        let raw_val: Value = sqlx::query_scalar(&full_sql)
+        let raw_val: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(full_sql.as_str()))
             .fetch_one(&mut *tx)
             .await
             .map_err(AppError::internal)?;

@@ -181,11 +181,11 @@ async fn doc_page_redirect(
         .map(|c| format!("a.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query_as::<_, Artifact>(&format!(
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {cols} FROM doc_page_redirects d JOIN artifacts a ON a.id=d.artifact_id
 WHERE d.canvas_id=$1 AND a.workspace_id=$2
 AND artifact_visible(a.audience,a.owner_user_id,$3::uuid)"
-    ))
+    )))
     .bind(canvas_id)
     .bind(ws)
     .bind(viewer)
@@ -268,10 +268,10 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
         ] {
             let (id, p, _) = canvas_page(&e, cv, e.me).await.expect(path);
             assert_eq!(p.as_deref(), Some(path));
-            let a = sqlx::query_as::<_, vesper_db::models::Artifact>(&format!(
+            let a = sqlx::query_as::<_, vesper_db::models::Artifact>(sqlx::AssertSqlSafe(format!(
                 "SELECT {} FROM artifacts WHERE id = $1",
                 crate::links::resolve::ARTIFACT_COLUMNS
-            ))
+            )))
             .bind(id)
             .fetch_one(e.pool())
             .await

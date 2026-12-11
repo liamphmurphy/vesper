@@ -320,12 +320,12 @@ RETURNING id",
         workbook_id: Uuid,
     ) -> Result<Vec<BaseBinding>, AppError> {
         self.load_workbook_pool(ws, user, workbook_id).await?;
-        let rows = sqlx::query_as::<_, SheetBaseBinding>(&format!(
+        let rows = sqlx::query_as::<_, SheetBaseBinding>(sqlx::AssertSqlSafe(format!(
             "SELECT {BINDING_COLUMNS}
 FROM sheet_base_bindings
 WHERE workbook_id = $1 AND workspace_id = $2 AND user_id = $3
 ORDER BY created_at ASC"
-        ))
+        )))
         .bind(workbook_id)
         .bind(ws)
         .bind(user)
@@ -778,11 +778,11 @@ RETURNING last_synced_at, updated_at",
         workbook_id: Uuid,
         binding_id: Uuid,
     ) -> Result<BaseBinding, AppError> {
-        sqlx::query_as::<_, SheetBaseBinding>(&format!(
+        sqlx::query_as::<_, SheetBaseBinding>(sqlx::AssertSqlSafe(format!(
             "SELECT {BINDING_COLUMNS}
 FROM sheet_base_bindings
 WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4"
-        ))
+        )))
         .bind(binding_id)
         .bind(workbook_id)
         .bind(ws)
@@ -801,11 +801,11 @@ WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4"
         workbook_id: Uuid,
         sheet_name: &str,
     ) -> Result<BaseBinding, AppError> {
-        sqlx::query_as::<_, SheetBaseBinding>(&format!(
+        sqlx::query_as::<_, SheetBaseBinding>(sqlx::AssertSqlSafe(format!(
             "SELECT {BINDING_COLUMNS}
 FROM sheet_base_bindings
 WHERE workbook_id = $1 AND workspace_id = $2 AND user_id = $3 AND lower(sheet_name) = lower($4)"
-        ))
+        )))
         .bind(workbook_id)
         .bind(ws)
         .bind(user)

@@ -217,14 +217,15 @@ pub(crate) async fn pending_apple_changes(
 		WHERE w.workspace_id = $1 AND w.user_id = $2 AND w.item_kind = $3
 		  AND w.op = 'update' AND i.source_id = $4 AND i.external_id <> ''"
     );
-    let rows = sqlx::query_as::<_, (Uuid, DateTime<Utc>, String)>(&sql)
-        .bind(ws)
-        .bind(user)
-        .bind(kind)
-        .bind(source_id)
-        .fetch_all(q)
-        .await
-        .map_err(db_err)?;
+    let rows =
+        sqlx::query_as::<_, (Uuid, DateTime<Utc>, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(ws)
+            .bind(user)
+            .bind(kind)
+            .bind(source_id)
+            .fetch_all(q)
+            .await
+            .map_err(db_err)?;
     Ok(rows
         .into_iter()
         .map(|(id, queued_at, ext)| (ext, PendingWriteback { id, queued_at }))
@@ -300,9 +301,9 @@ pub(crate) async fn pending_writebacks(
         if w.op != WRITEBACK_OP_DELETE {
             let found = match w.item_kind.as_str() {
                 WRITEBACK_KIND_EVENT => {
-                    let row = sqlx::query_as::<_, CalendarEvent>(&format!(
+                    let row = sqlx::query_as::<_, CalendarEvent>(sqlx::AssertSqlSafe(format!(
                         "SELECT {EVENT_COLUMNS} FROM calendar_events WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-                    ))
+                    )))
                     .bind(w.item_id)
                     .bind(ws)
                     .bind(user)
@@ -316,9 +317,9 @@ pub(crate) async fn pending_writebacks(
                     .is_some()
                 }
                 WRITEBACK_KIND_REMINDER => {
-                    let row = sqlx::query_as::<_, Reminder>(&format!(
+                    let row = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
                         "SELECT {REMINDER_COLUMNS} FROM reminders WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-                    ))
+                    )))
                     .bind(w.item_id)
                     .bind(ws)
                     .bind(user)
@@ -466,11 +467,11 @@ impl Service {
                         }
                     } else if !cal_name.is_empty() {
                         let (table, name_col) = table_and_name_col(&kind);
-                        sqlx::query(&format!(
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
                             "UPDATE {table}
 							SET {name_col} = $4, updated_at = now()
 							WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-                        ))
+                        )))
                         .bind(item_id)
                         .bind(ws)
                         .bind(user)
@@ -516,10 +517,10 @@ async fn link_created_item(
     calendar_name: &str,
 ) -> Result<(), AppError> {
     let (table, name_col) = table_and_name_col(kind);
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM {table}
 		WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3 AND external_id = $4 AND id <> $5"
-    ))
+    )))
     .bind(ws)
     .bind(user)
     .bind(ek)
@@ -528,13 +529,13 @@ async fn link_created_item(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table}
 		SET source_id = $4, external_id = $5,
 		    {name_col} = CASE WHEN $6::text <> '' THEN $6::text ELSE {name_col} END,
 		    updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(item_id)
     .bind(ws)
     .bind(user)

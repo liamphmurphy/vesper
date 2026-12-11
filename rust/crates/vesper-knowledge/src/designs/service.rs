@@ -129,9 +129,9 @@ impl Service {
 
     /// The person's Designs space, made the first time it's needed.
     pub async fn ensure_space(&self, ws: Uuid, user: Uuid) -> Result<ChatSpace, AppError> {
-        let found: Option<ChatSpace> = sqlx::query_as(&format!(
+        let found: Option<ChatSpace> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {SPACE_COLUMNS} FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app = $3::text"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(APP_NAME)
@@ -142,12 +142,12 @@ impl Service {
             return Ok(sp);
         }
         // ON CONFLICT: two tabs opening the app at once get the same space.
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, connector_ids, space_memory, app)
 VALUES ($1, $2, $3, $4, $5, $6, '{{}}', true, $7::text)
 ON CONFLICT (workspace_id, user_id, app) WHERE app IS NOT NULL DO UPDATE SET updated_at = chat_spaces.updated_at
 RETURNING {SPACE_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind("Designs")
@@ -301,9 +301,9 @@ RETURNING {SPACE_COLUMNS}"
         user: Uuid,
         src: &MyCanvas,
     ) -> Result<(ChatCanvase, ChatSession), AppError> {
-        let cur: Option<ChatCanvasVersion> = sqlx::query_as(&format!(
+        let cur: Option<ChatCanvasVersion> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {VERSION_COLUMNS} FROM chat_canvas_versions WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1"
-        ))
+        )))
         .bind(src.id)
         .fetch_optional(&self.pool)
         .await

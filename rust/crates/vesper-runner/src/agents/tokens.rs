@@ -4,8 +4,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use rand::RngCore as _;
-use rand::rngs::OsRng;
+use rand::TryRng as _;
+use rand::rngs::SysRng;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -52,7 +52,9 @@ pub async fn issue_token(
     expires: Option<DateTime<Utc>>,
 ) -> Result<(String, AgentToken), AppError> {
     let mut buf = [0u8; 32];
-    OsRng.try_fill_bytes(&mut buf).map_err(AppError::internal)?;
+    SysRng
+        .try_fill_bytes(&mut buf)
+        .map_err(AppError::internal)?;
     let token = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(buf));
     let row = store::create_agent_token(
         conn,

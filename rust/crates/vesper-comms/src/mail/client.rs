@@ -286,9 +286,9 @@ impl Service {
         user: Uuid,
         account_id: Uuid,
     ) -> Result<MailAccount> {
-        let acct = sqlx::query_as::<_, MailAccount>(&format!(
+        let acct = sqlx::query_as::<_, MailAccount>(sqlx::AssertSqlSafe(format!(
             "SELECT {ACCOUNT_COLUMNS} FROM mail_accounts WHERE id = $1"
-        ))
+        )))
         .bind(account_id)
         .fetch_optional(&self.pool)
         .await
@@ -302,11 +302,11 @@ impl Service {
 
     /// All configured mail accounts for the user in priority order.
     pub async fn list_accounts(&self, ws: Uuid, user: Uuid) -> Result<Vec<AccountSummary>> {
-        let rows = sqlx::query_as::<_, MailAccount>(&format!(
+        let rows = sqlx::query_as::<_, MailAccount>(sqlx::AssertSqlSafe(format!(
             "SELECT {ACCOUNT_COLUMNS} FROM mail_accounts
              WHERE workspace_id = $1 AND user_id = $2
              ORDER BY is_primary DESC, created_at ASC, id ASC"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .fetch_all(&self.pool)
@@ -1452,11 +1452,12 @@ impl Service {
              ORDER BY due_at ASC",
             super::radar::FOLLOWUP_SELECT_COLS
         );
-        let Ok(rows) = sqlx::query_as::<_, vesper_db::models::MailFollowup>(&sql)
-            .bind(ws)
-            .bind(user)
-            .fetch_all(&self.pool)
-            .await
+        let Ok(rows) =
+            sqlx::query_as::<_, vesper_db::models::MailFollowup>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(ws)
+                .bind(user)
+                .fetch_all(&self.pool)
+                .await
         else {
             return;
         };
@@ -1494,18 +1495,19 @@ impl Service {
         msg_id: Uuid,
         patch: MessageStatePatch,
     ) -> Result<MessageItem> {
-        let mut item: MessageItem = sqlx::query_as::<_, MessageItemRow>(&format!(
-            "SELECT {MESSAGE_ITEM_SELECT} {MESSAGE_ITEM_FROM}
+        let mut item: MessageItem =
+            sqlx::query_as::<_, MessageItemRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {MESSAGE_ITEM_SELECT} {MESSAGE_ITEM_FROM}
              WHERE m.id = $1 AND m.workspace_id = $2 AND m.user_id = $3"
-        ))
-        .bind(msg_id)
-        .bind(ws)
-        .bind(user)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db)?
-        .map(MessageItem::from)
-        .ok_or_else(AppError::not_found)?;
+            )))
+            .bind(msg_id)
+            .bind(ws)
+            .bind(user)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?
+            .map(MessageItem::from)
+            .ok_or_else(AppError::not_found)?;
 
         let orig_folder = item.folder.clone();
         let seen = patch.seen.unwrap_or(item.seen);

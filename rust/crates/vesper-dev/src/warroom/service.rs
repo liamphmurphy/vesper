@@ -189,7 +189,7 @@ impl Service {
             RETURNING {SESSION_SELECT_COLS}
             "#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user_id)
             .bind(input.space_id)
@@ -231,7 +231,7 @@ impl Service {
              WHERE workspace_id = $1 AND user_id = $2 \
              ORDER BY updated_at DESC LIMIT $3"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user_id)
             .bind(limit)
@@ -397,7 +397,7 @@ impl Service {
             "SELECT {SESSION_SELECT_COLS} FROM war_room_sessions \
              WHERE status = $1 ORDER BY updated_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED"
         );
-        let Some(row) = sqlx::query(&sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(STATUS_QUEUED)
             .fetch_optional(&mut *tx)
             .await

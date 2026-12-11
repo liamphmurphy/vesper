@@ -43,9 +43,9 @@ impl WorkflowLauncher for FakeWorkflows {
         description: &'a str,
     ) -> BoxFuture<'a, Result<Workflow, AppError>> {
         Box::pin(async move {
-            sqlx::query_as(&format!(
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO workflows (workspace_id, user_id, name, description, draft) VALUES ($1, $2, $3, $4, '{{\"nodes\":[],\"edges\":[]}}') RETURNING {WF_COLS}"
-            ))
+            )))
             .bind(ws)
             .bind(user)
             .bind(name)
@@ -64,9 +64,9 @@ impl WorkflowLauncher for FakeWorkflows {
         graph: &'a Value,
     ) -> BoxFuture<'a, Result<Workflow, AppError>> {
         Box::pin(async move {
-            sqlx::query_as(&format!(
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "UPDATE workflows SET draft = $4 WHERE id = $1 AND workspace_id = $2 AND user_id = $3 RETURNING {WF_COLS}"
-            ))
+            )))
             .bind(id)
             .bind(ws)
             .bind(user)
@@ -84,9 +84,9 @@ impl WorkflowLauncher for FakeWorkflows {
         id: Uuid,
     ) -> BoxFuture<'_, Result<Workflow, AppError>> {
         Box::pin(async move {
-            sqlx::query_as(&format!(
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "UPDATE workflows SET published = draft, published_version = published_version + 1 WHERE id = $1 AND workspace_id = $2 AND user_id = $3 RETURNING {WF_COLS}"
-            ))
+            )))
             .bind(id)
             .bind(ws)
             .bind(user)

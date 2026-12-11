@@ -81,7 +81,7 @@ pub fn avatar_from_image(src: &[u8]) -> Result<(Vec<u8>, &'static str), AvatarCh
 #[cfg(test)]
 mod tests {
     use image::{GenericImageView, Rgba, RgbaImage};
-    use rand::{RngCore, SeedableRng};
+    use rand::{Rng, SeedableRng};
 
     use super::super::avatar::MAX_AVATAR_BYTES;
     use super::super::avatar::tests::{encode_png, gif_fixture, png_fixture, test_webp};

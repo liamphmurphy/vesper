@@ -294,7 +294,7 @@ impl Service {
                     "SELECT {PROPOSAL_SELECT_COLS} FROM skill_proposals \
                      WHERE workspace_id = $1 AND source_kind = $2 AND source_event_id = $3"
                 );
-                let existing: Option<Proposal> = sqlx::query_as(&sql)
+                let existing: Option<Proposal> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(p.workspace_id)
                     .bind(&p.source_kind)
                     .bind(&p.source_event_id)
@@ -361,7 +361,7 @@ impl Service {
              WHERE workspace_id = $1 AND status = $2 \
              ORDER BY created_at DESC LIMIT 100"
         );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws_id)
             .bind(status)
             .fetch_all(pool)
@@ -401,7 +401,7 @@ impl Service {
             "SELECT {PROPOSAL_SELECT_COLS} FROM skill_proposals \
              WHERE workspace_id = $1 AND id = $2"
         );
-        let mut p: Proposal = sqlx::query_as(&sql)
+        let mut p: Proposal = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws_id)
             .bind(id)
             .fetch_optional(pool)
@@ -776,7 +776,7 @@ impl Service {
              WHERE workspace_id = $1 AND status = 'rejected' \
              ORDER BY COALESCE(resolved_at, created_at) DESC LIMIT $2"
         );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws_id)
             .bind(limit)
             .fetch_all(pool)

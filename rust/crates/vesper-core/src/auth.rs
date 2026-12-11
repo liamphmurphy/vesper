@@ -16,8 +16,8 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::TryRng;
+use rand::rngs::{SysError, SysRng};
 use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, go_quote};
@@ -56,7 +56,7 @@ pub enum AuthError {
     #[error("auth: malformed password hash")]
     BadHash,
     #[error("auth: read random bytes: {0}")]
-    Random(#[from] rand::Error),
+    Random(#[from] SysError),
     #[error("auth: hash password: {0}")]
     Hash(argon2::Error),
 }
@@ -65,7 +65,7 @@ pub enum AuthError {
 /// (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<key>`), the same format Go writes.
 pub fn hash_password(password: &str) -> Result<String, AuthError> {
     let mut salt = [0u8; SALT_LEN];
-    OsRng.try_fill_bytes(&mut salt)?;
+    SysRng.try_fill_bytes(&mut salt)?;
     let key = argon2id(
         password.as_bytes(),
         &salt,
@@ -209,7 +209,7 @@ pub fn hash_secret(secret: &str) -> [u8; 32] {
 /// URL-safe base64.
 pub fn random_secret() -> Result<String, AuthError> {
     let mut buf = [0u8; 32];
-    OsRng.try_fill_bytes(&mut buf)?;
+    SysRng.try_fill_bytes(&mut buf)?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 

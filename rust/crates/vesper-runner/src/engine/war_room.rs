@@ -553,7 +553,7 @@ pub async fn create_war_room_session(
             $12, $13
          ) RETURNING {SESSION_SELECT_COLS}"
     );
-    let row: RawSessionRow = sqlx::query_as(&sql)
+    let row: RawSessionRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ws)
         .bind(user_id)
         .bind(input.space_id)
@@ -681,7 +681,7 @@ async fn claim_queued_session(pool: &PgPool) -> Result<Option<(WarRoomSession, S
          LIMIT 1
          FOR UPDATE SKIP LOCKED"
     );
-    let row: Option<RawSessionRow> = sqlx::query_as(&sql)
+    let row: Option<RawSessionRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(STATUS_QUEUED)
         .fetch_optional(&mut *tx)
         .await
@@ -746,7 +746,7 @@ async fn get_session_row(
          FROM war_room_sessions
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
     );
-    let row: Option<RawSessionRow> = sqlx::query_as(&sql)
+    let row: Option<RawSessionRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(session_id)
         .bind(ws)
         .bind(user_id)
@@ -890,7 +890,7 @@ async fn list_entries(
                  WHERE session_id = $1 AND workspace_id = $2
                  ORDER BY created_at ASC, id ASC"
             );
-            sqlx::query_as(&sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(session_id)
                 .bind(ws)
                 .fetch_all(pool)
@@ -904,7 +904,7 @@ async fn list_entries(
                  WHERE session_id = $1 AND workspace_id = $2 AND phase = $3
                  ORDER BY created_at ASC, id ASC"
             );
-            sqlx::query_as(&sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(session_id)
                 .bind(ws)
                 .bind(p)
@@ -952,7 +952,7 @@ async fn insert_entry(
             $16, $17
          ) RETURNING {ENTRY_SELECT_COLS}"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(session_id)
         .bind(ws)
         .bind(persona_id)

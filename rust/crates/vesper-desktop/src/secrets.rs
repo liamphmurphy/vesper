@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use base64::Engine as _;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::TryRng;
+use rand::rngs::{SysError, SysRng};
 use vesper_core::secrets::SecretBox;
 
 /// Default secret account name for the local stack's `SECRETS_KEY`.
@@ -32,7 +32,7 @@ pub enum SecretStoreError {
     #[error("secret store I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("random number generation failed: {0}")]
-    Random(#[from] rand::Error),
+    Random(#[from] SysError),
 }
 
 /// Cross-platform key/value secret store used by the desktop shell.
@@ -53,7 +53,7 @@ pub trait SecretStore: Send + Sync {
         }
 
         let mut raw = [0u8; 32];
-        OsRng.try_fill_bytes(&mut raw)?;
+        SysRng.try_fill_bytes(&mut raw)?;
         let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
         if !matches!(SecretBox::new(&encoded), Ok(Some(_))) {
             return Err(SecretStoreError::InvalidKey);
@@ -124,7 +124,7 @@ impl SecretStore for KeyFileSecretStore {
         self.ensure_dir()?;
         let target = self.path_for(name)?;
         let mut suffix = [0u8; 8];
-        OsRng.try_fill_bytes(&mut suffix)?;
+        SysRng.try_fill_bytes(&mut suffix)?;
         let tmp_path = self
             .dir
             .join(format!(".{name}.{}.tmp", hex::encode(suffix)));

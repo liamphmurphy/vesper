@@ -616,7 +616,7 @@ pub(crate) async fn load_workbook(
     if for_update {
         q.push_str(" FOR UPDATE");
     }
-    let row = sqlx::query_as::<_, SheetWorkbook>(&q)
+    let row = sqlx::query_as::<_, SheetWorkbook>(sqlx::AssertSqlSafe(q.as_str()))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -682,7 +682,9 @@ impl Service {
             wheres.join(" AND "),
             n + 1
         );
-        let mut q = sqlx::query_as::<_, SheetWorkbook>(&sql).bind(ws).bind(user);
+        let mut q = sqlx::query_as::<_, SheetWorkbook>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(ws)
+            .bind(user);
         if let Some(space) = filter.space_id {
             q = q.bind(space);
         }
@@ -725,11 +727,11 @@ impl Service {
             return Err(AppError::invalid("title", "must not be empty"));
         }
         let sheets = normalize_sheets(&input.sheets)?;
-        let row = sqlx::query_as::<_, SheetWorkbook>(&format!(
+        let row = sqlx::query_as::<_, SheetWorkbook>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO sheet_workbooks (workspace_id, user_id, space_id, title, description, sheets_json)
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING {WORKBOOK_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(input.space_id)
@@ -936,11 +938,11 @@ WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
         let next = apply_ops(&wb.sheets, &input.ops)?;
         let diffs = compute_cell_diffs(&wb.sheets, &next);
         let ops_json = serde_json::to_value(&input.ops).map_err(json_err)?;
-        let row = sqlx::query_as::<_, SheetProposal>(&format!(
+        let row = sqlx::query_as::<_, SheetProposal>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO sheet_proposals (workspace_id, workbook_id, user_id, session_id, persona_id, summary, ops_json, status, base_version)
 VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8)
 RETURNING {PROPOSAL_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(workbook_id)
         .bind(user)
@@ -1071,7 +1073,7 @@ RETURNING {PROPOSAL_COLUMNS}"
             sql.push_str(" AND status = $4");
         }
         sql.push_str(" ORDER BY created_at DESC");
-        let mut q = sqlx::query_as::<_, SheetProposal>(&sql)
+        let mut q = sqlx::query_as::<_, SheetProposal>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(wb.id)
             .bind(ws)
             .bind(user);
@@ -1126,12 +1128,12 @@ async fn lock_proposal(
     workbook_id: Uuid,
     proposal_id: Uuid,
 ) -> Result<SheetProposal, AppError> {
-    sqlx::query_as::<_, SheetProposal>(&format!(
+    sqlx::query_as::<_, SheetProposal>(sqlx::AssertSqlSafe(format!(
         "SELECT {PROPOSAL_COLUMNS}
 FROM sheet_proposals
 WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4
 FOR UPDATE"
-    ))
+    )))
     .bind(proposal_id)
     .bind(workbook_id)
     .bind(ws)

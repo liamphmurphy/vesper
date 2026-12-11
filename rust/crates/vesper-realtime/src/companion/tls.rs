@@ -16,9 +16,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use p256::SecretKey;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::Generate;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
-use rand::RngCore;
+use rand::TryRng;
+use rand::rngs::SysRng;
 use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose, SanType, SerialNumber,
@@ -82,14 +84,15 @@ pub fn load_or_create_cert(dir: &Path, host_name: &str) -> Result<TlsMaterial, T
         return Ok(mat);
     }
 
-    let mut rng = rand::rngs::OsRng;
-    let secret = SecretKey::random(&mut rng);
+    let secret = SecretKey::try_generate_from_rng(&mut SysRng)
+        .map_err(|e| TlsError::GenerateKey(format!("key: {e}")))?;
     let pkcs8_pem = secret
         .to_pkcs8_pem(LineEnding::LF)
         .map_err(|e| TlsError::GenerateKey(e.to_string()))?;
     let key_pair = KeyPair::from_pem(&pkcs8_pem)?;
     let mut serial = [0_u8; 16];
-    rng.try_fill_bytes(&mut serial)
+    SysRng
+        .try_fill_bytes(&mut serial)
         .map_err(|e| TlsError::GenerateKey(format!("serial: {e}")))?;
 
     let host_name = if host_name.is_empty() {
@@ -169,7 +172,7 @@ fn try_load_cert(cert_path: &Path, key_path: &Path, now: DateTime<Utc>) -> Optio
         SecretKey::from_pkcs8_der(&pem_block(&key_pem, "PRIVATE KEY")?).ok()?
     };
     let leaf = parse_leaf(&cert_der)?;
-    let point = secret.public_key().to_encoded_point(false);
+    let point = secret.public_key().to_sec1_point(false);
     if leaf.public_key != point.as_bytes() {
         return None;
     }
@@ -316,7 +319,7 @@ mod tests {
         let secret = SecretKey::from_pkcs8_der(&mat.key_pkcs8_der).unwrap();
         assert_eq!(
             leaf.public_key,
-            secret.public_key().to_encoded_point(false).as_bytes()
+            secret.public_key().to_sec1_point(false).as_bytes()
         );
     }
 
@@ -332,7 +335,8 @@ mod tests {
         assert!(try_load_cert(&cert, &key, Utc::now()).is_some());
 
         // Swap in another key: the pair no longer matches, so it regenerates.
-        let other = SecretKey::random(&mut rand::rngs::OsRng)
+        let other = SecretKey::try_generate_from_rng(&mut SysRng)
+            .unwrap()
             .to_sec1_pem(LineEnding::LF)
             .unwrap();
         fs::write(&key, other.as_bytes()).unwrap();

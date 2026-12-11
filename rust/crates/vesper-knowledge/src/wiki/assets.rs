@@ -87,14 +87,14 @@ pub(crate) async fn get_knowledge_asset(
     id: Uuid,
     viewer: Option<Uuid>,
 ) -> Result<Option<KnowledgeAsset>, AppError> {
-    sqlx::query_as::<_, KnowledgeAsset>(&format!(
+    sqlx::query_as::<_, KnowledgeAsset>(sqlx::AssertSqlSafe(format!(
         "SELECT k.{} FROM knowledge_assets k
 WHERE k.id=$1 AND k.workspace_id=$2
 AND (k.owner_user_id=$3::uuid OR EXISTS (
  SELECT 1 FROM page_asset_refs r JOIN artifact_versions v ON v.id=r.version_id JOIN artifacts a ON a.id=v.artifact_id
  WHERE r.asset_id=k.id AND artifact_visible(a.audience,a.owner_user_id,$3::uuid))) FOR KEY SHARE OF k",
         ASSET_COLUMNS.replace(", ", ", k.")
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(viewer)
@@ -110,7 +110,7 @@ pub(crate) async fn find_knowledge_asset_by_filename(
     filename: &str,
     viewer: Option<Uuid>,
 ) -> Result<Option<KnowledgeAsset>, AppError> {
-    sqlx::query_as::<_, KnowledgeAsset>(&format!(
+    sqlx::query_as::<_, KnowledgeAsset>(sqlx::AssertSqlSafe(format!(
         "SELECT k.{} FROM knowledge_assets k
 WHERE k.workspace_id = $1
 AND lower(k.filename) = lower($2::text)
@@ -120,7 +120,7 @@ AND (k.owner_user_id = $3::uuid OR EXISTS (
 ORDER BY (k.owner_user_id = $3::uuid) DESC, k.created_at DESC, k.id
 LIMIT 1",
         ASSET_COLUMNS.replace(", ", ", k.")
-    ))
+    )))
     .bind(ws)
     .bind(filename)
     .bind(viewer)
@@ -136,9 +136,9 @@ pub(crate) async fn get_library_item(
     user: Uuid,
     id: Uuid,
 ) -> Result<Option<LibraryItem>, AppError> {
-    sqlx::query_as::<_, LibraryItem>(&format!(
+    sqlx::query_as::<_, LibraryItem>(sqlx::AssertSqlSafe(format!(
         "SELECT {LIBRARY_COLUMNS} FROM library_items WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)
@@ -169,11 +169,11 @@ impl Service {
             .put(&bucket, &key, reader, u64::try_from(size).unwrap_or(0), typ)
             .await
             .map_err(AppError::internal)?;
-        let asset = sqlx::query_as::<_, KnowledgeAsset>(&format!(
+        let asset = sqlx::query_as::<_, KnowledgeAsset>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO knowledge_assets (workspace_id,owner_user_id,content_hash,blob_key,filename,content_type,size_bytes)
 VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (workspace_id,owner_user_id,content_hash) DO UPDATE SET filename=knowledge_assets.filename RETURNING {ASSET_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(hash)
@@ -271,14 +271,14 @@ INSERT INTO knowledge_asset_deletions(blob_key)SELECT blob_key FROM removed ON C
         if existing.owner_user_id != user {
             return Err(AssetError::AttachmentForbidden);
         }
-        let updated = sqlx::query_as::<_, KnowledgeAsset>(&format!(
+        let updated = sqlx::query_as::<_, KnowledgeAsset>(sqlx::AssertSqlSafe(format!(
             "UPDATE knowledge_assets
 SET filename = $1
 WHERE id = $2
 AND workspace_id = $3
 AND owner_user_id = $4
 RETURNING {ASSET_COLUMNS}"
-        ))
+        )))
         .bind(clean)
         .bind(id)
         .bind(ws)
@@ -309,13 +309,13 @@ RETURNING {ASSET_COLUMNS}"
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         lock_knowledge_blob(&mut tx, &existing.blob_key).await?;
-        let deleted = sqlx::query_as::<_, KnowledgeAsset>(&format!(
+        let deleted = sqlx::query_as::<_, KnowledgeAsset>(sqlx::AssertSqlSafe(format!(
             "DELETE FROM knowledge_assets
 WHERE id = $1
 AND workspace_id = $2
 AND owner_user_id = $3
 RETURNING {ASSET_COLUMNS}"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)

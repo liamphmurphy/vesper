@@ -19,8 +19,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::future::BoxFuture;
-use rand::RngCore as _;
-use rand::rngs::OsRng;
+use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -1712,7 +1711,7 @@ fn default_sample_payload_for_trigger(kind: &str) -> Map<String, Value> {
 fn mint_webhook_secret() -> (String, String) {
     let mut raw = [0u8; 24];
     // Go ignores the (never failing) read's error.
-    OsRng.fill_bytes(&mut raw);
+    rand::rng().fill_bytes(&mut raw);
     let plain = format!("vesper_wh_{}", hex::encode(raw));
     let hash = hex::encode(Sha256::digest(plain.as_bytes()));
     (plain, hash)

@@ -666,9 +666,9 @@ async fn keep_export(
 ) -> Result<Value, ApiError> {
     let ws = user.workspace_id;
     let key = export_key(ws, user.id, cv.id, &f.data);
-    let old: Option<ExportRow> = sqlx::query_as(&format!(
+    let old: Option<ExportRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {EXPORT_COLUMNS} FROM library_items WHERE workspace_id = $1 AND user_id = $2 AND blob_key = $3 AND kind = 'export'"
-    ))
+    )))
     .bind(ws)
     .bind(user.id)
     .bind(&key)
@@ -707,10 +707,10 @@ async fn keep_export(
         )
         .await
         .map_err(|e| ApiError::internal("put library export", e))?;
-    let row: Result<ExportRow, sqlx::Error> = sqlx::query_as(&format!(
+    let row: Result<ExportRow, sqlx::Error> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, chat_id, detail, source_id, source_stamp) \
          VALUES ($1, $2, 'export', $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {EXPORT_COLUMNS}"
-    ))
+    )))
     .bind(ws)
     .bind(user.id)
     .bind(&title)

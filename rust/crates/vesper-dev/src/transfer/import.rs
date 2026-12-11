@@ -203,10 +203,10 @@ impl Importer {
                     te.name
                 )));
             }
-            let has: bool = sqlx::query_scalar(&format!(
+            let has: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM {})",
                 quote_ident(&te.name)
-            ))
+            )))
             .fetch_one(&mut *tx)
             .await?;
             if has {
@@ -299,16 +299,19 @@ impl Importer {
 
         if self.replace && !load.is_empty() {
             let names: Vec<String> = load.iter().map(|t| quote_ident(&t.name)).collect();
-            sqlx::query(&format!("TRUNCATE {} CASCADE", names.join(", ")))
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "TRUNCATE {} CASCADE",
+                names.join(", ")
+            )))
+            .execute(&mut *tx)
+            .await?;
         }
 
         for t in &load {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {} DISABLE TRIGGER USER",
                 quote_ident(&t.name)
-            ))
+            )))
             .execute(&mut *tx)
             .await?;
         }
@@ -317,11 +320,11 @@ impl Importer {
             if !by_name.contains_key(d.table.as_str()) {
                 continue;
             }
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {} ALTER CONSTRAINT {} DEFERRABLE INITIALLY DEFERRED",
                 quote_ident(&d.table),
                 quote_ident(&d.constraint)
-            ))
+            )))
             .execute(&mut *tx)
             .await?;
         }
@@ -363,20 +366,20 @@ impl Importer {
             if !by_name.contains_key(d.table.as_str()) {
                 continue;
             }
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {} ALTER CONSTRAINT {} NOT DEFERRABLE",
                 quote_ident(&d.table),
                 quote_ident(&d.constraint)
-            ))
+            )))
             .execute(&mut *tx)
             .await?;
         }
 
         for t in &load {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {} ENABLE TRIGGER USER",
                 quote_ident(&t.name)
-            ))
+            )))
             .execute(&mut *tx)
             .await?;
         }
@@ -390,7 +393,10 @@ impl Importer {
                 col = quote_ident(&s.column),
                 tbl = quote_ident(&s.table)
             );
-            sqlx::query(&q).bind(&s.name).execute(&mut *tx).await?;
+            sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
+                .bind(&s.name)
+                .execute(&mut *tx)
+                .await?;
         }
 
         tx.commit().await?;

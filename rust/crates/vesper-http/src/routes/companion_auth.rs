@@ -1898,10 +1898,10 @@ async fn handle_update_profile(
     let extras: &[String] = if emails.len() > 1 { &emails[1..] } else { &[] };
     let initials = initials_of(&name);
 
-    let updated: Result<User, sqlx::Error> = sqlx::query_as(&format!(
+    let updated: Result<User, sqlx::Error> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE users SET name = $3, initials = $4, role_title = $5, email = $6, extra_emails = $7, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 RETURNING {USER_COLUMNS}"
-    ))
+    )))
     .bind(user.id)
     .bind(user.workspace_id)
     .bind(&name)
@@ -1942,9 +1942,9 @@ async fn set_user_avatar(
         .begin()
         .await
         .map_err(|e| ApiError::internal("begin avatar tx", e))?;
-    let cur: User = sqlx::query_as(&format!(
+    let cur: User = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users WHERE id = $1 AND workspace_id = $2 FOR UPDATE"
-    ))
+    )))
     .bind(u.id)
     .bind(u.workspace_id)
     .fetch_one(&mut *tx)
@@ -1956,10 +1956,10 @@ async fn set_user_avatar(
         return Ok((cur, None));
     }
 
-    let out: User = sqlx::query_as(&format!(
+    let out: User = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE users SET avatar_key = $3, avatar_content_type = $4, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 RETURNING {USER_COLUMNS}"
-    ))
+    )))
     .bind(u.id)
     .bind(u.workspace_id)
     .bind(key)
@@ -2634,10 +2634,10 @@ async fn handle_complete_onboarding(
     extensions: Extensions,
 ) -> Handled {
     let user = acting_user(&extensions)?;
-    let out: User = sqlx::query_as(&format!(
+    let out: User = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE users SET onboarded_at = coalesce(onboarded_at, now()) \
          WHERE id = $1 AND workspace_id = $2 RETURNING {USER_COLUMNS}"
-    ))
+    )))
     .bind(user.id)
     .bind(user.workspace_id)
     .fetch_one(&state.pool)
@@ -2957,9 +2957,9 @@ async fn handle_get_bootstrap(State(state): State<AppState>, extensions: Extensi
     .await
     .map_err(|e| ApiError::internal("get workspace", e))?;
 
-    let users: Vec<User> = sqlx::query_as(&format!(
+    let users: Vec<User> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users WHERE workspace_id = $1 ORDER BY name"
-    ))
+    )))
     .bind(user.workspace_id)
     .fetch_all(&state.pool)
     .await
@@ -3576,10 +3576,10 @@ async fn handle_start_sign_in(
     .execute(&mut *tx)
     .await
     .map_err(|e| ApiError::internal("cancel active sign_ins", e))?;
-    let row: SignInRow = sqlx::query_as(&format!(
+    let row: SignInRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO sign_ins (workspace_id, provider, requested_by, expires_at) \
          VALUES ($1, $2, $3, $4) RETURNING {SIGN_IN_COLUMNS}"
-    ))
+    )))
     .bind(user.workspace_id)
     .bind(&input.provider)
     .bind(user.id)
@@ -3605,9 +3605,9 @@ async fn handle_get_sign_in(
         .execute(&state.pool)
         .await
         .map_err(|e| ApiError::internal("expire sign_ins", e))?;
-    let row: Option<SignInRow> = sqlx::query_as(&format!(
+    let row: Option<SignInRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {SIGN_IN_COLUMNS} FROM sign_ins WHERE id = $1 AND workspace_id = $2"
-    ))
+    )))
     .bind(sign_in_id)
     .bind(user.workspace_id)
     .fetch_optional(&state.pool)
@@ -3645,12 +3645,12 @@ async fn handle_submit_sign_in_code(
         ));
     }
 
-    let row: Option<SignInRow> = sqlx::query_as(&format!(
+    let row: Option<SignInRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE sign_ins SET pasted_code = $3, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 AND provider IN ('claude', 'antigravity') \
            AND status = 'running' AND url <> '' \
          RETURNING {SIGN_IN_COLUMNS}"
-    ))
+    )))
     .bind(sign_in_id)
     .bind(user.workspace_id)
     .bind(code)

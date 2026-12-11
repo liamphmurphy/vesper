@@ -221,7 +221,7 @@ pub(crate) async fn lock_notes_in_folder(
         .map(|c| format!("a.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query_as::<_, Artifact>(&format!(
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {cols} FROM artifacts a
 WHERE a.workspace_id = $1 AND a.type = 'note'
 AND starts_with(a.path, $2::text || '/')
@@ -229,7 +229,7 @@ AND artifact_visible(a.audience, a.owner_user_id, $3::uuid)
 AND (a.audience = 'agent') = $4::boolean
 ORDER BY a.path
 FOR UPDATE"
-    ))
+    )))
     .bind(ws)
     .bind(folder)
     .bind(viewer)

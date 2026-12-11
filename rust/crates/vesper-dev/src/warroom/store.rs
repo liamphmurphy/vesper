@@ -95,7 +95,7 @@ impl Service {
             "SELECT {SESSION_SELECT_COLS} FROM war_room_sessions \
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(session_id)
             .bind(ws)
             .bind(user_id)

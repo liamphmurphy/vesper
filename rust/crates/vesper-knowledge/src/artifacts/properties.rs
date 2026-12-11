@@ -374,7 +374,7 @@ pub async fn rename_note_title_tx(
         "UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text) LIKE 'agents/%' OR lower($2::text) LIKE 'patterns/proposed/%' THEN 'agent' WHEN audience = 'agent' THEN 'shared' ELSE audience END WHERE id = $1 RETURNING {}",
         crate::links::resolve::ARTIFACT_COLUMNS
     );
-    let a = sqlx::query_as::<_, Artifact>(&sql)
+    let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(a.id)
         .bind(&p)
         .bind(&title)

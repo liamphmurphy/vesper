@@ -60,7 +60,7 @@ async fn find_embeddable_library_item_by_name(
     user: Uuid,
     name: &str,
 ) -> Result<Option<LibraryItem>, AppError> {
-    sqlx::query_as::<_, LibraryItem>(&format!(
+    sqlx::query_as::<_, LibraryItem>(sqlx::AssertSqlSafe(format!(
         "SELECT {LIBRARY_COLUMNS} FROM library_items
 WHERE workspace_id = $1 AND user_id = $2
   AND (
@@ -76,7 +76,7 @@ ORDER BY
   created_at DESC,
   id DESC
 LIMIT 1"
-    ))
+    )))
     .bind(ws)
     .bind(user)
     .bind(name)

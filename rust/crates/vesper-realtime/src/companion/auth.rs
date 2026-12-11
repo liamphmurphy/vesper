@@ -6,7 +6,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use rand::RngCore;
+use rand::TryRng;
+use rand::rngs::{SysError, SysRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -27,7 +28,7 @@ pub enum CompanionError {
     #[error("companion: invalid or expired pairing code")]
     BadPairingCode,
     #[error("companion: random source: {0}")]
-    Random(#[from] rand::Error),
+    Random(#[from] SysError),
     #[error("companion: encode pairing payload: {0}")]
     Encode(#[from] serde_json::Error),
     #[error(transparent)]
@@ -86,7 +87,7 @@ fn hash_secret(s: &str) -> Vec<u8> {
 
 fn random_prefixed(prefix: &str) -> Result<String, CompanionError> {
     let mut buf = [0_u8; 32];
-    rand::rngs::OsRng.try_fill_bytes(&mut buf)?;
+    SysRng.try_fill_bytes(&mut buf)?;
     Ok(format!("{prefix}{}", URL_SAFE_NO_PAD.encode(buf)))
 }
 

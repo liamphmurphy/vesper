@@ -31,9 +31,9 @@ async fn migrated() -> Option<TestDb> {
 }
 
 async fn goose_rows(db: &TestDb) -> Vec<(i64, bool)> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT version_id, is_applied FROM {VERSION_TABLE} ORDER BY id"
-    ))
+    )))
     .fetch_all(&db.pool)
     .await
     .unwrap()
@@ -104,9 +104,9 @@ async fn missing_older_migration_is_an_error_like_goose() {
     let mid = MIGRATIONS[MIGRATIONS.len() / 2].version;
     let older = MIGRATIONS[MIGRATIONS.len() / 4].version;
     vesper_db::migrate_to(&db.pool, mid).await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM {VERSION_TABLE} WHERE version_id = $1"
-    ))
+    )))
     .bind(older)
     .execute(&db.pool)
     .await
@@ -130,9 +130,9 @@ async fn version_skips_rolled_back_rows() {
     let prev = MIGRATIONS[MIGRATIONS.len() - 2].version;
     // goose down records the rollback by deleting the row; an is_applied =
     // false row (older goose) must also hide the version.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {VERSION_TABLE} (version_id, is_applied) VALUES ($1, false)"
-    ))
+    )))
     .bind(latest)
     .execute(&db.pool)
     .await

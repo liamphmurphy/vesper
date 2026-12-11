@@ -6,8 +6,8 @@
 //! Password hashing lives in vesper-core, which this crate doesn't depend
 //! on, so the caller passes the hash function in.
 
-use rand::RngCore as _;
-use rand::rngs::OsRng;
+use rand::TryRng as _;
+use rand::rngs::SysRng;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -51,7 +51,7 @@ where
         &opts.user_email
     };
     let mut secret = [0u8; 24];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut secret)
         .map_err(|e| Error::Seed(format!("random password: {e}")))?;
     let hash = hash_password(&hex::encode(secret)).map_err(|e| Error::Seed(e.to_string()))?;

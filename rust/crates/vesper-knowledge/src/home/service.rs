@@ -477,7 +477,7 @@ impl Service {
             .await
             .map_err(internal)?;
             if let Some(existing_id) = existing {
-                let row = sqlx::query_as::<_, HomeCard>(&format!(
+                let row = sqlx::query_as::<_, HomeCard>(sqlx::AssertSqlSafe(format!(
                     "UPDATE home_cards
 				SET source_label = $2,
 				    source_slug = $3,
@@ -497,7 +497,7 @@ impl Service {
 				    updated_at = now()
 				WHERE id = $1
 				RETURNING {HOME_CARD_COLS}"
-                ))
+                )))
                 .bind(existing_id)
                 .bind(&source_label)
                 .bind(&source_slug)
@@ -521,14 +521,14 @@ impl Service {
             }
         }
 
-        let row = sqlx::query_as::<_, HomeCard>(&format!(
+        let row = sqlx::query_as::<_, HomeCard>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO home_cards (
 			workspace_id, user_id, source, source_id, source_label, source_slug,
 			category, kind, title, subtitle, metric_value, metric_delta,
 			items_json, sparkline_json, accent, href, actions_json, priority, expires_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 		RETURNING {HOME_CARD_COLS}"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .bind(&source)
@@ -911,7 +911,7 @@ LIMIT 100",
     }
 
     async fn list_stored_cards(&self, ws: Uuid, user_id: Uuid) -> Result<Vec<Card>, AppError> {
-        let rows = sqlx::query_as::<_, HomeCard>(&format!(
+        let rows = sqlx::query_as::<_, HomeCard>(sqlx::AssertSqlSafe(format!(
             "SELECT {HOME_CARD_COLS}
 		FROM home_cards
 		WHERE workspace_id = $1 AND user_id = $2
@@ -919,7 +919,7 @@ LIMIT 100",
 		  AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY priority DESC, updated_at DESC
 		LIMIT 40"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .fetch_all(&self.pool)

@@ -388,7 +388,7 @@ async fn get_version(
         "SELECT {cols} FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id \
          WHERE artifact_visible(a.audience, a.owner_user_id, $4::uuid) AND v.id = $1 AND v.artifact_id = $2 AND a.workspace_id = $3"
     );
-    sqlx::query_as::<_, ArtifactVersion>(&sql)
+    sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(artifact_id)
         .bind(ws)
@@ -435,7 +435,7 @@ pub(crate) async fn write_version(
          VALUES ($1, (SELECT coalesce(max(seq), 0) + 1 FROM artifact_versions WHERE artifact_id = $1), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, coalesce($15::jsonb, '{{}}'::jsonb)) \
          RETURNING {VERSION_COLUMNS}"
     );
-    let mut v = sqlx::query_as::<_, ArtifactVersion>(&sql)
+    let mut v = sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(a.id)
         .bind(label)
         .bind(&r.body)
@@ -486,7 +486,7 @@ pub(crate) async fn write_version(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        v = sqlx::query_as::<_, ArtifactVersion>(&sql)
+        v = sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(changes)
             .bind("pending")
             .bind(v.id)
@@ -883,7 +883,7 @@ impl Service {
         let sql = format!(
             "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_visible(audience, owner_user_id, $3::uuid) AND id = $1 AND workspace_id = $2"
         );
-        sqlx::query_as::<_, Artifact>(&sql)
+        sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(ws)
             .bind(pageview::from().user_id)
@@ -921,7 +921,7 @@ impl Service {
         let sql = format!(
             "UPDATE artifacts SET title = $2, summary = $3 WHERE id = $1 RETURNING {ARTIFACT_COLUMNS}"
         );
-        let a = sqlx::query_as::<_, Artifact>(&sql)
+        let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(cur.id)
             .bind(title)
             .bind(summary_text)
@@ -955,7 +955,7 @@ async fn lock_artifact(
     let sql = format!(
         "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id = $1 AND workspace_id = $2 AND artifact_visible(audience, owner_user_id, $3::uuid) FOR UPDATE"
     );
-    sqlx::query_as::<_, Artifact>(&sql)
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(ws)
         .bind(pageview::from().user_id)
@@ -1085,7 +1085,7 @@ async fn create_artifact(
         "INSERT INTO artifacts (workspace_id, type, title, number, summary, author_type, author_id, path, audience, owner_user_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING {ARTIFACT_COLUMNS}"
     );
-    let a = sqlx::query_as::<_, Artifact>(&sql)
+    let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ws)
         .bind(&input.r#type)
         .bind(&title)

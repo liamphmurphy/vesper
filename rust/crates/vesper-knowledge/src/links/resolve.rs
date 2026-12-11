@@ -172,7 +172,7 @@ pub async fn resolve(
             "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_visible(audience, owner_user_id, $3::uuid) \
              AND workspace_id = $1 AND type = 'adr' AND number = $2"
         );
-        let a = sqlx::query_as::<_, Artifact>(&sql)
+        let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(n)
             .bind(viewer)
@@ -198,7 +198,7 @@ pub async fn resolve(
          AND current_version_id IS NOT NULL \
          ORDER BY (audience = 'private') DESC, length(path), path"
     );
-    let notes = sqlx::query_as::<_, Artifact>(&sql)
+    let notes = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ws)
         .bind(viewer)
         .bind(target)
@@ -213,7 +213,7 @@ pub async fn resolve(
          AND workspace_id = $1 AND type <> 'note' AND lower(title) = lower($3) \
          ORDER BY updated_at DESC LIMIT 1"
     );
-    let a = sqlx::query_as::<_, Artifact>(&sql)
+    let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ws)
         .bind(viewer)
         .bind(target)
@@ -240,7 +240,7 @@ pub async fn get_note_by_path(
          AND workspace_id = $1 AND type = 'note' AND lower(path) = lower($3) \
          ORDER BY (audience = 'private') DESC LIMIT 1"
     );
-    sqlx::query_as::<_, Artifact>(&sql)
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ws)
         .bind(viewer)
         .bind(path)

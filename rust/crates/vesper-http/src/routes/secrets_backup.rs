@@ -986,7 +986,7 @@ async fn own_api_secret(pool: &PgPool, user: &User, id: Uuid) -> Result<UserSecr
         "SELECT {USER_SECRET_COLUMNS} FROM user_secrets \
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
     );
-    sqlx::query_as::<_, UserSecretRow>(&sql)
+    sqlx::query_as::<_, UserSecretRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(user.workspace_id)
         .bind(user.id)
@@ -1055,7 +1055,7 @@ async fn handle_list_api_secrets(State(state): State<AppState>, ext: Extensions)
         "SELECT {USER_SECRET_COLUMNS} FROM user_secrets \
          WHERE workspace_id = $1 AND user_id = $2 ORDER BY lower(name), id"
     );
-    let rows: Vec<UserSecretRow> = sqlx::query_as(&sql)
+    let rows: Vec<UserSecretRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(u.workspace_id)
         .bind(u.id)
         .fetch_all(&state.pool)
@@ -1222,7 +1222,7 @@ async fn handle_create_api_secret(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
          RETURNING {USER_SECRET_COLUMNS}"
     );
-    let created: UserSecretRow = sqlx::query_as(&insert_sql)
+    let created: UserSecretRow = sqlx::query_as(sqlx::AssertSqlSafe(insert_sql.as_str()))
         .bind(id)
         .bind(u.workspace_id)
         .bind(u.id)
@@ -1385,7 +1385,7 @@ async fn handle_update_api_secret(
          WHERE id = $1 AND workspace_id = $2 AND revision = $3 \
          RETURNING {USER_SECRET_COLUMNS}"
     );
-    let mut updated = sqlx::query_as::<_, UserSecretRow>(&update_sql)
+    let mut updated = sqlx::query_as::<_, UserSecretRow>(sqlx::AssertSqlSafe(update_sql.as_str()))
         .bind(cur.id)
         .bind(u.workspace_id)
         .bind(input.revision)
@@ -1406,7 +1406,7 @@ async fn handle_update_api_secret(
              SET nonce = $2, ciphertext = $3, expires_at = $4, revision = revision + 1, updated_at = now() \
              WHERE id = $1 RETURNING {USER_SECRET_COLUMNS}"
         );
-        updated = sqlx::query_as::<_, UserSecretRow>(&set_val_sql)
+        updated = sqlx::query_as::<_, UserSecretRow>(sqlx::AssertSqlSafe(set_val_sql.as_str()))
             .bind(updated.id)
             .bind(&sealed.nonce)
             .bind(&sealed.ciphertext)

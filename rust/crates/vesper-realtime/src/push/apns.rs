@@ -51,9 +51,9 @@ pub fn parse_p8_private_key(pem_text: &str) -> Result<SigningKey, PushError> {
 /// Distinguishes Go's "not ECDSA" / "not P-256" errors from a parse failure.
 fn classify_key_error(der: &[u8], err: &p256::pkcs8::Error) -> PushError {
     use p256::pkcs8::der::Decode;
-    use p256::pkcs8::{ObjectIdentifier, PrivateKeyInfo};
+    use p256::pkcs8::{ObjectIdentifier, PrivateKeyInfoRef};
     const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-    match PrivateKeyInfo::from_der(der) {
+    match PrivateKeyInfoRef::from_der(der) {
         Ok(info) if info.algorithm.oid != EC_PUBLIC_KEY => {
             PushError::Key(".p8 key is not an ECDSA private key".into())
         }
@@ -451,7 +451,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     fn generate_test_p8() -> (SigningKey, String) {
-        let secret = SecretKey::random(&mut rand::rngs::OsRng);
+        use p256::elliptic_curve::Generate;
+        let secret = SecretKey::try_generate_from_rng(&mut rand::rngs::SysRng).unwrap();
         let pem = secret.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
         (SigningKey::from(secret), pem)
     }
@@ -564,7 +565,8 @@ mod tests {
             "push: invalid PEM block in .p8 private key"
         );
         // SEC1 fallback.
-        let secret = SecretKey::random(&mut rand::rngs::OsRng);
+        use p256::elliptic_curve::Generate;
+        let secret = SecretKey::try_generate_from_rng(&mut rand::rngs::SysRng).unwrap();
         let sec1 = secret.to_sec1_pem(LineEnding::LF).unwrap();
         assert_eq!(
             parse_p8_private_key(&sec1).unwrap().to_bytes(),

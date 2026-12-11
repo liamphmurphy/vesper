@@ -29,7 +29,7 @@
 
 use std::time::Duration;
 
-use rand::RngCore as _;
+use rand::Rng as _;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool};
 use sqlx::{ConnectOptions as _, Connection as _};
 use tokio::sync::OnceCell;
@@ -137,10 +137,10 @@ impl Drop for TestDb {
 async fn drop_database(base: &str, name: &str) -> Result<(), sqlx::Error> {
     let fut = async {
         let mut conn = PgConnection::connect(base).await?;
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             ident(name)
-        ))
+        )))
         .execute(&mut conn)
         .await?;
         conn.close().await
@@ -173,16 +173,16 @@ async fn create(migrate: bool) -> Result<TestDb, TestDbError> {
     let db_err = |e: sqlx::Error| TestDbError::Db(e.to_string());
     let setup = async {
         let mut admin = PgConnection::connect(&base).await.map_err(db_err)?;
-        sqlx::raw_sql(&create_sql)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(create_sql))
             .execute(&mut admin)
             .await
             .map_err(db_err)?;
         // The database is thrown away, so commits needn't wait for WAL
         // flushes. Clones don't inherit the template's settings.
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER DATABASE {} SET synchronous_commit = off",
             ident(&name)
-        ))
+        )))
         .execute(&mut admin)
         .await
         .map_err(db_err)?;
@@ -328,20 +328,23 @@ async fn ensure_template(base: &str, name: &str, keeper: &mut PgConnection) -> R
         // Left half-built by a killed process. Nothing clones an incomplete
         // template, so dropping it can't pull one out from under a test.
         Some(_) => {
-            sqlx::raw_sql(&format!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                 ident(name)
-            ))
+            )))
             .execute(&mut *keeper)
             .await
             .map_err(|e| e.to_string())?;
         }
         None => {}
     }
-    sqlx::raw_sql(&format!("CREATE DATABASE {}", ident(name)))
-        .execute(&mut *keeper)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {}",
+        ident(name)
+    )))
+    .execute(&mut *keeper)
+    .await
+    .map_err(|e| e.to_string())?;
     let migrated = async {
         let url = db_url(base, name).map_err(|e| e.to_string())?;
         let pool = crate::open(&url, Duration::from_secs(30))
@@ -354,18 +357,18 @@ async fn ensure_template(base: &str, name: &str, keeper: &mut PgConnection) -> R
     }
     .await;
     if let Err(e) = migrated {
-        let _ = sqlx::raw_sql(&format!(
+        let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             ident(name)
-        ))
+        )))
         .execute(&mut *keeper)
         .await;
         return Err(e);
     }
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "COMMENT ON DATABASE {} IS '{TEMPLATE_COMPLETE}'",
         ident(name)
-    ))
+    )))
     .execute(&mut *keeper)
     .await
     .map_err(|e| e.to_string())?;
@@ -389,15 +392,18 @@ async fn sweep_templates(conn: &mut PgConnection) {
     };
     for name in stale {
         // Without FORCE: a template something is connected to is in use.
-        let _ = sqlx::raw_sql(&format!("DROP DATABASE IF EXISTS {}", ident(&name)))
-            .execute(&mut *conn)
-            .await;
+        let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {}",
+            ident(&name)
+        )))
+        .execute(&mut *conn)
+        .await;
     }
 }
 
 fn random_name(prefix: &str) -> String {
     let mut b = [0u8; 6];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     format!("{prefix}{}", hex::encode(b))
 }
 

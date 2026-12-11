@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use rand::Rng as _;
+use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 
 /// Excludes I, L, O, U so triage codes are unambiguous on a phone keyboard.
@@ -11,10 +11,10 @@ const CROCKFORD_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// Generates a 4-character Crockford Base32 code (e.g. `"A14K"`).
 pub fn generate_triage_code() -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut out = String::with_capacity(4);
     for _ in 0..4 {
-        let idx = rng.gen_range(0..CROCKFORD_ALPHABET.len());
+        let idx = rng.random_range(0..CROCKFORD_ALPHABET.len());
         out.push(CROCKFORD_ALPHABET[idx] as char);
     }
     out

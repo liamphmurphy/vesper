@@ -184,11 +184,11 @@ impl FolderSyncService {
 
     /// Runs one sync pass across every enabled binding.
     pub async fn sync_all_enabled(&self, cancel: &CancellationToken) -> Result<(), AppError> {
-        let rows = sqlx::query_as::<_, KnowledgeFolderSync>(&format!(
+        let rows = sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
             "SELECT {SYNC_COLS} FROM knowledge_folder_syncs
 WHERE enabled = true
 ORDER BY coalesce(last_synced_at, '1970-01-01'::timestamptz) ASC, created_at ASC"
-        ))
+        )))
         .fetch_all(self.pool())
         .await
         .map_err(db)?;
@@ -224,9 +224,9 @@ ORDER BY coalesce(last_synced_at, '1970-01-01'::timestamptz) ASC, created_at ASC
         user: Uuid,
         id: Uuid,
     ) -> Result<KnowledgeFolderSync, AppError> {
-        sqlx::query_as::<_, KnowledgeFolderSync>(&format!(
+        sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
             "SELECT {SYNC_COLS} FROM knowledge_folder_syncs WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -238,11 +238,11 @@ ORDER BY coalesce(last_synced_at, '1970-01-01'::timestamptz) ASC, created_at ASC
 
     /// Lists a user's folder sync bindings with open conflict counts.
     pub async fn list_syncs(&self, ws: Uuid, user: Uuid) -> Result<Vec<FolderSyncView>, AppError> {
-        let rows = sqlx::query_as::<_, KnowledgeFolderSync>(&format!(
+        let rows = sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
             "SELECT {SYNC_COLS} FROM knowledge_folder_syncs
 WHERE workspace_id = $1 AND user_id = $2
 ORDER BY created_at DESC, id DESC"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .fetch_all(self.pool())
@@ -268,12 +268,12 @@ ORDER BY created_at DESC, id DESC"
         let dir = validate_sync_direction(&input.direction)?;
         let policy = validate_conflict_policy(&input.conflict_policy)?;
         let enabled = input.enabled.unwrap_or(true);
-        let row = sqlx::query_as::<_, KnowledgeFolderSync>(&format!(
+        let row = sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO knowledge_folder_syncs (
   workspace_id, user_id, local_path, knowledge_prefix, direction, conflict_policy, enabled
 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING {SYNC_COLS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(&local)
@@ -317,7 +317,7 @@ RETURNING {SYNC_COLS}"
             None => cur.conflict_policy.clone(),
         };
         let enabled = input.enabled.unwrap_or(cur.enabled);
-        let row = sqlx::query_as::<_, KnowledgeFolderSync>(&format!(
+        let row = sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
             "UPDATE knowledge_folder_syncs
 SET knowledge_prefix = $4,
     direction = $5,
@@ -326,7 +326,7 @@ SET knowledge_prefix = $4,
     updated_at = now()
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 RETURNING {SYNC_COLS}"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -379,7 +379,7 @@ RETURNING {SYNC_COLS}"
         status: &str,
     ) -> Result<Vec<FolderSyncConflictView>, AppError> {
         self.get_sync(ws, user, sync_id).await?;
-        let rows = sqlx::query_as::<_, KnowledgeFolderSyncConflict>(&format!(
+        let rows = sqlx::query_as::<_, KnowledgeFolderSyncConflict>(sqlx::AssertSqlSafe(format!(
             "SELECT {CONFLICT_COLS} FROM knowledge_folder_sync_conflicts
 WHERE sync_id = $1
   AND workspace_id = $2
@@ -387,7 +387,7 @@ WHERE sync_id = $1
   AND ($4::text = '' OR status = $4)
 ORDER BY created_at DESC, id DESC
 LIMIT 200"
-        ))
+        )))
         .bind(sync_id)
         .bind(ws)
         .bind(user)
@@ -407,7 +407,7 @@ LIMIT 200"
         vesper_hash: &str,
         mtime: Option<DateTime<Utc>>,
     ) -> Result<KnowledgeFolderSyncFile, AppError> {
-        sqlx::query_as::<_, KnowledgeFolderSyncFile>(&format!(
+        sqlx::query_as::<_, KnowledgeFolderSyncFile>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO knowledge_folder_sync_files (
   sync_id, rel_path, page_id, last_disk_hash, last_vesper_hash, last_disk_mtime, last_synced_at
 ) VALUES ($1, $2, $3, $4, $5, $6, now())
@@ -418,7 +418,7 @@ ON CONFLICT (sync_id, rel_path) DO UPDATE SET
   last_disk_mtime = EXCLUDED.last_disk_mtime,
   last_synced_at = now()
 RETURNING {FILE_COLS}"
-        ))
+        )))
         .bind(sync_id)
         .bind(rel)
         .bind(page_id)
@@ -469,9 +469,9 @@ RETURNING {FILE_COLS}"
         conflict_id: Uuid,
         resolution: &str,
     ) -> Result<FolderSyncConflictView, AppError> {
-        let c = sqlx::query_as::<_, KnowledgeFolderSyncConflict>(&format!(
+        let c = sqlx::query_as::<_, KnowledgeFolderSyncConflict>(sqlx::AssertSqlSafe(format!(
             "SELECT {CONFLICT_COLS} FROM knowledge_folder_sync_conflicts WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(conflict_id)
         .bind(ws)
         .bind(user)
@@ -547,20 +547,21 @@ RETURNING {FILE_COLS}"
                 ));
             }
         };
-        let resolved = sqlx::query_as::<_, KnowledgeFolderSyncConflict>(&format!(
-            "UPDATE knowledge_folder_sync_conflicts
+        let resolved =
+            sqlx::query_as::<_, KnowledgeFolderSyncConflict>(sqlx::AssertSqlSafe(format!(
+                "UPDATE knowledge_folder_sync_conflicts
 SET status = $4,
     resolved_at = now()
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 RETURNING {CONFLICT_COLS}"
-        ))
-        .bind(c.id)
-        .bind(ws)
-        .bind(user)
-        .bind(next)
-        .fetch_one(self.pool())
-        .await
-        .map_err(db)?;
+            )))
+            .bind(c.id)
+            .bind(ws)
+            .bind(user)
+            .bind(next)
+            .fetch_one(self.pool())
+            .await
+            .map_err(db)?;
         Ok(to_conflict_view(&resolved))
     }
 
@@ -570,7 +571,7 @@ RETURNING {CONFLICT_COLS}"
         files_synced: i32,
         last_error: &str,
     ) -> Result<KnowledgeFolderSync, AppError> {
-        sqlx::query_as::<_, KnowledgeFolderSync>(&format!(
+        sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
             "UPDATE knowledge_folder_syncs
 SET files_synced = $2,
     last_synced_at = now(),
@@ -578,7 +579,7 @@ SET files_synced = $2,
     updated_at = now()
 WHERE id = $1
 RETURNING {SYNC_COLS}"
-        ))
+        )))
         .bind(b.id)
         .bind(files_synced)
         .bind(last_error)
@@ -722,9 +723,9 @@ RETURNING {SYNC_COLS}"
         }
 
         // 3. Load watermarks.
-        let wm_rows = sqlx::query_as::<_, KnowledgeFolderSyncFile>(&format!(
+        let wm_rows = sqlx::query_as::<_, KnowledgeFolderSyncFile>(sqlx::AssertSqlSafe(format!(
             "SELECT {FILE_COLS} FROM knowledge_folder_sync_files WHERE sync_id = $1 ORDER BY rel_path ASC"
-        ))
+        )))
         .bind(b.id)
         .fetch_all(self.pool())
         .await

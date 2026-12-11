@@ -728,7 +728,7 @@ mod tests {
         use tokio::net::TcpListener;
         use tokio_rustls::TlsAcceptor;
 
-        let rcgen::CertifiedKey { cert, key_pair } =
+        let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("cert");
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let server_cfg = rustls::ServerConfig::builder_with_provider(provider.clone())
@@ -737,7 +737,7 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.der().clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into(),
+                rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
             )
             .expect("server cert");
         let acceptor = TlsAcceptor::from(Arc::new(server_cfg));

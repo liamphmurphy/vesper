@@ -189,9 +189,9 @@ pub async fn staging_push_requests<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,
 ) -> sqlx::Result<Vec<PushRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PUSH_REQUEST_COLUMNS} FROM push_requests WHERE chat_id = $1 AND state = 'staging' ORDER BY created_at, id"
-    ))
+    )))
     .bind(chat_id)
     .fetch_all(db)
     .await
@@ -213,10 +213,10 @@ pub async fn finish_push_request<'e>(
     db: impl PgExecutor<'e>,
     p: &FinishPushRequestParams<'_>,
 ) -> sqlx::Result<Option<PushRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE push_requests SET state = $2, error = $3, pr_url = $4, pr_number = $5, pr_state = $6, decided_at = coalesce(decided_at, now())
 WHERE id = $1 RETURNING {PUSH_REQUEST_COLUMNS}"
-    ))
+    )))
     .bind(p.id)
     .bind(p.state)
     .bind(p.error)
@@ -247,10 +247,10 @@ pub async fn set_push_request_staged<'e>(
     db: impl PgExecutor<'e>,
     p: &SetPushRequestStagedParams<'_>,
 ) -> sqlx::Result<Option<PushRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE($8::jsonb, gate_report)
 WHERE id = $1 AND state = 'staging' RETURNING {PUSH_REQUEST_COLUMNS}"
-    ))
+    )))
     .bind(p.id)
     .bind(p.base_branch)
     .bind(p.base_sha)
@@ -284,10 +284,10 @@ pub async fn claim_staged_push_request<'e>(
     db: impl PgExecutor<'e>,
     id: Uuid,
 ) -> sqlx::Result<Option<PushRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE push_requests SET state = 'pushing', auto = true, decided_at = now()
 WHERE id = $1 AND state = 'pending' RETURNING {PUSH_REQUEST_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await
@@ -299,13 +299,13 @@ pub async fn pushed_chat_prs_for_repo<'e>(
     chat_id: Uuid,
     repo_url: &str,
 ) -> sqlx::Result<Vec<PushRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PUSH_REQUEST_COLUMNS} FROM push_requests
 WHERE chat_id = $1 AND repo_url = $2 AND state = 'pushed' AND pr_url IS NOT NULL
   AND coalesce(pr_state, 'open') IN ('draft', 'open', 'merged')
 ORDER BY decided_at DESC NULLS LAST, created_at DESC
 LIMIT 10"
-    ))
+    )))
     .bind(chat_id)
     .bind(repo_url)
     .fetch_all(db)

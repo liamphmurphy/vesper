@@ -433,7 +433,10 @@ mod tests {
             "SELECT pg_notify('{channel}', '{{\"type\":\"chat.updated\",\"ids\":[\"x\"]}}')"
         );
         let mut tx = db.pool.begin().await.unwrap();
-        sqlx::query(&notify).execute(&mut *tx).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(notify.as_str()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         assert!(
             recv(&mut rx, Duration::from_millis(80)).await.is_none(),
             "notification before commit"
@@ -444,7 +447,10 @@ mod tests {
             "notification after rollback"
         );
 
-        sqlx::query(&notify).execute(&db.pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(notify.as_str()))
+            .execute(&db.pool)
+            .await
+            .unwrap();
         let msg = recv(&mut rx, Duration::from_secs(1))
             .await
             .expect("no committed notification");
@@ -464,7 +470,10 @@ mod tests {
             Some(RESET_PAYLOAD),
             "no reset after reconnect"
         );
-        sqlx::query(&notify).execute(&db.pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(notify.as_str()))
+            .execute(&db.pool)
+            .await
+            .unwrap();
         assert!(
             recv(&mut rx, Duration::from_secs(1)).await.is_some(),
             "no notification after reconnect"

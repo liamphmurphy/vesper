@@ -380,7 +380,7 @@ impl Cluster {
                 quote_ident(&self.database),
                 quote_ident(&self.user)
             );
-            sqlx::raw_sql(&sql)
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .execute(&mut conn)
                 .await
                 .map_err(db_err(format!("create database {}", self.database)))?;

@@ -369,7 +369,7 @@ impl Service {
             ));
         }
 
-        let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(format!(
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
             "SELECT {RECORDING_COLUMNS} FROM meeting_recordings WHERE workspace_id = "
         ));
         qb.push_bind(ws);
@@ -464,7 +464,7 @@ impl Service {
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
              RETURNING {RECORDING_COLUMNS}"
         );
-        let row = sqlx::query_as::<_, MeetingRecording>(&sql)
+        let row = sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user)
             .bind(input.space_id)
@@ -490,7 +490,7 @@ impl Service {
             "SELECT {RECORDING_COLUMNS} FROM meeting_recordings \
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
         );
-        let row = sqlx::query_as::<_, MeetingRecording>(&sql)
+        let row = sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(ws)
             .bind(user)
@@ -515,7 +515,7 @@ impl Service {
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE"
         );
         let mut cur = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&select_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -671,7 +671,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&update_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(update_sql.as_str()))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -746,7 +746,7 @@ impl Service {
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE"
         );
         let cur = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&select_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -821,7 +821,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&update_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(update_sql.as_str()))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -904,7 +904,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -993,7 +993,7 @@ impl Service {
                       started_at DESC
              LIMIT $5"
         );
-        let rows = sqlx::query_as::<_, MeetingRecording>(&sql)
+        let rows = sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user)
             .bind(q)
@@ -1077,7 +1077,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(ws)
                 .bind(user)

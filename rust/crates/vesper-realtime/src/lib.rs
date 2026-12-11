@@ -75,9 +75,10 @@ pub(crate) mod testdb {
             self.pool.close().await;
             if let Ok(mut conn) = PgConnection::connect_with(&self.admin).await {
                 let _ = conn
-                    .execute(
-                        format!(r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE)"#, self.name).as_str(),
-                    )
+                    .execute(sqlx::AssertSqlSafe(format!(
+                        r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE)"#,
+                        self.name
+                    )))
                     .await;
             }
         }
@@ -100,7 +101,7 @@ pub(crate) mod testdb {
         let mut conn = PgConnection::connect_with(&admin)
             .await
             .expect("connect admin");
-        conn.execute(format!(r#"CREATE DATABASE "{name}""#).as_str())
+        conn.execute(sqlx::AssertSqlSafe(format!(r#"CREATE DATABASE "{name}""#)))
             .await
             .expect("create database");
         conn.close().await.expect("close admin");

@@ -275,7 +275,7 @@ impl Service {
         let source_id = filter.source_id.trim();
         let q = filter.query.trim();
 
-        let rows = sqlx::query_as::<_, ReaderAnnotation>(&format!(
+        let rows = sqlx::query_as::<_, ReaderAnnotation>(sqlx::AssertSqlSafe(format!(
             "SELECT {ANNOTATION_COLS}
 		FROM reader_annotations
 		WHERE workspace_id = $1 AND user_id = $2
@@ -284,7 +284,7 @@ impl Service {
 		  AND ($5 = '' OR quote ILIKE '%' || $5 || '%' OR note ILIKE '%' || $5 || '%' OR source_title ILIKE '%' || $5 || '%')
 		ORDER BY created_at DESC
 		LIMIT $6"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .bind(source_kind)
@@ -328,12 +328,12 @@ impl Service {
         let title = truncate_runes(input.source_title.trim(), 500);
         let raw_url = truncate_runes(input.source_url.trim(), 2048);
 
-        let row = sqlx::query_as::<_, ReaderAnnotation>(&format!(
+        let row = sqlx::query_as::<_, ReaderAnnotation>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO reader_annotations
 		  (workspace_id, user_id, source_kind, source_id, source_title, source_url, quote, note, color, locator)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING {ANNOTATION_COLS}"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .bind(kind)
@@ -386,12 +386,12 @@ impl Service {
             cur.locator = normalize_json_object(input.locator.as_ref(), "locator")?;
         }
 
-        let row = sqlx::query_as::<_, ReaderAnnotation>(&format!(
+        let row = sqlx::query_as::<_, ReaderAnnotation>(sqlx::AssertSqlSafe(format!(
             "UPDATE reader_annotations
 		SET quote = $4, note = $5, color = $6, locator = $7, updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {ANNOTATION_COLS}"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user_id)
@@ -411,11 +411,11 @@ impl Service {
         user_id: Uuid,
         id: Uuid,
     ) -> Result<Annotation, AppError> {
-        let row = sqlx::query_as::<_, ReaderAnnotation>(&format!(
+        let row = sqlx::query_as::<_, ReaderAnnotation>(sqlx::AssertSqlSafe(format!(
             "SELECT {ANNOTATION_COLS}
 		FROM reader_annotations
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user_id)
@@ -508,11 +508,11 @@ impl Service {
         if sid.is_empty() {
             return Err(AppError::invalid("source_id", "is required"));
         }
-        let row = sqlx::query_as::<_, ReaderProgress>(&format!(
+        let row = sqlx::query_as::<_, ReaderProgress>(sqlx::AssertSqlSafe(format!(
             "SELECT {PROGRESS_COLS}
 		FROM reader_progress
 		WHERE workspace_id = $1 AND user_id = $2 AND source_kind = $3 AND source_id = $4"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .bind(&kind)
@@ -547,13 +547,13 @@ impl Service {
         let pos = normalize_json_object(input.position.as_ref(), "position")?;
         let pct = fsrs::clamp(input.percent, 0.0, 100.0);
 
-        let row = sqlx::query_as::<_, ReaderProgress>(&format!(
+        let row = sqlx::query_as::<_, ReaderProgress>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO reader_progress (workspace_id, user_id, source_kind, source_id, position, percent, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, now())
 		ON CONFLICT (workspace_id, user_id, source_kind, source_id)
 		DO UPDATE SET position = EXCLUDED.position, percent = EXCLUDED.percent, updated_at = now()
 		RETURNING {PROGRESS_COLS}"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .bind(kind)
@@ -596,9 +596,9 @@ impl Service {
         user_id: Uuid,
         id: Uuid,
     ) -> Result<LibraryItem, AppError> {
-        sqlx::query_as::<_, LibraryItem>(&format!(
+        sqlx::query_as::<_, LibraryItem>(sqlx::AssertSqlSafe(format!(
             "SELECT {LIBRARY_ITEM_COLS} FROM library_items WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user_id)
@@ -1164,13 +1164,13 @@ async fn insert_card<'e, E: sqlx::PgExecutor<'e>>(
     user_id: Uuid,
     input: &CreateCardInput,
 ) -> Result<Card, AppError> {
-    let row = sqlx::query_as::<_, RetentionCard>(&format!(
+    let row = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO retention_cards
 		  (workspace_id, user_id, deck, front, back, hint, tags,
 		   source_kind, source_id, source_title, annotation_id, course_id, lesson_key)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING {CARD_COLS}"
-    ))
+    )))
     .bind(ws)
     .bind(user_id)
     .bind(&input.deck)
@@ -1218,7 +1218,7 @@ impl Service {
         }
         let q = filter.query.trim();
 
-        let rows = sqlx::query_as::<_, RetentionCard>(&format!(
+        let rows = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
             "SELECT {CARD_COLS}
 		FROM retention_cards
 		WHERE workspace_id = $1 AND user_id = $2
@@ -1229,7 +1229,7 @@ impl Service {
 		  AND ($7 = '' OR front ILIKE '%' || $7 || '%' OR back ILIKE '%' || $7 || '%' OR deck ILIKE '%' || $7 || '%')
 		ORDER BY due_at ASC, created_at DESC
 		LIMIT $8"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .bind(deck)
@@ -1289,11 +1289,11 @@ impl Service {
         id: Uuid,
         input: &UpdateCardInput,
     ) -> Result<Card, AppError> {
-        let cur = sqlx::query_as::<_, RetentionCard>(&format!(
+        let cur = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
             "SELECT {CARD_COLS}
 		FROM retention_cards
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user_id)
@@ -1344,12 +1344,12 @@ impl Service {
             cur.suspended = s;
         }
 
-        let row = sqlx::query_as::<_, RetentionCard>(&format!(
+        let row = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
             "UPDATE retention_cards
 		SET deck = $4, front = $5, back = $6, hint = $7, tags = $8, suspended = $9, updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {CARD_COLS}"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user_id)
@@ -1396,12 +1396,12 @@ impl Service {
         let deck = deck.trim();
         let now = Utc::now();
 
-        let rows = sqlx::query_as::<_, RetentionCard>(&format!(
+        let rows = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
             "SELECT {CARD_COLS}
 		FROM retention_cards
 		WHERE workspace_id = $1 AND user_id = $2 AND suspended = false
 		ORDER BY due_at ASC, created_at ASC"
-        ))
+        )))
         .bind(ws)
         .bind(user_id)
         .fetch_all(&self.pool)
@@ -1526,12 +1526,12 @@ impl Service {
         let now = Utc::now();
 
         let mut tx = self.pool.begin().await.map_err(internal)?;
-        let before: Card = sqlx::query_as::<_, RetentionCard>(&format!(
+        let before: Card = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
             "SELECT {CARD_COLS}
 			FROM retention_cards
 			WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 			FOR UPDATE"
-        ))
+        )))
         .bind(card_id)
         .bind(ws)
         .bind(user_id)
@@ -1543,14 +1543,14 @@ impl Service {
 
         let sched = fsrs::schedule(&before.fsrs_state(), rating, now);
 
-        let after: Card = sqlx::query_as::<_, RetentionCard>(&format!(
+        let after: Card = sqlx::query_as::<_, RetentionCard>(sqlx::AssertSqlSafe(format!(
             "UPDATE retention_cards
 			SET state = $4, stability = $5, difficulty = $6, elapsed_days = $7,
 			    scheduled_days = $8, reps = $9, lapses = $10, due_at = $11,
 			    last_review_at = $12, updated_at = now()
 			WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 			RETURNING {CARD_COLS}"
-        ))
+        )))
         .bind(card_id)
         .bind(ws)
         .bind(user_id)
