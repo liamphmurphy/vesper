@@ -96,10 +96,16 @@ pub struct SeatbeltPaths {
     pub tmp_dir: PathBuf,
     pub fake_home_dir: PathBuf,
     pub host_home_dir: Option<PathBuf>,
-    /// Host `DARWIN_USER_TEMP_DIR` (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), used
-    /// solely to allow `xcrun` to read/write its `xcrun_db*` lookup cache files
-    /// without exposing any other files in `/var/folders`.
+    /// Host `DARWIN_USER_TEMP_DIR` (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+    /// required by macOS Foundation (`NSTemporaryDirectory`,
+    /// `FileManager.temporaryDirectory`, and atomic-write
+    /// `NSItemReplacementDirectory` under `TemporaryItems/`), SwiftBuild
+    /// (`SWBBuildService`), `xcodebuild`, and `xcrun`.
     pub darwin_user_temp_dir: Option<PathBuf>,
+    /// Optional read-only directory containing host-sandbox wrapper shims
+    /// (such as `<sandbox_root>/bin/swift`) that disable SwiftPM's nested
+    /// `sandbox-exec`.
+    pub shim_bin_dir: Option<PathBuf>,
 }
 
 /// Public, non-sensitive Xcode EULA acceptance keys stored in
@@ -142,20 +148,175 @@ fn host_darwin_user_temp_dir() -> Option<PathBuf> {
     None
 }
 
-/// Escapes POSIX Extended Regular Expression metacharacters for a Seatbelt
-/// `(regex #"...")` literal prefix.
-fn escape_seatbelt_regex(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\'
-        ) {
-            out.push('\\');
+/// Resolves the active Xcode or Command Line Tools `DEVELOPER_DIR` on macOS.
+#[cfg(target_os = "macos")]
+fn host_developer_dir() -> Option<PathBuf> {
+    if let Some(env_dir) = std::env::var_os("DEVELOPER_DIR") {
+        let p = PathBuf::from(env_dir);
+        if p.is_absolute() && p.is_dir() {
+            return Some(p);
         }
-        out.push(ch);
     }
+    static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            if let Ok(out) = std::process::Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .output()
+                && out.status.success()
+                && let Ok(s) = std::str::from_utf8(&out.stdout)
+            {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    let p = PathBuf::from(trimmed);
+                    if p.is_absolute() && p.is_dir() {
+                        return Some(p);
+                    }
+                }
+            }
+            for fallback in [
+                "/Applications/Xcode.app/Contents/Developer",
+                "/Library/Developer/CommandLineTools",
+            ] {
+                let p = PathBuf::from(fallback);
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+            None
+        })
+        .clone()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn host_developer_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Returns existing toolchain binary directories under `developer_dir` so
+/// `swift`, `swiftc`, `clang`, and `xcodebuild` resolve directly to the active
+/// Xcode/CLT binaries instead of `/usr/bin/*` `xcrun` shims (which overwrite
+/// `TMPDIR` with `DARWIN_USER_TEMP_DIR`).
+fn toolchain_bin_dirs(developer_dir: &Path) -> Vec<PathBuf> {
+    [
+        developer_dir.join("Toolchains/XcodeDefault.xctoolchain/usr/bin"),
+        developer_dir.join("usr/bin"),
+    ]
+    .into_iter()
+    .filter(|p| p.is_dir())
+    .collect()
+}
+
+/// Resolves the concrete toolchain `swift` binary for the wrapper shim.
+#[cfg(any(target_os = "macos", test))]
+fn resolve_real_swift(developer_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dev_dir) = developer_dir {
+        for rel in [
+            "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift",
+            "usr/bin/swift",
+        ] {
+            let candidate = dev_dir.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for fallback in [
+        "/Library/Developer/CommandLineTools/usr/bin/swift",
+        "/usr/bin/swift",
+    ] {
+        let p = PathBuf::from(fallback);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Builds the scrubbed `PATH` inside a host sandbox execution, placing the
+/// sandbox shim directory and active Xcode/CLT toolchain binaries ahead of
+/// `/usr/bin`.
+fn build_sandbox_path(shim_bin_dir: Option<&Path>, toolchain_dirs: &[PathBuf]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(shim) = shim_bin_dir {
+        parts.push(shim.display().to_string());
+    }
+    for dir in toolchain_dirs {
+        parts.push(dir.display().to_string());
+    }
+    parts.push(SANDBOX_DEFAULT_PATH.to_owned());
+    parts.join(":")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn posix_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
     out
+}
+
+/// Writes `<shim_bin_dir>/swift`, a tiny POSIX wrapper around `real_swift`
+/// that automatically injects `--disable-sandbox` for SwiftPM subcommands
+/// (`build`, `test`, `run`, `package`) because macOS forbids nested
+/// `sandbox-exec` calls inside an outer Seatbelt profile.
+#[cfg(any(target_os = "macos", test))]
+fn ensure_swift_shim(shim_bin_dir: &Path, real_swift: &Path) -> io::Result<()> {
+    let real_str = real_swift
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 real swift path"))?;
+    let quoted = posix_single_quote(real_str);
+    let script = format!(
+        "#!/bin/sh\n\
+         # Vesper host sandbox shim: disables SwiftPM's nested sandbox-exec (forbidden\n\
+         # by macOS inside an outer Seatbelt profile) while delegating directly to the\n\
+         # active Xcode/CLT toolchain swift binary.\n\
+         REAL_SWIFT={quoted}\n\
+         case \"${{1:-}}\" in\n\
+           build|test|run|package)\n\
+             sub=\"$1\"\n\
+             shift\n\
+             inject=1\n\
+             for arg in \"$@\"; do\n\
+               case \"$arg\" in\n\
+                 --) break ;;\n\
+                 --disable-sandbox|-h|--help|--version) inject=0; break ;;\n\
+               esac\n\
+             done\n\
+             if [ \"$inject\" -eq 1 ]; then\n\
+               exec \"$REAL_SWIFT\" \"$sub\" --disable-sandbox \"$@\"\n\
+             else\n\
+               exec \"$REAL_SWIFT\" \"$sub\" \"$@\"\n\
+             fi\n\
+             ;;\n\
+           *)\n\
+             exec \"$REAL_SWIFT\" \"$@\"\n\
+             ;;\n\
+         esac\n"
+    );
+
+    fs::create_dir_all(shim_bin_dir)?;
+    let dst = shim_bin_dir.join("swift");
+    if let Ok(existing) = fs::read_to_string(&dst)
+        && existing == script
+    {
+        return Ok(());
+    }
+    let tmp = shim_bin_dir.join(format!("swift.{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&tmp, &script)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+    }
+    fs::rename(&tmp, &dst)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -369,6 +530,10 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
     let cache = validate_sb_path(&canonical_or_clean(&paths.repo_cache_dir)?)?;
     let tmp = validate_sb_path(&canonical_or_clean(&paths.tmp_dir)?)?;
     let fake_home = validate_sb_path(&canonical_or_clean(&paths.fake_home_dir)?)?;
+    let shim_bin = match &paths.shim_bin_dir {
+        Some(raw) => Some(validate_sb_path(&canonical_or_clean(raw)?)?),
+        None => None,
+    };
 
     let mut deny_home_lines = String::new();
     if let Some(host_home) = &paths.host_home_dir
@@ -389,26 +554,45 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
         }
     }
 
+    let mut ancestor_roots: Vec<&str> = vec![&ws, &cache, &tmp, &fake_home];
+    if let Some(sb) = shim_bin.as_deref() {
+        ancestor_roots.push(sb);
+    }
     let mut ancestor_meta_lines = String::new();
-    for ancestor in collect_ancestor_literals(&[&ws, &cache, &tmp, &fake_home]) {
+    for ancestor in collect_ancestor_literals(&ancestor_roots) {
         ancestor_meta_lines.push_str(&format!("  (literal \"{ancestor}\")\n"));
     }
 
-    let mut xcrun_cache_block = String::new();
+    let shim_read_line = match &shim_bin {
+        Some(sb) => format!("  (subpath \"{sb}\")\n"),
+        None => String::new(),
+    };
+    let shim_deny_write_block = match &shim_bin {
+        Some(sb) => format!(
+            ";; Keep sandbox wrapper shims strictly read-only even if state_dir\n\
+             ;; resides beneath DARWIN_USER_TEMP_DIR (e.g. in tests).\n\
+             (deny file-write*\n\
+               (subpath \"{sb}\")\n\
+             )\n"
+        ),
+        None => String::new(),
+    };
+
+    let mut darwin_tmp_block = String::new();
     if let Some(darwin_tmp_raw) = &paths.darwin_user_temp_dir {
         let canon = canonical_or_clean(darwin_tmp_raw)?;
         let clean = validate_sb_path(&canon)?;
         let trimmed = clean.trim_end_matches('/');
         if !trimmed.is_empty() {
-            let escaped = escape_seatbelt_regex(trimmed);
-            xcrun_cache_block = format!(
-                ";; xcrun ignores $TMPDIR and writes its lookup cache (xcrun_db + atomic\n\
-                 ;; xcrun_db-XXXXXX temp files) in confstr(_CS_DARWIN_USER_TEMP_DIR).\n\
-                 ;; Scope read/write strictly to xcrun_db* in that single directory so no\n\
-                 ;; other host temp files are exposed.\n\
+            darwin_tmp_block = format!(
+                ";; macOS Foundation (NSTemporaryDirectory, FileManager.temporaryDirectory,\n\
+                 ;; and atomic writes via NSItemReplacementDirectory in TemporaryItems/),\n\
+                 ;; SwiftBuild (SWBBuildService), xcodebuild, and xcrun resolve\n\
+                 ;; confstr(_CS_DARWIN_USER_TEMP_DIR) regardless of $TMPDIR. Scope access\n\
+                 ;; strictly to this user's DARWIN_USER_TEMP_DIR (/private/var/folders/.../T)\n\
+                 ;; while keeping /tmp, sibling /var/folders trees, and host $HOME denied.\n\
                  (allow file-read* file-write*\n\
-                   (literal \"{trimmed}/xcrun_db\")\n\
-                   (regex #\"^{escaped}/xcrun_db[-.][-A-Za-z0-9._]+$\")\n\
+                   (subpath \"{trimmed}\")\n\
                  )\n"
             );
         }
@@ -484,13 +668,13 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
 ;; file-read-data on those ancestor directories.
 {ancestor_meta_block}
 ;; Strict sandbox boundary: only this run's staging workspace, its repo cache,
-;; its per-exec TMPDIR, its fake HOME, and null/dtrace devices.
+;; its per-exec TMPDIR, its fake HOME, read-only sandbox shims, and null/dtrace devices.
 (allow file-read*
   (subpath "{ws}")
   (subpath "{cache}")
   (subpath "{tmp}")
   (subpath "{fake_home}")
-)
+{shim_read_line})
 (allow file-write*
   (subpath "{ws}")
   (subpath "{cache}")
@@ -499,11 +683,12 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
   (literal "/dev/null")
   (literal "/dev/dtracehelper")
 )
-{xcrun_cache_block}"#,
+{darwin_tmp_block}{shim_deny_write_block}"#,
         ws = ws,
         cache = cache,
         tmp = tmp,
         fake_home = fake_home,
+        shim_read_line = shim_read_line,
         deny_block = if deny_home_lines.is_empty() {
             String::new()
         } else {
@@ -514,7 +699,8 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
         } else {
             format!("(allow file-read-metadata\n{ancestor_meta_lines})\n")
         },
-        xcrun_cache_block = xcrun_cache_block
+        darwin_tmp_block = darwin_tmp_block,
+        shim_deny_write_block = shim_deny_write_block
     );
     Ok(profile)
 }
@@ -698,6 +884,8 @@ impl HostSandboxMac {
         let repo_cache = self.repo_cache_dir(run_id, repo_key)?;
         fs::create_dir_all(&ws)?;
         fs::create_dir_all(&fake_home)?;
+        fs::create_dir_all(fake_home.join("Library/Caches"))?;
+        fs::create_dir_all(fake_home.join("Library/Preferences"))?;
         fs::create_dir_all(repo_cache.join("module-cache"))?;
         fs::create_dir_all(repo_cache.join("swiftpm-cache"))?;
         fs::create_dir_all(repo_cache.join("derived-data"))?;
@@ -893,6 +1081,34 @@ impl HostSandboxMac {
             );
         }
 
+        let dev_dir = if self.cfg.use_seatbelt {
+            host_developer_dir()
+        } else {
+            None
+        };
+        let toolchain_dirs = dev_dir
+            .as_deref()
+            .map(toolchain_bin_dirs)
+            .unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let shim_bin_dir = if self.cfg.use_seatbelt
+            && let Some(real_swift) = resolve_real_swift(dev_dir.as_deref())
+            && let Ok(root) = self.sandbox_root()
+        {
+            let dir = root.join("bin");
+            match ensure_swift_shim(&dir, &real_swift) {
+                Ok(()) => Some(dir),
+                Err(e) => {
+                    tracing::warn!(error = %e, "mac-sandbox: failed to write swift wrapper shim");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let shim_bin_dir: Option<PathBuf> = None;
+
         sync_xcode_license_plist(self.cfg.host_home.as_deref(), &fake_home);
         let profile_text = match generate_seatbelt_profile(&SeatbeltPaths {
             workspace_dir: ws.clone(),
@@ -901,6 +1117,7 @@ impl HostSandboxMac {
             fake_home_dir: fake_home.clone(),
             host_home_dir: self.cfg.host_home.clone(),
             darwin_user_temp_dir: host_darwin_user_temp_dir(),
+            shim_bin_dir: shim_bin_dir.clone(),
         }) {
             Ok(p) => p,
             Err(e) => {
@@ -932,10 +1149,16 @@ impl HostSandboxMac {
         let guard = ctx.clone().drop_guard();
 
         // Build scrubbed host command.
+        let sandbox_path = build_sandbox_path(shim_bin_dir.as_deref(), &toolchain_dirs);
+        let fake_home_str = fake_home.display().to_string();
         let mut env: HashMap<String, String> = HashMap::new();
-        env.insert("PATH".into(), SANDBOX_DEFAULT_PATH.into());
+        env.insert("PATH".into(), sandbox_path);
         env.insert("LANG".into(), "en_US.UTF-8".into());
-        env.insert("HOME".into(), fake_home.display().to_string());
+        env.insert("HOME".into(), fake_home_str.clone());
+        // CoreFoundation/Foundation reads pw_dir rather than $HOME unless
+        // CFFIXED_USER_HOME is set; pin it to fake_home so SwiftPM caches,
+        // configs, and Xcode DerivedData never probe host ~/Library.
+        env.insert("CFFIXED_USER_HOME".into(), fake_home_str);
         env.insert("TMPDIR".into(), tmp_dir.display().to_string());
         env.insert(
             "CLANG_MODULE_CACHE_PATH".into(),
@@ -953,10 +1176,12 @@ impl HostSandboxMac {
             "SWIFTPM_MODULECACHE_OVERRIDE".into(),
             repo_cache.join("module-cache").display().to_string(),
         );
-        if let Ok(dev_dir) = std::env::var("DEVELOPER_DIR")
-            && !dev_dir.is_empty()
+        if let Some(d) = dev_dir {
+            env.insert("DEVELOPER_DIR".into(), d.display().to_string());
+        } else if let Ok(d) = std::env::var("DEVELOPER_DIR")
+            && !d.is_empty()
         {
-            env.insert("DEVELOPER_DIR".into(), dev_dir);
+            env.insert("DEVELOPER_DIR".into(), d);
         }
         for (k, v) in req.env {
             env.insert(k, v);
@@ -1453,7 +1678,8 @@ mod tests {
         let cache = tmp.path().join("cache");
         let exec_tmp = tmp.path().join("tmp");
         let fake_home = tmp.path().join("home");
-        for d in [&ws, &cache, &exec_tmp, &fake_home] {
+        let shim_bin = tmp.path().join("bin");
+        for d in [&ws, &cache, &exec_tmp, &fake_home, &shim_bin] {
             fs::create_dir_all(d).expect("mkdir");
         }
         let profile = generate_seatbelt_profile(&SeatbeltPaths {
@@ -1463,6 +1689,7 @@ mod tests {
             fake_home_dir: fake_home.clone(),
             host_home_dir: Some(PathBuf::from("/Users/alice")),
             darwin_user_temp_dir: Some(PathBuf::from("/private/var/folders/qx/abc123/T/")),
+            shim_bin_dir: Some(shim_bin.clone()),
         })
         .expect("generate profile");
 
@@ -1475,18 +1702,7 @@ mod tests {
         assert!(profile.contains("(global-name \"com.apple.cfprefsd.daemon\")"));
         assert!(!profile.contains("com.apple.cfprefsd.agent"));
         assert!(profile.contains("(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")"));
-        assert!(profile.contains("(literal \"/private/var/folders/qx/abc123/T/xcrun_db\")"));
-        assert!(profile.contains(
-            "(regex #\"^/private/var/folders/qx/abc123/T/xcrun_db[-.][-A-Za-z0-9._]+$\")"
-        ));
-        assert!(
-            !profile.contains("[."),
-            "Seatbelt POSIX ERE rejects '[.' as an unterminated collating element"
-        );
-        assert!(
-            !profile.contains("-]"),
-            "Seatbelt libsandbox rejects trailing '-]' in bracket expressions as an unterminated range"
-        );
+        assert!(profile.contains("(subpath \"/private/var/folders/qx/abc123/T\")"));
         assert!(profile.contains("/Users/alice/.ssh"));
         assert!(profile.contains("/Users/alice/.aws"));
         assert!(profile.contains("/Users/alice/Library/Keychains"));
@@ -1495,10 +1711,10 @@ mod tests {
 
         // Seatbelt evaluates rules last-match-wins: when state_dir lives under
         // ~/Library/Application Support/vesper-desktop (production layout), the
-        // per-run sandbox read/write allow rules and literal ancestor metadata
-        // rules MUST come AFTER the vesper-desktop deny block so the run can
-        // read/write its own workspace and call getcwd(3) while sibling paths
-        // in vesper-desktop remain denied.
+        // per-run sandbox read/write allow rules, read-only shim dir, and
+        // literal ancestor metadata rules MUST come AFTER the vesper-desktop
+        // deny block so the run can read/write its own workspace, execute the
+        // swift shim, and call getcwd(3) while sibling paths remain denied.
         let prod_ws = PathBuf::from(
             "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/runs/r1/workspace",
         );
@@ -1511,6 +1727,9 @@ mod tests {
         let prod_home = PathBuf::from(
             "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/runs/r1/home",
         );
+        let prod_shim = PathBuf::from(
+            "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/bin",
+        );
         let prod_profile = generate_seatbelt_profile(&SeatbeltPaths {
             workspace_dir: prod_ws.clone(),
             repo_cache_dir: prod_cache,
@@ -1518,13 +1737,9 @@ mod tests {
             fake_home_dir: prod_home,
             host_home_dir: Some(PathBuf::from("/Users/alice")),
             darwin_user_temp_dir: None,
+            shim_bin_dir: Some(prod_shim.clone()),
         })
         .expect("generate production-layout profile");
-
-        assert!(
-            !prod_profile.contains("[."),
-            "Seatbelt POSIX ERE rejects '[.' as an unterminated collating element"
-        );
 
         let deny_pos = prod_profile
             .find("(deny file-read* file-write*")
@@ -1535,9 +1750,31 @@ mod tests {
         let ws_allow_pos = prod_profile
             .find(&format!("(subpath \"{}\")", prod_ws.display()))
             .expect("workspace allow present");
+        let write_pos = prod_profile
+            .find("(allow file-write*")
+            .expect("write allow block present");
+        let shim_deny_pos = prod_profile
+            .find("(deny file-write*")
+            .expect("shim deny write block present");
+        let shim_rule = format!("(subpath \"{}\")", prod_shim.display());
+        let shim_pos = prod_profile
+            .find(&shim_rule)
+            .expect("shim read allow present");
         assert!(
             deny_pos < meta_pos && meta_pos < ws_allow_pos,
             "workspace read/write carve-out and ancestor metadata must appear after vesper-desktop deny:\n{prod_profile}"
+        );
+        assert!(
+            deny_pos < shim_pos && shim_pos < write_pos && write_pos < shim_deny_pos,
+            "shim bin dir must be readable after deny block and explicitly write-denied at the end:\n{prod_profile}"
+        );
+        assert!(
+            !prod_profile[write_pos..shim_deny_pos].contains(&shim_rule),
+            "shim bin dir must not appear in allow file-write*"
+        );
+        assert!(
+            prod_profile[shim_deny_pos..].contains(&shim_rule),
+            "shim bin dir must be explicitly denied in trailing deny file-write*"
         );
 
         // Path with quote or newline must be rejected to prevent S-expression injection.
@@ -1548,21 +1785,125 @@ mod tests {
             fake_home_dir: fake_home.clone(),
             host_home_dir: None,
             darwin_user_temp_dir: None,
+            shim_bin_dir: None,
         });
         assert!(bad.is_err(), "quotes in sandbox path must be rejected");
 
         let bad_darwin_tmp = generate_seatbelt_profile(&SeatbeltPaths {
-            workspace_dir: ws,
-            repo_cache_dir: cache,
-            tmp_dir: exec_tmp,
-            fake_home_dir: fake_home,
+            workspace_dir: ws.clone(),
+            repo_cache_dir: cache.clone(),
+            tmp_dir: exec_tmp.clone(),
+            fake_home_dir: fake_home.clone(),
             host_home_dir: None,
             darwin_user_temp_dir: Some(PathBuf::from("/var/folders/x\") (allow network*")),
+            shim_bin_dir: None,
         });
         assert!(
             bad_darwin_tmp.is_err(),
             "quotes in darwin_user_temp_dir must be rejected"
         );
+
+        let bad_shim = generate_seatbelt_profile(&SeatbeltPaths {
+            workspace_dir: ws,
+            repo_cache_dir: cache,
+            tmp_dir: exec_tmp,
+            fake_home_dir: fake_home,
+            host_home_dir: None,
+            darwin_user_temp_dir: None,
+            shim_bin_dir: Some(PathBuf::from("/tmp/bin\") (allow network*")),
+        });
+        assert!(bad_shim.is_err(), "quotes in shim_bin_dir must be rejected");
+    }
+
+    #[test]
+    fn sandbox_path_and_toolchain_resolution_prioritize_shim_and_xcode_bins() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dev = tmp.path().join("Developer");
+        let tc_bin = dev.join("Toolchains/XcodeDefault.xctoolchain/usr/bin");
+        let dev_bin = dev.join("usr/bin");
+        fs::create_dir_all(&tc_bin).expect("mkdir tc_bin");
+        fs::create_dir_all(&dev_bin).expect("mkdir dev_bin");
+        let real_swift = tc_bin.join("swift");
+        fs::write(&real_swift, "#!/bin/sh\n").expect("write fake swift");
+
+        let dirs = toolchain_bin_dirs(&dev);
+        assert_eq!(dirs, vec![tc_bin.clone(), dev_bin.clone()]);
+        assert_eq!(resolve_real_swift(Some(&dev)), Some(real_swift));
+
+        let shim = tmp.path().join("sandbox-bin");
+        let path = build_sandbox_path(Some(&shim), &dirs);
+        let expected_prefix = format!(
+            "{}:{}:{}:",
+            shim.display(),
+            tc_bin.display(),
+            dev_bin.display()
+        );
+        assert!(
+            path.starts_with(&expected_prefix),
+            "expected PATH to start with shim and toolchain dirs, got: {path}"
+        );
+        assert!(path.ends_with(SANDBOX_DEFAULT_PATH));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swift_shim_injects_disable_sandbox_only_for_swiftpm_subcommands() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // Include both a space and a single quote in the fake toolchain path to
+        // verify POSIX quoting inside the generated wrapper script.
+        let tc_dir = tmp.path().join("Xcode's Toolchain");
+        fs::create_dir_all(&tc_dir).expect("mkdir tc_dir");
+        let fake_swift = tc_dir.join("swift");
+        fs::write(
+            &fake_swift,
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s|' \"$a\"; done\n",
+        )
+        .expect("write fake swift");
+        fs::set_permissions(&fake_swift, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let shim_dir = tmp.path().join("bin");
+        ensure_swift_shim(&shim_dir, &fake_swift).expect("write swift shim");
+        let shim = shim_dir.join("swift");
+
+        let run = |args: &[&str]| -> String {
+            let out = std::process::Command::new(&shim)
+                .args(args)
+                .output()
+                .expect("run shim");
+            assert!(out.status.success(), "shim failed: {:?}", out);
+            String::from_utf8(out.stdout).expect("utf8")
+        };
+
+        assert_eq!(
+            run(&["build", "--configuration", "release"]),
+            "build|--disable-sandbox|--configuration|release|"
+        );
+        assert_eq!(
+            run(&["test", "--package-path", "macos", "--filter", "Foo"]),
+            "test|--disable-sandbox|--package-path|macos|--filter|Foo|"
+        );
+        assert_eq!(
+            run(&["test", "--", "--help"]),
+            "test|--disable-sandbox|--|--help|"
+        );
+        assert_eq!(
+            run(&["package", "dump-package"]),
+            "package|--disable-sandbox|dump-package|"
+        );
+        assert_eq!(run(&["run", "MyTool"]), "run|--disable-sandbox|MyTool|");
+        // Existing --disable-sandbox or help/version flags must not be duplicated/mutated.
+        assert_eq!(
+            run(&["build", "--disable-sandbox"]),
+            "build|--disable-sandbox|"
+        );
+        assert_eq!(run(&["build", "--help"]), "build|--help|");
+        assert_eq!(run(&["package", "-h"]), "package|-h|");
+        assert_eq!(run(&["test", "--version"]), "test|--version|");
+        // Non-SwiftPM invocations pass straight through.
+        assert_eq!(run(&["--version"]), "--version|");
+        assert_eq!(run(&["-e", "print(1)"]), "-e|print(1)|");
     }
 
     #[test]
@@ -1711,7 +2052,7 @@ mod tests {
             argv: vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "cat hello.txt && printf '%s' '-out' > result.txt && printf '%s' \"$TEST_FLAG\""
+                "[ \"$CFFIXED_USER_HOME\" = \"$HOME\" ] && cat hello.txt && printf '%s' '-out' > result.txt && printf '%s' \"$TEST_FLAG\""
                     .into(),
             ],
             dir: String::new(),
@@ -1927,7 +2268,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_sandbox_exec_compiles_profile_with_xcrun_cache_block() {
+    fn macos_sandbox_exec_compiles_profile_with_darwin_temp_dir_and_shim() {
         if !Path::new(SANDBOX_EXEC_BIN).is_file() {
             return;
         }
@@ -1936,8 +2277,9 @@ mod tests {
         let cache = tmp.path().join("cache");
         let exec_tmp = tmp.path().join("tmp");
         let fake_home = tmp.path().join("home");
-        let xcrun_cache_dir = tmp.path().join("darwin-user-temp");
-        for d in [&ws, &cache, &exec_tmp, &fake_home, &xcrun_cache_dir] {
+        let darwin_tmp = tmp.path().join("darwin-user-temp");
+        let shim_bin = tmp.path().join("bin");
+        for d in [&ws, &cache, &exec_tmp, &fake_home, &darwin_tmp, &shim_bin] {
             fs::create_dir_all(d).expect("mkdir");
         }
         let profile = generate_seatbelt_profile(&SeatbeltPaths {
@@ -1946,11 +2288,10 @@ mod tests {
             tmp_dir: exec_tmp,
             fake_home_dir: fake_home,
             host_home_dir: std::env::var_os("HOME").map(PathBuf::from),
-            darwin_user_temp_dir: Some(xcrun_cache_dir),
+            darwin_user_temp_dir: Some(darwin_tmp),
+            shim_bin_dir: Some(shim_bin),
         })
         .expect("generate seatbelt profile");
-        assert!(profile.contains("xcrun_db[-.]"));
-        assert!(!profile.contains("[."));
 
         let out = std::process::Command::new(SANDBOX_EXEC_BIN)
             .arg("-p")
@@ -2028,9 +2369,9 @@ mod tests {
         }
         if Path::new("/usr/bin/swift").is_file() {
             assert_eq!(
-                run_exec("swift --version >/dev/null").await,
+                run_exec("swift --version >/dev/null && /usr/bin/swift --version >/dev/null").await,
                 0,
-                "swift must pass Xcode license check and xcrun_db lookup inside Seatbelt sandbox"
+                "both shimmed swift and /usr/bin/swift must succeed inside Seatbelt sandbox"
             );
         }
 
@@ -2041,7 +2382,8 @@ mod tests {
             "network access must be denied inside Seatbelt sandbox"
         );
 
-        // Negative 2: reading host ~/.ssh or writing /tmp/outside must fail.
+        // Negative 2: reading host ~/.ssh, writing /tmp/outside, or writing the
+        // read-only shim directory must fail.
         if let Some(real_home) = std::env::var_os("HOME") {
             let ssh_dir = PathBuf::from(real_home).join(".ssh");
             if ssh_dir.exists() {
@@ -2057,13 +2399,147 @@ mod tests {
             0,
             "writing outside staging/cache/TMPDIR must be denied"
         );
-        if let Some(darwin_tmp) = host_darwin_user_temp_dir() {
-            let probe = darwin_tmp.join("vesper-seatbelt-non-xcrun-probe");
-            assert_ne!(
-                run_exec(&format!("touch {:?}", probe)).await,
-                0,
-                "writing non-xcrun_db files inside DARWIN_USER_TEMP_DIR must stay denied"
-            );
+        let shim_probe = sb.sandbox_root().unwrap().join("bin/tamper-probe");
+        assert_ne!(
+            run_exec(&format!("touch {:?}", shim_probe)).await,
+            0,
+            "writing inside the read-only sandbox shim directory must stay denied"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_seatbelt_runs_swift_build_and_test() {
+        if !host_macos_toolchain_available() {
+            return;
         }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sb = HostSandboxMac::new(HostSandboxMacConfig {
+            state_dir: tmp.path().to_path_buf(),
+            use_seatbelt: true,
+            exec_timeout: Some(Duration::from_secs(120)),
+            ..HostSandboxMacConfig::default()
+        });
+        let run_id = "macos-swiftpm-test";
+        let app = sb.handler(run_id, Some("github.com/acme/tiny-swift"));
+
+        let start_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(MAC_PATH_START)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start_resp.status(), http::StatusCode::OK);
+
+        let ws = sb.run_workspace(run_id).expect("workspace");
+        fs::create_dir_all(ws.join("Sources/Tiny")).unwrap();
+        fs::create_dir_all(ws.join("Tests/TinyTests")).unwrap();
+        fs::write(
+            ws.join("Package.swift"),
+            r#"// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(
+    name: "Tiny",
+    targets: [
+        .target(name: "Tiny"),
+        .testTarget(name: "TinyTests", dependencies: ["Tiny"]),
+    ]
+)
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Sources/Tiny/Tiny.swift"),
+            "public func add(_ a: Int, _ b: Int) -> Int { a + b }\n",
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Tests/TinyTests/TinyTests.swift"),
+            r#"import Foundation
+import XCTest
+@testable import Tiny
+
+final class TinyTests: XCTestCase {
+    func testAddAndSandboxFoundationWrites() throws {
+        XCTAssertEqual(add(2, 3), 5)
+
+        // CFFIXED_USER_HOME must isolate Foundation's home directory to fake_home.
+        let envHome = try XCTUnwrap(ProcessInfo.processInfo.environment["HOME"])
+        XCTAssertEqual(
+            URL(fileURLWithPath: FileManager.default.homeDirectoryForCurrentUser.path).resolvingSymlinksInPath().path,
+            URL(fileURLWithPath: envHome).resolvingSymlinksInPath().path
+        )
+
+        // Atomic write inside workspace exercises Foundation's NSItemReplacementDirectory.
+        let wsFile = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("atomic-check.txt")
+        try Data("ok".utf8).write(to: wsFile, options: .atomic)
+        XCTAssertEqual(try String(contentsOf: wsFile, encoding: .utf8), "ok")
+        try FileManager.default.removeItem(at: wsFile)
+
+        // FileManager.default.temporaryDirectory must be writable for Swift unit tests.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-sandbox-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempFile = tempDir.appendingPathComponent("probe.txt")
+        try Data("temp-ok".utf8).write(to: tempFile, options: .atomic)
+        XCTAssertEqual(try String(contentsOf: tempFile, encoding: .utf8), "temp-ok")
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        // Invoke plain `swift test` (without --disable-sandbox) to verify the
+        // shim, toolchain PATH, CFFIXED_USER_HOME, and DARWIN_USER_TEMP_DIR all
+        // work end to end inside real macOS Seatbelt.
+        let exec_req = MacExecReq {
+            argv: vec!["swift".into(), "test".into()],
+            ..Default::default()
+        };
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(MAC_PATH_EXEC)
+                    .body(Body::from(serde_json::to_vec(&exec_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let frames = axum::body::to_bytes(resp.into_body(), 4 << 20)
+            .await
+            .unwrap();
+        let mut cur = std::io::Cursor::new(frames.as_ref());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exit: Option<ExecExit> = None;
+        while let Ok(f) = read_frame(&mut cur).await {
+            match f.frame_type {
+                FRAME_STDOUT => stdout.extend_from_slice(&f.data),
+                FRAME_STDERR => stderr.extend_from_slice(&f.data),
+                FRAME_EXEC_EXIT => {
+                    exit = Some(serde_json::from_slice(&f.data).unwrap());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let ex = exit.expect("expected FRAME_EXEC_EXIT from swift test");
+        assert_eq!(
+            ex.code,
+            0,
+            "swift test failed inside Seatbelt sandbox (error: {:?})\nstdout:\n{}\nstderr:\n{}",
+            ex.error,
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr),
+        );
     }
 }
