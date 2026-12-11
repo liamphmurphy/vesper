@@ -16,15 +16,24 @@ final class PowerThermalTests: XCTestCase {
 
     func testSleepBlockerHeldOnlyWhileRunsAreWorkingAndSettingIsOn() {
         XCTAssertTrue(PowerLogic.wantsSleepBlocker(power, live: [mkRun("a")]))
+        XCTAssertTrue(PowerLogic.wantsSleepBlocker(power, live: [mkRun("chat") { $0.purpose = "chat"; $0.state = "running" }]))
+        XCTAssertTrue(PowerLogic.wantsSleepBlocker(power, live: [mkRun("coord") { $0.purpose = "space_coordinator"; $0.state = "starting" }]))
+        XCTAssertFalse(PowerLogic.wantsSleepBlocker(power, live: [mkRun("chat") { $0.purpose = "chat"; $0.state = "waiting"; $0.waitReason = "human_reply" }]))
         XCTAssertFalse(PowerLogic.wantsSleepBlocker(power, live: [mkRun("a") { $0.state = "waiting"; $0.waitReason = "approval" }]))
         XCTAssertFalse(PowerLogic.wantsSleepBlocker(power, live: [mkRun("a") { $0.state = "paused" }]))
         XCTAssertFalse(PowerLogic.wantsSleepBlocker(power, live: []))
         var off = power; off.preventSleepWhileRunning = false
         XCTAssertFalse(PowerLogic.wantsSleepBlocker(off, live: [mkRun("a")]))
+        XCTAssertFalse(PowerLogic.wantsSleepBlocker(off, live: [mkRun("chat") { $0.purpose = "chat"; $0.state = "running" }]))
     }
 
     func testPauseOnSleepAndResumeOnlyTheOnesVesperPaused() {
-        let live = [mkRun("a"), mkRun("b") { $0.purpose = "chat" }, mkRun("c") { $0.state = "waiting"; $0.waitReason = "checks" }]
+        let live = [
+            mkRun("a"),
+            mkRun("b") { $0.purpose = "chat" },
+            mkRun("coord") { $0.purpose = "space_coordinator" },
+            mkRun("c") { $0.state = "waiting"; $0.waitReason = "checks" },
+        ]
         XCTAssertEqual(PowerLogic.runsToPauseOnSleep(power, live: live), [], "keep policy pauses nothing")
         var pause = power; pause.onSleep = .pause
         XCTAssertEqual(PowerLogic.runsToPauseOnSleep(pause, live: live).map(\.id), ["a"])

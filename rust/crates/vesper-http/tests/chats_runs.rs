@@ -594,3 +594,128 @@ async fn chat_canvases_use_session_id_and_version_rows() {
     .await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn live_runs_include_chat_surfaces_active_chat_and_coordinator_runs_until_idle() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chats",
+        Some(&cookie),
+        Some(json!({
+            "title": "Sleep blocker chat",
+            "message": { "body": "Keep the Mac awake" }
+        })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let chat = json_body(resp).await;
+    let chat_run_id = chat["current_run_id"].as_str().unwrap().to_owned();
+    let chat_run_uuid = Uuid::parse_str(&chat_run_id).unwrap();
+
+    // Simulate the runner actively executing the chat turn.
+    sqlx::query("UPDATE runs SET state = 'running', wait_reason = NULL WHERE id = $1")
+        .bind(chat_run_uuid)
+        .execute(f.pool())
+        .await
+        .unwrap();
+
+    // Also insert an active space_coordinator run in the same workspace.
+    let coord_run_uuid: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, resolved_spec, harness, model)
+         SELECT workspace_id, agent_id, mode, 'starting', 'space_coordinator', resolved_spec, harness, model
+         FROM runs WHERE id = $1
+         RETURNING id",
+    )
+    .bind(chat_run_uuid)
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    let coord_run_id = coord_run_uuid.to_string();
+
+    // Default GET /api/v1/runs?state=live still hides chat and space_coordinator runs.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/runs?state=live",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        json_body(resp).await["runs"].as_array().unwrap().is_empty(),
+        "default runs list hides chat and coordinator runs"
+    );
+
+    // RunMonitor / sleep-blocker query includes active chat and space_coordinator runs.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/runs?state=live&include_chat=true",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let ids: Vec<&str> = body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&chat_run_id.as_str()) && ids.contains(&coord_run_id.as_str()),
+        "expected active chat and coordinator runs in live list, got: {ids:?}"
+    );
+
+    // Explicit purpose=chat also returns the chat run rather than being masked by hide_chat.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/runs?state=live&purpose=chat",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let purpose_body = json_body(resp).await;
+    let purpose_ids: Vec<&str> = purpose_body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert_eq!(purpose_ids, vec![chat_run_id.as_str()]);
+
+    // Once both segments finish their turns and settle to idle warm segments waiting on the
+    // person's next reply, state=live&include_chat=true omits them so the sleep blocker releases.
+    sqlx::query(
+        "UPDATE runs SET state = 'waiting', wait_reason = 'human_reply' WHERE id = ANY($1::uuid[])",
+    )
+    .bind(&[chat_run_uuid, coord_run_uuid][..])
+    .execute(f.pool())
+    .await
+    .unwrap();
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/runs?state=live&include_chat=true",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        json_body(resp).await["runs"].as_array().unwrap().is_empty(),
+        "idle warm chat segments waiting for human_reply must not keep the live runs list non-empty"
+    );
+}

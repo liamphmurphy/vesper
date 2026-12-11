@@ -509,11 +509,14 @@ pub struct ListRunsParams {
     pub agent_id: Option<Uuid>,
     pub purpose: Option<String>,
     pub hide_chat: bool,
+    pub exclude_idle_chat: bool,
     pub skip: i32,
 }
 
-/// Runs for the Runs index.
-/// hide_chat leaves out Personal Assistant chat runs (they live in Chat).
+/// Runs for the Runs index and live monitors.
+/// `hide_chat` leaves out Personal Assistant chat and Space Coordinator runs;
+/// `exclude_idle_chat` omits warm chat/coordinator segments sitting idle between turns
+/// (`state = 'waiting'` and `wait_reason` is `'human_reply'` or `NULL`).
 pub async fn list_runs<'e>(db: impl PgExecutor<'e>, p: &ListRunsParams) -> sqlx::Result<Vec<Run>> {
     sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
 WHERE r.workspace_id = $1
@@ -521,13 +524,15 @@ WHERE r.workspace_id = $1
   AND ($3::uuid IS NULL OR r.agent_id = $3)
   AND ($4::text IS NULL OR r.purpose = $4)
   AND (NOT $5::bool OR r.purpose NOT IN ('chat', 'space_coordinator'))
+  AND (NOT $6::bool OR NOT (r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting' AND COALESCE(r.wait_reason, 'human_reply') = 'human_reply'))
 ORDER BY r.started_at DESC, r.id DESC
-LIMIT 51 OFFSET $6::int"#)
+LIMIT 51 OFFSET $7::int"#)
         .bind(p.workspace_id)
         .bind(&p.states)
         .bind(p.agent_id)
         .bind(&p.purpose)
         .bind(p.hide_chat)
+        .bind(p.exclude_idle_chat)
         .bind(p.skip)
         .fetch_all(db)
         .await

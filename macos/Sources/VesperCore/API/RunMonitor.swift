@@ -60,9 +60,9 @@ extension RunLogic {
     }
 }
 
-/// Polls GET /api/v1/runs?state=live (every 20 s while runs are live, backed off to 60 s when idle;
-/// SSE `run.*` events wake it immediately via `handleServerEvent`). When a run leaves the live list,
-/// fetches the newest page of all runs to learn how it ended.
+/// Polls GET /api/v1/runs?state=live&include_chat=true (every 20 s while runs are live, backed off
+/// to 60 s when idle; SSE `run.*` events wake it immediately via `handleServerEvent`). When a
+/// non-chat run leaves the live list, fetches the newest page of all runs to learn how it ended.
 @MainActor
 public final class RunMonitor {
     public static let defaultPollInterval: Duration = .seconds(20)
@@ -163,7 +163,8 @@ public final class RunMonitor {
 
     private func list(_ state: String, client: APIClient) async throws -> [RunSummary]? {
         do {
-            let response: RunsResponse = try await client.get("/api/v1/runs?state=\(state)", timeout: 5)
+            let query = state == "live" ? "state=live&include_chat=true" : "state=\(state)"
+            let response: RunsResponse = try await client.get("/api/v1/runs?\(query)", timeout: 5)
             return response.runs ?? []
         } catch let error as APIError {
             if case .decoding = error { return [] }

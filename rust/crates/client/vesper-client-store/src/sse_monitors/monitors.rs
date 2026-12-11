@@ -98,7 +98,7 @@ pub fn se_run_monitor_state_new() -> SeRunMonitorState {
 /// Whether an SSE event type should trigger an immediate `RunMonitor` refresh.
 #[uniffi::export]
 pub fn se_run_monitor_should_refresh(event_type: String) -> bool {
-    if event_type == STREAMED_EVENTS_HINT {
+    if matches!(event_type.as_str(), STREAMED_EVENTS_HINT | "run.event") {
         return false;
     }
     event_type == "reset" || event_type.split('.').next() == Some("run")
@@ -123,8 +123,10 @@ pub fn se_run_monitor_detect_finished_runs(
     }
 }
 
-/// Returns true when at least one previously-live run is absent from `current_live`, meaning
-/// `RunMonitor` should fetch `state=all` to learn how it ended.
+/// Returns true when at least one previously-live alert-eligible run is absent from
+/// `current_live`, meaning `RunMonitor` should fetch `state=all` to learn how it ended.
+/// Chat and Space Coordinator turns settle to idle warm segments rather than emitting
+/// `run_finished` alerts, so they never require a `state=all` fetch.
 #[uniffi::export]
 pub fn se_run_monitor_needs_recent_fetch(
     state: SeRunMonitorState,
@@ -134,7 +136,7 @@ pub fn se_run_monitor_needs_recent_fetch(
     state
         .previous_live
         .iter()
-        .any(|r| !live_ids.contains(r.id.as_str()))
+        .any(|r| is_alert_purpose(&r.purpose) && !live_ids.contains(r.id.as_str()))
 }
 
 /// Reconciles `RunMonitor` state against the latest `live` snapshot and optional `recent` page.
@@ -155,7 +157,10 @@ pub fn se_run_monitor_reconcile(
     let live_ids: HashSet<&str> = current_live.iter().map(|r| r.id.as_str()).collect();
     let mut next = current_live.clone();
     for before in &state.previous_live {
-        if live_ids.contains(before.id.as_str()) || notified_set.contains(&before.id) {
+        if live_ids.contains(before.id.as_str())
+            || notified_set.contains(&before.id)
+            || !is_alert_purpose(&before.purpose)
+        {
             state.unresolved.remove(&before.id);
             continue;
         }
@@ -588,7 +593,33 @@ mod tests {
         assert!(se_run_monitor_should_refresh("reset".into()));
         assert!(se_run_monitor_should_refresh("run.updated".into()));
         assert!(!se_run_monitor_should_refresh("run.events".into()));
+        assert!(!se_run_monitor_should_refresh("run.event".into()));
         assert!(!se_run_monitor_should_refresh("chat.updated".into()));
+    }
+
+    #[test]
+    fn run_monitor_settling_chat_and_coordinator_turns_skips_recent_fetch_and_idles_immediately() {
+        let mut chat = mk_run("chat-1");
+        chat.purpose = "chat".into();
+        let mut coord = mk_run("coord-1");
+        coord.purpose = "space_coordinator".into();
+
+        let r1 = se_run_monitor_reconcile(se_run_monitor_state_new(), vec![chat, coord], vec![]);
+        assert!(!r1.is_idle);
+        assert_eq!(
+            se_run_monitor_poll_interval_ms(r1.state.clone(), 20_000, 60_000),
+            20_000
+        );
+        assert!(!se_run_monitor_needs_recent_fetch(r1.state.clone(), vec![]));
+
+        let r2 = se_run_monitor_reconcile(r1.state, vec![], vec![]);
+        assert!(r2.alerts.is_empty());
+        assert!(r2.state.unresolved.is_empty());
+        assert!(r2.is_idle);
+        assert_eq!(
+            se_run_monitor_poll_interval_ms(r2.state, 20_000, 60_000),
+            60_000
+        );
     }
 
     #[test]

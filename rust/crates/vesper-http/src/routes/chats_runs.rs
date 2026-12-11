@@ -3993,6 +3993,7 @@ struct ListRunsQuery {
     state: Option<String>,
     purpose: Option<String>,
     agent: Option<String>,
+    include_chat: Option<bool>,
     offset: Option<i32>,
 }
 
@@ -4051,6 +4052,10 @@ async fn list_runs(
         }
     }
 
+    let is_live_filter = matches!(q.state.as_deref(), None | Some("live"));
+    let include_chat = q.include_chat.unwrap_or(false)
+        || matches!(q.purpose.as_deref(), Some("chat" | "space_coordinator"));
+
     let mut rows = q_runs::list_runs(
         &state.pool,
         &ListRunsParams {
@@ -4058,7 +4063,8 @@ async fn list_runs(
             states,
             agent_id,
             purpose: q.purpose,
-            hide_chat: true,
+            hide_chat: !include_chat,
+            exclude_idle_chat: include_chat && is_live_filter,
             skip: offset,
         },
     )

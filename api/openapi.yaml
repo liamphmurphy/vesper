@@ -1266,6 +1266,10 @@ paths:
           schema: { type: string, enum: [live, all, queued, starting, running, waiting, waiting_for_quota, paused, blocked, completed, failed, cancelled], default: live }
         - { name: agent, in: query, description: Agent handle, schema: { type: string } }
         - { name: purpose, in: query, schema: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning] } }
+        - name: include_chat
+          in: query
+          description: Include chat and space coordinator runs (omitting idle segments waiting on a human reply when state=live)
+          schema: { type: boolean, default: false }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
       responses:
         "200":
