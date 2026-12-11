@@ -4,7 +4,7 @@ version: 2
 # Uses inverted `skip_if_only` path sets so unknown new files/directories run
 # checks by default, declares `rust-ffi` once as a shared artifact, and keeps
 # explicit `ci_job` parity with `.github/workflows/ci.yml` (verified by
-# `scripts/check-gates-ci-parity.py`).
+# `make lint-gates-parity` / `rust/xtask`).
 #
 # Evaluated strictly from the base branch during push staging; modifying this
 # file in a PR flags config_modified and blocks auto-push for human review.
@@ -80,7 +80,7 @@ checks:
   - id: gates-ci-parity
     name: PR gates & CI parity lint
     gate: lint
-    run: python3 scripts/check-gates-ci-parity.py
+    run: make lint-gates-parity
     needs: [linux]
     pool: light
     timeout: 1m
