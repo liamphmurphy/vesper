@@ -22,6 +22,7 @@ pub mod media_voice;
 pub mod memory_search;
 pub mod multipart_form;
 pub mod mux_extras;
+pub mod palette_search;
 pub mod personas_workflows;
 pub mod secrets_backup;
 pub mod sessions_research;
