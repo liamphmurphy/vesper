@@ -65,10 +65,10 @@ RUST_NEXTEST := $(shell cargo nextest --version >/dev/null 2>&1 && echo yes)
 
 test-rust: ## Run the Rust workspace tests (client, sidecars, TUI and server crates)
 ifeq ($(RUST_NEXTEST),yes)
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace --doc
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace --doc
 else
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace
 endif
 
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
@@ -117,14 +117,14 @@ lint-worker:
 
 lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
 check-rust-sql: ## Check every Rust SQL literal against the migrated schema (needs TEST_DATABASE_URL)
 	@test -n "$$TEST_DATABASE_URL" || { echo "TEST_DATABASE_URL is not set"; exit 1; }
 	@psql=$${PSQL:-psql}; export PGOPTIONS='-c client_min_messages=warning'; \
 	db=$$(python3 -c 'import os, urllib.parse as u; p = u.urlsplit(os.environ["TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/vesper_sqlcheck")))'); \
 	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck' -c 'CREATE DATABASE vesper_sqlcheck' && \
-	{ DATABASE_URL="$$db" CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo run -q --manifest-path rust/Cargo.toml -p vesper -- migrate >/dev/null 2>/tmp/vesper-sqlcheck-migrate.log || { cat /tmp/vesper-sqlcheck-migrate.log; false; }; } && \
+	{ DATABASE_URL="$$db" CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo run -q --manifest-path rust/Cargo.toml -p vesper -- migrate >/dev/null 2>/tmp/vesper-sqlcheck-migrate.log || { cat /tmp/vesper-sqlcheck-migrate.log; false; }; } && \
 	PSQL=$$psql scripts/check-rust-sql.py "$$db"; rc=$$?; \
 	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck'; exit $$rc
 
@@ -137,7 +137,7 @@ lint-gates-parity: ## Verify .vesper/gates.yaml v2 checks, embedded Rust paths, 
 lint: lint-rust lint-macos lint-vendor-agnostic lint-gates-parity ## Run all static lint and formatting checks
 
 build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo build --manifest-path rust/Cargo.toml --bins
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo build --manifest-path rust/Cargo.toml --bins
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins

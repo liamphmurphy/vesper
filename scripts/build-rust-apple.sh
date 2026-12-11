@@ -101,10 +101,11 @@ manifest="${repo_root}/rust/Cargo.toml"
 target_dir="${repo_root}/rust/target"
 export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
 # Cap Cargo parallelism by default on Linux (matching root Makefile's lint-rust/test-rust)
-# so vesper-client's release LLVM codegen stays within 8 GiB RAM on multi-vCPU
-# no-swap microVMs while keeping macOS hosts and CI runners parallel.
+# so split vesper-client release LLVM codegen (~1.76 GiB peak single-rustc, ~2.45 GiB at 2 jobs)
+# stays comfortably within 8 GiB RAM on multi-vCPU no-swap microVMs while keeping macOS hosts
+# and CI runners parallel.
 if [[ "$(uname -s)" == "Linux" ]]; then
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 fi
 
 for target in "${targets[@]}"; do
