@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use vesper_db::testdb;
 
 /// models.rs is generated from the migrated schema; a migration that changes
-/// one of its tables needs `scripts/gen-runner-store-models.py` rerun.
+/// one of its tables needs `cargo run --manifest-path rust/Cargo.toml -p xtask -- gen-runner-store-models` rerun.
 #[tokio::test]
 async fn models_match_the_migrated_schema() {
     let db = match testdb::new().await {
@@ -31,7 +31,7 @@ async fn models_match_the_migrated_schema() {
         assert_eq!(
             live.get(table).map(Vec::as_slice),
             Some(*generated),
-            "{table} changed; rerun scripts/gen-runner-store-models.py"
+            "{table} changed; rerun `cargo run --manifest-path rust/Cargo.toml -p xtask -- gen-runner-store-models`"
         );
     }
 }

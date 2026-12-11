@@ -14,8 +14,8 @@ VESPER_STACK_IT=1 swift test --filter StackIntegrationTests   # starts the real 
 The app's data is `~/Library/Application Support/vesper-desktop` (one Postgres data dir, so run one
 Vesper at a time). `VESPER_USER_DATA_DIR` points the app somewhere else.
 
-`scripts/gen-icon.mjs` and `scripts/gen-tray-icons.mjs` regenerate `Resources/AppIcon.icns` and
-`Resources/tray/` from `assets/logo.svg` (using `@resvg/resvg-js`).
+`make gen-icons` (`rust/xtask gen-icons`) regenerates `Resources/AppIcon.icns` and
+`Resources/tray/` from `assets/logo.svg` using Rust `resvg`.
 
 ## Signing with a stable identity
 
