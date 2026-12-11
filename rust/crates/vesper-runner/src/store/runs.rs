@@ -414,14 +414,26 @@ pub async fn list_approvals_for_run<'e>(
         .await
 }
 
-/// ListLatestRunEvents: the run's last 1000 events, in order.
+/// ListLatestRunEvents: the run's last 1000 events plus every earlier subagent
+/// lifecycle event, in order.
+///
+/// Turns with several subagent waves run past 1000 events, and a lane needs its
+/// queued/finished events to be drawn at all. They are a few small rows per job,
+/// so keeping them past the cap costs little.
 pub async fn list_latest_run_events<'e>(
     db: impl PgExecutor<'e>,
     run_id: Uuid,
 ) -> sqlx::Result<Vec<RunEvent>> {
-    sqlx::query_as(r#"SELECT id, run_id, seq, type, payload, at FROM (
+    sqlx::query_as(r#"WITH recent AS (
     SELECT id, run_id, seq, type, payload, at FROM run_events WHERE run_id = $1 ORDER BY seq DESC LIMIT 1000
-) recent
+)
+SELECT id, run_id, seq, type, payload, at FROM (
+    SELECT id, run_id, seq, type, payload, at FROM recent
+    UNION ALL
+    SELECT id, run_id, seq, type, payload, at FROM run_events
+    WHERE run_id = $1 AND type = 'lifecycle' AND payload ? 'subagent_id'
+      AND seq < (SELECT min(seq) FROM recent)
+) windowed
 ORDER BY seq ASC"#)
         .bind(run_id)
         .fetch_all(db)
@@ -464,15 +476,24 @@ pub async fn list_run_events<'e>(
         .await
 }
 
-/// ListRunEventsSince: the run's last 1000 events at or after `at`, in order.
+/// ListRunEventsSince: the run's last 1000 events at or after `at` plus every
+/// earlier subagent lifecycle event at or after `at`, in order (see
+/// [`list_latest_run_events`] for why).
 pub async fn list_run_events_since<'e>(
     db: impl PgExecutor<'e>,
     run_id: Uuid,
     at: DateTime<Utc>,
 ) -> sqlx::Result<Vec<RunEvent>> {
-    sqlx::query_as(r#"SELECT id, run_id, seq, type, payload, at FROM (
+    sqlx::query_as(r#"WITH recent AS (
     SELECT id, run_id, seq, type, payload, at FROM run_events WHERE run_id = $1 AND at >= $2 ORDER BY seq DESC LIMIT 1000
-) recent
+)
+SELECT id, run_id, seq, type, payload, at FROM (
+    SELECT id, run_id, seq, type, payload, at FROM recent
+    UNION ALL
+    SELECT id, run_id, seq, type, payload, at FROM run_events
+    WHERE run_id = $1 AND at >= $2 AND type = 'lifecycle' AND payload ? 'subagent_id'
+      AND seq < (SELECT min(seq) FROM recent)
+) windowed
 ORDER BY seq ASC"#)
         .bind(run_id)
         .bind(at)

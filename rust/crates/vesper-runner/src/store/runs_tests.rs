@@ -444,6 +444,89 @@ async fn turns_and_events() {
 }
 
 #[tokio::test]
+async fn windowed_events_keep_subagent_lifecycle_past_the_cap() {
+    let Some(e) = env().await else { return };
+    let pool = &e.pool;
+    let run = e.run("chat", "managed", json!({})).await;
+    let start = chrono::Utc::now() - chrono::Duration::minutes(1);
+
+    // An early wave, then enough parent activity to push it out of the newest 1000.
+    let early =
+        |state: &str| json!({"subagent": true, "subagent_id": "job-1", "state": state}).to_string();
+    add_run_events(
+        pool,
+        run.id,
+        &[
+            "lifecycle".into(),
+            "lifecycle".into(),
+            "tool_call".into(),
+            "lifecycle".into(),
+            "lifecycle".into(),
+        ],
+        &[
+            json!({"state": "setup"}).to_string(),
+            early("subagent_queued"),
+            json!({"subagent": true, "subagent_id": "job-1", "id": "s1", "tool": "Read"})
+                .to_string(),
+            early("subagent_finished"),
+            json!({"state": "subagent_like_but_not", "subagent": true}).to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    let after_early: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT max(at) + interval '1 microsecond' FROM run_events WHERE run_id = $1",
+    )
+    .bind(run.id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let filler: Vec<String> = (0..1000)
+        .map(|i| json!({"id": format!("c{i}"), "tool": "Bash"}).to_string())
+        .collect();
+    add_run_events(pool, run.id, &vec!["tool_call".to_string(); 1000], &filler)
+        .await
+        .unwrap();
+
+    for (label, got) in [
+        (
+            "latest",
+            list_latest_run_events(pool, run.id).await.unwrap(),
+        ),
+        (
+            "since",
+            list_run_events_since(pool, run.id, start).await.unwrap(),
+        ),
+    ] {
+        assert_eq!(
+            got.len(),
+            1002,
+            "{label}: newest 1000 plus the early lane's lifecycle"
+        );
+        assert!(
+            got.windows(2).all(|w| w[0].seq < w[1].seq),
+            "{label}: in order"
+        );
+        let states: Vec<_> = got[..2]
+            .iter()
+            .map(|ev| ev.payload["state"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(states, ["subagent_queued", "subagent_finished"], "{label}");
+        assert!(
+            got[2..].iter().all(|ev| ev.r#type == "tool_call"),
+            "{label}"
+        );
+    }
+
+    // A later turn's window leaves out lifecycle from before it.
+    let later = list_run_events_since(pool, run.id, after_early)
+        .await
+        .unwrap();
+    assert_eq!(later.len(), 1000);
+    assert!(later.iter().all(|ev| ev.r#type == "tool_call"));
+}
+
+#[tokio::test]
 async fn approvals() {
     let Some(e) = env().await else { return };
     let pool = &e.pool;
