@@ -69,7 +69,7 @@ if command -v rustup >/dev/null 2>&1; then
     pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' "${repo_root}/rust-toolchain.toml" | head -n1)"
     [[ -n "${pinned}" ]] && toolchain="${pinned}"
   fi
-  if ! rustup which --toolchain "${toolchain}" rustc >/dev/null 2>&1; then
+  if ! rustup toolchain list | grep -Eq "^${toolchain}(-|[[:space:]]|$)"; then
     log "Installing Rust toolchain ${toolchain}"
     rustup toolchain install "${toolchain}" --profile minimal >&2
   fi

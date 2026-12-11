@@ -1,0 +1,5 @@
+# Per-test hang guard for PR Gates v2 (`make test-rust`): surface hung tests as
+# named nextest TIMEOUT failures (exit 100 -> OUTCOME_FAIL) after 3 minutes
+# rather than burning the 15-minute gate command watchdog (OUTCOME_ERROR).
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }

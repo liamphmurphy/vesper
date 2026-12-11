@@ -326,8 +326,10 @@ fi
   echo "VESPER_MACOS_DISABLED"
   exit 10
 fi
-mac /usr/bin/true
+mac /usr/bin/true && mac swift --version >/dev/null
 "#;
+                // Allow up to 180s so a cold Tart macOS VM boot (60-120s) passes,
+                // while HostSandboxMac Seatbelt or missing-binary errors still fail in <1s.
                 let (out, code, _to, err) = r
                     .run_gate_script_streaming_v2(
                         ctx,
@@ -336,7 +338,7 @@ mac /usr/bin/true
                         script,
                         env,
                         networks,
-                        Duration::from_secs(20),
+                        Duration::from_secs(180),
                         None,
                     )
                     .await;
@@ -347,7 +349,7 @@ mac /usr/bin/true
                         );
                     }
                     return Err(format!(
-                        "macOS probe (mac /usr/bin/true) failed: {}",
+                        "macOS probe (mac /usr/bin/true && mac swift --version) failed: {}",
                         last_line(&out, Some(&e))
                     ));
                 }

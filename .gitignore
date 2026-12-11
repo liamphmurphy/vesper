@@ -11,3 +11,7 @@ macos/build/
 
 # Rust sidecar build artifacts
 rust/target/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

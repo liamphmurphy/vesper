@@ -1059,6 +1059,28 @@ fn verdict_recount_classify_failure_and_remediation_guard() {
         ),
         (OUTCOME_FAIL, "code_failure")
     );
+    assert_eq!(
+        classify_command_failure(
+            Some(100),
+            None,
+            false,
+            false,
+            "thread 'auth_profiles::tests' panicked: assertion `left == right` failed: AuthAccessMode::ReadOnly\nFAIL [ 0.012s] vesper-runner auth_profiles::tests",
+            None
+        ),
+        (OUTCOME_FAIL, "code_failure")
+    );
+    assert_eq!(
+        classify_command_failure(
+            Some(101),
+            None,
+            false,
+            false,
+            "Blocking waiting for file lock on build directory\n   Compiling foo v0.1.0\nerror[E0308]: mismatched types\nerror: could not compile `foo`",
+            None
+        ),
+        (OUTCOME_FAIL, "code_failure")
+    );
 
     // 2. `Report::recount` wire status + v2 verdict + auto-remediation suppression.
     let mut inconclusive = Report {

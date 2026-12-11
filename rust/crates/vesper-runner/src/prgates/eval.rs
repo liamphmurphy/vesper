@@ -989,13 +989,19 @@ pub fn classify_command_failure(
 
     // 5. Known sandbox, license, toolchain, sccache, or file-lock infrastructure faults.
     let readonly_cache_fault = has_str("Read-only file system")
-        || (has_str("ReadOnly") && (has_ci("sccache") || has_ci("storage") || !has_str("error[E")));
+        || (has_str("ReadOnly")
+            && (has_ci("sccache") || has_ci("storage") || has_ci("webdav") || has_ci("opendal")));
+    let has_code_or_test_failure = has_str("error[E")
+        || has_str("error: could not compile")
+        || has_str("test result: FAILED")
+        || has_str("FAIL [");
+    let lock_infra_fault = has_str("Blocking waiting for file lock") && !has_code_or_test_failure;
     if has_str("sandbox-exec:")
         || has_str("Operation not permitted")
         || has_str("Xcode license")
         || has_str("the Rust standard library for ")
         || readonly_cache_fault
-        || has_str("Blocking waiting for file lock")
+        || lock_infra_fault
     {
         return (OUTCOME_ERROR, "infra_fault");
     }
