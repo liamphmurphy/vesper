@@ -2434,6 +2434,21 @@ pub struct PrGateProposal {
     pub proposed_space_pr_gates: Option<serde_json::Value>,
 }
 
+/// A `pr_gate_results` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct PrGateResult {
+    pub repo_key: String,
+    pub check_hash: String,
+    pub toolchain_hash: String,
+    pub tree_hash: String,
+    pub check_id: String,
+    pub outcome: String,
+    pub summary: String,
+    pub duration_ms: i64,
+    pub runner_commit: String,
+    pub finished_at: DateTime<Utc>,
+}
+
 /// A `pr_prereview_runs` row (Go `store.PrPrereviewRun`).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct PrPrereviewRun {
@@ -3721,6 +3736,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("pr_file_views", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("repo_owner", "text", false), ("repo_name", "text", false), ("pr_number", "int4", false), ("path", "text", false), ("patch_hash", "text", false), ("viewed_at", "timestamptz", false)]),
     ("pr_gate_jobs", &[("id", "uuid", false), ("run_id", "uuid", false), ("op", "text", false), ("params", "jsonb", false), ("status", "text", false), ("result", "jsonb", true), ("error", "text", false), ("created_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
     ("pr_gate_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("proposed_by", "uuid", true), ("target_persona_id", "uuid", true), ("proposed_pr_gates", "jsonb", true), ("repository", "text", true), ("proposed_repo_cfg", "jsonb", true), ("summary", "text", false), ("state", "text", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true), ("proposed_gate_storage", "text", true), ("target_space_id", "uuid", true), ("proposed_space_pr_gates", "jsonb", true)]),
+    ("pr_gate_results", &[("repo_key", "text", false), ("check_hash", "text", false), ("toolchain_hash", "text", false), ("tree_hash", "text", false), ("check_id", "text", false), ("outcome", "text", false), ("summary", "text", false), ("duration_ms", "int8", false), ("runner_commit", "text", false), ("finished_at", "timestamptz", false)]),
     ("pr_prereview_runs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("review_id", "uuid", true), ("repo_owner", "text", false), ("repo_name", "text", false), ("pr_number", "int4", false), ("head_sha", "text", false), ("status", "text", false), ("angles_json", "jsonb", false), ("summary_md", "text", false), ("findings_count", "int4", false), ("created_at", "timestamptz", false), ("finished_at", "timestamptz", true)]),
     ("pr_review_comments", &[("id", "uuid", false), ("review_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("path", "text", false), ("line", "int4", false), ("side", "text", false), ("start_line", "int4", true), ("body", "text", false), ("source", "text", false), ("angle", "text", false), ("severity", "text", false), ("status", "text", false), ("github_comment_id", "int8", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("pr_reviews", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("session_id", "uuid", true), ("persona_id", "uuid", true), ("repo_owner", "text", false), ("repo_name", "text", false), ("pr_number", "int4", false), ("pr_url", "text", false), ("title", "text", false), ("head_sha", "text", false), ("base_sha", "text", false), ("draft_event", "text", false), ("draft_body", "text", false), ("status", "text", false), ("submitted_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
