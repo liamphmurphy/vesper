@@ -128,9 +128,7 @@ jobs:
         run: command -v psql >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Lint, test, SQL-check, and build Rust binaries
         if: needs.changes.outputs.docs_only != 'true'
-        run: |
-          make lint-rust test-rust check-rust-sql
-          CARGO_BUILD_JOBS=4 cargo build --manifest-path rust/Cargo.toml --bins
+        run: make lint-rust test-rust check-rust-sql build-rust-bins
 
   rust-apple-ffi:
     name: rust apple ffi

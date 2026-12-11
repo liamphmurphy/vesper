@@ -99,7 +99,7 @@ checks:
   - id: rust-bins-build
     name: Rust binaries build
     gate: build
-    run: cargo build --manifest-path rust/Cargo.toml --bins
+    run: make build-rust-bins
     needs: [linux, toolchain]
     pool: linux-rust
     skip_if_only: [docs-only, swift-only]
