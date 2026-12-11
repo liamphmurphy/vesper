@@ -802,6 +802,7 @@ async fn svg_comments_and_context() {
     .expect("patch");
     let mut conn = env.db.pool.acquire().await.expect("conn");
     let (_, doc) = context_doc(&mut conn, env.chat, c.id).await.expect("doc");
+    drop(conn);
     assert!(doc.contains("no longer in this version"), "{doc}");
     env.db.close().await;
 }
