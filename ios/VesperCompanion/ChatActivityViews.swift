@@ -1193,6 +1193,7 @@ struct ChatPushRequestCardView: View {
             }
 
             if isPending {
+                let isInconclusiveEnv = PRGateConfigDisplay.isInconclusiveEnvironmentReport(request.gateReport)
                 let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
                 let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
                 HStack(spacing: 8) {
@@ -1211,11 +1212,16 @@ struct ChatPushRequestCardView: View {
                     Button {
                         Task { await decide(.push, overrideGates: gatesFailed ? true : nil) }
                     } label: {
-                        Label(gatesFailed ? "Override Gates & Push" : "Push & Open PR", systemImage: "arrow.up.circle.fill")
-                            .font(.caption.weight(.semibold))
+                        Label(
+                            isInconclusiveEnv
+                                ? "Proceed (CI Verifies)"
+                                : (gatesFailed ? "Override Gates & Push" : "Push & Open PR"),
+                            systemImage: isInconclusiveEnv ? "exclamationmark.triangle.fill" : "arrow.up.circle.fill"
+                        )
+                        .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(gatesFailed ? .red : nil)
+                    .tint(isInconclusiveEnv ? .orange : (gatesFailed ? .red : nil))
                     .controlSize(.small)
                     .disabled(busy || client == nil)
 

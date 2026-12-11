@@ -357,6 +357,17 @@ public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
     public var progressDone: Int?
     public var progressTotal: Int?
     public var activeDetail: String?
+    public var outcome: String?
+    public var causeCode: String?
+    public var retried: Bool
+
+    public var isEnvironmentError: Bool {
+        outcome?.caseInsensitiveCompare("error") == .orderedSame
+    }
+
+    public var isDeferredToCI: Bool {
+        outcome?.caseInsensitiveCompare("deferred") == .orderedSame
+    }
 
     public init(
         id: String? = nil,
@@ -367,7 +378,10 @@ public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
         progressLabel: String? = nil,
         progressDone: Int? = nil,
         progressTotal: Int? = nil,
-        activeDetail: String? = nil
+        activeDetail: String? = nil,
+        outcome: String? = nil,
+        causeCode: String? = nil,
+        retried: Bool = false
     ) {
         self.id = id ?? name
         self.name = name
@@ -378,6 +392,9 @@ public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
         self.progressDone = progressDone
         self.progressTotal = progressTotal
         self.activeDetail = activeDetail
+        self.outcome = outcome
+        self.causeCode = causeCode
+        self.retried = retried
     }
 
     public init(from api: API.PRGateSubcommand, index: Int) {
@@ -390,6 +407,9 @@ public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
         self.progressDone = api.progressDone
         self.progressTotal = api.progressTotal
         self.activeDetail = api.activeDetail
+        self.outcome = api.outcome
+        self.causeCode = api.causeCode
+        self.retried = api.retried ?? false
     }
 }
 
@@ -415,6 +435,25 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
     public var tailTotalLines: Int
     public var reused: Bool
     public var subcommands: [ChatPRGateSubcommand]
+    public var outcome: String?
+    public var causeCode: String?
+    public var retried: Bool
+
+    public var isEnvironmentError: Bool {
+        outcome?.caseInsensitiveCompare("error") == .orderedSame
+    }
+
+    public var isDeferredToCI: Bool {
+        outcome?.caseInsensitiveCompare("deferred") == .orderedSame
+    }
+
+    /// Structural fingerprint excluding streamed `tailLines`, `lastOutputAt`, and
+    /// ticking `durationMs` so SwiftUI `.animation(..., value:)` transitions only
+    /// fire when rows actually start, finish, retry, or change outcome.
+    public var structuralAnimationToken: String {
+        let subSig = subcommands.map { "\($0.id):\($0.status.rawValue):\($0.outcome ?? "")" }.joined(separator: ",")
+        return "\(id):\(status.rawValue):\(outcome ?? ""):\(reused):\(retried):[\(subSig)]"
+    }
 
     public init(
         id: String,
@@ -437,7 +476,10 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
         tailLines: [String] = [],
         tailTotalLines: Int = 0,
         reused: Bool = false,
-        subcommands: [ChatPRGateSubcommand] = []
+        subcommands: [ChatPRGateSubcommand] = [],
+        outcome: String? = nil,
+        causeCode: String? = nil,
+        retried: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -460,6 +502,9 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
         self.tailTotalLines = tailTotalLines
         self.reused = reused
         self.subcommands = subcommands
+        self.outcome = outcome
+        self.causeCode = causeCode
+        self.retried = retried
     }
 
     public init(from api: API.PRGateCheckResult) {
@@ -489,7 +534,10 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
             tailLines: api.tailLines ?? [],
             tailTotalLines: api.tailTotalLines ?? (api.tailLines?.count ?? 0),
             reused: api.reused ?? (api.summary?.contains("(reused") == true),
-            subcommands: parsedSubs
+            subcommands: parsedSubs,
+            outcome: api.outcome,
+            causeCode: api.causeCode,
+            retried: api.retried ?? false
         )
     }
 
@@ -566,6 +614,12 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
     public var stage: String?
     /// The commit these gates verified.
     public var headSHA: String?
+    /// Additive v2 overall verdict (`running`, `passed`, `failed`, `inconclusive`, `skipped`).
+    public var verdict: String?
+    /// Number of checks ending with `outcome == "error"`.
+    public var errorCount: Int
+    /// Number of checks deferred to CI (`outcome == "deferred"`).
+    public var deferredCount: Int
 
     /// Staging progress belongs to the push card, not the run card.
     public var isStaging: Bool { stage == "staging" }
@@ -575,7 +629,11 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
     }
 
     public var completedCount: Int {
-        passedCount + failedCount + skippedCount
+        passedCount + failedCount + errorCount + skippedCount
+    }
+
+    public var structuralAnimationToken: String {
+        "\(phase):\(status):\(verdict ?? ""):\(checks.map(\.structuralAnimationToken).joined(separator: "|"))"
     }
 
     public var runningChecks: [ChatPRGateCheck] {
@@ -628,7 +686,10 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         checks: [ChatPRGateCheck] = [],
         updatedAt: TimeInterval = 0,
         stage: String? = nil,
-        headSHA: String? = nil
+        headSHA: String? = nil,
+        verdict: String? = nil,
+        errorCount: Int = 0,
+        deferredCount: Int = 0
     ) {
         self.phase = phase
         self.status = status
@@ -652,6 +713,9 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         self.updatedAt = updatedAt
         self.stage = stage
         self.headSHA = headSHA
+        self.verdict = verdict
+        self.errorCount = errorCount
+        self.deferredCount = deferredCount
     }
 }
 
@@ -1073,7 +1137,10 @@ private extension ChatPRGateSubcommand {
             progressLabel: s.progressLabel,
             progressDone: s.progressDone.map(Int.init),
             progressTotal: s.progressTotal.map(Int.init),
-            activeDetail: s.activeDetail
+            activeDetail: s.activeDetail,
+            outcome: s.outcome,
+            causeCode: s.causeCode,
+            retried: s.retried
         )
     }
 
@@ -1087,7 +1154,10 @@ private extension ChatPRGateSubcommand {
             progressLabel: progressLabel,
             progressDone: progressDone.map(Int64.init),
             progressTotal: progressTotal.map(Int64.init),
-            activeDetail: activeDetail
+            activeDetail: activeDetail,
+            outcome: outcome,
+            causeCode: causeCode,
+            retried: retried
         )
     }
 }
@@ -1115,7 +1185,10 @@ private extension ChatPRGateCheck {
             tailLines: c.tailLines,
             tailTotalLines: Int(c.tailTotalLines),
             reused: c.reused,
-            subcommands: c.subcommands.map(ChatPRGateSubcommand.init)
+            subcommands: c.subcommands.map(ChatPRGateSubcommand.init),
+            outcome: c.outcome,
+            causeCode: c.causeCode,
+            retried: c.retried
         )
     }
 }
@@ -1144,7 +1217,10 @@ private extension ChatPRGateLiveState {
             checks: s.checks.map(ChatPRGateCheck.init),
             updatedAt: s.updatedAt,
             stage: s.stage,
-            headSHA: s.headSha
+            headSHA: s.headSha,
+            verdict: s.verdict,
+            errorCount: Int(s.errorCount),
+            deferredCount: Int(s.deferredCount)
         )
     }
 }

@@ -55,9 +55,15 @@ struct PRGatePipelineRenderTests {
         )
         let rerun = try Self.report(
             #""reuse_miss_reason": "HEAD moved a1b2c3d4 → e4f5a6b7 after run_pr_gates","#,
-            lint: #"{ "id": "lint", "name": "Lint & format clean", "tier": 2, "category": "verification", "status": "running", "progress_label": "2/3", "blocking": true }"#,
-            tests: #"{ "id": "tests", "name": "Tests pass", "tier": 2, "category": "verification", "status": "pending", "blocking": true }"#,
+            lint: #"{ "id": "lint", "name": "Lint & format clean", "tier": 2, "category": "verification", "status": "running", "command": "make lint-rust", "progress_label": "2/3", "blocking": true }"#,
+            tests: #"{ "id": "tests", "name": "Tests pass", "tier": 2, "category": "verification", "status": "pending", "command": "mac make test-mac-changed", "blocking": true }"#,
             status: "running", passed: 3, running: 1
+        )
+        let inconclusive = try Self.report(
+            #""verdict": "inconclusive", "error_count": 1, "deferred_count": 1,"#,
+            lint: #"{ "id": "lint", "name": "Lint & format clean", "tier": 2, "category": "verification", "status": "passed", "command": "make lint-rust", "reused": true, "blocking": true }"#,
+            tests: #"{ "id": "tests", "name": "macOS Swift tests", "tier": 2, "category": "verification", "status": "failed", "command": "mac make test-mac-changed", "outcome": "error", "cause_code": "probe_failed", "detail": "sandbox-exec: profile error", "blocking": true }"#,
+            status: "failed", passed: 4, running: 0
         )
         let liveSelfCheck = ChatPRGateLiveState(
             phase: "progress",
@@ -75,18 +81,20 @@ struct PRGatePipelineRenderTests {
                 ChatPRGateCheck(id: "pr_contract", name: "PR contract enforced", tier: 1, status: .passed, durationMs: 2),
                 ChatPRGateCheck(id: "clean_worktree", name: "Clean worktree", tier: 1, status: .passed, durationMs: 4),
                 ChatPRGateCheck(id: "no_secrets_and_patterns", name: "No secrets or forbidden patterns", tier: 1, status: .passed, durationMs: 6),
-                ChatPRGateCheck(id: "lint", name: "Lint & format clean", tier: 2, status: .running, progressLabel: "1/2", activeDetail: "make lint-macos"),
-                ChatPRGateCheck(id: "tests", name: "Tests pass", tier: 2, status: .pending),
+                ChatPRGateCheck(id: "lint", name: "Lint & format clean", tier: 2, status: .running, command: "make lint-rust", progressLabel: "1/2", activeDetail: "cargo clippy --workspace"),
+                ChatPRGateCheck(id: "tests", name: "macOS Swift tests", tier: 2, status: .pending, command: "mac make test-mac-changed"),
             ],
             stage: "self_check",
-            headSHA: "a1b2c3d4e5f6"
+            headSHA: "a1b2c3d4e5f6",
+            deferredCount: 2
         )
 
         let theme = ThemeTokens(mode: .dark)
-        let size = NSSize(width: 680, height: 1020)
+        let size = NSSize(width: 680, height: 1240)
         let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 18) {
             ChatPRGatesLivePipelineCardView(state: liveSelfCheck, live: true)
-            ChatPRGatesReceiptView(report: reused, pushState: .pending)
+            ChatPRGatesReceiptView(report: reused, pushState: .pushed)
+            ChatPRGatesReceiptView(report: inconclusive, pushState: .pending)
             ChatPRGatesReceiptView(report: rerun, live: true, pushState: .staging)
             Spacer(minLength: 0)
         }

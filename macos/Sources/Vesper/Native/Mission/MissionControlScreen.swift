@@ -955,8 +955,9 @@ struct MissionControlScreen: View {
             }
 
             if req.state == .pending {
+                let isInconclusiveEnv = PRGateConfigDisplay.isInconclusiveEnvironmentReport(req.gateReport)
                 let gatesFailed = req.gateReport?.status == .failed && req.gateReport?.requireOverride == true
-                let blocksAlways = req.gateReport?.status == .failed || req.gateReport?.configModified == true
+                let blocksAlways = req.gateReport?.status == .failed || req.gateReport?.configModified == true || isInconclusiveEnv
                 let canFixGates = PRGateConfigDisplay.canRemediateGates(req.gateReport)
 
                 HStack(spacing: 8) {
@@ -990,13 +991,17 @@ struct MissionControlScreen: View {
                         decidePushRequest(req, decision: .push, queueId: queueId, overrideGates: gatesFailed ? true : nil)
                     } label: {
                         HStack(spacing: 5) {
-                            Text(gatesFailed ? "Override gates & Push" : "Approve & Push")
+                            Text(
+                                isInconclusiveEnv
+                                    ? "Proceed (CI verifies)"
+                                    : (gatesFailed ? "Override gates & Push" : "Approve & Push")
+                            )
                             if !gatesFailed {
                                 KeyCap(key: "A")
                             }
                         }
                     }
-                    .buttonStyle(.vesper(gatesFailed ? .danger : .approve))
+                    .buttonStyle(.vesper(isInconclusiveEnv ? .approveOutline : (gatesFailed ? .danger : .approve)))
                     .disabled(isBusy)
                 }
             } else {

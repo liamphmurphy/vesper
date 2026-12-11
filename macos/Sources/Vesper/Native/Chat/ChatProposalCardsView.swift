@@ -551,31 +551,83 @@ struct ChatPushRequestCardView: View {
         return ChatTurnActivity.fold(events: merged, since: liveSince, now: Date()).prGateLive
     }
 
+    private var activeChatId: String? {
+        if let cid = context.match.params["id"], !cid.isEmpty, context.match.screen == .chatDetail {
+            return cid
+        }
+        return nil
+    }
+
     var body: some View {
         let p = theme.palette
         let badge = ChatCardDisplay.stateBadge(for: request.state.rawValue)
+        let isInconclusiveEnv = PRGateConfigDisplay.isInconclusiveEnvironmentReport(request.gateReport)
+        let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
+        let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true || isInconclusiveEnv
+        let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
+        let headerAccent: Color = {
+            if request.state == .pushed {
+                return theme.swiftUIColor("state-done", fallback: .green)
+            }
+            if request.state == .pending && isInconclusiveEnv {
+                return theme.swiftUIColor("state-human", fallback: .orange)
+            }
+            if request.state == .failed || (request.state == .pending && gatesFailed) {
+                return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+            }
+            return p.accent
+        }()
+        let headerGlyph: String = {
+            if request.state == .pushed { return "checkmark" }
+            if request.state == .pending && isInconclusiveEnv { return "exclamationmark.triangle.fill" }
+            return "arrow.up.circle.fill"
+        }()
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .foregroundStyle(p.accent)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(headerAccent.opacity(0.16))
+                        .frame(width: 24, height: 24)
+                    Image(systemName: headerGlyph)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(headerAccent)
+                }
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(request.title.isEmpty ? "Push request" : request.title)
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
-                    Text(ChatCardDisplay.pushSummary(
-                        branch: request.branch,
-                        commitCount: request.commits.count,
-                        fileCount: request.files.count
-                    ))
-                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                    .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                    Text(pushSubtitleText(isInconclusiveEnv: isInconclusiveEnv))
+                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
+
                 Spacer(minLength: 8)
-                TonePill(label: badge.label, tone: badge.tone.pillTone)
+
+                if request.state != .pending, let prUrl = request.prUrl, !prUrl.isEmpty {
+                    Button {
+                        context.openExternal(prUrl)
+                    } label: {
+                        Label(
+                            request.prNumber.map { "PR #\($0)" } ?? "Open PR",
+                            systemImage: "arrow.up.right.square"
+                        )
+                    }
+                    .buttonStyle(.vesper())
+                }
+
+                if request.state == .pending && isInconclusiveEnv {
+                    TonePill(label: "Env Inconclusive", tone: "human")
+                } else {
+                    TonePill(label: badge.label, tone: badge.tone.pillTone)
+                }
             }
 
-            if !request.repository.isEmpty {
+            if !request.repository.isEmpty && request.state != .pushed {
                 Text(request.repository)
                     .font(.system(size: theme.pointSize(.micro)))
                     .foregroundStyle(p.tertiaryText)
@@ -598,45 +650,58 @@ struct ChatPushRequestCardView: View {
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
 
-            let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
-            let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true
-            let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
-
-            HStack(spacing: 8) {
-                if request.state == .pending {
-                    if canFixGates {
-                        Button(busy ? "Sending…" : "Fix failed gates") { remediateGates() }
+            if request.state == .pending {
+                HStack(spacing: 8) {
+                    if isInconclusiveEnv {
+                        if let chatId = activeChatId {
+                            Button(busy ? "Sending…" : "Retry gates") {
+                                retryGates(in: chatId)
+                            }
                             .buttonStyle(.vesper(.primary))
                             .disabled(busy)
-                    }
-                    if gatesFailed {
-                        Button("Override gates & push") { decide(.push, overrideGates: true) }
-                            .buttonStyle(.vesper(.danger))
-                            .disabled(busy)
+                        }
+                        Button("Proceed (CI verifies)") {
+                            decide(.push, overrideGates: gatesFailed ? true : nil)
+                        }
+                        .buttonStyle(.vesper(.approveOutline))
+                        .disabled(busy)
                     } else {
-                        Button("Push & open PR") { decide(.push) }
-                            .buttonStyle(.vesper(.approve))
-                            .disabled(busy)
+                        if canFixGates {
+                            Button(busy ? "Sending…" : "Fix failed gates") { remediateGates() }
+                                .buttonStyle(.vesper(.primary))
+                                .disabled(busy)
+                        }
+                        if gatesFailed {
+                            Button("Override gates & push") { decide(.push, overrideGates: true) }
+                                .buttonStyle(.vesper(.danger))
+                                .disabled(busy)
+                        } else {
+                            Button("Push & open PR") { decide(.push) }
+                                .buttonStyle(.vesper(.approve))
+                                .disabled(busy)
+                        }
+                        if !blocksAlways {
+                            Button("Always allow repo") { decide(.always) }
+                                .buttonStyle(.vesper(.approveOutline))
+                                .disabled(busy)
+                        }
                     }
-                    if !blocksAlways {
-                        Button("Always allow repo") { decide(.always) }
-                            .buttonStyle(.vesper(.approveOutline))
-                            .disabled(busy)
-                    }
+
                     Button("Decline") { decide(.deny) }
                         .buttonStyle(.vesper(.danger))
                         .disabled(busy)
-                }
-                if let prUrl = request.prUrl, !prUrl.isEmpty {
-                    Button {
-                        context.openExternal(prUrl)
-                    } label: {
-                        Label(
-                            request.prNumber.map { "PR #\($0)" } ?? "Open pull request",
-                            systemImage: "arrow.up.right.square"
-                        )
+
+                    if let prUrl = request.prUrl, !prUrl.isEmpty {
+                        Button {
+                            context.openExternal(prUrl)
+                        } label: {
+                            Label(
+                                request.prNumber.map { "PR #\($0)" } ?? "Open pull request",
+                                systemImage: "arrow.up.right.square"
+                            )
+                        }
+                        .buttonStyle(.vesper())
                     }
-                    .buttonStyle(.vesper())
                 }
             }
 
@@ -648,7 +713,49 @@ struct ChatPushRequestCardView: View {
         }
         .padding(12)
         .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(
+                    request.state == .pending && isInconclusiveEnv
+                        ? headerAccent.opacity(0.50)
+                        : p.border,
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private func pushSubtitleText(isInconclusiveEnv: Bool) -> String {
+        let baseSummary = ChatCardDisplay.pushSummary(
+            branch: request.branch,
+            commitCount: request.commits.count,
+            fileCount: request.files.count
+        )
+        if request.state == .pending && isInconclusiveEnv {
+            let errN = max(1, request.gateReport?.errorCount ?? 1)
+            return "\(request.branch) · 0 code failures · \(errN) env error\(errN == 1 ? "" : "s")"
+        }
+        if let sha = PRGatePipeline.shortSHA(request.headSha), !request.branch.isEmpty {
+            return baseSummary.replacingOccurrences(of: request.branch, with: "\(request.branch) @ \(sha)")
+        }
+        return baseSummary
+    }
+
+    private func retryGates(in chatId: String) {
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        let prompt = "Re-run PR quality gates on `\(request.branch)` and stage the push request again."
+        Task {
+            do {
+                _ = try await context.store.mutate(
+                    API.postChatMessage(id: chatId, body: API.NewChatMessage(body: prompt)),
+                    invalidating: QueryInvalidation(resources: ["chats", "inbox", "push-requests"])
+                )
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+            busy = false
+        }
     }
 
     private func decide(_ decision: API.PushRequestDecision.Decision, overrideGates: Bool? = nil) {

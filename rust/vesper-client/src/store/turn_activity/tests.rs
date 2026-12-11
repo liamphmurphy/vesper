@@ -739,6 +739,9 @@ fn formatting_liveness_and_pr_gates_helpers() {
             progress_done: None,
             progress_total: None,
             active_detail: None,
+            outcome: Some("pass".into()),
+            cause_code: None,
+            retried: false,
         },
         TaPrGateSubcommand {
             id: "1:macOS Swift tests".into(),
@@ -750,6 +753,9 @@ fn formatting_liveness_and_pr_gates_helpers() {
             progress_done: None,
             progress_total: None,
             active_detail: None,
+            outcome: Some("pass".into()),
+            cause_code: None,
+            retried: false,
         },
     ]);
     assert_eq!(breakdown.as_deref(), Some("Go server 8s · macOS Swift 48s"));

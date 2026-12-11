@@ -261,6 +261,9 @@ pub struct TaPrGateSubcommand {
     pub progress_done: Option<i64>,
     pub progress_total: Option<i64>,
     pub active_detail: Option<String>,
+    pub outcome: Option<String>,
+    pub cause_code: Option<String>,
+    pub retried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -286,6 +289,9 @@ pub struct TaPrGateCheck {
     pub tail_total_lines: i64,
     pub reused: bool,
     pub subcommands: Vec<TaPrGateSubcommand>,
+    pub outcome: Option<String>,
+    pub cause_code: Option<String>,
+    pub retried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -312,6 +318,9 @@ pub struct TaPrGateLiveState {
     pub updated_at: f64,
     pub stage: Option<String>,
     pub head_sha: Option<String>,
+    pub verdict: Option<String>,
+    pub error_count: i64,
+    pub deferred_count: i64,
 }
 
 impl TaPrGateLiveState {
@@ -687,6 +696,9 @@ pub fn compact_subcommand_breakdown(subcommands: &[TaPrGateSubcommand]) -> Optio
     let parts: Vec<String> = subcommands
         .iter()
         .filter_map(|sub| {
+            if sub.outcome.as_deref() == Some("deferred") {
+                return None;
+            }
             if !matches!(
                 sub.status,
                 TaPrGateCheckStatus::Passed | TaPrGateCheckStatus::Failed
@@ -1585,6 +1597,9 @@ fn parse_pr_gate_live(payload: &Map<String, Value>, at: f64) -> Option<TaPrGateL
                             progress_done: json_int(s.get("progress_done")),
                             progress_total: json_int(s.get("progress_total")),
                             active_detail: json_str(s, "active_detail").map(str::to_string),
+                            outcome: json_str(s, "outcome").map(str::to_string),
+                            cause_code: json_str(s, "cause_code").map(str::to_string),
+                            retried: s.get("retried").and_then(Value::as_bool).unwrap_or(false),
                         })
                     })
                     .collect()
@@ -1615,6 +1630,9 @@ fn parse_pr_gate_live(payload: &Map<String, Value>, at: f64) -> Option<TaPrGateL
             tail_total_lines,
             reused,
             subcommands,
+            outcome: json_str(obj, "outcome").map(str::to_string),
+            cause_code: json_str(obj, "cause_code").map(str::to_string),
+            retried: obj.get("retried").and_then(Value::as_bool).unwrap_or(false),
         });
     }
     if checks.is_empty() {
@@ -1650,6 +1668,28 @@ fn parse_pr_gate_live(payload: &Map<String, Value>, at: f64) -> Option<TaPrGateL
     });
     let total_count = json_int(payload.get("total_count")).unwrap_or(checks.len() as i64);
 
+    let error_count = json_int(payload.get("error_count")).unwrap_or_else(|| {
+        checks
+            .iter()
+            .filter(|c| c.outcome.as_deref() == Some("error"))
+            .count() as i64
+    });
+    let deferred_count = json_int(payload.get("deferred_count")).unwrap_or_else(|| {
+        checks
+            .iter()
+            .map(|c| {
+                if c.outcome.as_deref() == Some("deferred") {
+                    1
+                } else {
+                    c.subcommands
+                        .iter()
+                        .filter(|s| s.outcome.as_deref() == Some("deferred"))
+                        .count()
+                }
+            })
+            .sum::<usize>() as i64
+    });
+
     Some(TaPrGateLiveState {
         phase: json_str(payload, "phase").unwrap_or("running").to_string(),
         status: json_str(payload, "status").unwrap_or("running").to_string(),
@@ -1673,6 +1713,9 @@ fn parse_pr_gate_live(payload: &Map<String, Value>, at: f64) -> Option<TaPrGateL
         updated_at: at,
         stage: json_str(payload, "stage").map(str::to_string),
         head_sha: json_str(payload, "head_sha").map(str::to_string),
+        verdict: json_str(payload, "verdict").map(str::to_string),
+        error_count,
+        deferred_count,
     })
 }
 
