@@ -1804,7 +1804,7 @@ private struct ExecuteEvalRunSheet: View {
                         .foregroundStyle(theme.palette.secondaryText)
                     Picker("Persona", selection: $personaId) {
                         Text("Default persona").tag("")
-                        ForEach(personas) { p in
+                        ForEach(personas, id: \.id) { p in
                             Text(p.name).tag(p.id)
                         }
                     }
