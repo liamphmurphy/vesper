@@ -457,7 +457,7 @@ impl DtDesktopDecoder {
             return Err(invalid("framebuffer is empty"));
         }
         let mut rgba = Vec::with_capacity(st.pixels.len());
-        for px in st.pixels.chunks_exact(4) {
+        for px in st.pixels.as_chunks::<4>().0 {
             rgba.push(px[2]); // R
             rgba.push(px[1]); // G
             rgba.push(px[0]); // B

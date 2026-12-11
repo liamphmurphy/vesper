@@ -575,7 +575,7 @@ fn bgra_tile_to_rgb(tile: &Tile) -> Option<Vec<u8>> {
     for row in 0..h {
         let base = row * stride;
         let line = tile.data.get(base..base + row_bytes)?;
-        for px in line.chunks_exact(4) {
+        for px in line.as_chunks::<4>().0 {
             rgb.push(px[2]); // R
             rgb.push(px[1]); // G
             rgb.push(px[0]); // B
@@ -596,7 +596,7 @@ fn bgra_tile_to_rgba(tile: &Tile) -> Option<Vec<u8>> {
     for row in 0..h {
         let base = row * stride;
         let line = tile.data.get(base..base + row_bytes)?;
-        for px in line.chunks_exact(4) {
+        for px in line.as_chunks::<4>().0 {
             rgba.push(px[2]); // R
             rgba.push(px[1]); // G
             rgba.push(px[0]); // B
