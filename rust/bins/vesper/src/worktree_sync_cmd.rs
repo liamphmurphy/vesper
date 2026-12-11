@@ -147,9 +147,15 @@ mod tests {
     use vesper_runner::engine::worktree_sync::worktree_sync_router;
     use vesper_runner::microvm::driver::BoxFuture;
 
+    struct MockFile {
+        data: Vec<u8>,
+        mode: u32,
+        ts: i64,
+    }
+
     #[derive(Default)]
     struct LoopbackBackend {
-        files: Mutex<BTreeMap<String, (Vec<u8>, u32, i64)>>,
+        files: Mutex<BTreeMap<String, MockFile>>,
         clock: Mutex<i64>,
     }
 
@@ -162,18 +168,18 @@ mod tests {
 
         fn put(&self, path: &str, data: &[u8]) {
             let ts = self.next_ts();
-            self.files
-                .lock()
-                .unwrap()
-                .insert(path.to_string(), (data.to_vec(), 0o644, ts));
+            self.files.lock().unwrap().insert(
+                path.to_string(),
+                MockFile {
+                    data: data.to_vec(),
+                    mode: 0o644,
+                    ts,
+                },
+            );
         }
 
         fn get(&self, path: &str) -> Option<Vec<u8>> {
-            self.files
-                .lock()
-                .unwrap()
-                .get(path)
-                .map(|(d, _, _)| d.clone())
+            self.files.lock().unwrap().get(path).map(|f| f.data.clone())
         }
     }
 
@@ -216,11 +222,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(p, (d, mode, ts))| WorktreeFileEntry {
+                .map(|(p, f)| WorktreeFileEntry {
                     path: p.clone(),
-                    size: d.len() as u64,
-                    mode: *mode,
-                    mod_time_unix_ns: *ts,
+                    size: f.data.len() as u64,
+                    mode: f.mode,
+                    mod_time_unix_ns: f.ts,
                 })
                 .collect();
             Box::pin(async move { Ok(out) })
@@ -239,7 +245,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .get(rel_path)
-                .map(|(d, _, _)| d.iter().copied().take(limit).collect())
+                .map(|f| f.data.iter().copied().take(limit).collect())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"));
             Box::pin(async move { res })
         }
@@ -253,10 +259,14 @@ mod tests {
         ) -> BoxFuture<'a, io::Result<()>> {
             for f in files {
                 let ts = self.next_ts();
-                self.files
-                    .lock()
-                    .unwrap()
-                    .insert(f.path, (f.data, f.mode, ts));
+                self.files.lock().unwrap().insert(
+                    f.path,
+                    MockFile {
+                        data: f.data,
+                        mode: f.mode,
+                        ts,
+                    },
+                );
             }
             Box::pin(async { Ok(()) })
         }
