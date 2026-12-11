@@ -16,9 +16,10 @@ pub use unwired::{
     check_unwired_exports,
 };
 pub use yaml_preview::{
-    CommandSet, CommandSpec, DiffFile, GateResult, PatternRule, RepoConfig,
-    ValidateYamlPreviewResult, check_secrets_and_patterns, match_any_glob, match_changed_commands,
-    match_glob, parse_yaml, validate_yaml_with_samples,
+    ArtifactSpec, CheckSpec, CommandSet, CommandSpec, DiffFile, GateResult, PatternRule,
+    RepoConfig, ValidateYamlPreviewResult, check_secrets_and_patterns, command_matches_changed,
+    match_any_glob, match_changed_commands, match_glob, parse_human_duration_seconds, parse_yaml,
+    validate_yaml_with_samples,
 };
 
 #[cfg(test)]
@@ -133,6 +134,62 @@ forbidden_patterns:
         let bad = validate_yaml_with_samples("version: 99\n", &[], &[]);
         assert!(!bad.valid);
         assert!(bad.error.contains("version 1"));
+
+        let v2_raw = r#"
+version: 2
+paths:
+  docs-only:
+    - "docs/*.md"
+    - "README.md"
+artifacts:
+  - id: rust-ffi
+    build: scripts/build-rust-apple.sh
+    key: scripts/build-rust-apple.sh --print-stamp
+    outputs:
+      - "macos/staged/rust-ffi"
+    timeout: 15m
+checks:
+  - id: rust-lint
+    gate: lint
+    run: make lint-rust
+    pool: linux-rust
+    skip_if_only:
+      - docs-only
+    timeout: 15m
+  - id: mac-build
+    gate: build
+    run: mac make -C macos build
+    needs:
+      - mac
+      - "artifact:rust-ffi"
+    pool: mac
+    skip_if_only:
+      - docs-only
+    timeout: 15m
+  - id: live-stack-e2e
+    gate: tests
+    where: ci
+    ci_job: macos-e2e
+"#;
+        let v2_docs = validate_yaml_with_samples(v2_raw, &["README.md".into()], &[]);
+        assert!(v2_docs.valid, "err: {}", v2_docs.error);
+        assert!(!v2_docs.matched_commands.contains_key("lint"));
+        assert!(!v2_docs.matched_commands.contains_key("build"));
+        assert!(v2_docs.matched_commands.contains_key("tests"));
+
+        let v2_unknown =
+            validate_yaml_with_samples(v2_raw, &["brand_new_dir/file.txt".into()], &[]);
+        assert!(v2_unknown.valid, "err: {}", v2_unknown.error);
+        assert!(v2_unknown.matched_commands.contains_key("lint"));
+        assert!(v2_unknown.matched_commands.contains_key("build"));
+
+        let v2_bad_art = validate_yaml_with_samples(
+            "version: 2\nchecks:\n  - id: mac-build\n    gate: build\n    run: true\n    needs: [\"artifact:missing\"]\n",
+            &[],
+            &[],
+        );
+        assert!(!v2_bad_art.valid);
+        assert!(v2_bad_art.error.contains("unknown artifact"));
     }
 
     #[test]

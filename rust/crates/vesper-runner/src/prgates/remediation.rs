@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use vesper_core::error::AppError;
 
 use super::config::GATE_STORAGE_POLICY;
-use super::eval::{Report, STATUS_FAILED, clip_tail};
+use super::eval::{OUTCOME_ERROR, Report, STATUS_FAILED, VERDICT_INCONCLUSIVE, clip_tail};
 
 const REMEDIATION_DETAIL_MAX_BYTES: usize = 2000;
 
@@ -21,14 +21,23 @@ pub struct RemediationTarget {
 }
 
 /// Whether a failed gate report is eligible for bounded automatic
-/// remediation. Modifying `.vesper/gates.yaml` or violating the
-/// repository's gate storage policy always needs human review.
+/// remediation. Modifying `.vesper/gates.yaml`, hitting an infrastructure
+/// `OUTCOME_ERROR` (`VERDICT_INCONCLUSIVE`), or violating the repository's
+/// gate storage policy never wakes up an automatic remediation turn.
 pub fn can_auto_remediate(rep: &Report) -> bool {
-    if rep.status != STATUS_FAILED || rep.failed_count == 0 || rep.config_modified {
+    if rep.status != STATUS_FAILED
+        || rep.verdict == VERDICT_INCONCLUSIVE
+        || rep.failed_count == 0
+        || rep.error_count > 0
+        || rep.config_modified
+    {
         return false;
     }
     let mut has_failed = false;
     for ch in &rep.checks {
+        if ch.outcome == OUTCOME_ERROR {
+            return false;
+        }
         if ch.status != STATUS_FAILED {
             continue;
         }
@@ -53,7 +62,10 @@ pub fn format_remediation_prompt(
         .iter()
         .filter(|t| {
             t.report.status == STATUS_FAILED
-                && t.report.checks.iter().any(|c| c.status == STATUS_FAILED)
+                && t.report
+                    .checks
+                    .iter()
+                    .any(|c| c.status == STATUS_FAILED && c.outcome != OUTCOME_ERROR)
         })
         .collect();
     let Some(t0) = failed.first() else {
@@ -111,7 +123,12 @@ pub fn format_remediation_prompt(
             b.push_str("Warning: `.vesper/gates.yaml` was modified in this branch. Do not weaken or bypass repository gate rules; only edit it if the person explicitly asked.\n");
         }
         let mut n = 0;
-        for ch in t.report.checks.iter().filter(|c| c.status == STATUS_FAILED) {
+        for ch in t
+            .report
+            .checks
+            .iter()
+            .filter(|c| c.status == STATUS_FAILED && c.outcome != OUTCOME_ERROR)
+        {
             n += 1;
             let name = match ch.name.trim() {
                 "" => ch.id.as_str(),

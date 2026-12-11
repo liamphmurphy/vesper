@@ -732,8 +732,9 @@ fn effective_lane_serializes_rust_and_apple_ffi_commands() {
         assert_eq!(effective_lane(&spec), want, "{desc}");
     }
 
-    // Verify Vesper's checked-in .vesper/gates.yaml puts every Rust / FFI
-    // command into the shared "rust" lane so none overlap inside one microVM.
+    // Verify Vesper's checked-in .vesper/gates.yaml puts every Rust command
+    // into one shared serialization lane/pool ("linux-rust" in v2, "rust" in v1)
+    // so none overlap inside one microVM.
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
@@ -741,6 +742,7 @@ fn effective_lane_serializes_rust_and_apple_ffi_commands() {
         .expect("repo root");
     let raw = std::fs::read(repo_root.join(".vesper/gates.yaml")).expect("read .vesper/gates.yaml");
     let cfg = parse_yaml(&raw).expect("parse .vesper/gates.yaml");
+    let mut rust_lanes = std::collections::BTreeSet::new();
     for spec in cfg
         .commands
         .build
@@ -750,13 +752,403 @@ fn effective_lane_serializes_rust_and_apple_ffi_commands() {
     {
         let expect_rust = spec.run.contains("rust") || spec.run.contains("cargo");
         if expect_rust {
-            assert_eq!(
-                effective_lane(spec),
-                "rust",
-                "expected {:?} ({:?}) in rust lane",
+            let lane = effective_lane(spec);
+            assert!(
+                matches!(lane.as_str(), "rust" | "linux-rust"),
+                "expected {:?} ({:?}) in rust/linux-rust lane, got {:?}",
                 spec.name,
-                spec.run
+                spec.run,
+                lane
             );
+            rust_lanes.insert(lane);
         }
     }
+    assert_eq!(
+        rust_lanes.len(),
+        1,
+        "all Rust commands must share one pool/lane: {rust_lanes:?}"
+    );
+}
+
+#[test]
+fn parse_yaml_v2_artifacts_checks_and_skip_if_only_inversion() {
+    let raw = br#"
+version: 2
+paths:
+  docs-only:
+    - "docs/*.md"
+    - "README.md"
+  swift-only:
+    - "macos/Sources/**/*.swift"
+    - "ios/**"
+artifacts:
+  - id: rust-ffi
+    build: scripts/build-rust-apple.sh
+    key: scripts/build-rust-apple.sh --print-stamp
+    outputs:
+      - "macos/staged/rust-ffi"
+    needs:
+      - linux
+      - apple-sysroot
+    timeout: 15m
+checks:
+  - id: rust-lint
+    run: make lint-rust
+    needs: [linux, toolchain]
+    pool: linux-rust
+    skip_if_only: [docs-only, swift-only]
+    timeout: 15m
+    ci_job: rust
+  - id: mac-build
+    gate: build
+    run: mac make -C macos build
+    needs: [mac, "artifact:rust-ffi"]
+    pool: mac
+    skip_if_only: [docs-only]
+    timeout: 900
+    ci_job: macos
+    hermetic: false
+  - id: live-stack-e2e
+    gate: tests
+    where: ci
+    ci_job: macos-e2e
+"#;
+    let cfg = parse_yaml(raw).expect("parse v2 yaml");
+    assert_eq!(cfg.version, 2);
+    assert_eq!(cfg.artifacts.len(), 1);
+    assert_eq!(cfg.artifacts[0].id, "rust-ffi");
+    assert_eq!(cfg.artifacts[0].timeout_seconds, 900);
+    assert_eq!(cfg.checks.len(), 3);
+
+    // Lowered commands populate build / lint / tests seamlessly.
+    assert_eq!(cfg.commands.lint.len(), 1);
+    let rust_lint = &cfg.commands.lint[0];
+    assert_eq!(rust_lint.id, "rust-lint");
+    assert_eq!(effective_lane(rust_lint), "linux-rust");
+    assert_eq!(rust_lint.timeout_seconds, 900);
+    assert!(rust_lint.hermetic);
+
+    assert_eq!(cfg.commands.build.len(), 1);
+    let mac_build = &cfg.commands.build[0];
+    assert_eq!(mac_build.id, "mac-build");
+    assert_eq!(effective_lane(mac_build), "mac");
+    assert!(!mac_build.hermetic);
+    assert_eq!(mac_build.needs, ["mac", "artifact:rust-ffi"]);
+
+    assert_eq!(cfg.commands.tests.len(), 1);
+    let ci_only = &cfg.commands.tests[0];
+    assert_eq!(ci_only.id, "live-stack-e2e");
+    assert_eq!(ci_only.run_where, "ci");
+    assert!(ci_only.run.is_empty());
+    assert_eq!(ci_only.ci_job, "macos-e2e");
+
+    // Inverted `skip_if_only`: skipped ONLY when non-empty and EVERY path matches.
+    assert!(!command_matches_changed(
+        rust_lint,
+        &["README.md".into(), "docs/guide.md".into()]
+    ));
+    assert!(!command_matches_changed(
+        rust_lint,
+        &["README.md".into(), "macos/Sources/App/Foo.swift".into()]
+    ));
+    assert!(
+        command_matches_changed(
+            rust_lint,
+            &["README.md".into(), "new_unlisted_dir/surprise.toml".into()]
+        ),
+        "unknown new directory must trigger checks by default"
+    );
+    assert!(
+        command_matches_changed(rust_lint, &[]),
+        "empty changed list must not skip checks"
+    );
+
+    // 3-tier `resolve` preserves v2 artifacts, paths, and checks.
+    let resolved = resolve(
+        &RepoConfig::default(),
+        &cfg,
+        &RepoConfig::default(),
+        "inferred",
+    );
+    assert_eq!(resolved.config.version, 2);
+    assert_eq!(resolved.config.artifacts.len(), 1);
+    assert_eq!(resolved.config.checks.len(), 3);
+
+    // Validation errors for broken v2 references.
+    assert!(
+        parse_yaml(
+            b"version: 2\nchecks:\n  - id: bad-skip\n    gate: lint\n    run: true\n    skip_if_only: [missing-set]\n"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_yaml(
+            b"version: 2\nchecks:\n  - id: bad-art\n    gate: build\n    run: true\n    needs: [\"artifact:missing\"]\n"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_yaml(b"version: 2\nchecks:\n  - id: missing-run\n    gate: lint\n").is_err(),
+        "local check without run must fail validation"
+    );
+}
+
+fn collect_rust_source_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(dir).expect("read_dir");
+    for entry in entries {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name();
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        let ft = entry.file_type().expect("file_type");
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_rust_source_files(&path, out);
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn repo_gates_yaml_never_skips_rust_embedded_files() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .canonicalize()
+        .expect("canonical repo root");
+    let raw = std::fs::read(repo_root.join(".vesper/gates.yaml")).expect("read .vesper/gates.yaml");
+    let cfg = parse_yaml(&raw).expect("parse .vesper/gates.yaml");
+    assert_eq!(cfg.version, 2);
+
+    let rust_lint = cfg
+        .commands
+        .lint
+        .iter()
+        .find(|c| c.id == "rust-lint")
+        .expect("rust-lint check");
+    let rust_tests = cfg
+        .commands
+        .tests
+        .iter()
+        .find(|c| c.id == "rust-tests")
+        .expect("rust-tests check");
+
+    let inc_re = Regex::new(r#"include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\)"#).expect("inc regex");
+    let mut rs_files = Vec::new();
+    collect_rust_source_files(&repo_root.join("rust"), &mut rs_files);
+
+    let mut embedded_rel_paths = std::collections::BTreeSet::new();
+    for rs_path in rs_files {
+        let Ok(src) = std::fs::read_to_string(&rs_path) else {
+            continue;
+        };
+        let parent = rs_path.parent().expect("rs parent");
+        for cap in inc_re.captures_iter(&src) {
+            let target = &cap[1];
+            if target.contains('{') || target.contains('$') {
+                continue;
+            }
+            let resolved = parent
+                .join(target)
+                .canonicalize()
+                .unwrap_or_else(|e| panic!("embedded path {target:?} in {rs_path:?}: {e}"));
+            let rel = resolved
+                .strip_prefix(&repo_root)
+                .expect("inside repo root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            embedded_rel_paths.insert(rel);
+        }
+    }
+    assert!(
+        !embedded_rel_paths.is_empty(),
+        "expected include_str!/include_bytes! targets under rust/"
+    );
+
+    for rel in &embedded_rel_paths {
+        let single = [rel.clone()];
+        assert!(
+            command_matches_changed(rust_lint, &single),
+            "embedded Rust file {rel:?} must trigger rust-lint"
+        );
+        assert!(
+            command_matches_changed(rust_tests, &single),
+            "embedded Rust file {rel:?} must trigger rust-tests"
+        );
+    }
+}
+
+#[test]
+fn verdict_recount_classify_failure_and_remediation_guard() {
+    // 1. `classify_command_failure` precedence rules.
+    assert_eq!(
+        classify_command_failure(Some(1), None, false, true, "", None),
+        (OUTCOME_ERROR, "oom_or_signal")
+    );
+    assert_eq!(
+        classify_command_failure(None, Some(9), false, false, "", None),
+        (OUTCOME_ERROR, "oom_or_signal")
+    );
+    assert_eq!(
+        classify_command_failure(
+            Some(101),
+            None,
+            false,
+            false,
+            "Cannot allocate memory",
+            None
+        ),
+        (OUTCOME_ERROR, "oom_or_signal")
+    );
+    assert_eq!(
+        classify_command_failure(
+            Some(127),
+            None,
+            false,
+            false,
+            "mac: command not found",
+            None
+        ),
+        (OUTCOME_ERROR, "missing_tool")
+    );
+    assert_eq!(
+        classify_command_failure(
+            None,
+            Some(9),
+            true,
+            false,
+            "Blocking waiting for file lock on build directory",
+            None
+        ),
+        (OUTCOME_ERROR, "lock_timeout")
+    );
+    assert_eq!(
+        classify_command_failure(None, Some(9), true, false, "running slow suite...", None),
+        (OUTCOME_ERROR, "timeout")
+    );
+    assert_eq!(
+        classify_command_failure(Some(143), Some(15), false, false, "terminated", None),
+        (OUTCOME_ERROR, "oom_or_signal")
+    );
+    for snippet in [
+        "sandbox-exec: profile denied file-write-create",
+        "Operation not permitted",
+        "Agreeing to the Xcode/iOS license: Xcode license must be accepted",
+        "error[E0463]: can't find crate for `std` — the Rust standard library for aarch64-apple-darwin",
+        "sccache: error: ReadOnly storage backend",
+        "Blocking waiting for file lock on package cache",
+    ] {
+        assert_eq!(
+            classify_command_failure(Some(1), None, false, false, snippet, None),
+            (OUTCOME_ERROR, "infra_fault"),
+            "expected infra_fault for {snippet:?}"
+        );
+    }
+    assert_eq!(
+        classify_command_failure(
+            Some(101),
+            None,
+            false,
+            false,
+            "error[E0412]: cannot find type `ReadOnly` in this scope",
+            None
+        ),
+        (OUTCOME_FAIL, "code_failure")
+    );
+
+    // 2. `Report::recount` wire status + v2 verdict + auto-remediation suppression.
+    let mut inconclusive = Report {
+        checks: vec![
+            GateResult {
+                id: "rust-lint".into(),
+                status: STATUS_PASSED.into(),
+                outcome: OUTCOME_PASS.into(),
+                ..GateResult::default()
+            },
+            GateResult {
+                id: "mac-tests".into(),
+                status: STATUS_FAILED.into(),
+                outcome: OUTCOME_ERROR.into(),
+                cause_code: "missing_tool".into(),
+                ..GateResult::default()
+            },
+            GateResult {
+                id: "live-stack-e2e".into(),
+                status: STATUS_SKIPPED.into(),
+                outcome: OUTCOME_DEFERRED.into(),
+                ..GateResult::default()
+            },
+        ],
+        ..Report::default()
+    };
+    inconclusive.recount(true);
+    assert_eq!(inconclusive.status, STATUS_FAILED);
+    assert_eq!(inconclusive.verdict, VERDICT_INCONCLUSIVE);
+    assert_eq!(inconclusive.passed_count, 1);
+    assert_eq!(inconclusive.failed_count, 0);
+    assert_eq!(inconclusive.error_count, 1);
+    assert_eq!(inconclusive.deferred_count, 1);
+    assert_eq!(inconclusive.skipped_count, 1);
+    assert!(
+        !can_auto_remediate(&inconclusive),
+        "infra error must never trigger automatic LLM remediation"
+    );
+
+    // Mixed `fail` + `error`: verdict is `failed`, still must NOT auto-remediate while infra is broken.
+    let mut mixed = inconclusive.clone();
+    mixed.checks.push(GateResult {
+        id: "vendor-agnostic-lint".into(),
+        status: STATUS_FAILED.into(),
+        outcome: OUTCOME_FAIL.into(),
+        cause_code: "code_failure".into(),
+        ..GateResult::default()
+    });
+    mixed.recount(true);
+    assert_eq!(mixed.status, STATUS_FAILED);
+    assert_eq!(mixed.verdict, VERDICT_FAILED);
+    assert_eq!(mixed.failed_count, 1);
+    assert_eq!(mixed.error_count, 1);
+    assert!(!can_auto_remediate(&mixed));
+
+    // Pure `pass` + `deferred` + `not_applicable` -> `passed`.
+    let mut clean = Report {
+        checks: vec![
+            GateResult {
+                id: "gates-ci-parity".into(),
+                outcome: OUTCOME_PASS.into(),
+                ..GateResult::default()
+            },
+            GateResult {
+                id: "rust-lint".into(),
+                outcome: OUTCOME_NOT_APPLICABLE.into(),
+                ..GateResult::default()
+            },
+            GateResult {
+                id: "live-stack-e2e".into(),
+                outcome: OUTCOME_DEFERRED.into(),
+                ..GateResult::default()
+            },
+        ],
+        ..Report::default()
+    };
+    clean.recount(true);
+    assert_eq!(clean.status, STATUS_PASSED);
+    assert_eq!(clean.verdict, VERDICT_PASSED);
+    assert_eq!(clean.passed_count, 1);
+    assert_eq!(clean.skipped_count, 2);
+    assert_eq!(clean.deferred_count, 1);
+
+    // Tier 1 `check_base_is_current`.
+    assert!(check_base_is_current(None, "main", "abcdef123456").is_none());
+    assert!(check_base_is_current(Some(true), "main", "abcdef123456").is_none());
+    let stale =
+        check_base_is_current(Some(false), "main", "abcdef1234567890").expect("stale branch");
+    assert_eq!(stale.id, GATE_BASE_IS_CURRENT);
+    assert_eq!(stale.status, STATUS_FAILED);
+    assert_eq!(stale.outcome, OUTCOME_FAIL);
+    assert!(stale.summary.contains("origin/main"));
 }
