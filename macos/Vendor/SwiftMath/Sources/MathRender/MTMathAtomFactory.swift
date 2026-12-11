@@ -24,7 +24,30 @@ public class MTMathAtomFactory {
         "gets" : "leftarrow",
         "to" : "rightarrow",
         "iff" : "Longleftrightarrow",
-        "AA" : "angstrom"
+        "AA" : "angstrom",
+        "dots" : "ldots",
+        // Arrow names from HTML entities (texvc, KaTeX and MathLive accept them)
+        "larr" : "leftarrow",
+        "rarr" : "rightarrow",
+        "lrarr" : "leftrightarrow",
+        "harr" : "leftrightarrow",
+        "Larr" : "Leftarrow",
+        "lArr" : "Leftarrow",
+        "Rarr" : "Rightarrow",
+        "rArr" : "Rightarrow",
+        "Lrarr" : "Leftrightarrow",
+        "lrArr" : "Leftrightarrow",
+        "Harr" : "Leftrightarrow",
+        "hArr" : "Leftrightarrow",
+        // Other names MathLive writes for existing symbols
+        "owns" : "ni",
+        "thickapprox" : "approx",
+        "varpropto" : "propto",
+        "smallsetminus" : "setminus",
+        "hslash" : "hbar",
+        "biconditional" : "longleftrightarrow",
+        "intop" : "int",
+        "smallint" : "int",
     ]
     
     public static let delimiters = [
@@ -68,6 +91,15 @@ public class MTMathAtomFactory {
         // Double square brackets (strachey brackets)
         "llbracket" : "\u{27E6}",  // left double bracket
         "rrbracket" : "\u{27E7}",  // right double bracket
+        // amsmath delimiters that say which side they are on
+        "lvert" : "|",
+        "rvert" : "|",
+        "lVert" : "\u{2016}",
+        "rVert" : "\u{2016}",
+        "lbrack" : "[",
+        "rbrack" : "]",
+        "lt" : "\u{2329}",
+        "gt" : "\u{232A}",
     ]
     
     private static let delimValueLock = NSLock()
@@ -107,6 +139,7 @@ public class MTMathAtomFactory {
         "dot" :  "\u{0307}",
         "ddot" :  "\u{0308}",
         "check" :  "\u{030C}",
+        "mathring" :  "\u{030A}",
         "vec" :  "\u{20D7}",
         "widehat" :  "\u{0302}",
         "widetilde" :  "\u{0303}",
@@ -240,6 +273,12 @@ public class MTMathAtomFactory {
         "longmapsto" : MTMathAtom(type: .relation, value: "\u{27FC}"),
         "hookrightarrow" : MTMathAtom(type: .relation, value: "\u{21AA}"),
         "hookleftarrow" : MTMathAtom(type: .relation, value: "\u{21A9}"),
+        "rightleftharpoons" : MTMathAtom(type: .relation, value: "\u{21CC}"),
+        "leftrightarrows" : MTMathAtom(type: .relation, value: "\u{21C6}"),
+        "rightarrowtail" : MTMathAtom(type: .relation, value: "\u{21A3}"),
+        "twoheadrightarrow" : MTMathAtom(type: .relation, value: "\u{21A0}"),
+        "twoheadrightarrowtail" : MTMathAtom(type: .relation, value: "\u{2916}"),
+        "roundimplies" : MTMathAtom(type: .relation, value: "\u{2970}"),
 
 
         // Relations
@@ -281,6 +320,13 @@ public class MTMathAtomFactory {
         "bowtie" : MTMathAtom(type: .relation, value: "\u{22C8}"),
         "perp" : MTMathAtom(type: .relation, value: "\u{27C2}"),
         "implies" : MTMathAtom(type: .relation, value: "\u{27F9}"),
+        "impliedby" : MTMathAtom(type: .relation, value: "\u{27F8}"),
+        "therefore" : MTMathAtom(type: .relation, value: "\u{2234}"),
+        "because" : MTMathAtom(type: .relation, value: "\u{2235}"),
+        "Colon" : MTMathAtom(type: .relation, value: "\u{2237}"),
+        "coloneq" : MTMathAtom(type: .relation, value: "\u{2254}"),
+        "doteqdot" : MTMathAtom(type: .relation, value: "\u{2251}"),
+        "questeq" : MTMathAtom(type: .relation, value: "\u{225F}"),
 
         // Negated relations (amssymb)
         // Inequality negations
@@ -320,6 +366,8 @@ public class MTMathAtomFactory {
         "nshortparallel" : MTMathAtom(type: .relation, value: "\u{2226}"),
 
         // Set relation negations
+        "nsubset" : MTMathAtom(type: .relation, value: "\u{2284}"),
+        "nsupset" : MTMathAtom(type: .relation, value: "\u{2285}"),
         "nsubseteq" : MTMathAtom(type: .relation, value: "\u{2288}"),
         "nsupseteq" : MTMathAtom(type: .relation, value: "\u{2289}"),
         "subsetneq" : MTMathAtom(type: .relation, value: "\u{228A}"),
@@ -357,6 +405,7 @@ public class MTMathAtomFactory {
         "ddagger" : MTMathAtom(type: .binaryOperator, value: "\u{2021}"),
         "mp"    : MTMathAtom(type: .binaryOperator, value: "\u{2213}"),
         "setminus" : MTMathAtom(type: .binaryOperator, value: "\u{2216}"),
+        "bigcirc" : MTMathAtom(type: .binaryOperator, value: "\u{25EF}"),
         "ast"   : MTMathAtom(type: .binaryOperator, value: "\u{2217}"),
         "circ"  : MTMathAtom(type: .binaryOperator, value: "\u{2218}"),
         "bullet" : MTMathAtom(type: .binaryOperator, value: "\u{2219}"),
@@ -462,6 +511,12 @@ public class MTMathAtomFactory {
         "iiint" : MTMathAtomFactory.operatorWithName( "\u{222D}", limits: false),
         "iiiint" : MTMathAtomFactory.operatorWithName( "\u{2A0C}", limits: false),
         "oint" : MTMathAtomFactory.operatorWithName( "\u{222E}", limits: false),
+        "oiint" : MTMathAtomFactory.operatorWithName( "\u{222F}", limits: false),
+        "oiiint" : MTMathAtomFactory.operatorWithName( "\u{2230}", limits: false),
+        "intclockwise" : MTMathAtomFactory.operatorWithName( "\u{2231}", limits: false),
+        "intctrclockwise" : MTMathAtomFactory.operatorWithName( "\u{2A11}", limits: false),
+        "varointclockwise" : MTMathAtomFactory.operatorWithName( "\u{2232}", limits: false),
+        "ointctrclockwise" : MTMathAtomFactory.operatorWithName( "\u{2233}", limits: false),
         "bigwedge" : MTMathAtomFactory.operatorWithName( "\u{22C0}", limits: true),
         "bigvee" : MTMathAtomFactory.operatorWithName( "\u{22C1}", limits: true),
         "bigcap" : MTMathAtomFactory.operatorWithName( "\u{22C2}", limits: true),
@@ -504,9 +559,19 @@ public class MTMathAtomFactory {
 		"OE" : MTMathAtom(type: .ordinary, value: "\u{0152}"),	// NEW Œ
         "|" : MTMathAtom(type: .ordinary, value: "\u{2016}"),
         "vert" : MTMathAtom(type: .ordinary, value: "|"),
+        "lvert" : MTMathAtom(type: .open, value: "|"),
+        "rvert" : MTMathAtom(type: .close, value: "|"),
+        "lVert" : MTMathAtom(type: .open, value: "\u{2016}"),
+        "rVert" : MTMathAtom(type: .close, value: "\u{2016}"),
+        "bmod" : MTMathAtom(type: .binaryOperator, value: "mod"),
+        "checkmark" : MTMathAtom(type: .ordinary, value: "\u{2713}"),
+        "blacksquare" : MTMathAtom(type: .ordinary, value: "\u{25A0}"),
         "ldots" : MTMathAtom(type: .ordinary, value: "\u{2026}"),
         "prime" : MTMathAtom(type: .ordinary, value: "\u{2032}"),
         "hbar" : MTMathAtom(type: .ordinary, value: "\u{210F}"),
+        "doubleprime" : MTMathAtom(type: .ordinary, value: "\u{2033}"),
+        "complement" : MTMathAtom(type: .ordinary, value: "\u{2201}"),
+        "surd" : MTMathAtom(type: .ordinary, value: "\u{221A}"),
         "lbar" : MTMathAtom(type: .ordinary, value: "\u{019B}"),  // NEW ƛ
         "Im" : MTMathAtom(type: .ordinary, value: "\u{2111}"),
         "ell" : MTMathAtom(type: .ordinary, value: "\u{2113}"),
@@ -540,9 +605,11 @@ public class MTMathAtomFactory {
 
         // Spacing
         "," : MTMathSpace(space: 3),
+        ":" : MTMathSpace(space: 4),
         ">" : MTMathSpace(space: 4),
         ";" : MTMathSpace(space: 5),
         "!" : MTMathSpace(space: -3),
+        "enspace" : MTMathSpace(space: 9),  // enspace = 0.5em = 9mu
         "quad" : MTMathSpace(space: 18),  // quad = 1em = 18mu
         "qquad" : MTMathSpace(space: 36), // qquad = 2em
 
@@ -551,6 +618,18 @@ public class MTMathAtomFactory {
         "textstyle" : MTMathStyle(style: .text),
         "scriptstyle" : MTMathStyle(style: .script),
         "scriptscriptstyle" : MTMathStyle(style: .scriptOfScript),
+
+        // Size, relative to \normalsize (the sizes KaTeX uses)
+        "tiny" : MTMathSize(size: 0.5),
+        "scriptsize" : MTMathSize(size: 0.7),
+        "footnotesize" : MTMathSize(size: 0.8),
+        "small" : MTMathSize(size: 0.9),
+        "normalsize" : MTMathSize(size: 1),
+        "large" : MTMathSize(size: 1.2),
+        "Large" : MTMathSize(size: 1.44),
+        "LARGE" : MTMathSize(size: 1.728),
+        "huge" : MTMathSize(size: 2.074),
+        "Huge" : MTMathSize(size: 2.488),
     ]
 	
 	static var supportedAccentedCharacters: [Character: (String, String)] = [
@@ -647,6 +726,7 @@ public class MTMathAtomFactory {
         "bf": .bold,
         "textbf": .bold,
         "mathcal": .caligraphic,
+        "mathscr": .caligraphic,
         "cal": .caligraphic,
         "mathtt": .typewriter,
         "texttt": .typewriter,
@@ -662,6 +742,14 @@ public class MTMathAtomFactory {
         "bm": .boldItalic,
         "boldsymbol": .boldItalic,
         "text": .roman,
+        "mbox": .roman,
+        "emph": .italic,
+        "textup": .roman,
+        "textmd": .roman,
+        // SwiftMath has no light, slanted or small caps faces, so these keep their text in the nearest style.
+        "textlf": .roman,
+        "textsl": .italic,
+        "textsc": .roman,
         // Note: operatorname is handled specially in MTMathListBuilder to create proper operators
     ]
     
@@ -811,7 +899,39 @@ public class MTMathAtomFactory {
                 return nil
         }
     }
-    
+
+    /** Gets an atom for a non-ASCII character that `atom(forCharacter:)` does not map, so that
+     such characters are rendered instead of being silently dropped.
+     In math mode a character that is the output of a supported command becomes that command's
+     atom, so `a×b`, `x≤3` or `α+β` lay out exactly like `a\times b`, `x\leq 3` or `\alpha+\beta`
+     (KaTeX and MathJax accept these characters the same way). Any other visible character, such
+     as CJK text, full-width punctuation or emoji, becomes an ordinary atom that is drawn with the
+     system fallback font. In text mode (`\text{...}`) every character is kept as text.
+     Returns nil for ASCII characters, for whitespace in math mode and for invisible format characters.
+     */
+    public static func atom(forUnicodeCharacter ch: Character, inTextMode: Bool) -> MTMathAtom? {
+        guard let first = ch.unicodeScalars.first, first.value > 0x7E else { return nil }
+        if ch.isWhitespace {
+            // Non-breaking and ideographic spaces are spaces in text, and ignored in math like " ".
+            return inTextMode ? atom(forLatexSymbol: " ") : nil
+        }
+        if ch.unicodeScalars.allSatisfy({ $0.properties.generalCategory == .format || $0.properties.generalCategory == .control }) {
+            // Zero-width spaces, byte order marks, soft hyphens and the like draw nothing.
+            return nil
+        }
+        let chStr = String(ch)
+        if !inTextMode {
+            if chStr == "\u{2212}" {
+                // A typed minus sign is the same binary operator as "-".
+                return atom(forCharacter: "-")
+            }
+            if let name = textToLatexSymbolName[chStr], let atom = atom(forLatexSymbol: name) {
+                return atom
+            }
+        }
+        return MTMathAtom(type: .ordinary, value: chStr)
+    }
+
     /** Returns a `MTMathList` with one atom per character in the given string. This function
      does not do any LaTeX conversion or interpretation. It simply uses `atom(forCharacter:)` to
      convert the characters to atoms. Any character that cannot be converted is ignored. */
@@ -983,6 +1103,13 @@ public class MTMathAtomFactory {
      - `cases`: 1 or 2 columns, left-aligned
      - `eqnarray`: Exactly 3 columns with r-c-l alignment
      */
+    /// Display environments laid out like aligned: in a formula there is no equation number to show
+    static let alignEnvs: Set<String> = ["align", "align*", "alignat", "alignat*", "alignedat", "flalign", "flalign*"]
+    /// Display environments with one centered column, laid out like gather
+    static let gatherEnvs: Set<String> = ["gather*", "gathered", "equation", "equation*", "multline", "multline*"]
+    /// Environments that take the number of column pairs as an argument, {2} in \begin{alignat}{2}
+    static let columnCountEnvs: Set<String> = ["alignat", "alignat*", "alignedat"]
+
     public static func table(withEnvironment env: String?, alignment: MTColumnAlignment? = nil, rows: [[MTMathList]], error:inout NSError?) -> MTMathAtom? {
         let table = MTMathTable(environment: env)
 
@@ -1034,7 +1161,7 @@ public class MTMathAtomFactory {
                 } else {
                     return table
                 }
-            } else if env == "eqalign" || env == "split" || env == "aligned" {
+            } else if env == "eqalign" || env == "split" || env == "aligned" || Self.alignEnvs.contains(env) {
                 // split is limited to max 2 columns per LaTeX/KaTeX spec
                 // aligned/eqalign can have any number of columns (1, 2, 3, 4+)
                 if env == "split" && table.numColumns > 2 {
@@ -1066,7 +1193,7 @@ public class MTMathAtomFactory {
                 }
 
                 return table
-            } else if env == "displaylines" || env == "gather" {
+            } else if env == "displaylines" || env == "gather" || Self.gatherEnvs.contains(env) {
                 if table.numColumns != 1 {
                     let message = "\(env) environment can only have 1 column"
                     if error == nil {
@@ -1098,7 +1225,7 @@ public class MTMathAtomFactory {
                 table.set(alignment: .left, forColumn: 2)
                 
                 return table
-            } else if env == "cases" {
+            } else if env == "cases" || env == "dcases" || env == "rcases" {
                 if table.numColumns != 1 && table.numColumns != 2 {
                     let message = "cases environment can have 1 or 2 columns"
                     if error == nil {
@@ -1115,7 +1242,8 @@ public class MTMathAtomFactory {
                     table.set(alignment: .left, forColumn: 1)
                 }
                 
-                let style = MTMathStyle(style: .text)
+                // dcases sets its cells in display style
+                let style = MTMathStyle(style: env == "dcases" ? .display : .text)
                 for i in 0..<table.cells.count {
                     for j in 0..<table.cells[i].count {
                         table.cells[i][j].insert(style, at: 0)
@@ -1123,11 +1251,17 @@ public class MTMathAtomFactory {
                 }
                 
                 let inner = MTInner()
-                inner.leftBoundary = Self.boundary(forDelimiter: "{")
-                inner.rightBoundary = Self.boundary(forDelimiter: ".")
                 let space = Self.atom(forLatexSymbol: ",")!
-                
-                inner.innerList = MTMathList(atoms: [space, table])
+                if env == "rcases" {
+                    // The brace on the right
+                    inner.leftBoundary = Self.boundary(forDelimiter: ".")
+                    inner.rightBoundary = Self.boundary(forDelimiter: "}")
+                    inner.innerList = MTMathList(atoms: [table, space])
+                } else {
+                    inner.leftBoundary = Self.boundary(forDelimiter: "{")
+                    inner.rightBoundary = Self.boundary(forDelimiter: ".")
+                    inner.innerList = MTMathList(atoms: [space, table])
+                }
                 
                 return inner
             } else {

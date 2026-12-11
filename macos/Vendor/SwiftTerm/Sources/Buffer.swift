@@ -1091,7 +1091,13 @@ public final class Buffer {
     {
         // If this is the last row in the wrapped line, get the actual trimmed length
         if nextLine == nil {
-            return line.getTrimmedLength ()
+            return min (line.getTrimmedLength (), line.count)
+        }
+        // A line can be shorter than the old width; do not count cells that
+        // are not there.
+        let cols = min (cols, line.count)
+        if cols <= 0 {
+            return 0
         }
 
         // Detect whether the following line starts with a wide character and the end of the current line
@@ -1418,7 +1424,11 @@ public final class Buffer {
 
             var srcLineIndex = wrappedLines.count - linesToAdd - 1
             var srcCol = lastLineLength
-            while srcLineIndex >= 0 {
+            // The lengths come from the line contents. Keep each copy inside
+            // both lines, and stop when there is no destination line.
+            while srcLineIndex >= 0 && destLineIndex >= 0 {
+                srcCol = min (srcCol, wrappedLines [srcLineIndex].count)
+                destCol = min (destCol, wrappedLines [destLineIndex].count)
                 let cellsToCopy = min (srcCol, destCol)
                 wrappedLines [destLineIndex].copyFrom (wrappedLines [srcLineIndex], srcCol: srcCol - cellsToCopy, dstCol: destCol - cellsToCopy, len: cellsToCopy)
                 destCol -= cellsToCopy
@@ -1438,8 +1448,8 @@ public final class Buffer {
             }
 
             // Null out the end of the line ends if a wide character wrapped to the following line
-            for i in 0..<wrappedLines.count {
-                if destLineLengths [i] < newCols {
+            for i in 0..<min (wrappedLines.count, destLineLengths.count) {
+                if destLineLengths [i] < newCols && destLineLengths [i] < wrappedLines [i].count {
                     wrappedLines [i] [destLineLengths [i]] = CharData.Null
                 }
             }
@@ -1577,11 +1587,17 @@ public final class Buffer {
     
     /// Bulk-inserts ASCII characters (all width-1, non-combining).
     /// Returns number of bytes consumed. Returns 0 if insert mode is active.
-    func insertAsciiRun(_ bytes: ArraySlice<UInt8>, attribute: Attribute) -> Int {
+    func insertAsciiRun(
+        _ bytes: ArraySlice<UInt8>,
+        attribute: Attribute,
+        resolvePayload: () -> TinyAtom?
+    ) -> Int {
         guard !insertMode else { return 0 }
         let right = marginMode ? _marginRight : _cols - 1
         var consumed = 0
         var idx = bytes.startIndex
+        var payload: TinyAtom?
+        var didResolvePayload = false
 
         while idx < bytes.endIndex {
             if _x > right {
@@ -1599,9 +1615,16 @@ public final class Buffer {
             let available = right - _x + 1
             let runLen = min(available, bytes.endIndex - idx)
             let row = _lines[_y + _yBase]
+            if !didResolvePayload {
+                payload = resolvePayload()
+                didResolvePayload = true
+            }
             for i in 0..<runLen {
                 var cell = CharData(attribute: attribute, code: Int32(bytes[idx + i]), size: 1)
                 cell.setSemanticContent(semanticContent)   // buffer's own classification (D.1)
+                if let payload {
+                    cell.setPayload(atom: payload)
+                }
                 row[_x + i] = cell
             }
             _x += runLen
@@ -1611,7 +1634,7 @@ public final class Buffer {
         return consumed
     }
 
-    func insertCharacter(_ charData: CharData) {
+    func insertCharacter(_ charData: CharData, resolvePayload: () -> TinyAtom?) {
         // D.1: stamp the OSC 133 role once, here at the insertion funnel, from
         // the buffer's own classification. No caller can forget to stamp, and
         // during ordinary output `semanticContent` is `.none` (a no-op).
@@ -1652,6 +1675,13 @@ public final class Buffer {
                 _x = right
             }
         }
+        // A wide glyph in a region of one column on the last column has no
+        // cell for its tail, also after the wrap. Drop it, as with DECAWM
+        // reset: a head without a tail makes the line seem one cell longer
+        // than it is, and reflow then reads past the line.
+        if _x + chWidth > _cols {
+            return
+        }
         let bufferRow = _lines[_y+_yBase]
 
         // insert mode: move characters to right
@@ -1673,6 +1703,7 @@ public final class Buffer {
         if _x >= _cols {
             _x = _cols-1
         }
+        charData.setPayload(atom: resolvePayload() ?? TinyAtom.empty)
         bufferRow[_x] = charData
         _x += 1
 
@@ -1682,6 +1713,7 @@ public final class Buffer {
         if chWidth > 1 {
             var wideEmpty = CharData(attribute: curAttr, scalar: UnicodeScalar(0)!, size: 0)
             wideEmpty.setSemanticContent(charData.semanticContent)
+            wideEmpty.setPayload(atom: charData.payload)
             chWidth -= 1
             while chWidth != 0 && _x < _cols {
                 bufferRow [_x] = wideEmpty

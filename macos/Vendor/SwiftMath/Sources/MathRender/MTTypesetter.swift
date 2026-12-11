@@ -80,11 +80,14 @@ func getInterElementSpaceArrayIndexForType(_ type:MTMathAtomType, row:Bool) -> I
         // Numbers, variables, and unary operators are treated as ordinary
         case .number, .variable, .unaryOperator:
             return 0
-        // Decorative types (accent, underline, overline) are treated as ordinary
-        case .accent, .underline, .overline:
+        // Decorative types (accent, underline, overline, boxed, enclose, rule, raiseBox) are treated as ordinary
+        case .accent, .underline, .overline, .boxed, .enclose, .rule, .raiseBox:
+            return 0
+        // A math choice is replaced by its chosen list before it is spaced
+        case .mathChoice:
             return 0
         // Special types that don't typically participate in spacing are treated as ordinary
-        case .boundary, .space, .style:
+        case .boundary, .space, .style, .size:
             return 0
     }
 }
@@ -486,6 +489,9 @@ class MTTypesetter {
     
     static var placeholderColor: MTColor { MTColor.blue }
 
+    /// Layout conventions for fractions and limits, see `MTLayoutConventions.current`
+    static var conventions: MTLayoutConventions { MTLayoutConventions.current }
+
     init(withFont font:MTFont?, style:MTLineStyle, cramped:Bool, spaced:Bool, maxWidth:CGFloat = 0) {
         self.font = font
         self.displayAtoms = [MTDisplay]()
@@ -558,6 +564,9 @@ class MTTypesetter {
         return preprocessed
     }
     
+    /// The smallest font size a size command scales to, the minimum `getStyleSize` keeps for scripts
+    static let minimumFontSize: CGFloat = 6.0
+
     // returns the size of the font in this style
     static func getStyleSize(_ style:MTLineStyle, font:MTFont?) -> CGFloat {
         let original = font!.fontSize
@@ -799,11 +808,41 @@ class MTTypesetter {
     }
     
     func fractionStyle() -> MTLineStyle {
+        if Self.conventions == .tex {
+            // TeX: numerator and denominator one style smaller (display → text → script → scriptscript)
+            return style == .scriptOfScript ? .scriptOfScript : style.inc()
+        }
         // Keep fractions at the same style level instead of incrementing.
         // This ensures that fraction numerators/denominators have the same
         // font size as regular text, preventing them from appearing too small
         // in inline mode or when nested.
         return style
+    }
+
+    /// Whether the limits of an operator with limits (\sum, \lim, ...) go above and below it in the
+    /// current style; otherwise they are set to its side like scripts.
+    func limitsAboveAndBelow(_ op: MTLargeOperator) -> Bool {
+        Self.limitsAboveAndBelow(op, style: style)
+    }
+
+    static func limitsAboveAndBelow(_ op: MTLargeOperator, style: MTLineStyle) -> Bool {
+        guard op.limits else { return false }
+        return style == .display || (style == .text && conventions == .readable)
+    }
+
+    /// The font for laying out a part in `newStyle` inside a list laid out in `style` with `font`,
+    /// which already has the size of `style`.
+    static func font(_ font: MTFont, from style: MTLineStyle, to newStyle: MTLineStyle) -> MTFont {
+        guard newStyle != style, let mathTable = font.mathTable else { return font }
+        func scale(_ style: MTLineStyle) -> CGFloat {
+            switch style {
+            case .display, .text: return 1
+            case .script: return mathTable.scriptScaleDown
+            case .scriptOfScript: return mathTable.scriptScriptScaleDown
+            }
+        }
+        let ratio = scale(newStyle) / scale(style)
+        return ratio == 1 ? font : font.copy(withSize: max(font.fontSize * ratio, 6.0))
     }
     
     func makeFraction(_ frac:MTFraction?) -> MTDisplay? {
@@ -818,14 +857,14 @@ class MTTypesetter {
             numeratorStyle = .display
             denominatorStyle = .display
         } else {
-            // Regular fractions use adaptive style
+            // Regular fractions use adaptive style; \dfrac and \tfrac start both parts with the style to use
             let fractionStyle = self.fractionStyle;
-            numeratorStyle = fractionStyle()
-            denominatorStyle = fractionStyle()
+            numeratorStyle = (frac.numerator?.atoms.first as? MTMathStyle)?.style ?? fractionStyle()
+            denominatorStyle = (frac.denominator?.atoms.first as? MTMathStyle)?.style ?? fractionStyle()
         }
 
-        let numeratorDisplay = MTTypesetter.createLineForMathList(frac.numerator, font:font, style:numeratorStyle, cramped:false)
-        let denominatorDisplay = MTTypesetter.createLineForMathList(frac.denominator, font:font, style:denominatorStyle, cramped:true)
+        let numeratorDisplay = MTTypesetter.createLineForMathList(frac.numerator, font:Self.font(font, from: style, to: numeratorStyle), style:numeratorStyle, cramped:false)
+        let denominatorDisplay = MTTypesetter.createLineForMathList(frac.denominator, font:Self.font(font, from: style, to: denominatorStyle), style:denominatorStyle, cramped:true)
 
         // Handle empty numerator or denominator by creating empty displays
         let numDisplay = numeratorDisplay ?? MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0))
@@ -878,6 +917,15 @@ class MTTypesetter {
         display.lineThickness = barThickness;
         display.linePosition = barLocation;
         if frac.leftDelimiter.isEmpty && frac.rightDelimiter.isEmpty {
+            if Self.conventions == .tex {
+                // TeX encloses a fraction in null delimiters of \nulldelimiterspace (1.2pt = 0.12em)
+                let space = styleFont.fontSize * 0.12
+                display.position = CGPoint(x: space, y: 0)
+                let padded = MTMathListDisplay(withDisplays: [display], range: frac.indexRange)
+                padded.width = display.width + 2 * space
+                padded.position = currentPosition
+                return padded
+            }
             return display
         } else {
             return self.addDelimitersToFractionDisplay(display, forFraction: frac)
@@ -947,7 +995,8 @@ class MTTypesetter {
     }
     
     func makeRadical(_ radicand:MTMathList?, range:NSRange) -> MTRadicalDisplay? {
-        let innerDisplay = MTTypesetter.createLineForMathList(radicand, font:font, style:style, cramped:true)!
+        let innerDisplay = MTTypesetter.createLineForMathList(radicand, font:font, style:style, cramped:true)
+            ?? MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0))
         var clearance = self.radicalVerticalGap()
         let radicalRuleThickness = styleFont.mathTable!.radicalRuleThickness
         let radicalHeight = innerDisplay.ascent + innerDisplay.descent + clearance + radicalRuleThickness
@@ -1127,7 +1176,8 @@ class MTTypesetter {
     func makeLargeOp(_ op:MTLargeOperator!) -> MTDisplay?  {
         // Show limits above/below in display mode
         // For inline mode, we still center limits below for operators like \lim, but with tighter spacing
-        let limits = op.limits && (style == .display || style == .text)
+        // (unless conventions is .tex, which sets them to the side like TeX)
+        let limits = limitsAboveAndBelow(op)
         var delta = CGFloat(0)
         if op.nucleus.count == 1 {
             var glyph = self.findGlyphForCharacterAtIndex(op.nucleus.startIndex, inString:op.nucleus)
@@ -1180,7 +1230,7 @@ class MTTypesetter {
             return display;
         }
         // Show limits above/below in both display and text (inline) modes
-        if op.limits && (style == .display || style == .text) {
+        if limitsAboveAndBelow(op) {
             // make limits (above/below positioning)
             var superScript:MTMathListDisplay? = nil, subScript:MTMathListDisplay? = nil
 
@@ -1196,7 +1246,11 @@ class MTTypesetter {
             if op.subScript != nil {
                 subScript = MTTypesetter.createLineForMathList(op.subScript, font:scriptFont, style:scriptStyle, cramped:self.subscriptCramped())
             }
-            assert((superScript != nil) || (subScript != nil), "At least one of superscript or subscript should have been present.");
+            if superScript == nil && subScript == nil {
+                // A limit containing only style commands occupies the same space as an explicit {}.
+                superScript = op.superScript.map { _ in MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0)) }
+                subScript = op.subScript.map { _ in MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0)) }
+            }
             let opsDisplay = MTLargeOpLimitsDisplay(withNucleus:display, upperLimit:superScript, lowerLimit:subScript, limitShift:delta/2, extraPadding:0)
 
             // Use standard OpenType MATH metrics for limit spacing
@@ -1241,10 +1295,12 @@ class MTTypesetter {
             glyphHeight = styleFont.fontSize * delimiterMultiplier
         } else {
             // Calculate height based on inner content (for \left...\right)
-            innerListDisplay = MTTypesetter.createLineForMathList(inner!.innerList, font:font, style:style, cramped:cramped, spaced:true, maxWidth:maxWidth)
+            let content = MTTypesetter.createLineForMathList(inner!.innerList, font:font, style:style, cramped:cramped, spaced:true, maxWidth:maxWidth)
+                ?? MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0))
+            innerListDisplay = content
             let axisHeight = styleFont.mathTable!.axisHeight
             // delta is the max distance from the axis
-            let delta = max(innerListDisplay!.ascent - axisHeight, innerListDisplay!.descent + axisHeight);
+            let delta = max(content.ascent - axisHeight, content.descent + axisHeight);
             let d1 = (delta / 500) * MTTypesetter.kDelimiterFactor;  // This represents atleast 90% of the formula
             let d2 = 2 * delta - MTTypesetter.kDelimiterShortfallPoints;  // This represents a shortfall of 5pt
             // The size of the delimiter glyph should cover at least 90% of the formula or
@@ -1318,27 +1374,233 @@ class MTTypesetter {
     
     func makeUnderline(_ under:MTUnderLine?) -> MTDisplay? {
         let innerListDisplay = MTTypesetter.createLineForMathList(under!.innerList, font:font, style:style, cramped:cramped)
+            ?? MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0))
         let underDisplay = MTLineDisplay(withInner: innerListDisplay, position: currentPosition, range: under!.indexRange)
         // Move the line down by the vertical gap.
-        underDisplay.lineShiftUp = -(innerListDisplay!.descent + styleFont.mathTable!.underbarVerticalGap);
+        underDisplay.lineShiftUp = -(innerListDisplay.descent + styleFont.mathTable!.underbarVerticalGap);
         underDisplay.lineThickness = styleFont.mathTable!.underbarRuleThickness;
-        underDisplay.ascent = innerListDisplay!.ascent
-        underDisplay.descent = innerListDisplay!.descent + styleFont.mathTable!.underbarVerticalGap + styleFont.mathTable!.underbarRuleThickness + styleFont.mathTable!.underbarExtraDescender;
-        underDisplay.width = innerListDisplay!.width;
+        underDisplay.ascent = innerListDisplay.ascent
+        underDisplay.descent = innerListDisplay.descent + styleFont.mathTable!.underbarVerticalGap + styleFont.mathTable!.underbarRuleThickness + styleFont.mathTable!.underbarExtraDescender;
+        underDisplay.width = innerListDisplay.width;
         return underDisplay;
     }
     
     func makeOverline(_ over:MTOverLine?) -> MTDisplay? {
         let innerListDisplay = MTTypesetter.createLineForMathList(over!.innerList, font:font, style:style, cramped:true)
+            ?? MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0))
         let overDisplay = MTLineDisplay(withInner:innerListDisplay, position:currentPosition, range:over!.indexRange)
-        overDisplay.lineShiftUp = innerListDisplay!.ascent + styleFont.mathTable!.overbarVerticalGap;
+        overDisplay.lineShiftUp = innerListDisplay.ascent + styleFont.mathTable!.overbarVerticalGap;
         overDisplay.lineThickness = styleFont.mathTable!.underbarRuleThickness;
-        overDisplay.ascent = innerListDisplay!.ascent + styleFont.mathTable!.overbarVerticalGap + styleFont.mathTable!.overbarRuleThickness + styleFont.mathTable!.overbarExtraAscender;
-        overDisplay.descent = innerListDisplay!.descent;
-        overDisplay.width = innerListDisplay!.width;
+        overDisplay.ascent = innerListDisplay.ascent + styleFont.mathTable!.overbarVerticalGap + styleFont.mathTable!.overbarRuleThickness + styleFont.mathTable!.overbarExtraAscender;
+        overDisplay.descent = innerListDisplay.descent;
+        overDisplay.width = innerListDisplay.width;
         return overDisplay;
     }
     
+    // MARK: - Boxed
+
+    func makeBoxed(_ boxed: MTBoxed) -> MTDisplay? {
+        // Like \fbox{$\displaystyle ...$}: the list in display style, 0.3em from a frame as thick as a fraction rule
+        guard let mathTable = styleFont.mathTable,
+              let inner = MTTypesetter.createLineForMathList(boxed.innerList ?? MTMathList(), font: font, style: .display, cramped: cramped) else { return nil }
+        let display = MTBoxDisplay(withInner: inner, padding: styleFont.fontSize * 0.3, ruleThickness: mathTable.fractionRuleThickness, range: boxed.indexRange)
+        display.position = currentPosition
+        return display
+    }
+
+    // MARK: - Enclose
+
+    func makeEnclose(_ enclose: MTEnclose) -> MTDisplay? {
+        // In the current style. \cancel adds no space around its argument; the others are 0.3em
+        // from their lines by default, like \boxed, and the lines are as thick as a fraction rule.
+        // The font is already the size of the current style.
+        guard let font, let mathTable = font.mathTable,
+              let inner = MTTypesetter.createLineForMathList(enclose.innerList ?? MTMathList(), font: font, style: style, cramped: cramped) else { return nil }
+        let fontSize = font.fontSize
+        let xHeight = mathTable.accentBaseHeight
+        let defaultPadding = enclose.command.isCancel ? 0 : fontSize * 0.3
+        let padding = enclose.padding?.length(fontSize: fontSize, xHeight: xHeight) ?? defaultPadding
+        let lineWidth = enclose.lineWidth?.length(fontSize: fontSize, xHeight: xHeight) ?? mathTable.fractionRuleThickness
+        let display = MTBoxDisplay(withInner: inner, padding: max(padding, 0), ruleThickness: max(lineWidth, 0), notation: enclose.notation, range: enclose.indexRange)
+        display.lineColor = enclose.colorString.flatMap { MTColor(fromHexString: $0) }
+        display.fillColor = enclose.backgroundColorString.flatMap { MTColor(fromHexString: $0) }
+        display.lineStyle = enclose.lineStyle
+        display.cornerRadius = fontSize * 0.25
+        display.position = currentPosition
+        return display
+    }
+
+    // MARK: - Rule and raised boxes
+
+    func makeRule(_ rule: MTRule) -> MTDisplay? {
+        // The dimensions are taken in the font, which is the size of the current style: a rule in a script is smaller
+        guard let font, let mathTable = font.mathTable else { return nil }
+        let fontSize = font.fontSize
+        let xHeight = mathTable.accentBaseHeight
+        let display = MTRuleDisplay(width: rule.width.length(fontSize: fontSize, xHeight: xHeight),
+                                    height: rule.height.length(fontSize: fontSize, xHeight: xHeight),
+                                    raise: rule.raise?.length(fontSize: fontSize, xHeight: xHeight) ?? 0,
+                                    range: rule.indexRange)
+        display.position = currentPosition
+        return display
+    }
+
+    func makeRaiseBox(_ box: MTRaiseBox) -> MTDisplay? {
+        // The list in the current style, moved up or down; nothing is added around it
+        guard let font, let mathTable = font.mathTable,
+              let inner = MTTypesetter.createLineForMathList(box.innerList ?? MTMathList(), font: font, style: style, cramped: cramped) else { return nil }
+        let display = MTBoxDisplay(withInner: inner, padding: 0, ruleThickness: 0, notation: [], range: box.indexRange)
+        let xHeight = mathTable.accentBaseHeight
+        display.shiftUp = box.shiftUp.length(fontSize: font.fontSize, xHeight: xHeight)
+        // \raisebox[height][depth] gives the box the size it is told, whatever it holds
+        if let height = box.height {
+            display.ascent = height.length(fontSize: font.fontSize, xHeight: xHeight)
+        }
+        if let depth = box.depth {
+            display.descent = depth.length(fontSize: font.fontSize, xHeight: xHeight)
+        }
+        display.position = currentPosition
+        return display
+    }
+
+    // MARK: - Braces, stacks and extensible arrows
+
+    /// `\underbrace{...}_{label}`, `\overbrace{...}^{label}`, `\overset`, `\underset`, `\stackrel`,
+    /// `\xrightarrow[below]{above}`, `\underrightarrow`, `\overlinesegment` and `\overgroup`: the list with
+    /// a brace, an arrow, a line segment or an arc as wide as itself, nothing, or an arrow as wide as its
+    /// labels; the scripts are set above and below it like limits, centered.
+    func makeStack(_ innerList: MTMathList?, over: Bool, decoration: MTOverUnderDecoration, atom: MTMathAtom) -> MTDisplay? {
+        guard let mathTable = styleFont.mathTable,
+              let inner = MTTypesetter.createLineForMathList(innerList ?? MTMathList(), font: font, style: style, cramped: over || cramped) else { return nil }
+        let scriptStyle = self.scriptStyle()
+        let scriptFont = font.copy(withSize: MTTypesetter.getStyleSize(scriptStyle, font: font))
+        let upper = atom.superScript.flatMap { MTTypesetter.createLineForMathList($0, font: scriptFont, style: scriptStyle, cramped: self.superScriptCramped()) }
+        let lower = atom.subScript.flatMap { MTTypesetter.createLineForMathList($0, font: scriptFont, style: scriptStyle, cramped: self.subscriptCramped()) }
+
+        let nucleus: MTDisplay
+        switch decoration {
+        case .brace:
+            // U+23DE TOP CURLY BRACKET, U+23DF BOTTOM CURLY BRACKET; straight at a quarter and three quarters
+            nucleus = makeStretchedNucleus(over ? 0x23DE : 0x23DF, bars: [0.25, 0.75], width: inner.width, inner: inner, over: over, atom: atom)
+        case .stretchedArrow(let arrow):
+            // At least 0.888em wide, as in KaTeX, so that the arrowhead of a short list keeps its shape
+            let width = max(inner.width, styleFont.fontSize * 0.888)
+            nucleus = makeStretchedNucleus(arrow.character, bars: arrow.shafts, width: width, inner: inner, over: over, atom: atom)
+        case .group:
+            // U+23E0 TOP TORTOISE SHELL BRACKET, U+23E1 BOTTOM TORTOISE SHELL BRACKET; straight in the middle
+            nucleus = makeStretchedNucleus(over ? 0x23E0 : 0x23E1, bars: [0.5], width: inner.width, inner: inner, over: over, atom: atom)
+        case .segment:
+            nucleus = makeSegmentNucleus(inner, over: over, atom: atom)
+        case .arrow(let arrow):
+            // As wide as the wider label with 0.5em on each side, at least 1.75em; on the baseline like a relation
+            let labels = max(upper?.width ?? 0, lower?.width ?? 0)
+            let width = max(labels + styleFont.fontSize, styleFont.fontSize * 1.75)
+            nucleus = makeStretchedGlyph(arrow.character, bars: arrow.shafts, width: width, inner: nil, atom: atom) ?? inner
+        case .nothing, .line:
+            nucleus = inner
+        }
+
+        guard upper != nil || lower != nil else {
+            nucleus.position = currentPosition
+            return nucleus
+        }
+        let display = MTLargeOpLimitsDisplay(withNucleus: nucleus, upperLimit: upper, lowerLimit: lower, limitShift: 0, extraPadding: 0)
+        let arrowGap = styleFont.fontSize * 0.1
+        if let upper {
+            switch decoration {
+            case .brace where over: display.upperLimitGap = mathTable.stretchStackGapAboveMin   // the label above an overbrace
+            case .arrow: display.upperLimitGap = arrowGap
+            default: display.upperLimitGap = max(mathTable.upperLimitGapMin, mathTable.upperLimitBaselineRiseMin - upper.descent)
+            }
+        }
+        if let lower {
+            switch decoration {
+            case .brace where !over: display.lowerLimitGap = mathTable.stretchStackGapBelowMin   // the label below an underbrace
+            case .arrow: display.lowerLimitGap = arrowGap
+            default: display.lowerLimitGap = max(mathTable.lowerLimitGapMin, mathTable.lowerLimitBaselineDropMin - lower.ascent)
+            }
+        }
+        display.position = currentPosition
+        display.range = atom.indexRange
+        return display
+    }
+
+    /// A glyph stretched to `width`: the narrowest variant at least that wide, or the widest one
+    /// lengthened at its bars. Nil if the font does not have the character.
+    func makeStretchedGlyph(_ character: UniChar, bars: [CGFloat], width: CGFloat, inner: MTMathListDisplay?, atom: MTMathAtom) -> MTStretchedGlyphDisplay? {
+        guard let mathTable = styleFont.mathTable else { return nil }
+        var chars: [UniChar] = [character]
+        var baseGlyph = CGGlyph(0)
+        guard CTFontGetGlyphsForCharacters(styleFont.ctFont, &chars, &baseGlyph, 1), baseGlyph != 0 else { return nil }
+        var glyphs = mathTable.getHorizontalVariantsForGlyph(baseGlyph).compactMap { $0?.uint16Value }
+        if glyphs.isEmpty { glyphs = [baseGlyph] }
+        var advances = [CGSize](repeating: .zero, count: glyphs.count)
+        CTFontGetAdvancesForGlyphs(styleFont.ctFont, .horizontal, &glyphs, &advances, glyphs.count)
+        let index = advances.firstIndex { $0.width >= width } ?? glyphs.count - 1
+        var glyph = glyphs[index]
+        let bounds = CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &glyph, nil, 1)
+        let display = MTStretchedGlyphDisplay(withInner: inner, glyph: glyph, glyphWidth: advances[index].width, bars: bars, font: styleFont, width: width, range: atom.indexRange)
+        display.ascent = max(0, bounds.maxY)
+        display.descent = max(0, -bounds.minY)
+        return display
+    }
+
+    /// The list with a glyph stretched to `width` under or over it: a curly brace, an arrow or an arc
+    /// (or a rule, for a font without the glyph)
+    private func makeStretchedNucleus(_ character: UniChar, bars: [CGFloat], width: CGFloat, inner: MTMathListDisplay, over: Bool, atom: MTMathAtom) -> MTDisplay {
+        let mathTable = styleFont.mathTable!
+        if let glyph = makeStretchedGlyph(character, bars: bars, width: width, inner: inner, atom: atom) {
+            let inkTop = glyph.ascent, inkBottom = -glyph.descent   // the ink of the glyph around its origin
+            if over {
+                // Gap between the list and the ink of the glyph above it
+                glyph.glyphShiftUp = inner.ascent + mathTable.stretchStackGapBelowMin - inkBottom
+                glyph.ascent = inner.ascent + mathTable.stretchStackGapBelowMin + (inkTop - inkBottom)
+                glyph.descent = inner.descent
+            } else {
+                glyph.glyphShiftUp = -(inner.descent + mathTable.stretchStackGapAboveMin + inkTop)
+                glyph.ascent = inner.ascent
+                glyph.descent = inner.descent + mathTable.stretchStackGapAboveMin + (inkTop - inkBottom)
+            }
+            return glyph
+        }
+        // A font without the glyph: a line instead, the label is still set
+        let line = MTLineDisplay(withInner: inner, position: CGPoint.zero, range: atom.indexRange)
+        line.lineThickness = mathTable.underbarRuleThickness
+        line.width = inner.width
+        if over {
+            line.lineShiftUp = inner.ascent + mathTable.overbarVerticalGap
+            line.ascent = inner.ascent + mathTable.overbarVerticalGap + mathTable.overbarRuleThickness + mathTable.overbarExtraAscender
+            line.descent = inner.descent
+        } else {
+            line.lineShiftUp = -(inner.descent + mathTable.underbarVerticalGap)
+            line.ascent = inner.ascent
+            line.descent = inner.descent + mathTable.underbarVerticalGap + mathTable.underbarRuleThickness + mathTable.underbarExtraDescender
+        }
+        return line
+    }
+
+    /// The list with a line segment as wide as itself under or over it, spaced like `\overline` and
+    /// `\underline`; math fonts have no glyph for it, so it is drawn.
+    private func makeSegmentNucleus(_ inner: MTMathListDisplay, over: Bool, atom: MTMathAtom) -> MTDisplay {
+        let mathTable = styleFont.mathTable!
+        let segment = MTLineSegmentDisplay(withInner: inner, position: CGPoint.zero, range: atom.indexRange)
+        // The ticks are a third of an em high, as in KaTeX, centered on the line
+        segment.tickHeight = styleFont.fontSize / 3
+        segment.width = inner.width
+        if over {
+            segment.lineThickness = mathTable.overbarRuleThickness
+            segment.lineShiftUp = inner.ascent + mathTable.overbarVerticalGap + segment.tickHeight / 2
+            segment.ascent = inner.ascent + mathTable.overbarVerticalGap + segment.tickHeight + mathTable.overbarExtraAscender
+            segment.descent = inner.descent
+        } else {
+            segment.lineThickness = mathTable.underbarRuleThickness
+            segment.lineShiftUp = -(inner.descent + mathTable.underbarVerticalGap + segment.tickHeight / 2)
+            segment.ascent = inner.ascent
+            segment.descent = inner.descent + mathTable.underbarVerticalGap + segment.tickHeight + mathTable.underbarExtraDescender
+        }
+        return segment
+    }
+
     // MARK: - Accents
     
     func isSingleCharAccentee(_ accent:MTAccent?) -> Bool {
@@ -1523,7 +1785,7 @@ class MTTypesetter {
     func makeAccent(_ accent:MTAccent?) -> MTDisplay? {
         guard let accent = accent else { return nil }
 
-        var accentee = MTTypesetter.createLineForMathList(accent.innerList, font:font, style:style, cramped:true)
+        let accentee = MTTypesetter.createLineForMathList(accent.innerList, font:font, style:style, cramped:true)
         if accent.nucleus.isEmpty {
             // no accent!
             return accentee
