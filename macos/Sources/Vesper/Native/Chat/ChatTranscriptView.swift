@@ -422,6 +422,41 @@ struct ChatTranscriptView: View {
                                 ChatVideoCardView(chatId: chatId, video: video)
                             }
 
+                            let visibleWorkflowMessageIds = Set(
+                                visibleMessages.compactMap { item -> String? in
+                                    let msg = item.message
+                                    return msg.bodyMd.contains("```workflow-run") ? msg.id : nil
+                                }
+                            )
+                            let anchoredRunIds = Set(
+                                workflowRuns.compactMap { run -> String? in
+                                    if let msgId = run.messageId, visibleWorkflowMessageIds.contains(msgId) {
+                                        return run.id
+                                    }
+                                    return nil
+                                }
+                            )
+                            let unanchoredWorkflowRuns = WorkflowsLogic.unanchoredRuns(
+                                in: workflowRuns,
+                                anchoredRunIds: anchoredRunIds
+                            )
+                            ForEach(unanchoredWorkflowRuns, id: \.id) { run in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if run.state == .waiting {
+                                        HStack(spacing: 6) {
+                                            Text("Workflow Gate Raised")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                                            Text("· Started in this chat")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(theme.palette.tertiaryText)
+                                        }
+                                    }
+                                    ChatWorkflowRunCardView(chatId: chatId, directRun: run)
+                                }
+                                .id("workflow-run-\(run.id)")
+                            }
+
                             if !pushes.trailing.isEmpty {
                                 ChatPushRequestStackView(
                                     requests: pushes.trailing,
@@ -723,6 +758,7 @@ struct ChatTranscriptView: View {
                             _ = await context.store.refetch(API.listApiSecretApprovals(id: chatId))
                             _ = await context.store.refetch(API.listChatVMDependencies(id: chatId))
                             _ = await context.store.refetch(API.listConnectorProposals(id: chatId))
+                            _ = await context.store.refetch(workflowRunsRequest)
                         }
                         withAnimation(.easeOut(duration: 0.2)) {
                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
@@ -819,12 +855,17 @@ struct ChatTranscriptView: View {
     // MARK: - Observation & Polling
 
     private var pollId: String {
-        "\(chatId)|\(isRunning)|\(hasAnsweringAside)"
+        "\(chatId)|\(isRunning)|\(hasAnsweringAside)|\(hasActiveWorkflowRun)"
     }
 
     /// An aside can still be answering after the reply it asked about has finished.
     private var hasAnsweringAside: Bool {
         context.store.entry(asidesRequest).data?.asides.contains { $0.state == .running } ?? false
+    }
+
+    /// Keep chat workflow cards and approval gates live while any workflow run in this chat is active.
+    private var hasActiveWorkflowRun: Bool {
+        context.store.entry(workflowRunsRequest).data?.runs.contains { WorkflowsLogic.runActive($0.state) } ?? false
     }
 
     private func dismissVMDepReceipt(_ requestId: String) {
@@ -858,11 +899,12 @@ struct ChatTranscriptView: View {
     }
 
     private func pollWhileActive() async {
-        guard isRunning || hasAnsweringAside else { return }
+        guard isRunning || hasAnsweringAside || hasActiveWorkflowRun else { return }
         while !Task.isCancelled {
-            // SSE `chat.updated` / `chat.delta` / `run.event` push in real time; keep a calm 5s
-            // fallback only while this tab is visible so hidden tabs do zero background polling.
-            try? await Task.sleep(for: .seconds(5))
+            // Workflow runs advance asynchronously on the runner (2s cadence matches WorkflowRunScreen);
+            // chat turns stream over SSE so keep a calm 5s fallback when no workflow is active.
+            let interval: Duration = hasActiveWorkflowRun ? .seconds(2) : .seconds(5)
+            try? await Task.sleep(for: interval)
             guard !Task.isCancelled else { return }
             guard context.isActiveTab else { continue }
             if isRunning {
@@ -870,7 +912,12 @@ struct ChatTranscriptView: View {
                 _ = await context.store.refetch(messagesRequest)
                 _ = await context.store.refetch(API.listChatFollowups(id: chatId))
             }
-            _ = await context.store.refetch(asidesRequest)
+            if hasAnsweringAside {
+                _ = await context.store.refetch(asidesRequest)
+            }
+            if hasActiveWorkflowRun {
+                _ = await context.store.refetch(workflowRunsRequest)
+            }
         }
     }
 

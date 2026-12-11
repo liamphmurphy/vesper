@@ -20,6 +20,7 @@ use vesper_knowledge::artifacts::review_snapshot::ReviewSnapshot as KnowledgeSna
 use vesper_knowledge::artifacts::service::{
     self as artifacts, Actor as KnowledgeActor, Content, NewArtifact, NewVersion,
 };
+use vesper_knowledge::wiki;
 use vesper_runner::prgates::config::{
     STORAGE_INTERNAL, STORAGE_REPO, STORAGE_UNSET, parse_repo_config_json,
 };
@@ -30,6 +31,8 @@ use vesper_runner::runs::mockups::{Actor, MockupArtifacts, ReviewSnapshot};
 use vesper_runner::runs::playgrounds::{PlaygroundRules, Recipe, Spec, SpecError};
 use vesper_runner::runs::pr_gates::{PrGatesEngine, RemediationTarget};
 use vesper_runner::runs::research::ReportArtifacts;
+use vesper_runner::runs::workflow::{WikiMode, WikiSave, WorkflowBlobs, WorkflowWiki};
+use vesper_runner::runs::workflow_actions::EffectCausation;
 use vesper_runner::store::models::{Artifact, ArtifactVersion};
 use vesper_runner::testenv::Recipe as TestenvRecipe;
 
@@ -38,15 +41,84 @@ const ARTIFACT_BUCKET: &str = "artifacts";
 /// Installs the adapters on a runs service (Go sets `Artifacts` and calls
 /// the `playground`, `testenv` and `prgates` packages directly).
 pub fn install_runs_seams(runs: &mut RunsService, pool: PgPool, blobs: Arc<blob::Store>) {
-    let store = ArtifactStore(artifacts::Service {
-        pool,
-        blobs: Some(blobs),
+    let artifact_svc = artifacts::Service {
+        pool: pool.clone(),
+        blobs: Some(Arc::clone(&blobs)),
         bucket: ARTIFACT_BUCKET.to_owned(),
-    });
+    };
+    let store = ArtifactStore(artifact_svc.clone());
+    let wiki_svc = wiki::Service::new(pool, artifact_svc);
+    let mut workflow_seams = runs.workflow_seams.clone().unwrap_or_default();
+    workflow_seams.blobs = Some(Arc::new(WorkflowBlobsAdapter(blobs)));
+    workflow_seams.blob_bucket = ARTIFACT_BUCKET.to_owned();
+    workflow_seams.wiki = Some(Arc::new(WorkflowWikiAdapter(wiki_svc)));
+
     runs.playground_rules = Some(Arc::new(Playgrounds));
     runs.pr_gates_engine = Some(Arc::new(PrGates));
     runs.report_artifacts = Some(Arc::new(store.clone()));
     runs.mockup_artifacts = Some(Arc::new(store));
+    runs.workflow_seams = Some(workflow_seams);
+}
+
+struct WorkflowBlobsAdapter(Arc<blob::Store>);
+
+impl WorkflowBlobs for WorkflowBlobsAdapter {
+    fn put<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+        content: Vec<u8>,
+        content_type: &'a str,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            let size = u64::try_from(content.len()).map_err(AppError::internal)?;
+            self.0
+                .put(
+                    bucket,
+                    key,
+                    std::io::Cursor::new(content),
+                    size,
+                    content_type,
+                )
+                .await
+                .map_err(AppError::internal)
+        })
+    }
+}
+
+struct WorkflowWikiAdapter(wiki::Service);
+
+impl WorkflowWiki for WorkflowWikiAdapter {
+    fn save_as_user<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        _causation: &'a EffectCausation,
+        save: WikiSave,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let mode = match save.mode {
+                WikiMode::Append => wiki::notes::MODE_APPEND,
+                WikiMode::Replace => wiki::notes::MODE_REPLACE,
+            };
+            let fallback_path = save.path.clone();
+            let res = self
+                .0
+                .save_as_user(
+                    ws,
+                    user,
+                    wiki::notes::Save {
+                        path: save.path,
+                        body: save.body,
+                        mode: mode.to_owned(),
+                        note: save.note,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            Ok(res.note.path.unwrap_or(fallback_path))
+        })
+    }
 }
 
 /// Converts between two types with the same JSON shape.
@@ -475,6 +547,199 @@ mod tests {
             (typ.as_str(), title.as_str(), summary.as_str(), author),
             ("report", "Findings", "Short.", agent)
         );
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn workflow_seams_save_library_and_wiki_outputs() {
+        use vesper_runner::runs::chat::ChatInput;
+        use vesper_runner::runs::workflow::{WorkflowDecision, WorkflowEdit, WorkflowStart};
+        use vesper_runner::runs::workflow_graph::{
+            NODE_GATE, NODE_LIBRARY, NODE_TRIGGER, NODE_WIKI, WorkflowConfig, WorkflowEdge,
+            WorkflowGraph, WorkflowNode,
+        };
+
+        let db = testdb::new().await.expect("test database");
+        let pool = db.pool.clone();
+        vesper_db::seed::run(
+            &pool,
+            &vesper_db::seed::Options::default(),
+            vesper_core::auth::hash_password,
+        )
+        .await
+        .expect("seed");
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("local user")
+            .expect("seeded local user");
+        let (ws, user) = (me.workspace_id, me.id);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = Arc::new(blob::Store::with_dir(
+            dir.path(),
+            vec![ARTIFACT_BUCKET.into()],
+        ));
+        let runs = crate::runs_service(pool.clone(), Arc::clone(&blobs), |_| {});
+        let chat = runs
+            .start_chat(ws, user, ChatInput::default())
+            .await
+            .expect("chat");
+        let chat_id = chat.id;
+
+        let graph = WorkflowGraph {
+            nodes: vec![
+                WorkflowNode {
+                    id: "in".into(),
+                    typ: NODE_TRIGGER.into(),
+                    title: "Input".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    config: WorkflowConfig::default(),
+                },
+                WorkflowNode {
+                    id: "gate".into(),
+                    typ: NODE_GATE.into(),
+                    title: "Approve".into(),
+                    x: 50.0,
+                    y: 0.0,
+                    config: WorkflowConfig::default(),
+                },
+                WorkflowNode {
+                    id: "lib".into(),
+                    typ: NODE_LIBRARY.into(),
+                    title: "Save to Library".into(),
+                    x: 100.0,
+                    y: 0.0,
+                    config: WorkflowConfig {
+                        title: "Tavern Cellar Notes".into(),
+                        ..Default::default()
+                    },
+                },
+                WorkflowNode {
+                    id: "wiki".into(),
+                    typ: NODE_WIKI.into(),
+                    title: "Save to Wiki".into(),
+                    x: 100.0,
+                    y: 100.0,
+                    config: WorkflowConfig {
+                        path: "Workflows/Tavern Cellar".into(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    from: "in".into(),
+                    to: "gate".into(),
+                    condition: String::new(),
+                    label: String::new(),
+                },
+                WorkflowEdge {
+                    from: "gate".into(),
+                    to: "lib".into(),
+                    condition: String::new(),
+                    label: String::new(),
+                },
+                WorkflowEdge {
+                    from: "gate".into(),
+                    to: "wiki".into(),
+                    condition: String::new(),
+                    label: String::new(),
+                },
+            ],
+        };
+
+        let wf = runs
+            .create_workflow(ws, user, "Save Test", "")
+            .await
+            .expect("create workflow");
+        runs.save_workflow(
+            ws,
+            user,
+            wf.id,
+            WorkflowEdit {
+                graph: Some(graph),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update workflow");
+        runs.publish_workflow(ws, user, wf.id)
+            .await
+            .expect("publish workflow");
+
+        let started = runs
+            .start_workflow(
+                ws,
+                user,
+                chat_id,
+                WorkflowStart {
+                    workflow_id: wf.id,
+                    input: "Cellar layout notes".into(),
+                    message_id: None,
+                },
+            )
+            .await
+            .expect("start workflow");
+
+        let engine = runs.workflows();
+        engine.advance_all().await.expect("advance to gate");
+        runs.decide_workflow_gate(
+            ws,
+            user,
+            started.id,
+            WorkflowDecision {
+                node_id: "gate".into(),
+                decision: "approve".into(),
+                note: String::new(),
+            },
+        )
+        .await
+        .expect("approve gate");
+
+        let mut last_state = started.state.clone();
+        let mut last_error = started.error.clone();
+        for _ in 0..8 {
+            engine.advance_all().await.expect("advance");
+            let row: (String, String) =
+                sqlx::query_as("SELECT state, error FROM workflow_runs WHERE id = $1")
+                    .bind(started.id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("run state");
+            last_state = row.0;
+            last_error = row.1;
+            if last_state != "running" {
+                break;
+            }
+        }
+
+        assert_eq!(last_state, "done", "workflow error: {last_error}");
+        let (lib_title, blob_key): (String, String) = sqlx::query_as(
+            "SELECT title, blob_key FROM library_items WHERE workspace_id = $1 AND chat_id = $2",
+        )
+        .bind(ws)
+        .bind(chat_id)
+        .fetch_one(&pool)
+        .await
+        .expect("library item");
+        assert_eq!(lib_title, "Tavern Cellar Notes");
+        let saved_blob = blobs
+            .get(ARTIFACT_BUCKET, &blob_key)
+            .await
+            .expect("saved library blob");
+        assert!(saved_blob.content_length > 0);
+
+        let (wiki_path,): (String,) = sqlx::query_as(
+            "SELECT path FROM artifacts WHERE workspace_id = $1 AND type = 'note' AND path = $2",
+        )
+        .bind(ws)
+        .bind("Workflows/Tavern Cellar")
+        .fetch_one(&pool)
+        .await
+        .expect("wiki page");
+        assert_eq!(wiki_path, "Workflows/Tavern Cellar");
+
         db.close().await;
     }
 }
