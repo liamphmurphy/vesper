@@ -1,12 +1,12 @@
-//! Typed async HTTP client built over `vesper_client::api::{client, generated}`.
+//! Typed async HTTP client built over `vesper_client_api::{client, generated}`.
 
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use vesper_client::api::client::{
+use vesper_client_api::client::{
     ApiAuthMethod, ApiHttpClassification, api_auth_header, api_build_url, api_classify_http_error,
 };
-use vesper_client::api::generated::operations::{ApiOperationId, build_operation_path};
+use vesper_client_api::generated::operations::{ApiOperationId, build_operation_path};
 
 use crate::config::Profile;
 use crate::error::{Result, TransportError};

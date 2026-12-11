@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use vesper_client::store::chat_stream::stream_store::{
+use vesper_client_store::chat_stream::stream_store::{
     CsDeltaInput, CsMessageRef, CsRunEventPushInput, CsStreamStore,
 };
-use vesper_client::store::sse_monitors::sse::SeServerEvent;
-use vesper_client::store::turn_activity::{TaRunEvent, TaTurnActivity, ta_fold_turn_activity};
+use vesper_client_store::sse_monitors::sse::SeServerEvent;
+use vesper_client_store::turn_activity::{TaRunEvent, TaTurnActivity, ta_fold_turn_activity};
 
 use crate::api::{
     ChatMessageItem, ChatSummary, HARNESS_CHOICES, PersonaSummary, PushRequestSummary,
@@ -241,7 +241,7 @@ impl App {
         }
     }
 
-    /// Folds the current run's tool/MCP/thinking events via `vesper_client::store::turn_activity`.
+    /// Folds the current run's tool/MCP/thinking events via `vesper_client_store::turn_activity`.
     pub fn folded_activity(&self) -> Option<TaTurnActivity> {
         if self.run_events.is_empty() {
             return None;

@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 autobins = false
-description = "Portable client core for Vesper's native shells, exposed to Swift through UniFFI."
+description = "Megazord umbrella facade for Vesper's portable client subcrates, exposed to Swift through UniFFI."
 
-# A plain lib for cargo test and future Rust shells; scripts/build-rust-apple.sh builds the
+# A plain lib for cargo test and Rust re-exports; scripts/build-rust-apple.sh builds the
 # static libraries for VesperClientFFI.xcframework with `cargo rustc --crate-type staticlib`.
 [lib]
 name = "vesper_client"
@@ -19,29 +19,20 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [features]
-bindgen = ["uniffi/cli", "dep:serde_yaml"]
+bindgen = ["uniffi/cli", "dep:serde", "dep:serde_yaml"]
 
 [dependencies]
-fancy-regex = "0.21"
-flate2.workspace = true
-image.workspace = true
-regex = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1", features = ["derive"], optional = true }
 serde_yaml = { version = "0.9", optional = true }
-sha2 = "0.10"
 uniffi = "0.33"
 # Client subcrates re-exported through this Megazord staticlib facade.
 vesper-client-api.workspace = true
+vesper-client-chat.workspace = true
 vesper-client-foundation.workspace = true
+vesper-client-knowledge.workspace = true
 vesper-client-markdown.workspace = true
-# Layer 0 portable crates shared with the Rust server. Never depend on a server crate here.
-vesper-design = { path = "../crates/vesper-design" }
-vesper-proto = { path = "../crates/vesper-proto" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-rusqlite = "0.32"
-
+vesper-client-rich-blocks.workspace = true
+vesper-client-scenes.workspace = true
+vesper-client-shell.workspace = true
+vesper-client-store.workspace = true
+vesper-client-workbenches.workspace = true

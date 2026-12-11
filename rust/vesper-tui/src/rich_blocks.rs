@@ -3,12 +3,12 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use vesper_client::rich_blocks::cards::{parse_rb_choices, parse_rb_workflow_run};
-use vesper_client::rich_blocks::comparisons::{RbDiffLineKind, parse_rb_diff};
-use vesper_client::rich_blocks::engineering::{
+use vesper_client_rich_blocks::cards::{parse_rb_choices, parse_rb_workflow_run};
+use vesper_client_rich_blocks::comparisons::{RbDiffLineKind, parse_rb_diff};
+use vesper_client_rich_blocks::engineering::{
     RbChangeStatus, RbLogLevel, parse_rb_changeset, parse_rb_logs, parse_rb_run,
 };
-use vesper_client::rich_blocks::interactive::ask::parse_rb_ask;
+use vesper_client_rich_blocks::interactive::ask::parse_rb_ask;
 
 use crate::theme;
 

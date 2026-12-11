@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use vesper_client::store::sse_monitors::sse::{
+use vesper_client_store::sse_monitors::sse::{
     SeChatDeltaPayload, SeRunEventPushPayload, SeServerEvent,
 };
 use vesper_tui::api::{

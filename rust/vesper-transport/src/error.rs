@@ -1,7 +1,7 @@
 //! Error types for `vesper-transport`.
 
 use thiserror::Error;
-use vesper_client::api::client::ApiClientError;
+use vesper_client_api::client::ApiClientError;
 
 pub type Result<T> = std::result::Result<T, TransportError>;
 

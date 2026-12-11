@@ -2,8 +2,8 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use vesper_client::markdown::highlight::hl_highlight_code;
-use vesper_client::markdown::{MdBlock, MdInline, parse_markdown};
+use vesper_client_markdown::highlight::hl_highlight_code;
+use vesper_client_markdown::{MdBlock, MdInline, parse_markdown};
 
 use crate::theme;
 

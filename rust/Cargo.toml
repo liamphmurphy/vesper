@@ -7,6 +7,13 @@ members = [
     "crates/client/vesper-client-foundation",
     "crates/client/vesper-client-api",
     "crates/client/vesper-client-markdown",
+    "crates/client/vesper-client-rich-blocks",
+    "crates/client/vesper-client-scenes",
+    "crates/client/vesper-client-shell",
+    "crates/client/vesper-client-workbenches",
+    "crates/client/vesper-client-store",
+    "crates/client/vesper-client-knowledge",
+    "crates/client/vesper-client-chat",
     "vesper-client",
     "vesper-transport",
     "vesper-app-core",
@@ -42,6 +49,13 @@ default-members = [
     "crates/client/vesper-client-foundation",
     "crates/client/vesper-client-api",
     "crates/client/vesper-client-markdown",
+    "crates/client/vesper-client-rich-blocks",
+    "crates/client/vesper-client-scenes",
+    "crates/client/vesper-client-shell",
+    "crates/client/vesper-client-workbenches",
+    "crates/client/vesper-client-store",
+    "crates/client/vesper-client-knowledge",
+    "crates/client/vesper-client-chat",
     "vesper-client",
     "vesper-transport",
     "vesper-app-core",
@@ -68,6 +82,13 @@ await_holding_refcell_ref = "deny"
 vesper-client-foundation = { path = "crates/client/vesper-client-foundation" }
 vesper-client-api = { path = "crates/client/vesper-client-api" }
 vesper-client-markdown = { path = "crates/client/vesper-client-markdown" }
+vesper-client-rich-blocks = { path = "crates/client/vesper-client-rich-blocks" }
+vesper-client-scenes = { path = "crates/client/vesper-client-scenes" }
+vesper-client-shell = { path = "crates/client/vesper-client-shell" }
+vesper-client-workbenches = { path = "crates/client/vesper-client-workbenches" }
+vesper-client-store = { path = "crates/client/vesper-client-store" }
+vesper-client-knowledge = { path = "crates/client/vesper-client-knowledge" }
+vesper-client-chat = { path = "crates/client/vesper-client-chat" }
 vesper-app-core = { path = "vesper-app-core" }
 vesper-codegraph = { path = "vesper-codegraph" }
 vesper-design = { path = "crates/vesper-design" }

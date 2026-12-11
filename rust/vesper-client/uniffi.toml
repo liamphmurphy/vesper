@@ -10,9 +10,6 @@
 ffi_module_name = "vesper_clientFFI"
 generate_module_map = false
 
-[crates.vesper_client.bindings.swift]
-ffi_module_filename = "vesper_clientFFI"
-
 [crates.vesper_client_foundation.bindings.swift]
 ffi_module_filename = "vesper_client_foundationFFI"
 
@@ -21,3 +18,24 @@ ffi_module_filename = "vesper_client_apiFFI"
 
 [crates.vesper_client_markdown.bindings.swift]
 ffi_module_filename = "vesper_client_markdownFFI"
+
+[crates.vesper_client_rich_blocks.bindings.swift]
+ffi_module_filename = "vesper_client_rich_blocksFFI"
+
+[crates.vesper_client_scenes.bindings.swift]
+ffi_module_filename = "vesper_client_scenesFFI"
+
+[crates.vesper_client_shell.bindings.swift]
+ffi_module_filename = "vesper_client_shellFFI"
+
+[crates.vesper_client_workbenches.bindings.swift]
+ffi_module_filename = "vesper_client_workbenchesFFI"
+
+[crates.vesper_client_store.bindings.swift]
+ffi_module_filename = "vesper_client_storeFFI"
+
+[crates.vesper_client_knowledge.bindings.swift]
+ffi_module_filename = "vesper_client_knowledgeFFI"
+
+[crates.vesper_client_chat.bindings.swift]
+ffi_module_filename = "vesper_client_chatFFI"

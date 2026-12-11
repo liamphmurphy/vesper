@@ -1,11 +1,11 @@
 //! Interactive approval and prompt modals (`request_push`, `choices`, `ask`, `workflow-run`).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use vesper_client::markdown::{MdBlock, parse_markdown};
-use vesper_client::rich_blocks::cards::{
+use vesper_client_markdown::{MdBlock, parse_markdown};
+use vesper_client_rich_blocks::cards::{
     RbChoicesCard, RbWorkflowRunCard, parse_rb_choices, parse_rb_workflow_run,
 };
-use vesper_client::rich_blocks::interactive::ask::{
+use vesper_client_rich_blocks::interactive::ask::{
     RbAsk, RbAskAnswer, RbAskFieldKind, parse_rb_ask,
 };
 

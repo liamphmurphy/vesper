@@ -5749,7 +5749,8 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
- "vesper-client",
+ "vesper-client-rich-blocks",
+ "vesper-client-store",
  "vesper-proto",
  "vesper-transport",
 ]
@@ -5758,21 +5759,19 @@ dependencies = [
 name = "vesper-client"
 version = "0.1.0"
 dependencies = [
- "fancy-regex 0.21.0",
- "flate2",
- "image",
- "regex",
- "rusqlite",
  "serde",
- "serde_json",
  "serde_yaml",
- "sha2",
  "uniffi",
  "vesper-client-api",
+ "vesper-client-chat",
  "vesper-client-foundation",
+ "vesper-client-knowledge",
  "vesper-client-markdown",
- "vesper-design",
- "vesper-proto",
+ "vesper-client-rich-blocks",
+ "vesper-client-scenes",
+ "vesper-client-shell",
+ "vesper-client-store",
+ "vesper-client-workbenches",
 ]
 
 [[package]]
@@ -5787,6 +5786,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-client-chat"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.21.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+ "vesper-client-store",
+]
+
+[[package]]
 name = "vesper-client-foundation"
 version = "0.1.0"
 dependencies = [
@@ -5794,6 +5806,20 @@ dependencies = [
  "serde_json",
  "sha2",
  "uniffi",
+]
+
+[[package]]
+name = "vesper-client-knowledge"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.21.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+ "vesper-client-markdown",
+ "vesper-client-rich-blocks",
 ]
 
 [[package]]
@@ -5805,6 +5831,67 @@ dependencies = [
  "regex",
  "serde_json",
  "syntect",
+ "uniffi",
+ "vesper-client-foundation",
+]
+
+[[package]]
+name = "vesper-client-rich-blocks"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.21.0",
+ "regex",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+]
+
+[[package]]
+name = "vesper-client-scenes"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+ "vesper-design",
+]
+
+[[package]]
+name = "vesper-client-shell"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+]
+
+[[package]]
+name = "vesper-client-store"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+ "vesper-client-rich-blocks",
+ "vesper-proto",
+]
+
+[[package]]
+name = "vesper-client-workbenches"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "image",
+ "regex",
+ "serde",
+ "serde_json",
  "uniffi",
  "vesper-client-foundation",
 ]
@@ -6330,7 +6417,8 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.8.23",
  "url",
- "vesper-client",
+ "vesper-client-api",
+ "vesper-client-store",
  "vesper-proto",
 ]
 
@@ -6347,7 +6435,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "vesper-app-core",
- "vesper-client",
+ "vesper-client-markdown",
+ "vesper-client-rich-blocks",
+ "vesper-client-store",
  "vesper-harness",
  "vesper-proto",
  "vesper-transport",

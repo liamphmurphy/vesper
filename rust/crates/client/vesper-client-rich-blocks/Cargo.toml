@@ -1,0 +1,13 @@
+[package]
+name = "vesper-client-rich-blocks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable parsers and streaming helpers for Vesper's 23+ rich-block fence types."
+
+[dependencies]
+fancy-regex = "0.21"
+regex = "1"
+serde_json = "1"
+uniffi = "0.33"
+vesper-client-foundation = { path = "../vesper-client-foundation" }

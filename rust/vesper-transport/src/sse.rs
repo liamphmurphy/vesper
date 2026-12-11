@@ -1,4 +1,4 @@
-//! Streaming `/events` SSE client wired to `vesper_client::store::sse_monitors::sse`
+//! Streaming `/events` SSE client wired to `vesper_client_store::sse_monitors::sse`
 //! with automatic reconnect backoff and `Last-Event-ID` cursor replay.
 
 use std::time::Duration;
@@ -6,8 +6,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
-use vesper_client::api::client::api_auth_header;
-use vesper_client::store::sse_monitors::sse::{
+use vesper_client_api::client::api_auth_header;
+use vesper_client_store::sse_monitors::sse::{
     SeReconnectPolicy, SeReconnectState, SeServerEvent, se_reconnect_on_connected,
     se_reconnect_on_disconnected, se_sse_parser_new, se_sse_parser_push_chunk,
 };

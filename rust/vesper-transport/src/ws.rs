@@ -8,7 +8,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
-use vesper_client::api::client::{ApiAuthMethod, api_auth_header};
+use vesper_client_api::client::{ApiAuthMethod, api_auth_header};
 use vesper_proto::local_runner::{ClientFrame, LOCAL_RUNNER_WS_PATH, ServerFrame};
 
 use crate::config::Profile;
