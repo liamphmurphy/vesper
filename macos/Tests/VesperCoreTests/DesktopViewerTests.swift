@@ -174,4 +174,17 @@ final class DesktopViewerTests: XCTestCase {
         XCTAssertEqual(decoded.desktops[0].hostShares, ["/tmp/project"])
         XCTAssertEqual(decoded.desktops[0].snapshots.first?.name, "clean-boot")
     }
+
+    func testAPIErrorLocalizedDescriptionSurfacesServerMessage() {
+        let httpErr: Error = APIError.http(
+            status: 500,
+            message: "start guest Wayland compositor: labwc exited (exit status: 1)"
+        )
+        XCTAssertEqual(
+            httpErr.localizedDescription,
+            "start guest Wayland compositor: labwc exited (exit status: 1)"
+        )
+        let timeoutErr: Error = APIError.timeout
+        XCTAssertEqual(timeoutErr.localizedDescription, "Vesper didn't answer in time.")
+    }
 }

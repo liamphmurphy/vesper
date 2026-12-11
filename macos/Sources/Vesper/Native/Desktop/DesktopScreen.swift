@@ -218,7 +218,8 @@ struct DesktopScreen: View {
                         .foregroundStyle(.orange)
                     Text(err)
                         .font(.system(size: theme.pointSize(.small)))
-                        .lineLimit(2)
+                        .lineLimit(4)
+                        .textSelection(.enabled)
                     Spacer()
                 }
                 .padding(.horizontal, 12)
@@ -576,16 +577,21 @@ struct DesktopScreen: View {
         )
     }
 
+    private static func formatError(_ error: Error) -> String {
+        (error as? APIError)?.userMessage ?? error.localizedDescription
+    }
+
     private func ensureDesktopSession(_ id: String) async {
         guard let client = context.store.client else { return }
         actionPending = true
         defer { actionPending = false }
         do {
-            _ = try await client.request("POST", "/api/v1/desktops/\(id)/desktop-session", timeout: 30)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/desktop-session", timeout: 60)
             await refreshFleet()
             syncConnectionForSelection()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 
@@ -604,19 +610,21 @@ struct DesktopScreen: View {
             await refreshFleet()
             terminalReconnectSeq += 1
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
-    private func refreshFleet() async {
+    private func refreshFleet(clearError: Bool = true) async {
         guard let client = context.store.client else { return }
         loading = true
         defer { loading = false }
         do {
             fleet = try await client.get("/api/v1/desktops", as: DesktopListDTO.self)
-            errorMessage = nil
+            if clearError {
+                errorMessage = nil
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -645,12 +653,13 @@ struct DesktopScreen: View {
         ]
         do {
             let body = try JSONSerialization.data(withJSONObject: payload)
-            let data = try await client.request("POST", "/api/v1/desktops", body: body)
+            let data = try await client.request("POST", "/api/v1/desktops", body: body, timeout: 60)
             let created = try JSONDecoder().decode(DesktopVmDTO.self, from: data)
             await refreshFleet()
             context.navigate("/desktops/\(created.id)")
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 
@@ -659,11 +668,12 @@ struct DesktopScreen: View {
         actionPending = true
         defer { actionPending = false }
         do {
-            _ = try await client.request("POST", "/api/v1/desktops/\(id)/start", timeout: 30)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/start", timeout: 60)
             await refreshFleet()
             syncConnectionForSelection()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 
@@ -677,7 +687,7 @@ struct DesktopScreen: View {
             _ = try await client.request("POST", "/api/v1/desktops/\(id)/stop")
             await refreshFleet()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -694,7 +704,7 @@ struct DesktopScreen: View {
             await refreshFleet()
             if selectedId == id { context.navigate("/desktops") }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -705,7 +715,7 @@ struct DesktopScreen: View {
             _ = try await client.request("PATCH", "/api/v1/desktops/\(id)/control", body: body)
             await refreshFleet()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -735,7 +745,7 @@ struct DesktopScreen: View {
                 frameSentNotice = false
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -748,7 +758,7 @@ struct DesktopScreen: View {
             _ = try await client.request("POST", "/api/v1/desktops/\(desktop.id)/snapshots", body: body)
             await refreshFleet()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
         }
     }
 
@@ -761,11 +771,12 @@ struct DesktopScreen: View {
             connectedDesktopId = nil
         }
         do {
-            _ = try await client.request("POST", "/api/v1/desktops/\(id)/snapshots/\(snapshotId)/restore", timeout: 30)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/snapshots/\(snapshotId)/restore", timeout: 60)
             await refreshFleet()
             syncConnectionForSelection()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.formatError(error)
+            await refreshFleet(clearError: false)
         }
     }
 }
