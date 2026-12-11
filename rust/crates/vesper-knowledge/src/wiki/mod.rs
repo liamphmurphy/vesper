@@ -56,7 +56,7 @@ pub use folder_sync::{
     SYNC_DIRECTION_PUSH_ONLY,
 };
 pub use notes::{MODE_APPEND, MODE_CREATE, MODE_REPLACE, Save, SaveResult};
-pub use pages::open_page;
+pub use pages::{open_page, open_page_for_review};
 pub use vault::{ImportResult, export, split_frontmatter};
 pub use vault_jobs::vault_upload_limit;
 pub use vault_plan::{MAX_VAULT_UPLOAD, VaultEntry, VaultPlan, plan_vault};

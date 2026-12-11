@@ -6,7 +6,7 @@
 //!
 //! - [`service`] is `service.go`; its tests are `service_test.go` plus extras
 //!   in `tests.rs`.
-//! - `list_inbox.sql` is the sqlc `ListInbox` query, verbatim.
+//! - `list_inbox.sql` is the sqlc `ListInbox` query, plus new-page suggestions.
 //! - [`ports`] holds the stand-in provider traits for the Go packages
 //!   `vesper-knowledge` can't depend on (`calendar`, `mail` in `vesper-comms`,
 //!   `customapps` in `vesper-customapps`). They're `Option<Arc<dyn _>>` on the

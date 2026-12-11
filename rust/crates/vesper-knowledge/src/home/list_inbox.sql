@@ -1,4 +1,5 @@
--- Verbatim from the sqlc-generated Go ListInbox (server/internal/store/attention.sql.go).
+-- From the sqlc-generated Go ListInbox (server/internal/store/attention.sql.go),
+-- except that a brand-new page waiting as a suggestion is listed too.
 WITH items AS (
  SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind,
  coalesce(nullif(cs.title, ''), 'Chat')::text AS title, a.action_summary AS summary,
@@ -40,7 +41,9 @@ WITH items AS (
  SELECT 'suggestion:'||v.id,'suggestion',ar.title,v.note,'/wiki/'||ar.path,'','',v.created_at,v.state<>'suggested',
  CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
  FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
- WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id=$4 AND v.state IN ('suggested','published','rejected') AND v.based_on_version_id IS NOT NULL
+ WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id=$4 AND v.state IN ('suggested','published','rejected')
+ -- A new page's first version has no base: list it only while it is (or was) a suggestion.
+ AND (v.based_on_version_id IS NOT NULL OR v.state <> 'published')
  UNION ALL
  SELECT 'mockup:'||v.id,'mockup',ar.title,
  CASE v.review_state WHEN 'pending' THEN 'Mockup '||v.label||' is waiting for your approval'

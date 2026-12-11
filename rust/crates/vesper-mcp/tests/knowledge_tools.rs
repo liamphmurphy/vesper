@@ -426,3 +426,45 @@ async fn create_page_from_a_persons_chat_publishes_a_page_they_can_open() {
         .expect("read_artifact private");
     assert_eq!(read["title"], "Private plans", "{read}");
 }
+
+#[tokio::test]
+async fn a_suggested_new_page_can_be_reviewed_and_reaches_the_inbox() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let out = h
+        .dispatch(
+            "create_page",
+            json!({"title": "Proposal", "folder": "notes", "body": "Idea.", "suggest": true}),
+        )
+        .await
+        .expect("create_page suggest");
+    assert_eq!(out["state"], "suggested", "{out}");
+    let id = out["id"].as_str().unwrap().to_owned();
+    let version = out["version_id"].as_str().unwrap().to_owned();
+
+    for reference in [id.as_str(), "notes/Proposal"] {
+        let reviews = h
+            .dispatch("list_page_reviews", json!({"ref": reference}))
+            .await
+            .unwrap_or_else(|e| panic!("list_page_reviews {reference}: {e:?}"));
+        assert_eq!(reviews["page_id"], json!(id), "{reviews}");
+        assert!(reviews.to_string().contains(&version), "{reviews}");
+    }
+
+    let inbox = h
+        .dispatch("list_inbox", json!({}))
+        .await
+        .expect("list_inbox");
+    assert!(
+        inbox.to_string().contains(&format!("suggestion:{version}")),
+        "{inbox}"
+    );
+
+    h.dispatch(
+        "withdraw_suggestion",
+        json!({"ref": id, "version_id": version}),
+    )
+    .await
+    .expect("withdraw_suggestion");
+}

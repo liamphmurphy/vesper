@@ -846,7 +846,7 @@ WITH items AS (
  SELECT 'suggestion:'||v.id,'suggestion',ar.title,v.note,'/wiki/'||ar.path,'','',v.created_at,v.state<>'suggested',
  CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
  FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
- WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ar.workspace_id=$1 AND v.state IN ('suggested','published','rejected') AND v.based_on_version_id IS NOT NULL
+ WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ar.workspace_id=$1 AND v.state IN ('suggested','published','rejected') AND (v.based_on_version_id IS NOT NULL OR v.state <> 'published')
  UNION ALL
  SELECT 'mockup:'||v.id,'mockup',ar.title,
  CASE v.review_state WHEN 'pending' THEN 'Mockup '||v.label||' is waiting for your approval'
