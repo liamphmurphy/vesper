@@ -1,0 +1,58 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 34,
+  "spacing": 6,
+  "modules-left": [
+    "custom/launcher",
+    "custom/terminal",
+    "custom/browser",
+    "custom/files",
+    "wlr/taskbar"
+  ],
+  "modules-right": [
+    "cpu",
+    "memory",
+    "clock"
+  ],
+  "custom/launcher": {
+    "format": "Apps",
+    "tooltip": false,
+    "on-click": "sh -c 'pkill -x wofi || wofi --show drun --conf /etc/xdg/wofi/config --style /etc/xdg/wofi/style.css'"
+  },
+  "custom/terminal": {
+    "format": "Terminal",
+    "tooltip": false,
+    "on-click": "foot"
+  },
+  "custom/browser": {
+    "format": "Browser",
+    "tooltip": false,
+    "on-click": "vesper-browser"
+  },
+  "custom/files": {
+    "format": "Files",
+    "tooltip": false,
+    "on-click": "thunar"
+  },
+  "wlr/taskbar": {
+    "format": "{icon} {title:.22}",
+    "icon-size": 16,
+    "icon-theme": "Adwaita",
+    "tooltip-format": "{title}",
+    "on-click": "minimize-raise",
+    "on-click-middle": "close"
+  },
+  "cpu": {
+    "interval": 10,
+    "format": "CPU {usage}%"
+  },
+  "memory": {
+    "interval": 10,
+    "format": "RAM {percentage}%"
+  },
+  "clock": {
+    "interval": 30,
+    "format": "{:%a %b %d  %H:%M}"
+  }
+}

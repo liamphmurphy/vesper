@@ -1,0 +1,8 @@
+show=drun
+width=520
+height=380
+allow_images=true
+image_size=24
+insensitive=true
+prompt=Search apps...
+no_actions=true

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Chromium Browser
+Comment=Browse the web inside Vesper Desktop
+Exec=vesper-browser %U
+Icon=chromium
+Type=Application
+Categories=Network;WebBrowser;
+Terminal=false

@@ -125,12 +125,22 @@ EOF
 
 compute_desktop_rootfs_inputs_hash() {
   local rootfs_hash="$1"
+  local desktop_files
+  desktop_files="$(
+    cd "${repo_root}" && find deploy/microvm/desktop -type f ! -name '.DS_Store' | LC_ALL=C sort
+  )"
   {
-    printf 'format=desktop-rootfs-inputs-v1\n'
+    printf 'format=desktop-rootfs-inputs-v2\n'
     printf 'rootfs_inputs=%s\n' "${rootfs_hash}"
     for rel in deploy/microvm/desktop-rootfs.Dockerfile deploy/microvm/labwc-rc.xml; do
       printf '%s  %s\n' "$(sha256_file "${repo_root}/${rel}")" "${rel}"
     done
+    while IFS= read -r rel; do
+      [[ -n "${rel}" ]] || continue
+      printf '%s  %s\n' "$(sha256_file "${repo_root}/${rel}")" "${rel}"
+    done <<EOF
+${desktop_files}
+EOF
   } | sha256_stdin
 }
 
@@ -344,6 +354,7 @@ fi
 if [[ "${need_desktop_rootfs}" = true ]]; then
   echo "Building desktop rootfs stage image (${desktop_rootfs_reason})..."
   cp "${script_dir}/labwc-rc.xml" "${tmpdir}/labwc-rc.xml"
+  cp -R "${script_dir}/desktop" "${tmpdir}/desktop"
   docker build \
     --platform linux/arm64 \
     --build-arg "ROOTFS_IMAGE=vesper/agent-rootfs:dev" \

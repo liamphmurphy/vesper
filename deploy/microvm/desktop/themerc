@@ -1,0 +1,40 @@
+# VesperDark — clean dark window decoration theme for labwc (Openbox format).
+border.width: 1
+padding.width: 8
+padding.height: 6
+window.handle.width: 0
+
+window.active.title.bg: flat solid
+window.active.title.bg.color: #1c2230
+window.active.label.text.color: #e6edf3
+window.active.button.unpressed.image.color: #b4bfd0
+window.active.border.color: #3b82f6
+
+window.inactive.title.bg: flat solid
+window.inactive.title.bg.color: #151a24
+window.inactive.label.text.color: #7d8799
+window.inactive.button.unpressed.image.color: #6b7688
+window.inactive.border.color: #262f40
+
+window.label.text.justify: center
+
+menu.width.min: 180
+menu.width.max: 280
+menu.border.width: 1
+menu.border.color: #2e384d
+menu.items.bg: flat solid
+menu.items.bg.color: #1a202e
+menu.items.text.color: #e2e8f0
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #2c4a7c
+menu.items.active.text.color: #ffffff
+menu.separator.width: 1
+menu.separator.padding.width: 6
+menu.separator.padding.height: 4
+menu.separator.color: #2c364a
+
+osd.bg: flat solid
+osd.bg.color: #1a202e
+osd.border.width: 1
+osd.border.color: #3b82f6
+osd.label.text.color: #e6edf3
