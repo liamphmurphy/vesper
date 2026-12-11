@@ -595,10 +595,10 @@ whole. The web route, `dev-terminal.tsx` and the `@xterm/xterm` and `@xterm/addo
 browser `/dev` is a 404. Settings' Dev workspace section and "Open in Dev workspace" buttons stay on the web, and
 their link to `/dev` opens the native screen.
 
-- **Emulator.** SwiftTerm, vendored in `macos/Vendor/SwiftTerm` (MIT, tag `v1.18.0`, about 1.5 MB of Swift, no
-  modifications; see its README). It builds with SwiftPM alone, so the package still fetches nothing.
-  libghostty would have needed Zig and a prebuilt xcframework. `v1.18.0` is the last tag whose library target
-  needs no build-tool plugin.
+- **Emulator.** SwiftTerm, vendored in `macos/Vendor/SwiftTerm` (MIT, tag `v1.21.0`, about 1.5 MB of Swift, no
+  modifications beyond committing the generated `SwiftTermBuildInfo.swift` in place of upstream's git
+  build-tool plugin; see its README). It builds with SwiftPM alone, so the package still fetches nothing.
+  libghostty would have needed Zig and a prebuilt xcframework.
 - **Stream.** The same PTY WebSocket the web used: `ws(s)://<host the app reaches Vesper at>:<workspace
   port>/ws?cols=&rows=` with the session cookie and Vesper's `Origin` (the runner refuses other origins).
   Output is binary frames, keystrokes go out as binary frames, and resizes go as `{"type":"resize",…}` text
