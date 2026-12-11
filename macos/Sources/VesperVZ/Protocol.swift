@@ -145,23 +145,9 @@ struct VirtioFsSpecWire: Equatable, Sendable, Codable {
     }
 }
 
-struct MacOsBootWire: Equatable, Sendable, Codable {
-    /// Base64-encoded `VZMacHardwareModel` data representation.
-    let hardwareModel: String
-    let auxStoragePath: String
-    let machineIdPath: String
-
-    enum CodingKeys: String, CodingKey {
-        case hardwareModel = "hardware_model"
-        case auxStoragePath = "aux_storage_path"
-        case machineIdPath = "machine_id_path"
-    }
-}
-
 struct StartParams: Equatable, Sendable, Codable {
     let kernelPath: String
     let commandLine: String
-    let macos: MacOsBootWire?
     let cpus: UInt32
     let memoryBytes: UInt64
     let drives: [DriveSpecWire]
@@ -172,7 +158,6 @@ struct StartParams: Equatable, Sendable, Codable {
     enum CodingKeys: String, CodingKey {
         case kernelPath = "kernel_path"
         case commandLine = "command_line"
-        case macos
         case cpus
         case memoryBytes = "memory_bytes"
         case drives
@@ -184,7 +169,6 @@ struct StartParams: Equatable, Sendable, Codable {
     init(
         kernelPath: String = "",
         commandLine: String = "",
-        macos: MacOsBootWire? = nil,
         cpus: UInt32 = 2,
         memoryBytes: UInt64 = 512 << 20,
         drives: [DriveSpecWire] = [],
@@ -194,7 +178,6 @@ struct StartParams: Equatable, Sendable, Codable {
     ) {
         self.kernelPath = kernelPath
         self.commandLine = commandLine
-        self.macos = macos
         self.cpus = cpus
         self.memoryBytes = memoryBytes
         self.drives = drives
@@ -207,7 +190,6 @@ struct StartParams: Equatable, Sendable, Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.kernelPath = try c.decodeIfPresent(String.self, forKey: .kernelPath) ?? ""
         self.commandLine = try c.decodeIfPresent(String.self, forKey: .commandLine) ?? ""
-        self.macos = try c.decodeIfPresent(MacOsBootWire.self, forKey: .macos)
         self.cpus = try c.decodeIfPresent(UInt32.self, forKey: .cpus) ?? 2
         self.memoryBytes = try c.decodeIfPresent(UInt64.self, forKey: .memoryBytes) ?? VesperVZConstants.minMemoryBytes
         self.drives = try c.decodeIfPresent([DriveSpecWire].self, forKey: .drives) ?? []

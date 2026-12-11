@@ -51,7 +51,7 @@ private final class SocketListenerDelegate: NSObject, VZVirtioSocketListenerDele
 @available(macOS 13.0, *)
 struct AppleVZFactory: VMFactory {
     func startVM(params: StartParams, onAccept: @escaping AcceptedVsockHandler) async throws -> any ManagedVM {
-        if params.kernelPath.isEmpty && params.macos == nil {
+        if params.kernelPath.isEmpty {
             throw VesperVZError.invalidConfig("microvm: kernel_path is required")
         }
         if params.drives.isEmpty {
@@ -61,12 +61,7 @@ struct AppleVZFactory: VMFactory {
         let cpus = max(1, Int(params.cpus))
         let mem = max(VesperVZConstants.minMemoryBytes, params.memoryBytes)
 
-        let vmCfg: VZVirtualMachineConfiguration
-        if let macBoot = params.macos {
-            vmCfg = try Self.makeMacOSConfig(boot: macBoot, cpus: cpus, mem: mem)
-        } else {
-            vmCfg = try Self.makeLinuxConfig(params: params, cpus: cpus, mem: mem)
-        }
+        let vmCfg = try Self.makeLinuxConfig(params: params, cpus: cpus, mem: mem)
 
         // Serial console pipes -> bounded ConsoleRing.
         let inPipe = Pipe()
@@ -120,10 +115,7 @@ struct AppleVZFactory: VMFactory {
         // AF_VSOCK device (zero virtio-net devices by design).
         vmCfg.socketDevices = [VZVirtioSocketDeviceConfiguration()]
 
-        // macOS guests have no virtio balloon driver; their memory stays fixed.
-        if params.macos == nil {
-            vmCfg.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
-        }
+        vmCfg.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
 
         vmCfg.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
@@ -192,57 +184,6 @@ struct AppleVZFactory: VMFactory {
         cfg.memorySize = mem
         cfg.platform = VZGenericPlatformConfiguration()
         return cfg
-    }
-
-    private static func makeMacOSConfig(
-        boot: MacOsBootWire,
-        cpus: Int,
-        mem: UInt64
-    ) throws -> VZVirtualMachineConfiguration {
-        guard let hwData = Data(base64Encoded: boot.hardwareModel),
-              let hw = VZMacHardwareModel(dataRepresentation: hwData)
-        else {
-            throw VesperVZError.invalidConfig("vz mac hardware model: invalid base64 or representation")
-        }
-        guard hw.isSupported else {
-            throw VesperVZError.unsupported("microvm: this Mac can't run the golden image's macOS hardware model")
-        }
-        let aux = VZMacAuxiliaryStorage(contentsOf: URL(fileURLWithPath: boot.auxStoragePath))
-        let machineId = try loadOrCreateMachineID(path: boot.machineIdPath)
-
-        let platform = VZMacPlatformConfiguration()
-        platform.hardwareModel = hw
-        platform.auxiliaryStorage = aux
-        platform.machineIdentifier = machineId
-
-        let cfg = VZVirtualMachineConfiguration()
-        cfg.bootLoader = VZMacOSBootLoader()
-        cfg.cpuCount = cpus
-        cfg.memorySize = mem
-        cfg.platform = platform
-
-        let gfx = VZMacGraphicsDeviceConfiguration()
-        gfx.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: 1280, heightInPixels: 800, pixelsPerInch: 80)]
-        cfg.graphicsDevices = [gfx]
-        return cfg
-    }
-
-    private static func loadOrCreateMachineID(path: String) throws -> VZMacMachineIdentifier {
-        guard !path.isEmpty else {
-            throw VesperVZError.invalidConfig("microvm: macos.machine_id_path is required")
-        }
-        let url = URL(fileURLWithPath: path)
-        if FileManager.default.fileExists(atPath: path) {
-            let data = try Data(contentsOf: url)
-            guard let id = VZMacMachineIdentifier(dataRepresentation: data) else {
-                throw VesperVZError.invalidConfig("vz mac machine identifier \(path): invalid representation")
-            }
-            return id
-        }
-        let id = VZMacMachineIdentifier()
-        try id.dataRepresentation.write(to: url, options: .atomic)
-        _ = chmod(path, 0o600)
-        return id
     }
 }
 

@@ -7,7 +7,7 @@ import VesperCore
 /// - `Live`: streaming touched files, inline diffs with per-line Mid-Turn Steer,
 ///   run scripts, and Custom App / mockup previews.
 /// - `Branch`: full `ChatCodeInspectorView` (multi-repo tree, Shiki diffs, commits, review comments).
-/// - `Visual`: auto-surfaced Before/After screenshot captures (`screenshot` / `mac --screenshot`)
+/// - `Visual`: auto-surfaced Before/After screenshot captures (`screenshot`)
 ///   and the embedded live Playground (`Preview | Logs`) when active.
 /// - `Trace`: `ChatActivityInspectorView` (`List | Graph` Run DAG, live steps, and turn telemetry).
 struct ChatTurnInspectorView: View {
@@ -685,7 +685,7 @@ struct ChatTurnInspectorView: View {
                 Circle()
                     .fill(Color.blue)
                     .frame(width: 7, height: 7)
-                Text("Live Visual Previews · screenshot / mac --screenshot")
+                Text("Live Visual Previews · screenshot")
                     .font(.system(size: theme.pointSize(.small), weight: .semibold))
                     .foregroundStyle(p.text)
                 Spacer()
@@ -700,7 +700,7 @@ struct ChatTurnInspectorView: View {
             }
 
             if visualCaptures.isEmpty {
-                Text("Before/After screenshots captured during coding turns (`screenshot` / `mac --screenshot` + `save_file`) appear here automatically alongside any active Playground.")
+                Text("Before/After screenshots captured during coding turns (`screenshot` + `save_file`) appear here automatically alongside any active Playground.")
                     .font(.system(size: theme.pointSize(.micro)))
                     .foregroundStyle(p.secondaryText)
                     .padding(12)

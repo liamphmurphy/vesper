@@ -611,7 +611,7 @@ private struct PersonaDetailView: View {
                     selection: $vmUnfree
                 )
                 vmCapRow(
-                    title: "macOS guest VM",
+                    title: "macOS builds (sandbox)",
                     subtitle: "Run offline macOS builds & Swift tests via the mac CLI.",
                     symbol: "desktopcomputer",
                     selection: $vmMac

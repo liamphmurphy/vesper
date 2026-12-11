@@ -25,7 +25,7 @@ RUN mkdir -p /dev /proc /sys /tmp /run /mnt \
  && chown 1000:1000 /workspace /home/node
 
 COPY vesper-guest-agent /sbin/init
-# `mac`: runs a command in the run's macOS guest VM (cmd/vesper-mac).
+# `mac`: runs a command in the run's host macOS build sandbox (vesper-mac).
 COPY mac /usr/local/bin/mac
 # `screenshot`: saves a PNG of a web page (cmd/vesper-screenshot).
 COPY screenshot /usr/local/bin/screenshot

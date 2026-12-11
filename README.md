@@ -74,7 +74,7 @@ Vesper's native SwiftUI chat is built for both everyday thinking and deep engine
 
 - **Native macOS workbench**: full-height Liquid Glass sidebar, unified toolbar, native window tabs (`⌘T`, `⌘`-click any sidebar item to open in a new tab), a collapsible right inspector rail (with floating pop-out/re-dock panels), native SwiftUI **Command Palette** (`⌘K`), and a grouped native **Settings** window (`⌘,`).
 - **System integration**: menu bar extra with live run and **Needs you** counts, Dock badge and quick-action menu, Notification Center alerts with inline **Approve / Decline / Reply**, global **Quick Capture** (`⌥⇧Space`), **Screenshot to Chat** (`⌥⇧S`), Show/Hide shortcut, Touch ID gate for approvals, `vesper://` deep links, Time Machine exclusion for VM disks, scheduled encrypted backups, and automatic slot throttling under thermal pressure or Low Power Mode ([all native features](docs/dev/mac-native-features.md)).
-- **Self-contained local runtime**: bundles Postgres 17, local file storage, and an **Apple Virtualization** microVM runner—no Docker Desktop, external database, or cloud sync required. Optionally add headless **macOS guest VMs** (`make mac-golden`) so coding personas can build and test Swift/Xcode projects natively via `mac`.
+- **Self-contained local runtime**: bundles Postgres 17, local file storage, and an **Apple Virtualization** microVM runner—no Docker Desktop, external database, or cloud sync required. Coding personas build and test Swift/Xcode projects natively via `mac` in a network-off host `sandbox-exec` sandbox.
 
 ## Apps with a persona beside you
 
@@ -164,7 +164,6 @@ git clone https://github.com/liamphmurphy/Vesper.git
 cd Vesper
 make mac-app    # auto-rebuild stale VM images, build/sign Vesper.app, install to /Applications
 make test-mac   # run Swift tests
-make mac-golden # optional: set up headless macOS guest VM for `mac` builds
 ```
 
 Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain and macOS privacy grants survive rebuilds ([`macos/README.md`](macos/README.md)). Releases are built and published from version tags via [`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml) ([updates](docs/dev/mac-updates.md)).

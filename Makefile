@@ -3,7 +3,7 @@
 # on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -157,25 +157,3 @@ reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blob
 # The native macOS app lives in macos/.
 mac-app: ## Auto-rebuild VM images if needed, build Vesper.app, and install to /Applications
 	@scripts/install-mac-app.sh
-
-# macOS guest VM golden image for personas' `mac` command (Apple Silicon only).
-# Optional overrides: MACOS_GOLDEN_DIR, VESPER_MACOS_SOURCE, VESPER_USER_DATA_DIR.
-mac-golden: ## Set up the macOS VM golden image for `mac` (installs tart via Homebrew if missing)
-	@set -euo pipefail; \
-	if [ "$$(uname -s)/$$(uname -m)" != "Darwin/arm64" ]; then \
-	  echo "mac-golden needs an Apple Silicon Mac (Darwin/arm64)." >&2; exit 1; \
-	fi; \
-	pkgs=""; \
-	command -v tart >/dev/null 2>&1 || pkgs="$$pkgs openai/tools/tart"; \
-	if [ -n "$$pkgs" ]; then \
-	  if ! command -v brew >/dev/null 2>&1; then \
-	    echo "Missing prerequisites ($${pkgs# }) and Homebrew is not installed." >&2; exit 1; \
-	  fi; \
-	  echo "Installing prerequisites via Homebrew:$$pkgs"; \
-	  brew install $$pkgs; \
-	fi; \
-	if [ -n "$(MACOS_GOLDEN_DIR)" ]; then \
-	  deploy/microvm/macos-golden.sh "$(MACOS_GOLDEN_DIR)"; \
-	else \
-	  deploy/microvm/macos-golden.sh; \
-	fi
