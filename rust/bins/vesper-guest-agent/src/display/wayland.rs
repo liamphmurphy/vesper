@@ -58,6 +58,17 @@ pub trait DisplayBackend: Send {
     fn geometry(&self) -> DisplayGeometry;
     fn capabilities(&self) -> u32;
     fn capture_frame(&mut self, full_keyframe: bool) -> Result<Option<CapturedFrame>, String>;
+    /// Polls for the next captured frame without blocking longer than `wait`.
+    /// Returning `Ok(None)` means no compositor damage arrived within `wait`
+    /// while any in-flight `copy_with_damage` stays armed for the next poll.
+    fn capture_frame_poll(
+        &mut self,
+        full_keyframe: bool,
+        wait: Duration,
+    ) -> Result<Option<CapturedFrame>, String> {
+        let _ = wait;
+        self.capture_frame(full_keyframe)
+    }
     fn resize(
         &mut self,
         width: u32,
@@ -212,6 +223,26 @@ struct BoundGlobals {
     data_control_mgr: Option<(u32, u32)>,
 }
 
+enum CaptureStage {
+    AwaitingBuffer {
+        chosen_buf: Option<(u32, u32, u32, u32)>,
+    },
+    AwaitingReady {
+        fmt: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        flags: u32,
+        damage: Vec<DamageRect>,
+    },
+}
+
+struct PendingCapture {
+    frame_id: u32,
+    full_keyframe: bool,
+    stage: CaptureStage,
+}
+
 /// Pure-Rust Wayland client speaking wlroots protocols directly over a Unix socket.
 pub struct WaylandBackend {
     conn: WlConn,
@@ -230,6 +261,8 @@ pub struct WaylandBackend {
     shm_pool_id: Option<u32>,
     shm_buffer_id: Option<u32>,
     shm_dims: (u32, u32, u32, u32), // (w, h, stride, format)
+    pending_capture: Option<PendingCapture>,
+    ready_frame: Option<CapturedFrame>,
     start_instant: Instant,
 }
 
@@ -260,6 +293,8 @@ impl WaylandBackend {
             shm_pool_id: None,
             shm_buffer_id: None,
             shm_dims: (0, 0, 0, 0),
+            pending_capture: None,
+            ready_frame: None,
             start_instant: Instant::now(),
         };
         backend.bootstrap()?;
@@ -663,9 +698,228 @@ impl WaylandBackend {
         Ok(buf_id)
     }
 
+    fn cancel_pending_capture(&mut self) {
+        if let Some(pending) = self.pending_capture.take() {
+            let _ = self
+                .conn
+                .send(&WlBuilder::new().finish(pending.frame_id, 1));
+        }
+    }
+
+    fn start_capture(&mut self, full_keyframe: bool) -> Result<(), String> {
+        let (mgr_id, _) = self
+            .globals
+            .screencopy_mgr
+            .ok_or_else(|| "zwlr_screencopy_manager_v1 not bound".to_owned())?;
+        let output_id = self
+            .globals
+            .wl_output
+            .ok_or_else(|| "wl_output not bound".to_owned())?;
+
+        let frame_id = self.conn.alloc_id();
+        // overlay_cursor = 1 so the guest cursor renders directly in the framebuffer.
+        self.conn
+            .send(
+                &WlBuilder::new()
+                    .put_u32(frame_id)
+                    .put_i32(1)
+                    .put_u32(output_id)
+                    .finish(mgr_id, 0),
+            )
+            .map_err(|e| format!("capture_output: {e}"))?;
+        self.pending_capture = Some(PendingCapture {
+            frame_id,
+            full_keyframe,
+            stage: CaptureStage::AwaitingBuffer { chosen_buf: None },
+        });
+        Ok(())
+    }
+
+    fn begin_screencopy_transfer(
+        &mut self,
+        frame_id: u32,
+        full_keyframe: bool,
+        chosen_buf: Option<(u32, u32, u32, u32)>,
+    ) -> Result<CaptureStage, String> {
+        let Some((fmt, width, height, stride)) = chosen_buf else {
+            let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
+            return Err("compositor offered no supported 32-bit SHM pixel format".into());
+        };
+        let (_, mgr_ver) = self
+            .globals
+            .screencopy_mgr
+            .ok_or_else(|| "zwlr_screencopy_manager_v1 not bound".to_owned())?;
+        let wl_buf_id = self.ensure_shm_buffer(width, height, stride, fmt)?;
+        let copy_op: u16 = if !full_keyframe && mgr_ver >= 2 { 2 } else { 0 };
+        self.conn
+            .send(
+                &WlBuilder::new()
+                    .put_u32(wl_buf_id)
+                    .finish(frame_id, copy_op),
+            )
+            .map_err(|e| format!("screencopy copy: {e}"))?;
+        Ok(CaptureStage::AwaitingReady {
+            fmt,
+            width,
+            height,
+            stride,
+            flags: 0,
+            damage: Vec::new(),
+        })
+    }
+
+    fn handle_capture_event(&mut self, mut msg: WlMsg) -> Result<bool, String> {
+        let is_capture = self
+            .pending_capture
+            .as_ref()
+            .is_some_and(|p| p.frame_id == msg.object_id);
+        if !is_capture {
+            return Ok(false);
+        }
+        if !msg.fds.is_empty() {
+            let extra = std::mem::take(&mut msg.fds);
+            self.conn.reclaim_fds(extra);
+        }
+        let Some(mut pending) = self.pending_capture.take() else {
+            return Ok(true);
+        };
+        let frame_id = pending.frame_id;
+        let full_keyframe = pending.full_keyframe;
+        let mgr_ver = self.globals.screencopy_mgr.map_or(1, |(_, v)| v);
+
+        match &mut pending.stage {
+            CaptureStage::AwaitingBuffer { chosen_buf } => match msg.opcode {
+                0 => {
+                    // buffer(format, width, height, stride)
+                    let mut rd = WlReader::new(&mut msg);
+                    let fmt = rd.u32().map_err(|e| format!("buffer fmt: {e}"))?;
+                    let w = rd.u32().map_err(|e| format!("buffer w: {e}"))?;
+                    let h = rd.u32().map_err(|e| format!("buffer h: {e}"))?;
+                    let stride = rd.u32().map_err(|e| format!("buffer stride: {e}"))?;
+                    if matches!(
+                        fmt,
+                        WL_SHM_FORMAT_ARGB8888
+                            | WL_SHM_FORMAT_XRGB8888
+                            | WL_SHM_FORMAT_ABGR8888
+                            | WL_SHM_FORMAT_XBGR8888
+                    ) {
+                        *chosen_buf = Some((fmt, w, h, stride));
+                    }
+                    if mgr_ver < 3 {
+                        pending.stage =
+                            self.begin_screencopy_transfer(frame_id, full_keyframe, *chosen_buf)?;
+                    }
+                    self.pending_capture = Some(pending);
+                }
+                6 => {
+                    // buffer_done (v3)
+                    let chosen = *chosen_buf;
+                    pending.stage =
+                        self.begin_screencopy_transfer(frame_id, full_keyframe, chosen)?;
+                    self.pending_capture = Some(pending);
+                }
+                3 => {
+                    // failed
+                    let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
+                }
+                _ => {
+                    self.pending_capture = Some(pending);
+                }
+            },
+            CaptureStage::AwaitingReady {
+                fmt,
+                width,
+                height,
+                stride,
+                flags,
+                damage,
+            } => match msg.opcode {
+                1 => {
+                    let mut rd = WlReader::new(&mut msg);
+                    *flags = rd.u32().unwrap_or(0);
+                    self.pending_capture = Some(pending);
+                }
+                4 => {
+                    let mut rd = WlReader::new(&mut msg);
+                    if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (rd.u32(), rd.u32(), rd.u32(), rd.u32()) {
+                        damage.push(DamageRect {
+                            x,
+                            y,
+                            width: w,
+                            height: h,
+                        });
+                    }
+                    self.pending_capture = Some(pending);
+                }
+                2 => {
+                    // ready: finalize and destroy one-shot screencopy frame.
+                    let (fmt, width, height, stride, flags) =
+                        (*fmt, *width, *height, *stride, *flags);
+                    let damage = std::mem::take(damage);
+                    let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
+
+                    self.geometry.width = width;
+                    self.geometry.height = height;
+
+                    let shm = self
+                        .shm
+                        .as_ref()
+                        .ok_or_else(|| "missing shm buffer after capture".to_owned())?;
+                    let y_invert = (flags & SCREENCOPY_FLAG_Y_INVERT) != 0;
+                    let swap_rb = matches!(fmt, WL_SHM_FORMAT_ABGR8888 | WL_SHM_FORMAT_XBGR8888);
+                    let force_opaque =
+                        matches!(fmt, WL_SHM_FORMAT_XRGB8888 | WL_SHM_FORMAT_XBGR8888);
+
+                    let tiles = extract_tiles_from_bgra(
+                        shm.as_slice(),
+                        width,
+                        height,
+                        stride,
+                        y_invert,
+                        swap_rb,
+                        force_opaque,
+                        &damage,
+                        full_keyframe,
+                    )?;
+                    if !tiles.is_empty() {
+                        let timestamp_us = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
+                        self.ready_frame = Some(CapturedFrame {
+                            timestamp_us,
+                            width,
+                            height,
+                            scale_x100: self.geometry.scale_x100,
+                            tiles,
+                        });
+                    }
+                }
+                3 => {
+                    // failed
+                    let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
+                }
+                _ => {
+                    self.pending_capture = Some(pending);
+                }
+            },
+        }
+        Ok(true)
+    }
+
     fn drain_pending_events(&mut self) {
-        while let Ok(Some(msg)) = self.conn.try_recv(Duration::from_millis(1)) {
-            self.handle_background_event(msg);
+        while let Ok(Some(msg)) = self.conn.try_recv(Duration::ZERO) {
+            if msg.object_id == WL_DISPLAY_ID && msg.opcode == 0 {
+                continue;
+            }
+            if self
+                .pending_capture
+                .as_ref()
+                .is_some_and(|p| p.frame_id == msg.object_id)
+            {
+                let _ = self.handle_capture_event(msg);
+            } else {
+                self.handle_background_event(msg);
+            }
         }
     }
 }
@@ -687,174 +941,75 @@ impl DisplayBackend for WaylandBackend {
     }
 
     fn capture_frame(&mut self, full_keyframe: bool) -> Result<Option<CapturedFrame>, String> {
-        let (mgr_id, mgr_ver) = self
-            .globals
-            .screencopy_mgr
-            .ok_or_else(|| "zwlr_screencopy_manager_v1 not bound".to_owned())?;
-        let output_id = self
-            .globals
-            .wl_output
-            .ok_or_else(|| "wl_output not bound".to_owned())?;
+        self.capture_frame_poll(full_keyframe, Duration::from_secs(2))
+    }
 
-        let frame_id = self.conn.alloc_id();
-        // overlay_cursor = 1 so the guest cursor renders directly in the framebuffer.
-        self.conn
-            .send(
-                &WlBuilder::new()
-                    .put_u32(frame_id)
-                    .put_i32(1)
-                    .put_u32(output_id)
-                    .finish(mgr_id, 0),
-            )
-            .map_err(|e| format!("capture_output: {e}"))?;
+    fn capture_frame_poll(
+        &mut self,
+        full_keyframe: bool,
+        wait: Duration,
+    ) -> Result<Option<CapturedFrame>, String> {
+        if full_keyframe {
+            self.ready_frame = None;
+            if self
+                .pending_capture
+                .as_ref()
+                .is_some_and(|p| !p.full_keyframe)
+            {
+                self.cancel_pending_capture();
+            }
+        }
 
-        let mut chosen_buf: Option<(u32, u32, u32, u32)> = None;
+        if let Some(frame) = self.ready_frame.take() {
+            return Ok(Some(frame));
+        }
+
+        if self.pending_capture.is_none() {
+            self.start_capture(full_keyframe)?;
+        }
+
+        let deadline = Instant::now() + wait;
         loop {
-            let mut msg = self
-                .conn
-                .recv()
-                .map_err(|e| format!("screencopy buffer wait: {e}"))?;
-            if msg.object_id != frame_id {
-                self.handle_background_event(msg);
-                continue;
+            if let Some(frame) = self.ready_frame.take() {
+                return Ok(Some(frame));
             }
-            if !msg.fds.is_empty() {
-                let extra = std::mem::take(&mut msg.fds);
-                self.conn.reclaim_fds(extra);
+            if self.pending_capture.is_none() {
+                return Ok(None);
             }
-            match msg.opcode {
-                0 => {
-                    // buffer(format, width, height, stride)
-                    let mut rd = WlReader::new(&mut msg);
-                    let fmt = rd.u32().map_err(|e| format!("buffer fmt: {e}"))?;
-                    let w = rd.u32().map_err(|e| format!("buffer w: {e}"))?;
-                    let h = rd.u32().map_err(|e| format!("buffer h: {e}"))?;
-                    let stride = rd.u32().map_err(|e| format!("buffer stride: {e}"))?;
-                    if matches!(
-                        fmt,
-                        WL_SHM_FORMAT_ARGB8888
-                            | WL_SHM_FORMAT_XRGB8888
-                            | WL_SHM_FORMAT_ABGR8888
-                            | WL_SHM_FORMAT_XBGR8888
-                    ) {
-                        chosen_buf = Some((fmt, w, h, stride));
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match self.conn.try_recv(rem) {
+                Ok(Some(mut msg)) => {
+                    if msg.object_id == WL_DISPLAY_ID && msg.opcode == 0 {
+                        let mut rd = WlReader::new(&mut msg);
+                        let obj = rd.u32().unwrap_or(0);
+                        let code = rd.u32().unwrap_or(0);
+                        let text = rd.str().unwrap_or_default();
+                        self.cancel_pending_capture();
+                        return Err(format!("wl_display error obj={obj} code={code}: {text}"));
                     }
-                    // Version < 3 has no `buffer_done` event; proceed immediately.
-                    if mgr_ver < 3 {
-                        break;
+                    if self
+                        .pending_capture
+                        .as_ref()
+                        .is_some_and(|p| p.frame_id == msg.object_id)
+                    {
+                        self.handle_capture_event(msg)?;
+                    } else {
+                        self.handle_background_event(msg);
                     }
                 }
-                6 => break, // buffer_done (v3)
-                3 => {
-                    let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
-                    return Ok(None);
+                Ok(None) => return Ok(None),
+                Err(e) => {
+                    self.cancel_pending_capture();
+                    return Err(format!("screencopy recv: {e}"));
                 }
-                _ => {}
+            }
+            if let Some(frame) = self.ready_frame.take() {
+                return Ok(Some(frame));
+            }
+            if Instant::now() >= deadline && !self.conn.has_buffered_msg() {
+                return Ok(None);
             }
         }
-
-        let Some((fmt, width, height, stride)) = chosen_buf else {
-            let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
-            return Err("compositor offered no supported 32-bit SHM pixel format".into());
-        };
-
-        let wl_buf_id = self.ensure_shm_buffer(width, height, stride, fmt)?;
-        let copy_op: u16 = if !full_keyframe && mgr_ver >= 2 { 2 } else { 0 };
-        self.conn
-            .send(
-                &WlBuilder::new()
-                    .put_u32(wl_buf_id)
-                    .finish(frame_id, copy_op),
-            )
-            .map_err(|e| format!("screencopy copy: {e}"))?;
-
-        let mut flags: u32 = 0;
-        let mut damage: Vec<DamageRect> = Vec::new();
-        let ready: bool;
-        loop {
-            let mut msg = self
-                .conn
-                .recv()
-                .map_err(|e| format!("screencopy ready wait: {e}"))?;
-            if msg.object_id != frame_id {
-                self.handle_background_event(msg);
-                continue;
-            }
-            if !msg.fds.is_empty() {
-                let extra = std::mem::take(&mut msg.fds);
-                self.conn.reclaim_fds(extra);
-            }
-            match msg.opcode {
-                1 => {
-                    let mut rd = WlReader::new(&mut msg);
-                    flags = rd.u32().unwrap_or(0);
-                }
-                4 => {
-                    let mut rd = WlReader::new(&mut msg);
-                    if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (rd.u32(), rd.u32(), rd.u32(), rd.u32()) {
-                        damage.push(DamageRect {
-                            x,
-                            y,
-                            width: w,
-                            height: h,
-                        });
-                    }
-                }
-                2 => {
-                    ready = true;
-                    break;
-                }
-                3 => {
-                    ready = false;
-                    break;
-                }
-                _ => {}
-            }
-        }
-
-        // Destroy the one-shot screencopy frame object.
-        let _ = self.conn.send(&WlBuilder::new().finish(frame_id, 1));
-        if !ready {
-            return Ok(None);
-        }
-
-        self.geometry.width = width;
-        self.geometry.height = height;
-
-        let shm = self
-            .shm
-            .as_ref()
-            .ok_or_else(|| "missing shm buffer after capture".to_owned())?;
-        let y_invert = (flags & SCREENCOPY_FLAG_Y_INVERT) != 0;
-        let swap_rb = matches!(fmt, WL_SHM_FORMAT_ABGR8888 | WL_SHM_FORMAT_XBGR8888);
-        let force_opaque = matches!(fmt, WL_SHM_FORMAT_XRGB8888 | WL_SHM_FORMAT_XBGR8888);
-
-        let tiles = extract_tiles_from_bgra(
-            shm.as_slice(),
-            width,
-            height,
-            stride,
-            y_invert,
-            swap_rb,
-            force_opaque,
-            &damage,
-            full_keyframe,
-        )?;
-        if tiles.is_empty() {
-            return Ok(None);
-        }
-
-        let timestamp_us = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
-
-        Ok(Some(CapturedFrame {
-            timestamp_us,
-            width,
-            height,
-            scale_x100: self.geometry.scale_x100,
-            tiles,
-        }))
     }
 
     fn resize(
@@ -863,6 +1018,8 @@ impl DisplayBackend for WaylandBackend {
         height: u32,
         scale_x100: u16,
     ) -> Result<DisplayGeometry, String> {
+        self.cancel_pending_capture();
+        self.ready_frame = None;
         let Some((mgr_id, _)) = self.globals.output_mgr else {
             return Err("zwlr_output_manager_v1 not advertised".into());
         };

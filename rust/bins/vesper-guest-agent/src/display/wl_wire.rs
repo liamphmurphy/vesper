@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Wayland wire message header size: `[object_id u32 LE][(size << 16 | opcode) u32 LE]`.
 pub const WL_HEADER_SIZE: usize = 8;
@@ -278,26 +278,89 @@ impl WlConn {
         }
     }
 
-    /// Tries to receive one message with a short timeout; returns `Ok(None)` on timeout.
+    /// Returns `true` if `read_buf` already holds at least one complete Wayland wire message.
+    pub fn has_buffered_msg(&self) -> bool {
+        matches!(self.complete_msg_len(), Ok(Some(_)))
+    }
+
+    fn complete_msg_len(&self) -> io::Result<Option<usize>> {
+        if self.read_buf.len() < WL_HEADER_SIZE {
+            return Ok(None);
+        }
+        let word = u32::from_le_bytes([
+            self.read_buf[4],
+            self.read_buf[5],
+            self.read_buf[6],
+            self.read_buf[7],
+        ]);
+        let size = (word >> 16) as usize;
+        if size < WL_HEADER_SIZE || !size.is_multiple_of(4) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("wl: corrupt frame size {size}"),
+            ));
+        }
+        if self.read_buf.len() >= size {
+            Ok(Some(size))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn poll_readable(&self, timeout: Duration) -> io::Result<bool> {
+        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        let mut pfd = libc::pollfd {
+            fd: self.stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `pfd` points to a valid single `pollfd` struct for the duration of `poll`.
+            let rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            return Ok(
+                rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
+            );
+        }
+    }
+
+    /// Tries to receive one complete message within `timeout` using `poll(2)`;
+    /// returns `Ok(None)` if no complete message arrives before `timeout` elapses.
     pub fn try_recv(&mut self, timeout: Duration) -> io::Result<Option<WlMsg>> {
-        if self.read_buf.len() >= WL_HEADER_SIZE {
+        if self.complete_msg_len()?.is_some() {
             return self.recv().map(Some);
         }
-        self.stream.set_read_timeout(Some(timeout))?;
-        let res = match self.recv() {
-            Ok(msg) => Ok(Some(msg)),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                Ok(None)
+        let deadline = Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if !self.poll_readable(rem)? {
+                return Ok(None);
             }
-            Err(e) => Err(e),
-        };
-        let _ = self.stream.set_read_timeout(Some(Duration::from_secs(5)));
-        res
+            match self.fill_read_buf() {
+                Ok(()) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            }
+            if self.complete_msg_len()?.is_some() {
+                return self.recv().map(Some);
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
     }
 
     fn fill_read_buf(&mut self) -> io::Result<()> {
