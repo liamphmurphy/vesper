@@ -17,7 +17,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-vesper-client = { path = "../vesper-client" }
+vesper-client-rich-blocks.workspace = true
+vesper-client-store.workspace = true
 vesper-proto.workspace = true
 vesper-transport = { path = "../vesper-transport" }
 

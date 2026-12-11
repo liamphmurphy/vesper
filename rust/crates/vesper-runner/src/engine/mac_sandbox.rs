@@ -408,7 +408,7 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
                  ;; other host temp files are exposed.\n\
                  (allow file-read* file-write*\n\
                    (literal \"{trimmed}/xcrun_db\")\n\
-                   (regex #\"^{escaped}/xcrun_db[-.][A-Za-z0-9._-]+$\")\n\
+                   (regex #\"^{escaped}/xcrun_db[-.][-A-Za-z0-9._]+$\")\n\
                  )\n"
             );
         }
@@ -1477,11 +1477,15 @@ mod tests {
         assert!(profile.contains("(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")"));
         assert!(profile.contains("(literal \"/private/var/folders/qx/abc123/T/xcrun_db\")"));
         assert!(profile.contains(
-            "(regex #\"^/private/var/folders/qx/abc123/T/xcrun_db[-.][A-Za-z0-9._-]+$\")"
+            "(regex #\"^/private/var/folders/qx/abc123/T/xcrun_db[-.][-A-Za-z0-9._]+$\")"
         ));
         assert!(
             !profile.contains("[."),
             "Seatbelt POSIX ERE rejects '[.' as an unterminated collating element"
+        );
+        assert!(
+            !profile.contains("-]"),
+            "Seatbelt libsandbox rejects trailing '-]' in bracket expressions as an unterminated range"
         );
         assert!(profile.contains("/Users/alice/.ssh"));
         assert!(profile.contains("/Users/alice/.aws"));
@@ -1707,7 +1711,8 @@ mod tests {
             argv: vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "cat hello.txt && echo -n '-out' > result.txt && echo -n \"$TEST_FLAG\"".into(),
+                "cat hello.txt && printf '%s' '-out' > result.txt && printf '%s' \"$TEST_FLAG\""
+                    .into(),
             ],
             dir: String::new(),
             env: [("TEST_FLAG".into(), ":ok".into())].into_iter().collect(),

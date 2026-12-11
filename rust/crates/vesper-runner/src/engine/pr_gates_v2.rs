@@ -21,12 +21,12 @@ use super::process::capture_process_streaming;
 use super::push_staging::{last_line, parse_repo};
 use super::runner_lifecycle::Runner;
 use crate::chatmodels::subscription::go_path_clean;
+use crate::prgates::GATE_BUILD;
 use crate::prgates::config::{
     ArtifactSpec, CommandSpec, DEFAULT_COMMAND_TIMEOUT_S, ResolvedConfig, effective_lane,
     match_any_glob,
 };
 use crate::prgates::eval::clip_tail;
-use crate::prgates::{GATE_BUILD, GATE_LINT};
 use crate::store::pr_gate_results::{
     NewPrGateResult, StoredPrGateResult, get_pr_gate_result, upsert_pr_gate_result,
 };
@@ -59,11 +59,14 @@ pub fn runner_build_commit(cfg_version: &str) -> String {
 }
 
 /// Memory-derived default `CARGO_BUILD_JOBS` for a Tier 2 gate inside a VM/host
-/// with `mem_mb` MiB of total RAM.
-pub fn gate_cargo_jobs_for(gate_id: &str, mem_mb: u64) -> &'static str {
+/// with `mem_mb` MiB of total RAM. After splitting `vesper-client` into 10 layered
+/// subcrates, peak single-`rustc` RSS dropped from ~5.0 GiB to ~1.76 GiB (~2.45 GiB
+/// combined at 2 jobs), so 8 GiB no-swap microVMs safely run 2 parallel Cargo jobs
+/// across all Tier 2 gates while retaining the automatic 1-job OOM retry fallback.
+pub fn gate_cargo_jobs_for(_gate_id: &str, mem_mb: u64) -> &'static str {
     if mem_mb >= 14_000 {
         "4"
-    } else if gate_id == GATE_LINT {
+    } else if mem_mb >= 7_000 {
         "2"
     } else {
         "1"
@@ -1240,5 +1243,21 @@ pub async fn flush_persistent_gate_results(
         {
             tracing::warn!(check_id = %row.check_id, %err, "upsert pr_gate_results");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prgates::{GATE_LINT, GATE_TESTS};
+
+    #[test]
+    fn gate_cargo_jobs_for_scales_with_vm_memory() {
+        assert_eq!(gate_cargo_jobs_for(GATE_BUILD, 4096), "1");
+        assert_eq!(gate_cargo_jobs_for(GATE_LINT, 4096), "1");
+        assert_eq!(gate_cargo_jobs_for(GATE_BUILD, 8192), "2");
+        assert_eq!(gate_cargo_jobs_for(GATE_LINT, 8192), "2");
+        assert_eq!(gate_cargo_jobs_for(GATE_TESTS, 8192), "2");
+        assert_eq!(gate_cargo_jobs_for(GATE_BUILD, 16384), "4");
     }
 }

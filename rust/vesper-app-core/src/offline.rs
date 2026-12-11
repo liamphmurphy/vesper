@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
-use vesper_client::store::query_offline::{
+use vesper_client_store::query_offline::{
     OqActionKind, OqActionRecord, OqFlushDecision, OqOfflineQueue, oq_classify_http_flush_error,
     oq_should_queue_http_status,
 };

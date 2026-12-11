@@ -37,7 +37,7 @@ input_stamp() {
   (
     cd "${repo_root}"
     {
-      find rust/vesper-client rust/crates/vesper-design rust/crates/vesper-proto protocol -path '*/target' -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' -o -name '*.yaml' -o -name '*.json' -o -name '*.md' \) -print
+      find rust/vesper-client rust/crates/client rust/crates/vesper-design rust/crates/vesper-proto protocol -path '*/target' -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' -o -name '*.yaml' -o -name '*.json' -o -name '*.md' \) -print
       printf '%s\n' rust-toolchain.toml rust/Cargo.toml rust/Cargo.lock api/openapi.yaml rust/vesper-client/domain-api-schemas.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json rust/crates/vesper-knowledge/assets/tokens.generated.json scripts/build-rust-apple.sh
     } | LC_ALL=C sort -u | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
   )
@@ -50,7 +50,7 @@ fi
 
 stamp="$(input_stamp)"
 if [[ "${force}" == 0 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
-  && -d "${xcframework}" && -f "${out_dir}/Swift/vesper_client.swift" \
+  && -d "${xcframework}" && -n "$(find "${out_dir}/Swift" -maxdepth 1 -name '*.swift' -print -quit 2>/dev/null)" \
   && -f "${out_dir}/API/API+Schemas.swift" && -f "${out_dir}/API/API+Operations.swift" && -f "${out_dir}/API/Domain+Schemas.swift" ]]; then
   log "VesperClientFFI is up to date"
   exit 0
@@ -101,10 +101,11 @@ manifest="${repo_root}/rust/Cargo.toml"
 target_dir="${repo_root}/rust/target"
 export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
 # Cap Cargo parallelism by default on Linux (matching root Makefile's lint-rust/test-rust)
-# so vesper-client's release LLVM codegen stays within 8 GiB RAM on multi-vCPU
-# no-swap microVMs while keeping macOS hosts and CI runners parallel.
+# so split vesper-client release LLVM codegen (~1.76 GiB peak single-rustc, ~2.45 GiB at 2 jobs)
+# stays comfortably within 8 GiB RAM on multi-vCPU no-swap microVMs while keeping macOS hosts
+# and CI runners parallel.
 if [[ "$(uname -s)" == "Linux" ]]; then
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 fi
 
 for target in "${targets[@]}"; do
@@ -121,6 +122,7 @@ cargo build --manifest-path "${manifest}" -p vesper-client --features bindgen --
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 (cd "${repo_root}/rust" && "${target_dir}/release/uniffi-bindgen" generate \
+  --config "${repo_root}/rust/vesper-client/uniffi.toml" \
   --library "${target_dir}/aarch64-apple-darwin/release/libvesper_client.a" \
   --language swift --no-format --out-dir "${work}/bindings" >&2)
 mkdir -p "${work}/API"
@@ -141,8 +143,18 @@ for slice in "${slices[@]}"; do
   read -r id target platform variant <<<"${slice}"
   mkdir -p "${fw}/${id}/Headers"
   cp "${target_dir}/${target}/release/libvesper_client.a" "${fw}/${id}/libvesper_client.a"
-  cp "${work}/bindings/vesper_clientFFI.h" "${fw}/${id}/Headers/"
-  cp "${work}/bindings/vesper_clientFFI.modulemap" "${fw}/${id}/Headers/module.modulemap"
+  cp "${work}/bindings/"*FFI.h "${fw}/${id}/Headers/"
+  {
+    printf 'module vesper_clientFFI {\n'
+    while IFS= read -r hdr; do
+      printf '    header "%s"\n' "$(basename "${hdr}")"
+    done < <(find "${work}/bindings" -maxdepth 1 -name '*FFI.h' | LC_ALL=C sort)
+    printf '    export *\n'
+    printf '    use "Darwin"\n'
+    printf '    use "_Builtin_stdbool"\n'
+    printf '    use "_Builtin_stdint"\n'
+    printf '}\n'
+  } >"${fw}/${id}/Headers/module.modulemap"
   variant_entry=""
   [[ "${variant}" != "-" ]] && variant_entry="
 			<key>SupportedPlatformVariant</key>
@@ -182,7 +194,7 @@ cat >"${fw}/Info.plist" <<EOF
 EOF
 
 mkdir -p "${work}/Swift"
-cp "${work}/bindings/vesper_client.swift" "${work}/Swift/"
+cp "${work}/bindings/"*.swift "${work}/Swift/"
 
 rm -rf "${out_dir}"
 mkdir -p "${out_dir}"

@@ -1,0 +1,16 @@
+[package]
+name = "vesper-client-knowledge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable Knowledge workspace, Markdown/rich-block editor, reader annotations, FSRS-5 retention, and Bases logic."
+
+[dependencies]
+fancy-regex = "0.21"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uniffi = "0.33"
+vesper-client-foundation = { path = "../vesper-client-foundation" }
+vesper-client-markdown = { path = "../vesper-client-markdown" }
+vesper-client-rich-blocks = { path = "../vesper-client-rich-blocks" }

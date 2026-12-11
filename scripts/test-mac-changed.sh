@@ -61,7 +61,7 @@ mac_changed="$(
   printf '%s\n' "$changed" | while IFS= read -r p; do
     [ -z "$p" ] && continue
     case "$p" in
-      macos/*|api/openapi.yaml|rust/vesper-client/*|rust/crates/vesper-design/*|rust/crates/vesper-proto/*|rust/Cargo.lock|scripts/build-rust-apple.sh) echo "$p" ;;
+      macos/*|api/openapi.yaml|rust/vesper-client/*|rust/crates/client/*|rust/crates/vesper-design/*|rust/crates/vesper-proto/*|rust/Cargo.lock|scripts/build-rust-apple.sh) echo "$p" ;;
     esac
   done | sort -u
 )"
@@ -88,7 +88,7 @@ resolve_swift_filter() {
   while IFS= read -r p; do
     [ -z "$p" ] && continue
     case "$p" in
-      api/openapi.yaml|macos/Package.swift|macos/Package.resolved|macos/Sources/VesperCore/API/*|macos/Sources/VesperAPIRuntime/*|macos/Vendor/*|rust/vesper-client/*|rust/crates/vesper-design/*|rust/crates/vesper-proto/*|rust/Cargo.lock|scripts/build-rust-apple.sh)
+      api/openapi.yaml|macos/Package.swift|macos/Package.resolved|macos/Sources/VesperCore/API/*|macos/Sources/VesperAPIRuntime/*|macos/Vendor/*|rust/vesper-client/*|rust/crates/client/*|rust/crates/vesper-design/*|rust/crates/vesper-proto/*|rust/Cargo.lock|scripts/build-rust-apple.sh)
         force_full=1
         break
         ;;

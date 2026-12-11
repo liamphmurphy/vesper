@@ -5,7 +5,7 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use vesper_client::api::generated::operations::ApiOperationId;
+use vesper_client_api::generated::operations::ApiOperationId;
 use vesper_transport::{
     AuthConfig, Profile, SseConfig, SseEvent, TransportConfig, TransportError, VesperHttpClient,
     browser_link_login, companion_pair, spawn_sse_stream,

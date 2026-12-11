@@ -189,7 +189,7 @@ jobs:
     # macOS 26 with Xcode 26: the app targets macOS 26 (Live Voice's SpeechAnalyzer).
     runs-on: macos-26
     needs: [changes, rust-apple-ffi]
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
@@ -229,7 +229,7 @@ jobs:
     name: ios companion build
     runs-on: macos-26
     needs: [changes, rust-apple-ffi]
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
@@ -250,7 +250,7 @@ jobs:
     name: macos live-stack e2e and sandbox tests
     runs-on: macos-26
     needs: [changes, rust-apple-ffi]
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       CARGO_BUILD_JOBS: 4
     steps:

@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
-use vesper_client::store::turn_activity::TaStepState;
+use vesper_client_store::turn_activity::TaStepState;
 
 use crate::app::{App, ConnectionState, DrawerTab, Focus};
 use crate::approvals::ApprovalModal;
@@ -884,7 +884,7 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn append_activity_lines(
-    activity: &vesper_client::store::turn_activity::TaTurnActivity,
+    activity: &vesper_client_store::turn_activity::TaTurnActivity,
     expanded: bool,
     out: &mut Vec<Line<'static>>,
 ) {
