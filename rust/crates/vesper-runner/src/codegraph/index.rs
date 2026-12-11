@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use futures_util::future::BoxFuture;
 
+use super::analysis::BlastRadiusRequest;
 use crate::engine::codegraph_worker::{
     CallersQuery, CallersResult, CodeGraphEngine, CodeGraphIndex, DEFAULT_MAX_RAW_GREP_HITS,
     DefinitionDetail, DefinitionQuery, DefinitionResult, EnclosingSymbolRef, FILE_CATEGORY_CODE,
@@ -733,6 +734,19 @@ impl CodeGraphIndex for Index {
 
     fn enclosing_symbol(&self, file: &str, line: usize) -> Option<EnclosingSymbolRef> {
         self.enclosing_symbol_at(file, line)
+    }
+
+    fn supported_file(&self, rel_path: &str) -> bool {
+        crate::engine::codegraph_worker::supported_file(rel_path)
+    }
+
+    fn affected_tests(&self, changed_files: &[String], max_depth: usize) -> Vec<String> {
+        self.blast_radius(&BlastRadiusRequest {
+            changed_files: changed_files.to_vec(),
+            max_depth,
+            ..Default::default()
+        })
+        .affected_tests
     }
 }
 
@@ -2078,6 +2092,29 @@ mod tests {
         assert!(
             li.docs.iter().all(|d| d.embed_vec.get().is_some()),
             "expected all candidate doc embeddings to be cached after first search"
+        );
+    }
+
+    #[test]
+    fn code_graph_index_trait_exposes_supported_file_and_affected_tests() {
+        let files = vec![
+            FileEntry {
+                path: "Sources/Foo.swift".to_string(),
+                content: b"public func computeScore() -> Int { return 1 }\n".to_vec(),
+            },
+            FileEntry {
+                path: "Tests/BarTests.swift".to_string(),
+                content: b"func testScore() { _ = computeScore() }\n".to_vec(),
+            },
+        ];
+        let idx: Arc<dyn CodeGraphIndex> = Arc::new(Index::build_from_files("deadbeef", &files));
+        assert!(idx.supported_file("Sources/Foo.swift"));
+        assert!(idx.supported_file("src/lib.rs"));
+        assert!(!idx.supported_file("README.md"));
+        assert!(!idx.supported_file("node_modules/pkg/index.js"));
+        assert_eq!(
+            idx.affected_tests(&["Sources/Foo.swift".to_string()], 3),
+            vec!["Tests/BarTests.swift".to_string()]
         );
     }
 }

@@ -388,6 +388,14 @@ pub trait CodeGraphIndex: Send + Sync {
     fn enclosing_symbol(&self, _file: &str, _line: usize) -> Option<EnclosingSymbolRef> {
         None
     }
+    /// Whether `rel_path` has a language extension supported by the code-graph parser.
+    fn supported_file(&self, _rel_path: &str) -> bool {
+        false
+    }
+    /// Transitive affected test file paths within `max_depth` hops of `changed_files`.
+    fn affected_tests(&self, _changed_files: &[String], _max_depth: usize) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Stand-in for Go's `codegraph` package (`BuildFromFiles`, optional sidecar

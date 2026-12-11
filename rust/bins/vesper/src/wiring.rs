@@ -13,13 +13,20 @@ use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
+use vesper_dev::prgates_extra::{unwired, yaml_preview};
 use vesper_dev::pushreq::{self, GitHub, PullRequest, PushReqError};
 use vesper_dev::skillproposals;
+use vesper_runner::engine::codegraph_worker::{
+    CallersQuery as RunnerCallersQuery, CodeGraphIndex as RunnerCodeGraphIndex,
+    SymbolsQuery as RunnerSymbolsQuery,
+};
 use vesper_runner::engine::execution::Ctx;
 use vesper_runner::engine::microvm_git::{
     MAX_HOST_BUNDLE_BYTES, copy_guest_file_to_host, run_host_push_bundle,
 };
-use vesper_runner::engine::pr_gates::{DraftBackupRequest, DraftPr, DraftPrBackup};
+use vesper_runner::engine::pr_gates::{
+    DraftBackupRequest, DraftPr, DraftPrBackup, PrGateCodeGraph, PrGateCodeGraphIndex,
+};
 use vesper_runner::engine::push_staging::{
     BUNDLE_MARKER, GitHubPullRequest, PushGitHub, STAGED_MARKER, STAGING_PREFIX, WORKFLOWS_MARKER,
     bundle_path, bundle_script, last_line, marker_value, push_bundle_script, push_error_detail,
@@ -27,11 +34,14 @@ use vesper_runner::engine::push_staging::{
 };
 use vesper_runner::engine::runner_lifecycle::{RunCtx, Runner, redact};
 use vesper_runner::engine::skill_telemetry::SkillUsageRecorder;
+use vesper_runner::prgates::config::RepoConfig as RunnerRepoConfig;
+use vesper_runner::prgates::eval::{DiffFile as RunnerDiffFile, GateResult as RunnerGateResult};
 use vesper_runner::store::models::PushRequest as RunnerPushRequest;
 
 /// Sets the collaborators the binary can back with ported crates: GitHub
-/// shipping and checkpoint checks, draft PR backups, and skill usage
-/// telemetry. `github_api_url` is `GITHUB_API_URL` ("" means api.github.com).
+/// shipping and checkpoint checks, draft PR backups, PR gate code-graph
+/// resolution, and skill usage telemetry. `github_api_url` is `GITHUB_API_URL`
+/// ("" means api.github.com).
 pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     let pool = runner.pool.clone();
     runner.push_github = Some(Arc::new(PushGitHubAdapter::new(
@@ -39,6 +49,7 @@ pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
         github_api_url,
     )));
     runner.draft_pr_backup = Some(Arc::new(DraftBackupAdapter::new(github_api_url)));
+    runner.pr_gate_code_graph = Some(Arc::new(PrGateCodeGraphAdapter));
     runner.skill_usage = Some(Arc::new(SkillUsageAdapter(skillproposals::Service::new(
         Some(pool),
     ))));
@@ -594,6 +605,133 @@ async fn push_branch_objects_inner(
     (marker_value(&out, STAGED_MARKER), staging.to_string(), None)
 }
 
+/// [`PrGateCodeGraph`] over [`Runner::resolve_code_graph_index`] and
+/// `vesper-dev`'s [`unwired::check_unwired_exports`].
+pub struct PrGateCodeGraphAdapter;
+
+impl PrGateCodeGraph for PrGateCodeGraphAdapter {
+    fn index<'a>(
+        &'a self,
+        r: &'a Runner,
+        ctx: &'a Ctx,
+        ws_key: &'a str,
+        dir: &'a str,
+    ) -> BoxFuture<'a, Result<Arc<dyn PrGateCodeGraphIndex>, String>> {
+        Box::pin(async move {
+            let in_repo_dir = if dir == "." { "" } else { dir };
+            let empty_env = HashMap::new();
+            let (idx, _hit) = r
+                .resolve_code_graph_index(ctx, ws_key, in_repo_dir, &empty_env)
+                .await?;
+            let adapted: Arc<dyn PrGateCodeGraphIndex> = Arc::new(PrGateCodeGraphIndexAdapter(idx));
+            Ok(adapted)
+        })
+    }
+}
+
+struct PrGateCodeGraphIndexAdapter(Arc<dyn RunnerCodeGraphIndex>);
+
+fn map_unwired_symbol_kind(kind: &str) -> unwired::SymbolKind {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "func" => unwired::SymbolKind::Func,
+        "method" => unwired::SymbolKind::Method,
+        "type" | "struct" | "interface" | "class" | "enum" | "actor" | "protocol" => {
+            unwired::SymbolKind::Type
+        }
+        "var" => unwired::SymbolKind::Var,
+        "const" => unwired::SymbolKind::Const,
+        _ => unwired::SymbolKind::Other,
+    }
+}
+
+impl unwired::CodeGraphIndex for PrGateCodeGraphIndexAdapter {
+    fn supported_file(&self, rel_path: &str) -> bool {
+        self.0.supported_file(rel_path)
+    }
+
+    fn query_symbols(&self, query: &unwired::SymbolsQuery) -> Vec<unwired::Symbol> {
+        self.0
+            .query_symbols(&RunnerSymbolsQuery {
+                path_prefix: query.path_prefix.clone(),
+                exported_only: query.exported_only,
+                limit: query.limit,
+                ..Default::default()
+            })
+            .symbols
+            .into_iter()
+            .map(|s| unwired::Symbol {
+                file: s.file,
+                line: s.line,
+                name: s.name,
+                container: s.container,
+                kind: map_unwired_symbol_kind(&s.kind),
+            })
+            .collect()
+    }
+
+    fn query_callers(&self, query: &unwired::CallersQuery) -> Vec<unwired::Reference> {
+        self.0
+            .query_callers(&RunnerCallersQuery {
+                symbol: query.symbol.clone(),
+                container: query.container.clone(),
+                limit: query.limit,
+                ..Default::default()
+            })
+            .references
+            .into_iter()
+            .map(|r| unwired::Reference {
+                file: r.file,
+                line: r.line,
+            })
+            .collect()
+    }
+}
+
+impl PrGateCodeGraphIndex for PrGateCodeGraphIndexAdapter {
+    fn affected_tests(&self, changed_files: &[String], max_depth: i64) -> Vec<String> {
+        let depth = usize::try_from(max_depth.max(1)).unwrap_or(usize::MAX);
+        self.0.affected_tests(changed_files, depth)
+    }
+
+    fn check_unwired_exports(
+        &self,
+        cfg: &RunnerRepoConfig,
+        files: &[RunnerDiffFile],
+    ) -> RunnerGateResult {
+        let dev_cfg = yaml_preview::RepoConfig {
+            version: i32::try_from(cfg.version).unwrap_or(0),
+            paths: cfg.paths.clone(),
+            test_globs: cfg.test_globs.clone(),
+            ignore_globs: cfg.ignore_globs.clone(),
+            ..Default::default()
+        };
+        let dev_files: Vec<yaml_preview::DiffFile> = files
+            .iter()
+            .map(|f| yaml_preview::DiffFile {
+                path: f.path.clone(),
+                status: f.status.clone(),
+                additions: i32::try_from(f.additions).unwrap_or(i32::MAX),
+                deletions: i32::try_from(f.deletions).unwrap_or(i32::MAX),
+                patch: f.patch.clone(),
+            })
+            .collect();
+        let idx: &dyn unwired::CodeGraphIndex = self;
+        let res = unwired::check_unwired_exports(Some(idx), &dev_cfg, &dev_files);
+        RunnerGateResult {
+            id: res.id,
+            name: res.name,
+            tier: i64::from(res.tier),
+            category: res.category,
+            status: res.status,
+            summary: res.summary,
+            detail: res.detail,
+            source: res.source,
+            blocking: res.blocking,
+            ..Default::default()
+        }
+    }
+}
+
 /// [`SkillUsageRecorder`] over `vesper-dev`'s skill proposals service.
 pub struct SkillUsageAdapter(skillproposals::Service);
 
@@ -621,6 +759,7 @@ mod tests {
     use sqlx::postgres::PgPoolOptions;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
+    use vesper_runner::codegraph::NativeCodeGraphEngine;
     use vesper_runner::engine::backend::Fake;
     use vesper_runner::engine::runner_lifecycle::Config as RunnerConfig;
 
@@ -817,11 +956,90 @@ mod tests {
         });
         let pool = lazy_pool();
         let mut runner = Runner::new(RunnerConfig::default(), pool.clone(), backend);
-        assert!(runner.push_github.is_none() && runner.draft_pr_backup.is_none());
+        assert!(
+            runner.push_github.is_none()
+                && runner.draft_pr_backup.is_none()
+                && runner.pr_gate_code_graph.is_none()
+        );
         wire_runner_collaborators(&mut runner, "");
         assert!(runner.push_github.is_some());
         assert!(runner.draft_pr_backup.is_some());
+        assert!(runner.pr_gate_code_graph.is_some());
         assert!(runner.skill_usage.is_some());
+    }
+
+    #[tokio::test]
+    async fn pr_gate_code_graph_resolves_affected_tests_and_unwired_exports() {
+        let tmp = tempfile::Builder::new()
+            .prefix("vesper-wiring-cg-")
+            .tempdir()
+            .expect("tempdir");
+        let backend = Arc::new(Fake {
+            dir: tmp.path().to_path_buf(),
+            bins: HashMap::new(),
+            env: None,
+        });
+        let mut runner = Runner::new(RunnerConfig::default(), lazy_pool(), backend);
+        runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+        wire_runner_collaborators(&mut runner, "");
+
+        let ctx = Ctx::default();
+        let ws_key = "ws-cg-test";
+        runner
+            .backend
+            .ensure_workspace(&ctx.cancel, ws_key)
+            .await
+            .expect("ensure workspace");
+        let ws_dir = std::path::PathBuf::from(runner.backend.workspace_dir(ws_key));
+        let _ = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&ws_dir)
+            .status();
+        std::fs::write(
+            ws_dir.join("Foo.swift"),
+            "public func computeScore() -> Int {\n    return 42\n}\n\npublic func unusedHelper() -> Int {\n    return 0\n}\n\nprivate func main() -> Int {\n    return computeScore()\n}\n",
+        )
+        .expect("write Foo.swift");
+        std::fs::write(
+            ws_dir.join("BarTests.swift"),
+            "func testComputeScore() {\n    let score = computeScore()\n    _ = score\n}\n",
+        )
+        .expect("write BarTests.swift");
+
+        let pr_cg = runner
+            .pr_gate_code_graph
+            .as_ref()
+            .map(Arc::clone)
+            .expect("pr_gate_code_graph wired");
+        let idx = pr_cg
+            .index(&runner, &ctx, ws_key, ".")
+            .await
+            .expect("resolve index");
+
+        let affected = idx.affected_tests(&["Foo.swift".to_string()], 3);
+        assert_eq!(affected, vec!["BarTests.swift".to_string()]);
+
+        let gate = idx.check_unwired_exports(
+            &RunnerRepoConfig::default(),
+            &[RunnerDiffFile {
+                path: "Foo.swift".to_string(),
+                status: "added".to_string(),
+                additions: 11,
+                deletions: 0,
+                patch: String::new(),
+            }],
+        );
+        assert_eq!(gate.status, vesper_runner::prgates::eval::STATUS_FAILED);
+        assert!(
+            gate.detail.contains("unusedHelper"),
+            "expected unusedHelper in unwired detail, got: {}",
+            gate.detail
+        );
+        assert!(
+            !gate.detail.contains("computeScore"),
+            "did not expect wired computeScore in unwired detail, got: {}",
+            gate.detail
+        );
     }
 
     #[test]
