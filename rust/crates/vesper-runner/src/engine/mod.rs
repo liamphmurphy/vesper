@@ -78,6 +78,7 @@ pub mod vm_runtime;
 pub mod war_room;
 pub mod warm_session;
 pub mod workflow_images;
+pub mod worktree_sync;
 // MicroVM backend (Phase 1c).
 pub mod mac_backend;
 pub mod mac_sandbox;

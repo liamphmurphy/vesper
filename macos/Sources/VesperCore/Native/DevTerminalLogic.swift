@@ -164,6 +164,17 @@ public enum DevTerminalLogic {
         )
     }
 
+    /// Copy-ready `vesper sync` CLI command for live bidirectional worktree sync.
+    public static func syncCommand(base: URL, port: Int?, chatId: String) -> String? {
+        enTlTermSyncCommand(
+            scheme: base.scheme,
+            host: base.host(percentEncoded: false),
+            port: port.map(Int64.init),
+            apiBaseUrl: base.absoluteString,
+            chatId: chatId
+        )
+    }
+
     // MARK: - Sidebar NavModel
 
     public static let navId = "dev-workspace"

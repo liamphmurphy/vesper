@@ -53,6 +53,23 @@ pub trait DevPty: AsyncRead + AsyncWrite + Unpin + Send {
     fn close(&self) -> BoxFuture<'_, io::Result<()>>;
 }
 
+/// One regular file entry returned when walking a chat run's microVM worktree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeFileEntry {
+    pub path: String,
+    pub size: u64,
+    pub mode: u32,
+    pub mod_time_unix_ns: i64,
+}
+
+/// One file payload to write into a chat run's microVM worktree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeFileWrite {
+    pub path: String,
+    pub data: Vec<u8>,
+    pub mode: u32,
+}
+
 /// Attaches an interactive tmux PTY and runs quick checkpoint git
 /// commands directly inside an existing chat run's microVM.
 pub trait RunPtyBackend: Send + Sync {
@@ -85,6 +102,66 @@ pub trait RunPtyBackend: Send + Sync {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "live GUI display stream is not available on this run backend",
+            ))
+        })
+    }
+    /// Lists regular files under a chat run's microVM worktree.
+    fn walk_run_worktree<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+    ) -> BoxFuture<'a, io::Result<Vec<WorktreeFileEntry>>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "worktree sync is not available on this run backend",
+            ))
+        })
+    }
+    /// Reads one file from a chat run's microVM worktree up to `limit` bytes.
+    fn read_run_worktree_file<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+        _rel_path: &'a str,
+        _limit: usize,
+    ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "worktree sync is not available on this run backend",
+            ))
+        })
+    }
+    /// Writes a batch of files into a chat run's microVM worktree.
+    fn write_run_worktree_files<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+        _files: Vec<WorktreeFileWrite>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "worktree sync is not available on this run backend",
+            ))
+        })
+    }
+    /// Deletes a batch of relative paths from a chat run's microVM worktree.
+    fn delete_run_worktree_files<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _work_dir: &'a str,
+        _rel_paths: Vec<String>,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "worktree sync is not available on this run backend",
             ))
         })
     }

@@ -11,6 +11,8 @@ final class DevTerminalModel {
     var shortcutsOpen = false
     /// "Sent to chat" shows on the button for a moment after a snapshot goes out.
     var sentNotice = false
+    /// "Copied" shows on the sync command button briefly after copying.
+    var copiedSyncNotice = false
     var actionPending = false
 
     @ObservationIgnored private(set) weak var view: DevTerminalNSView?
@@ -332,6 +334,13 @@ struct DevScreen: View {
                 Button(model.sentNotice ? "Sent" : "Send to chat", action: sendToChat)
                     .disabled(port == nil)
                     .help("Attach the visible terminal output (and any selected text) to a chat")
+                if let baseURL = context.store.client?.baseURL,
+                   let syncCmd = DevTerminalLogic.syncCommand(base: baseURL, port: port, chatId: chatId) {
+                    Button(model.copiedSyncNotice ? "Copied" : "Copy sync cmd") {
+                        copySyncCommand(syncCmd)
+                    }
+                    .help("Copy `vesper sync` command for live bidirectional worktree sync")
+                }
                 if port != nil && model.connection == .disconnected {
                     Button("Reconnect") { reconnectSeq += 1 }
                 }
@@ -706,6 +715,16 @@ struct DevScreen: View {
         Task {
             try? await Task.sleep(for: .seconds(1.8))
             model.sentNotice = false
+        }
+    }
+
+    private func copySyncCommand(_ command: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        model.copiedSyncNotice = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            model.copiedSyncNotice = false
         }
     }
 }
