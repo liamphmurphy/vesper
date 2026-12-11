@@ -21,6 +21,9 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 /// GitHub's REST API base URL.
 pub const DEFAULT_BASE_URL: &str = "https://api.github.com";
 
+/// Commit status context Vesper posts for PR quality gate verdicts.
+pub const GATE_STATUS_CONTEXT: &str = "vesper/gates";
+
 static REPO_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
@@ -588,5 +591,56 @@ impl GitHub {
             });
         }
         Ok(())
+    }
+
+    /// Posts a commit status under `context` (for example [`GATE_STATUS_CONTEXT`]),
+    /// truncating `description` on a UTF-8 character boundary to GitHub's
+    /// 140-character limit.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_commit_status(
+        &self,
+        owner: &str,
+        name: &str,
+        sha: &str,
+        context: &str,
+        state: &str,
+        description: &str,
+        target_url: Option<&str>,
+    ) -> Result<(), PushReqError> {
+        let path = format!(
+            "/repos/{}/{}/statuses/{}",
+            path_escape(owner),
+            path_escape(name),
+            path_escape(sha)
+        );
+        let truncated_desc = match description.char_indices().nth(140) {
+            Some((idx, _)) => &description[..idx],
+            None => description,
+        };
+        let mut payload = serde_json::Map::new();
+        payload.insert(
+            "state".to_owned(),
+            serde_json::Value::String(state.to_owned()),
+        );
+        payload.insert(
+            "context".to_owned(),
+            serde_json::Value::String(context.to_owned()),
+        );
+        payload.insert(
+            "description".to_owned(),
+            serde_json::Value::String(truncated_desc.to_owned()),
+        );
+        if let Some(u) = target_url.map(str::trim).filter(|u| !u.is_empty()) {
+            payload.insert(
+                "target_url".to_owned(),
+                serde_json::Value::String(u.to_owned()),
+            );
+        }
+        self.request_empty(
+            reqwest::Method::POST,
+            &path,
+            Some(&serde_json::Value::Object(payload)),
+        )
+        .await
     }
 }

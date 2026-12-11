@@ -151,6 +151,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "ephemeral in-turn PR quality gate inspection and verification jobs claimed by the runner",
     ),
     (
+        "pr_gate_results",
+        "cached PR quality gate check verdicts keyed by local toolchain and git tree; rebuilt as gates run",
+    ),
+    (
         "runner_cache_jobs",
         "ephemeral host pull-through cache maintenance jobs (prewarm/prune) claimed by the runner",
     ),

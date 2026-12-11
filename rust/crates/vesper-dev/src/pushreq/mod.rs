@@ -13,8 +13,8 @@ pub use checkpoints::{
     cleanup_chat_checkpoints_at_pr, cleanup_checkpoints, commit_contained_in_pr,
 };
 pub use github::{
-    CompareCommit, CompareFile, CompareResult, DEFAULT_BASE_URL, GitHub, PullRequest, PushReqError,
-    https_url, parse_pr_url, parse_repo,
+    CompareCommit, CompareFile, CompareResult, DEFAULT_BASE_URL, GATE_STATUS_CONTEXT, GitHub,
+    PullRequest, PushReqError, https_url, parse_pr_url, parse_repo,
 };
 pub use refs::{CHECKPOINT_REF_PREFIX, LEGACY_CHECKPOINT_PREFIX, checkpoint_refs};
 pub use ship::{
@@ -26,6 +26,8 @@ pub use ship::{
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use chrono::Utc;
+    use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
     use uuid::Uuid;
@@ -77,12 +79,36 @@ mod tests {
             while let Ok((mut s, _)) = listener.accept().await {
                 let handler = Arc::clone(&handler);
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 16384];
-                    let n = s.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
+                    let mut buf = Vec::with_capacity(16384);
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let n = s.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let body_start = hdr_end + 4;
+                            let head_str = String::from_utf8_lossy(&buf[..hdr_end]);
+                            let content_len = head_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= body_start + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    if buf.is_empty() {
                         return;
                     }
-                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let raw = String::from_utf8_lossy(&buf);
                     let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
                     let first = head.lines().next().unwrap_or_default();
                     let mut parts = first.split_whitespace();
@@ -331,5 +357,211 @@ mod tests {
         assert_eq!(state_of(pushed).await.0, "pushed");
 
         db.close().await;
+    }
+
+    async fn seed_push_request(pool: &sqlx::PgPool, slug: &str) -> vesper_db::models::PushRequest {
+        let ws_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (slug, name) VALUES ($1, 'PR Gate Test') RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("ws");
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (workspace_id, name, email, initials, password_hash) VALUES ($1, 'A', 'a@example.com', 'A', 'x') RETURNING id",
+        )
+        .bind(ws_id)
+        .fetch_one(pool)
+        .await
+        .expect("user");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bot', 'bot') RETURNING id",
+        )
+        .bind(ws_id)
+        .fetch_one(pool)
+        .await
+        .expect("agent");
+        let chat_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, effort) VALUES ($1, 'Chat', $2, $3, 'codex', 'm', 'high') RETURNING id",
+        )
+        .bind(ws_id)
+        .bind(user_id)
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await
+        .expect("chat");
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) VALUES ($1, $2, 'app')",
+        )
+        .bind(chat_id)
+        .bind("https://github.com/acme/app.git")
+        .execute(pool)
+        .await
+        .expect("chat_repo");
+
+        sqlx::query_as(
+            r#"
+            INSERT INTO push_requests (
+                workspace_id, user_id, chat_id, agent_id, repo_url, branch,
+                base_branch, head_sha, staging_ref, title, body, draft, state
+            ) VALUES ($1, $2, $3, $4, 'https://github.com/acme/app.git', 'feat/x', 'main', 'abc1234', $5, 'Add feature', 'body', false, 'pushing')
+            RETURNING *
+            "#,
+        )
+        .bind(ws_id)
+        .bind(user_id)
+        .bind(chat_id)
+        .bind(agent_id)
+        .bind(staging_branch(Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("insert push_request")
+    }
+
+    #[tokio::test]
+    async fn auto_ship_refuses_failed_or_inconclusive_gate_report() {
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls_c = Arc::clone(&calls);
+        let base_url = spawn_fake_gh(move |method, path, _body| {
+            calls_c
+                .lock()
+                .expect("lock")
+                .push(format!("{method} {path}"));
+            (500, r#"{"message":"unexpected call"}"#.into())
+        })
+        .await;
+        let gh = GitHub::with_base_url(base_url, "tok");
+
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let mut r = seed_push_request(&db.pool, "pr-gate-refuse").await;
+        r.auto = true;
+        r.decided_at = None;
+        r.draft = false;
+
+        for bad_report in [
+            json!({"status": "failed", "failed_count": 1}),
+            json!({"status": "passed", "verdict": "inconclusive", "error_count": 1}),
+            json!({"status": "skipped", "gates_skipped": true}),
+            json!({"status": "passed", "config_modified": true}),
+            json!({"status": "running"}),
+        ] {
+            r.gate_report = Some(bad_report);
+            let err = ship(&gh, &r).await.expect_err("auto ship must refuse");
+            assert!(
+                matches!(err, PushReqError::Refusal(_)),
+                "expected Refusal, got {err:?}"
+            );
+        }
+        assert!(
+            calls.lock().expect("lock").is_empty(),
+            "refused auto ship must not touch GitHub"
+        );
+
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn human_override_ships_and_posts_audit_commit_status() {
+        let posted_status = Arc::new(Mutex::new(Option::<serde_json::Value>::None));
+        let posted_c = Arc::clone(&posted_status);
+        let base_url = spawn_fake_gh(move |method, path, body| match (method, path) {
+            ("GET", p) if p.contains("/git/ref/heads/") => {
+                (404, r#"{"message":"Not Found"}"#.into())
+            }
+            ("POST", p) if p.ends_with("/git/refs") => {
+                (201, r#"{"ref":"refs/heads/feat/x"}"#.into())
+            }
+            ("GET", p) if p.contains("/pulls?") => (200, "[]".into()),
+            ("POST", p) if p.ends_with("/pulls") => (
+                201,
+                r#"{"number":8,"node_id":"PR_8","html_url":"https://github.com/acme/app/pull/8","title":"Add feature","draft":false}"#
+                    .into(),
+            ),
+            ("POST", p) if p.ends_with("/statuses/abc1234") => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body).expect("valid status JSON");
+                *posted_c.lock().expect("lock") = Some(parsed);
+                (201, r#"{"state":"success"}"#.into())
+            }
+            ("DELETE", p) if p.contains("/git/refs/") => (204, String::new()),
+            _ => (404, r#"{"message":"unhandled"}"#.into()),
+        })
+        .await;
+        let gh = GitHub::with_base_url(base_url, "tok");
+
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let mut r = seed_push_request(&db.pool, "pr-gate-override").await;
+        r.auto = false;
+        r.decided_at = Some(Utc::now());
+        r.draft = false;
+        r.gate_report = Some(json!({
+            "status": "failed",
+            "verdict": "inconclusive",
+            "error_count": 1
+        }));
+
+        let res = ship(&gh, &r).await.expect("human override ship");
+        assert_eq!(res.pr_number, 8);
+        assert_eq!(res.pr_state, "open");
+
+        let status = posted_status
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("commit status posted");
+        assert_eq!(status["context"], GATE_STATUS_CONTEXT);
+        assert_eq!(status["state"], "success");
+        assert!(
+            status["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("infra bypass"),
+            "unexpected description: {status}"
+        );
+        assert_eq!(status["target_url"], "https://github.com/acme/app/pull/8");
+
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn create_commit_status_truncates_utf8_description_to_140_chars() {
+        let posted = Arc::new(Mutex::new(Option::<serde_json::Value>::None));
+        let posted_c = Arc::clone(&posted);
+        let base_url = spawn_fake_gh(move |method, path, body| match (method, path) {
+            ("POST", "/repos/acme/app/statuses/deadbeef") => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body).expect("valid status JSON");
+                *posted_c.lock().expect("lock") = Some(parsed);
+                (201, r#"{"state":"success"}"#.into())
+            }
+            _ => (404, r#"{"message":"not found"}"#.into()),
+        })
+        .await;
+        let gh = GitHub::with_base_url(base_url, "tok");
+        let long_desc = "é".repeat(200);
+        gh.create_commit_status(
+            "acme",
+            "app",
+            "deadbeef",
+            GATE_STATUS_CONTEXT,
+            "success",
+            &long_desc,
+            None,
+        )
+        .await
+        .expect("post status");
+
+        let payload = posted.lock().expect("lock").clone().expect("posted");
+        let desc = payload["description"].as_str().expect("description");
+        assert_eq!(desc.chars().count(), 140);
+        assert!(payload.get("target_url").is_none());
     }
 }

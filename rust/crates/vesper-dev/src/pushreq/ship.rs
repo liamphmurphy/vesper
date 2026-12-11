@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_db::models::PushRequest;
 
-use super::github::{GitHub, PushReqError, parse_repo};
+use super::github::{GATE_STATUS_CONTEXT, GitHub, PushReqError, parse_repo};
 use super::refs::CHECKPOINT_REF_PREFIX;
 
 /// Names the refs the runner stages reviewed commits on.
@@ -153,6 +153,50 @@ pub async fn ensure_draft_pr(
     Ok(out)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct GateReportSummary<'a> {
+    present: bool,
+    status: &'a str,
+    gates_skipped: bool,
+    skip_reason: Option<&'a str>,
+    config_modified: bool,
+    workflows_modified: bool,
+    verdict: &'a str,
+}
+
+impl<'a> GateReportSummary<'a> {
+    fn from_request(r: &'a PushRequest) -> Self {
+        let Some(rep) = r
+            .gate_report
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+        else {
+            return Self::default();
+        };
+        Self {
+            present: true,
+            status: rep.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+            gates_skipped: rep
+                .get("gates_skipped")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            skip_reason: rep
+                .get("skip_reason")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty()),
+            config_modified: rep
+                .get("config_modified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            workflows_modified: rep
+                .get("workflows_modified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            verdict: rep.get("verdict").and_then(|v| v.as_str()).unwrap_or(""),
+        }
+    }
+}
+
 /// Points the request's branch at its reviewed commit and opens its PR (or
 /// marks an existing draft PR ready for review when `r.draft` is false).
 pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqError> {
@@ -169,6 +213,44 @@ pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqErr
             "This request was never staged, so there is nothing to push.".to_owned(),
         ));
     };
+
+    let human_approved = !r.auto || r.decided_at.is_some();
+    let gate = GateReportSummary::from_request(r);
+    if gate.present {
+        if !human_approved && !r.draft {
+            if gate.gates_skipped {
+                return Err(PushReqError::Refusal(
+                    "Automatic push refused because PR quality gates were skipped; approve the push request manually."
+                        .to_owned(),
+                ));
+            }
+            if gate.config_modified || gate.workflows_modified {
+                return Err(PushReqError::Refusal(
+                    "Automatic push refused because PR quality gate configuration or CI workflows were modified; approve the push request manually."
+                        .to_owned(),
+                ));
+            }
+            if gate.verdict == "inconclusive" {
+                return Err(PushReqError::Refusal(
+                    "Automatic push refused because PR quality gates were inconclusive; re-run gates or approve the push request manually."
+                        .to_owned(),
+                ));
+            }
+            if !gate.status.is_empty() && gate.status != "passed" && gate.status != "skipped" {
+                return Err(PushReqError::Refusal(format!(
+                    "Automatic push refused because PR quality gates did not pass (status: {}); fix failing checks or approve the push request manually.",
+                    gate.status
+                )));
+            }
+        }
+        if gate.status == "running" && !gate.gates_skipped && r.decided_at.is_none() {
+            return Err(PushReqError::Refusal(
+                "PR quality gates are still running (unfinished gate report); wait for gates to finish or explicitly approve the push request."
+                    .to_owned(),
+            ));
+        }
+    }
+
     push_branch_ref(gh, &owner, &name, &r.branch, sha).await?;
 
     let mut out = ShipResult::default();
@@ -221,6 +303,43 @@ pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqErr
     } else {
         "open".to_owned()
     };
+    if gate.present {
+        let (state, description) = if (gate.status == "passed"
+            || (gate.status == "skipped" && !gate.gates_skipped))
+            && gate.verdict != "inconclusive"
+        {
+            ("success", "PR quality gates passed".to_owned())
+        } else if gate.gates_skipped {
+            let reason = gate.skip_reason.unwrap_or("requested by user");
+            ("success", format!("overridden (gates skipped): {reason}"))
+        } else if human_approved {
+            let kind = if gate.verdict == "inconclusive" {
+                "infra bypass"
+            } else {
+                "overridden"
+            };
+            ("success", format!("{kind}: approved by user"))
+        } else {
+            ("failure", "PR quality gates failed".to_owned())
+        };
+        if let Err(err) = gh
+            .create_commit_status(
+                &owner,
+                &name,
+                sha,
+                GATE_STATUS_CONTEXT,
+                state,
+                &description,
+                Some(&out.pr_url),
+            )
+            .await
+        {
+            tracing::debug!(
+                ?err,
+                "post vesper/gates commit status skipped (token may lack statuses:write)"
+            );
+        }
+    }
     if let Some(staging) = r.staging_ref.as_deref().filter(|s| !s.is_empty()) {
         gh.delete_checkpoint(&owner, &name, staging).await;
     }
