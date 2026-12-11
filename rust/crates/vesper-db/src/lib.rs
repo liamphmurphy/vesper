@@ -87,7 +87,7 @@ mod model_drift_tests {
         assert_eq!(
             tables.iter().map(String::as_str).collect::<Vec<_>>(),
             generated_tables,
-            "table list drifted from migrations; rerun scripts/gen-db-models.py"
+            "table list drifted from migrations; rerun `cargo run --manifest-path rust/Cargo.toml -p xtask -- gen-db-models`"
         );
 
         for (table, expected) in models::GENERATED_SCHEMA {
@@ -108,7 +108,7 @@ mod model_drift_tests {
             assert_eq!(
                 actual_refs.as_slice(),
                 *expected,
-                "table {table} drifted from migrations; rerun scripts/gen-db-models.py"
+                "table {table} drifted from migrations; rerun `cargo run --manifest-path rust/Cargo.toml -p xtask -- gen-db-models`"
             );
         }
     }

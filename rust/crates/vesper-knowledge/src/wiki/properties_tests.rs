@@ -703,3 +703,62 @@ async fn title_renames_last_segment_with_suffix() {
     }))
     .await;
 }
+
+fn future_size<F: std::future::Future>(_: fn() -> F) -> usize {
+    std::mem::size_of::<F>()
+}
+
+fn phantom_arg<T>() -> T {
+    unreachable!("only used for compile-time Future size measurement")
+}
+
+#[test]
+fn wiki_write_futures_fit_comfortably_on_stack() {
+    use super::service::Service;
+    fn mk_save_as_user() -> impl std::future::Future {
+        let svc: &Service = phantom_arg();
+        svc.save_as_user(Uuid::nil(), Uuid::nil(), Save::default())
+    }
+    fn mk_update_as_user() -> impl std::future::Future {
+        let svc: &Service = phantom_arg();
+        svc.update_as_user(
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::nil(),
+            Save::default(),
+            None,
+            None,
+        )
+    }
+    fn mk_agent_write() -> impl std::future::Future {
+        let svc: &Service = phantom_arg();
+        let agent: &vesper_db::models::Agent = phantom_arg();
+        let scopes: &HashMap<String, Mode> = phantom_arg();
+        svc.agent_write(agent, scopes, Save::default())
+    }
+    fn mk_decide_suggestion() -> impl std::future::Future {
+        let svc: &Service = phantom_arg();
+        svc.decide_suggestion(Uuid::nil(), Uuid::nil(), Uuid::nil(), true)
+    }
+    fn mk_resolve_changes() -> impl std::future::Future {
+        let svc: &Service = phantom_arg();
+        svc.resolve_changes(Uuid::nil(), Uuid::nil(), Uuid::nil(), Uuid::nil(), &[])
+    }
+    // Regression guard: nested `pageview::person` async wrappers previously
+    // inflated `decide_suggestion` to ~58 KiB and `save_as_user`/`update_as_user`
+    // to ~24 KiB, causing `properties_stay_with_versions` to overflow the 2 MiB
+    // test stack in debug builds.
+    const MAX_BYTES: usize = 16 * 1024;
+    for (name, bytes) in [
+        ("save_as_user", future_size(mk_save_as_user)),
+        ("update_as_user", future_size(mk_update_as_user)),
+        ("agent_write", future_size(mk_agent_write)),
+        ("decide_suggestion", future_size(mk_decide_suggestion)),
+        ("resolve_changes", future_size(mk_resolve_changes)),
+    ] {
+        assert!(
+            bytes <= MAX_BYTES,
+            "{name} future grew to {bytes} B (limit {MAX_BYTES} B)"
+        );
+    }
+}

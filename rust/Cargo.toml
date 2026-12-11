@@ -39,6 +39,7 @@ members = [
     "bins/vesper-mac",
     "bins/vesper-screenshot",
     "bins/fake-harness",
+    "xtask",
 ]
 # Plain `cargo build --bins` (e.g., stage-mac-resources.sh) builds only the
 # default-members sidecars and client crates. Workspace-wide targets

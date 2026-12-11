@@ -225,9 +225,9 @@ mod tests {
     #[test]
     fn apps_menu_and_area_click() {
         let groups = sh_nav_sidebar_apps_menu_groups(vec![
-            "tool:cal".into(),
+            "tool:http".into(),
             "app:crm".into(),
-            "tool:mail".into(),
+            "tool:dev".into(),
         ]);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "Your apps");
