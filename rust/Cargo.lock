@@ -5758,7 +5758,6 @@ dependencies = [
 name = "vesper-client"
 version = "0.1.0"
 dependencies = [
- "comrak",
  "fancy-regex 0.21.0",
  "flate2",
  "image",
@@ -5768,10 +5767,46 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
- "syntect",
  "uniffi",
+ "vesper-client-api",
+ "vesper-client-foundation",
+ "vesper-client-markdown",
  "vesper-design",
  "vesper-proto",
+]
+
+[[package]]
+name = "vesper-client-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "uniffi",
+]
+
+[[package]]
+name = "vesper-client-foundation"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "uniffi",
+]
+
+[[package]]
+name = "vesper-client-markdown"
+version = "0.1.0"
+dependencies = [
+ "comrak",
+ "fancy-regex 0.21.0",
+ "regex",
+ "serde_json",
+ "syntect",
+ "uniffi",
+ "vesper-client-foundation",
 ]
 
 [[package]]

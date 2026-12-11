@@ -3,7 +3,7 @@
 
 pub mod app;
 pub mod cache;
-pub mod embedded_block;
+pub use vesper_client_foundation::embedded_block;
 pub mod mermaid;
 pub mod mockup_card;
 pub mod svg;

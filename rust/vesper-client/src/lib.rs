@@ -5,14 +5,16 @@
 //! transforms or one-way async calls the shell awaits; never call back into the shell while
 //! holding a lock (AGENTS.md, "Rust client core").
 
-pub mod api;
+pub use vesper_client_api as api;
 pub mod domains;
-pub mod ffi_guard;
-pub mod layout;
-pub mod markdown;
+pub use vesper_client_foundation::{ffi_guard, layout};
+pub use vesper_client_markdown as markdown;
 pub mod rich_blocks;
 pub mod scenes;
 pub mod shell;
 pub mod store;
 
+vesper_client_foundation::uniffi_reexport_scaffolding!();
+vesper_client_api::uniffi_reexport_scaffolding!();
+vesper_client_markdown::uniffi_reexport_scaffolding!();
 uniffi::setup_scaffolding!();

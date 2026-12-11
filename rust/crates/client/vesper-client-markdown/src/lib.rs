@@ -14,7 +14,7 @@ mod tests;
 /// in chat ticket keys and `[n]` citations for the numbers in `citations`), then a GFM parse.
 #[uniffi::export]
 pub fn parse_markdown(markdown: String, chat: bool, citations: Vec<i64>) -> MdDocument {
-    crate::ffi_guard::catch_ffi_unwind(
+    vesper_client_foundation::ffi_guard::catch_ffi_unwind(
         "parse_markdown",
         || parse::parse(&source::prepare(&markdown, chat, &citations)),
         |_| MdDocument {
@@ -279,3 +279,5 @@ pub enum MdInline {
         number: i64,
     },
 }
+
+uniffi::setup_scaffolding!();

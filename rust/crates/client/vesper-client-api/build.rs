@@ -13,11 +13,11 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../api/openapi.yaml");
-    println!("cargo:rerun-if-changed=domain-api-schemas.yaml");
+    println!("cargo:rerun-if-changed=../../../../api/openapi.yaml");
+    println!("cargo:rerun-if-changed=../../../vesper-client/domain-api-schemas.yaml");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let spec_path = manifest_dir.join("../../api/openapi.yaml");
+    let spec_path = manifest_dir.join("../../../../api/openapi.yaml");
     let raw = fs::read_to_string(&spec_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", spec_path.display()));
     let spec: Value = serde_yaml::from_str(&raw)
@@ -39,7 +39,7 @@ fn main() {
     fs::write(out_dir.join("openapi_operations.rs"), operations_code)
         .expect("failed to write openapi_operations.rs");
 
-    let domain_path = manifest_dir.join("domain-api-schemas.yaml");
+    let domain_path = manifest_dir.join("../../../vesper-client/domain-api-schemas.yaml");
     let domain_raw = fs::read_to_string(&domain_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", domain_path.display()));
     let domain_code = generate_domain_schemas(&domain_raw);

@@ -1,13 +1,6 @@
 //! Theme color hex parsing and typography metrics (`ThemeTokens.swift`).
 
-/// RGBA color components in `0.0..=1.0`.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct ShNavRgba {
-    pub red: f64,
-    pub green: f64,
-    pub blue: f64,
-    pub alpha: f64,
-}
+pub use vesper_client_foundation::ShNavRgba;
 
 /// Typography metrics at scale 1.0 (`size` px, CSS `weight`, `line_height` multiple).
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]

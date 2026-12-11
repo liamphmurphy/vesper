@@ -19,3 +19,5 @@ pub use client::{
 pub use endpoint::{ApiCompanionEndpoint, ApiCompanionTransport, api_companion_candidates};
 pub use generated::{ApiOpenApiSummary, api_openapi_summary};
 pub use tls_pin::{api_sha256_fingerprint_hex, api_tls_pin_matches};
+
+uniffi::setup_scaffolding!();

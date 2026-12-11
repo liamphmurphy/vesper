@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::*;
 
 fn protocol_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/markdown")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../protocol/markdown")
 }
 
 /// The document in the normalized mdast shape the fixtures use (`MarkdownDocument.snapshot()`).

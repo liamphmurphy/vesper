@@ -1,0 +1,23 @@
+# Shared UniFFI Swift bindgen configuration for the vesper-client Megazord staticlib.
+#
+# Every client subcrate shares ONE Clang FFI module (`vesper_clientFFI`) inside
+# `VesperClientFFI.xcframework/Headers/module.modulemap` so C types (`RustBuffer`,
+# `ForeignBytes`, `RustCallStatus`) are identical across all generated `.swift` files
+# in the `VesperClient` SwiftPM target, while each subcrate keeps its own `*FFI.h`
+# header filename and parallelizable `.swift` binding file.
+
+[defaults.bindings.swift]
+ffi_module_name = "vesper_clientFFI"
+generate_module_map = false
+
+[crates.vesper_client.bindings.swift]
+ffi_module_filename = "vesper_clientFFI"
+
+[crates.vesper_client_foundation.bindings.swift]
+ffi_module_filename = "vesper_client_foundationFFI"
+
+[crates.vesper_client_api.bindings.swift]
+ffi_module_filename = "vesper_client_apiFFI"
+
+[crates.vesper_client_markdown.bindings.swift]
+ffi_module_filename = "vesper_client_markdownFFI"

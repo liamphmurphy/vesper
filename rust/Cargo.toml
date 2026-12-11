@@ -3,6 +3,10 @@ resolver = "2"
 members = [
     "vesper-sandbox",
     "vesper-codegraph",
+    # Client subcrates + umbrella facade.
+    "crates/client/vesper-client-foundation",
+    "crates/client/vesper-client-api",
+    "crates/client/vesper-client-markdown",
     "vesper-client",
     "vesper-transport",
     "vesper-app-core",
@@ -35,6 +39,9 @@ members = [
 default-members = [
     "vesper-sandbox",
     "vesper-codegraph",
+    "crates/client/vesper-client-foundation",
+    "crates/client/vesper-client-api",
+    "crates/client/vesper-client-markdown",
     "vesper-client",
     "vesper-transport",
     "vesper-app-core",
@@ -58,6 +65,9 @@ await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 
 [workspace.dependencies]
+vesper-client-foundation = { path = "crates/client/vesper-client-foundation" }
+vesper-client-api = { path = "crates/client/vesper-client-api" }
+vesper-client-markdown = { path = "crates/client/vesper-client-markdown" }
 vesper-app-core = { path = "vesper-app-core" }
 vesper-codegraph = { path = "vesper-codegraph" }
 vesper-design = { path = "crates/vesper-design" }
