@@ -38,6 +38,9 @@ pub use crate::tools::parity::{
     CodeGraphPackageDepsRequest,
 };
 
+/// Shared dynamic handle to the local microVM runner's Desktop VM backend.
+pub type SharedDesktopVmSlot = Arc<tokio::sync::RwLock<Option<Arc<dyn DesktopVmBackend>>>>;
+
 /// Async tool handler signature invoked by both MCP `tools/call` and REST
 /// `POST /api/v1/agent/tools/{name}`.
 pub type ToolHandler = Arc<
@@ -162,7 +165,7 @@ pub struct Deps {
     pub services: Arc<ApplicationServices>,
     pub codegraph_provider: Option<Arc<dyn CodeGraphMcpProvider>>,
     pub connector_caller: Option<Arc<dyn ConnectorCallProvider>>,
-    pub desktop_vm: Option<Arc<tokio::sync::RwLock<Option<Arc<dyn DesktopVmBackend>>>>>,
+    pub desktop_vm: Option<SharedDesktopVmSlot>,
     pub dev_tools_timing: DevToolsTiming,
     pub browser_copilot_timing: BrowserCoPilotTiming,
 }
@@ -273,10 +276,7 @@ impl Deps {
     }
 
     #[must_use]
-    pub fn with_desktop_vm(
-        mut self,
-        desktop_vm: Arc<tokio::sync::RwLock<Option<Arc<dyn DesktopVmBackend>>>>,
-    ) -> Self {
+    pub fn with_desktop_vm(mut self, desktop_vm: SharedDesktopVmSlot) -> Self {
         self.desktop_vm = Some(desktop_vm);
         self
     }

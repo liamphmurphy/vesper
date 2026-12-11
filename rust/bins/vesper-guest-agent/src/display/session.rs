@@ -662,15 +662,18 @@ mod codec_tests {
     use super::*;
 
     fn sample_tile() -> Tile {
-        let w = 16u32;
-        let h = 16u32;
+        let w = 64u32;
+        let h = 64u32;
         let mut bgra = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             for x in 0..w {
-                bgra.push(((x * 16) & 0xff) as u8); // B
-                bgra.push(((y * 16) & 0xff) as u8); // G
-                bgra.push(0x90); // R
-                bgra.push(0xff); // A
+                let inside_win = (8..56).contains(&x) && (8..56).contains(&y);
+                let (b, g, r) = if inside_win {
+                    (0x30, 0x34, 0x3c)
+                } else {
+                    (0x14, 0x16, 0x1c)
+                };
+                bgra.extend_from_slice(&[b, g, r, 0xff]);
             }
         }
         Tile {
