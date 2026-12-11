@@ -158,6 +158,37 @@ async fn run_lifecycle_and_settings() {
     params.skip = 1;
     assert!(list_runs(pool, &params).await.unwrap().is_empty());
 
+    // `exclude_idle_chat` keeps working chat/coordinator runs while filtering out warm idle segments.
+    let idle_chat_params = ListRunsParams {
+        workspace_id: e.ws,
+        states: vec!["running".into(), "waiting".into()],
+        hide_chat: false,
+        exclude_idle_chat: true,
+        ..Default::default()
+    };
+    let ids: Vec<_> = list_runs(pool, &idle_chat_params)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(ids.contains(&chat_run.id));
+    set_run_state(pool, chat_run.id, "waiting", Some("human_reply"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let ids_after_idle: Vec<_> = list_runs(pool, &idle_chat_params)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(!ids_after_idle.contains(&chat_run.id));
+    set_run_state(pool, chat_run.id, "running", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+
     let waiting = set_run_state(pool, wf_run.id, "waiting", Some("mockup_review"), None)
         .await
         .unwrap()

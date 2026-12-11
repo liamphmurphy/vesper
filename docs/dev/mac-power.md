@@ -52,9 +52,9 @@ To measure on a Mac (record results here):
   request the pause may land after wake, which is harmless (the resume
   follows).
 - **Keep the Mac awake while runs work** (default on): an
-  `IOPMAssertion` (`ProcessInfo.beginActivity`, idle system sleep disabled) is held only while some run is
+  `IOPMAssertion` (`ProcessInfo.beginActivity` with `[.userInitiated, .idleSystemSleepDisabled]`, disabling both idle system sleep and App Nap) is held while any run (including `chat` and `space_coordinator` turns via `GET /api/v1/runs?state=live&include_chat=true`) is
   `starting`, `running`, or in the server's post-run checks. A run waiting on
-  the person, on quota, or paused doesn't hold it. It prevents idle sleep;
+  the person (including warm idle chat segments waiting on `human_reply`), on quota, or paused doesn't hold it. It prevents idle sleep;
   closing the lid still sleeps.
 - **Battery**: on switching to battery with runs working, one notification
   (per battery session) says how many. There's no low-battery threshold; macOS's own

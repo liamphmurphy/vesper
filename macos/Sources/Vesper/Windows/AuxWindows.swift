@@ -543,10 +543,10 @@ final class AuxWindows {
 
     // MARK: Settings window helpers
 
-    /// Whether any run is queued, starting, running or paused (GET /api/v1/runs?state=live).
+    /// Whether any run is queued, starting, running or paused (GET /api/v1/runs?state=live&include_chat=true).
     func hasActiveRuns() async -> Bool {
         guard let client = client(),
-              let data = try? await client.request("GET", "/api/v1/runs?state=live"),
+              let data = try? await client.request("GET", "/api/v1/runs?state=live&include_chat=true"),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         return !((object["runs"] as? [Any]) ?? []).isEmpty

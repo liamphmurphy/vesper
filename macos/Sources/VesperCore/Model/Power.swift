@@ -9,9 +9,14 @@ public enum RunLogic {
         run.state == "starting" || run.state == "running" || (run.state == "waiting" && run.waitReason == "checks")
     }
 
+    /// Whether a run belongs to a chat or Space Coordinator segment (which only supports cancel, not pause).
+    public static func isChatPurpose(_ purpose: String) -> Bool {
+        purpose == "chat" || purpose == "space_coordinator"
+    }
+
     /// Live runs "Pause runs" can pause: chat runs only cancel, and a run in its server checks can't pause.
     public static func pausableRuns(_ runs: [RunSummary]) -> [RunSummary] {
-        runs.filter { $0.purpose != "chat" && ($0.state == "running" || ($0.state == "waiting" && $0.waitReason != "checks")) }
+        runs.filter { !isChatPurpose($0.purpose) && ($0.state == "running" || ($0.state == "waiting" && $0.waitReason != "checks")) }
     }
 }
 

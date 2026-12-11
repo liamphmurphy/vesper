@@ -162,8 +162,12 @@ fn status_line(health: &ShSetStackHealthInput) -> String {
     }
 }
 
+fn is_chat_purpose(purpose: &str) -> bool {
+    matches!(purpose, "chat" | "space_coordinator")
+}
+
 fn is_pausable_run(r: &ShSetRunSummaryInput) -> bool {
-    r.purpose != "chat"
+    !is_chat_purpose(&r.purpose)
         && (r.state == "running"
             || (r.state == "waiting" && r.wait_reason.as_deref() != Some("checks")))
 }
@@ -227,8 +231,11 @@ pub fn sh_set_tray_build_menu(input: ShSetTrayMenuInput) -> Vec<ShSetTrayMenuIte
         });
     }
 
-    let running: Vec<&ShSetRunSummaryInput> =
-        input.runs.iter().filter(|r| r.purpose != "chat").collect();
+    let running: Vec<&ShSetRunSummaryInput> = input
+        .runs
+        .iter()
+        .filter(|r| !is_chat_purpose(&r.purpose))
+        .collect();
     if !running.is_empty() {
         out.push(ShSetTrayMenuItem::Separator);
         out.push(ShSetTrayMenuItem::Header {
@@ -458,6 +465,14 @@ mod tests {
                     state: "running".into(),
                     purpose: "chat".into(),
                     work_title: Some("Chat".into()),
+                    agent_name: None,
+                    wait_reason: None,
+                },
+                ShSetRunSummaryInput {
+                    id: "r3".into(),
+                    state: "running".into(),
+                    purpose: "space_coordinator".into(),
+                    work_title: Some("Coordinator".into()),
                     agent_name: None,
                     wait_reason: None,
                 },

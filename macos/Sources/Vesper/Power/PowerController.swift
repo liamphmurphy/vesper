@@ -7,6 +7,11 @@ import VesperCore
 /// session, and ease off (fewer runner slots) when the Mac is hot or in Low Power Mode.
 @MainActor
 final class PowerController {
+    /// Prevents both idle system sleep (`PreventUserIdleSystemSleep`) and App Nap while runs work,
+    /// even when Vesper's windows are occluded, minimized, or closed to the menu bar.
+    static let sleepBlockerOptions: ProcessInfo.ActivityOptions = [.userInitiated, .idleSystemSleepDisabled]
+    static let sleepBlockerReason = "Vesper runs are working"
+
     struct Hooks {
         var settings: () -> NativeSettings.Power
         var liveRuns: () -> [RunSummary]
@@ -17,6 +22,12 @@ final class PowerController {
         var notice: (_ title: String, _ body: String) -> Void
         /// The easing-off line changed (the menu bar shows it).
         var noticeChanged: () -> Void
+        var beginSleepBlocker: (_ options: ProcessInfo.ActivityOptions, _ reason: String) -> NSObjectProtocol = { options, reason in
+            ProcessInfo.processInfo.beginActivity(options: options, reason: reason)
+        }
+        var endSleepBlocker: (_ activity: NSObjectProtocol) -> Void = { activity in
+            ProcessInfo.processInfo.endActivity(activity)
+        }
     }
 
     private let hooks: Hooks
@@ -85,10 +96,10 @@ final class PowerController {
         let live = hooks.liveRuns()
         if PowerLogic.wantsSleepBlocker(hooks.settings(), live: live) {
             if activity == nil {
-                activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Vesper runs are working")
+                activity = hooks.beginSleepBlocker(Self.sleepBlockerOptions, Self.sleepBlockerReason)
             }
         } else if let held = activity {
-            ProcessInfo.processInfo.endActivity(held)
+            hooks.endSleepBlocker(held)
             activity = nil
         }
         let hasLiveRuns = !live.isEmpty

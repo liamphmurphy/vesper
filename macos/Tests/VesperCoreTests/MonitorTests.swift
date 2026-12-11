@@ -57,11 +57,15 @@ final class RunLogicTests: XCTestCase {
 
     func testIsActiveAndPausableRuns() {
         XCTAssertTrue(RunLogic.isActive(mkRun("a")))
+        XCTAssertTrue(RunLogic.isActive(mkRun("chat-1") { $0.purpose = "chat"; $0.state = "running" }))
+        XCTAssertTrue(RunLogic.isActive(mkRun("coord-1") { $0.purpose = "space_coordinator"; $0.state = "starting" }))
+        XCTAssertFalse(RunLogic.isActive(mkRun("chat-idle") { $0.purpose = "chat"; $0.state = "waiting"; $0.waitReason = "human_reply" }))
         XCTAssertFalse(RunLogic.isActive(mkRun("a") { $0.state = "waiting"; $0.waitReason = "approval" }))
         XCTAssertTrue(RunLogic.isActive(mkRun("a") { $0.state = "waiting"; $0.waitReason = "checks" }))
         XCTAssertFalse(RunLogic.isActive(mkRun("a") { $0.state = "paused" }))
         let p = RunLogic.pausableRuns([
-            mkRun("a"), mkRun("b") { $0.purpose = "chat" }, mkRun("c") { $0.state = "waiting"; $0.waitReason = "checks" },
+            mkRun("a"), mkRun("b") { $0.purpose = "chat" }, mkRun("coord") { $0.purpose = "space_coordinator" },
+            mkRun("c") { $0.state = "waiting"; $0.waitReason = "checks" },
             mkRun("d") { $0.state = "waiting"; $0.waitReason = "human_reply" }, mkRun("e") { $0.state = "queued" },
         ])
         XCTAssertEqual(p.map(\.id), ["a", "d"])
@@ -132,12 +136,48 @@ final class MonitorTests: XCTestCase {
         await monitor.refreshNow()
         monitor.stop()
         XCTAssertEqual(rec.urls, [
-            "http://localhost:8080/api/v1/runs?state=live",
-            "http://localhost:8080/api/v1/runs?state=live",
+            "http://localhost:8080/api/v1/runs?state=live&include_chat=true",
+            "http://localhost:8080/api/v1/runs?state=live&include_chat=true",
             "http://localhost:8080/api/v1/runs?state=all",
         ])
         XCTAssertEqual(snapshots, [["a"], []])
         XCTAssertEqual(finished, ["Run finished: Work a"])
+    }
+
+    func testRunMonitorIncludesActiveChatRunsWithoutFetchingAllWhenChatIdles() async throws {
+        final class State: @unchecked Sendable {
+            var live: [[String: Any]] = [
+                ["id": "chat-1", "state": "running", "purpose": "chat", "work_title": "Chat 1"],
+                ["id": "coord-1", "state": "starting", "purpose": "space_coordinator", "work_title": "Space"],
+            ]
+        }
+        let state = State()
+        let rec = Recorder()
+        let c = client(transport(rec) { url in
+            url.hasSuffix("state=all")
+                ? (200, ["runs": [], "has_more": false])
+                : (200, ["runs": state.live, "has_more": false])
+        }, base: "http://localhost:8080")
+        let monitor = RunMonitor()
+        var finished: [String] = []
+        var snapshots: [[String]] = []
+        monitor.onFinished = { finished.append($0.title) }
+        monitor.onSnapshot = { snapshots.append($0.map(\.id)) }
+        monitor.start(client: c)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(monitor.currentPollInterval, .seconds(20))
+
+        state.live = []
+        await monitor.refreshNow()
+        monitor.stop()
+
+        XCTAssertEqual(rec.urls, [
+            "http://localhost:8080/api/v1/runs?state=live&include_chat=true",
+            "http://localhost:8080/api/v1/runs?state=live&include_chat=true",
+        ], "settling a chat or coordinator turn must not fetch state=all")
+        XCTAssertEqual(snapshots, [["chat-1", "coord-1"], []])
+        XCTAssertEqual(finished, [])
+        XCTAssertEqual(monitor.currentPollInterval, .seconds(60), "backs off immediately once chat turns settle")
     }
 
     func testMonitorsDoNotRefetchOnStreamedRunEvents() async throws {
@@ -150,15 +190,17 @@ final class MonitorTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         for _ in 0..<20 {
             runs.handleServerEvent("run.events")
+            runs.handleServerEvent("run.event")
             inbox.handleServerEvent("run.events")
+            inbox.handleServerEvent("run.event")
         }
         try await Task.sleep(for: .milliseconds(100))
         runs.stop()
         inbox.stop()
         XCTAssertEqual(rec.urls.sorted(), [
             "http://localhost:8080/api/v1/inbox",
-            "http://localhost:8080/api/v1/runs?state=live",
-        ], "only the initial fetches; run.events is streamed output")
+            "http://localhost:8080/api/v1/runs?state=live&include_chat=true",
+        ], "only the initial fetches; run.events and run.event are streamed output")
     }
 
     func testRunMonitorAlertsOnALaterPollWhenEndShowsUpLate() async throws {
