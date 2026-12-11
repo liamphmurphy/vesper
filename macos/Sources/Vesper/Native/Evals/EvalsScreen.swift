@@ -620,6 +620,9 @@ struct EvalsScreen: View {
                         if !run.effort.isEmpty {
                             evalBadge(label: "effort: \(run.effort)", tone: "muted")
                         }
+                        if let codeMode = run.codeMode {
+                            evalBadge(label: codeMode ? "Code Mode: on" : "Code Mode: off", tone: codeMode ? "done" : "muted")
+                        }
                         if isBaseline {
                             TonePill(label: "Baseline", tone: "review")
                         }
@@ -1686,7 +1689,33 @@ private struct AddEvalCaseSheet: View {
 
 // MARK: - Execute Benchmark Run Sheet
 
+private enum EvalCodeModeChoice: String, CaseIterable, Identifiable {
+    case personaDefault = "default"
+    case enabled = "on"
+    case disabled = "off"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .personaDefault: return "Persona default"
+        case .enabled: return "On (run_script)"
+        case .disabled: return "Off (sequential MCP)"
+        }
+    }
+
+    var overrideValue: Bool? {
+        switch self {
+        case .personaDefault: return nil
+        case .enabled: return true
+        case .disabled: return false
+        }
+    }
+}
+
 private struct ExecuteEvalRunSheet: View {
+    private static let personasRequest = API.listPersonas()
+
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -1698,10 +1727,17 @@ private struct ExecuteEvalRunSheet: View {
     @State private var harness = "dry-run"
     @State private var model = ""
     @State private var effort = ""
+    @State private var personaId = ""
+    @State private var codeModeChoice: EvalCodeModeChoice = .personaDefault
     @State private var running = false
     @State private var errorMessage: String?
 
+    private var isDryRun: Bool {
+        harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "dry-run"
+    }
+
     var body: some View {
+        let personas = context.store.entry(Self.personasRequest).data?.personas ?? []
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1761,6 +1797,35 @@ private struct ExecuteEvalRunSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Persona")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    Picker("Persona", selection: $personaId) {
+                        Text("Default persona").tag("")
+                        ForEach(personas) { p in
+                            Text(p.name).tag(p.id)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Code Mode")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    Picker("Code Mode", selection: $codeModeChoice) {
+                        ForEach(EvalCodeModeChoice.allCases) { choice in
+                            Text(choice.label).tag(choice)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             VStack(alignment: .leading, spacing: 5) {
                 Text("Model (optional)")
                     .vesperText(.small, theme)
@@ -1768,6 +1833,14 @@ private struct ExecuteEvalRunSheet: View {
                 TextField("e.g. claude-sonnet-4, gpt-4.1, qwen2.5:14b", text: $model)
                     .textFieldStyle(.roundedBorder)
             }
+
+            Text(
+                isDryRun
+                    ? "Dry-run scores each case's recorded expected output without invoking a runner."
+                    : "Runs each case as a hidden chat turn through the Vesper runner and records reply, tokens, latency, and cost."
+            )
+            .vesperText(.small, theme)
+            .foregroundStyle(theme.palette.secondaryText)
 
             HStack {
                 if running {
@@ -1787,14 +1860,23 @@ private struct ExecuteEvalRunSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 460)
+        .frame(width: 480)
         .background(theme.palette.background)
+        .task {
+            context.store.load(Self.personasRequest)
+        }
     }
 
     private func execute() {
         guard let client = context.store.client, !running else { return }
         running = true
         errorMessage = nil
+
+        let timeout: TimeInterval = isDryRun
+            ? 30
+            : max(300, TimeInterval(max(suite.cases.count, 1)) * 240)
+        let selectedPersonaId = personaId.isEmpty ? nil : personaId
+        let codeModeOverride = codeModeChoice.overrideValue
 
         Task {
             defer { running = false }
@@ -1805,8 +1887,11 @@ private struct ExecuteEvalRunSheet: View {
                         label: label.trimmingCharacters(in: .whitespacesAndNewlines),
                         harness: harness,
                         model: model.trimmingCharacters(in: .whitespacesAndNewlines),
-                        effort: effort
-                    )
+                        effort: effort,
+                        personaId: selectedPersonaId,
+                        codeMode: codeModeOverride
+                    ),
+                    timeout: timeout
                 )
                 context.showToast(
                     ToastItemModel(

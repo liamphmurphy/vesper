@@ -770,3 +770,167 @@ async fn a_stopped_setup_ends_its_segment_so_the_next_turn_sets_up_again() {
     assert_eq!(reason.as_deref(), Some("setup_stopped"));
     e.finish().await;
 }
+
+#[tokio::test]
+async fn eval_turn_settles_and_ends_segment_without_relay() {
+    let Some(mut e) = setup().await else { return };
+    e.runs.model_discovery = Some(Arc::new(|harness, _key| {
+        Box::pin(async move {
+            let m = |id: &str| {
+                Ok::<_, crate::chatmodels::DiscoverError>(vec![crate::chatmodels::Model {
+                    id: id.to_owned(),
+                    label: id.to_owned(),
+                    default: true,
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..crate::chatmodels::Model::default()
+                }])
+            };
+            match harness.as_str() {
+                "claude-code" => m("claude-sonnet-4"),
+                "codex" => m("gpt-5"),
+                _ => m("gemini-2.5-pro"),
+            }
+        })
+    }));
+    // Create a second persona so a reply mentioning @Other would relay in a
+    // normal chat, verifying Eval Lab turns suppress relays.
+    sqlx::query(
+        "INSERT INTO personas (workspace_id, user_id, name, custom_instructions, is_default) \
+         VALUES ($1, $2, 'Other', 'helper', false)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    let handle = e
+        .runs
+        .start_eval_turn(
+            e.ws,
+            e.me,
+            crate::runs::chat::EvalTurnInput {
+                title: "Eval: no-relay".into(),
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4".into(),
+                effort: "medium".into(),
+                persona_id: None,
+                code_mode: Some(false),
+                system_prompt: "Return concise markdown.".into(),
+                prompt: "Hello benchmark".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+        .bind(handle.run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+        .bind(handle.turn_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    let c = e.runner.load(handle.run_id).await.unwrap();
+    let turn = qr::lock_turn(&e.pool, handle.turn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &reply("Done — @Other should not be relayed."),
+            0,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+
+    let (state, current) = chat_state(&e, handle.chat_id).await;
+    assert_eq!(state, "idle");
+    assert_eq!(current, None, "eval segment should end immediately");
+    assert_eq!(run_state(&e, handle.run_id).await.0, "completed");
+
+    let turn_count: i64 = sqlx::query_scalar("SELECT count(*) FROM run_turns WHERE run_id = $1")
+        .bind(handle.run_id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(turn_count, 1, "no relay or follow-up turn should be queued");
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn eval_turn_fail_chat_marks_failed_and_ends_segment() {
+    let Some(mut e) = setup().await else { return };
+    e.runs.model_discovery = Some(Arc::new(|harness, _key| {
+        Box::pin(async move {
+            let m = |id: &str| {
+                Ok::<_, crate::chatmodels::DiscoverError>(vec![crate::chatmodels::Model {
+                    id: id.to_owned(),
+                    label: id.to_owned(),
+                    default: true,
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..crate::chatmodels::Model::default()
+                }])
+            };
+            match harness.as_str() {
+                "claude-code" => m("claude-sonnet-4"),
+                "codex" => m("gpt-5"),
+                _ => m("gemini-2.5-pro"),
+            }
+        })
+    }));
+    let handle = e
+        .runs
+        .start_eval_turn(
+            e.ws,
+            e.me,
+            crate::runs::chat::EvalTurnInput {
+                title: "Eval: fail".into(),
+                harness: "codex".into(),
+                model: "gpt-5".into(),
+                effort: String::new(),
+                persona_id: None,
+                code_mode: Some(true),
+                system_prompt: String::new(),
+                prompt: "Trigger setup failure".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+        .bind(handle.run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+        .bind(handle.turn_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    let c = e.runner.load(handle.run_id).await.unwrap();
+    e.runner
+        .fail_chat(&e.ctx, &c, "harness credential missing")
+        .await;
+
+    let (state, current) = chat_state(&e, handle.chat_id).await;
+    assert_eq!(state, "failed");
+    assert_eq!(current, None, "failed eval segment should end immediately");
+    assert_eq!(run_state(&e, handle.run_id).await.0, "completed");
+    let msgs = replies(&e, handle.chat_id).await;
+    assert_eq!(
+        msgs,
+        vec![("system".into(), "harness credential missing".into())]
+    );
+    e.finish().await;
+}

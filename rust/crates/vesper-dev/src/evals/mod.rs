@@ -23,7 +23,7 @@ pub use scorer::{
 };
 pub use service::{
     CaseExecutor, CreateSuiteInput, ExecRequest, ExecResponse, RunInput, Service, Suite,
-    UpdateSuiteInput,
+    UpdateSuiteInput, dry_run_execute, is_dry_run_harness, normalize_harness,
 };
 
 #[cfg(test)]
@@ -79,6 +79,27 @@ mod tests {
         assert_eq!(estimate_cost_usd("local", "qwen", 1000, 1000, 0), 0.0);
         let cost = estimate_cost_usd("claude", "claude-sonnet-4-5", 1_000_000, 1_000_000, 0);
         assert!((cost - 18.0).abs() < 1e-6);
+        // Canonical harness defaults when model string is generic/empty.
+        assert!(estimate_cost_usd("claude-code", "", 1_000_000, 0, 0) > 0.0);
+        assert!(estimate_cost_usd("codex", "", 1_000_000, 0, 0) > 0.0);
+        assert!(estimate_cost_usd("antigravity", "", 1_000_000, 0, 0) > 0.0);
+    }
+
+    #[test]
+    fn normalize_harness_canonicalizes_aliases() {
+        assert_eq!(normalize_harness(""), "dry-run");
+        assert_eq!(normalize_harness("DRY-RUN"), "dry-run");
+        assert_eq!(normalize_harness("claude"), "claude-code");
+        assert_eq!(normalize_harness("claude-code"), "claude-code");
+        assert_eq!(normalize_harness("codex"), "codex");
+        assert_eq!(normalize_harness("agy"), "antigravity");
+        assert_eq!(normalize_harness("Antigravity"), "antigravity");
+        assert_eq!(normalize_harness("local"), "local");
+        assert!(is_dry_run_harness("dry-run"));
+        assert!(is_dry_run_harness("recorded"));
+        assert!(!is_dry_run_harness("claude-code"));
+        assert!(!is_dry_run_harness("codex"));
+        assert!(!is_dry_run_harness("antigravity"));
     }
 
     #[tokio::test]
@@ -157,6 +178,36 @@ mod tests {
             .expect("compare runs");
         assert_eq!(cmp.unchanged_count, 5);
         assert_eq!(cmp.regressed_count, 0);
+
+        // Regression test: real harnesses must never silently return canned
+        // expected_output when no chat-turn executor is wired.
+        for real_harness in ["claude-code", "codex", "antigravity"] {
+            let unconfigured = svc
+                .execute_run(
+                    ws_id,
+                    user_id,
+                    suite.id,
+                    RunInput {
+                        label: format!("unconfigured-{real_harness}"),
+                        harness: real_harness.into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("execute run without executor");
+            assert_eq!(unconfigured.run.harness, real_harness);
+            assert_eq!(unconfigured.run.summary.passed_cases, 0);
+            assert_eq!(unconfigured.run.summary.failed_cases, 5);
+            for cr in &unconfigured.case_results {
+                assert!(!cr.passed);
+                assert!(
+                    cr.error_text.contains("chat-turn executor"),
+                    "expected explicit executor error for {real_harness}, got: {:?}",
+                    cr.error_text
+                );
+                assert!(cr.output_text.is_empty());
+            }
+        }
 
         db.close().await;
     }

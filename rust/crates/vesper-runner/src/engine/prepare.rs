@@ -17,7 +17,7 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode,
-    OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill, mode_for,
+    OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill, is_eval_spec, mode_for,
 };
 use vesper_harness::gocompat::go_quote;
 use vesper_harness::instructions::{
@@ -1307,9 +1307,10 @@ impl Runner {
         let svg = chat_can_draw_svgs(conn, &chat)
             .await
             .map_err(fail("Could not load the conversation's persona."))?;
-        let suggest_followups = speaker_suggests_followups(&mut *conn, &chat)
-            .await
-            .map_err(fail("Could not load the conversation's persona."))?;
+        let suggest_followups = !is_eval_spec(&base_spec)
+            && speaker_suggests_followups(&mut *conn, &chat)
+                .await
+                .map_err(fail("Could not load the conversation's persona."))?;
         let mut spec = base_spec;
         // Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
         spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);

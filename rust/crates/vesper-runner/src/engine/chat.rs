@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, caps_of};
+use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, caps_of, is_eval_spec};
 use vesper_harness::core::TurnResult;
 
 use super::chat_images::{
@@ -291,6 +291,13 @@ impl Runner {
                     qc::expire_run_chat_steers(&mut **tx, run.id)
                         .await
                         .map_err(db)?;
+                    if runs::spec(&run).is_ok_and(|s| is_eval_spec(&s)) {
+                        let mut failed_chat = chat;
+                        failed_chat.state = "failed".into();
+                        end_chat_segment(tx, failed_chat, "Eval turn failed.", "eval_failed")
+                            .await?;
+                        return Ok(());
+                    }
                     svc.resume_interrupted_chat(&mut *tx, chat.id, run.id, None, 0)
                         .await
                 })
@@ -782,6 +789,7 @@ async fn settle_chat_turn(
     if run.state != "running" && run.state != "paused" {
         return Ok(out);
     }
+    let is_eval_turn = runs::spec(&run).is_ok_and(|s| is_eval_spec(&s));
     let mut state = "idle";
     let (mut followup, mut image_followup) = (false, false);
     let (mut remediation_attempt, mut remediation_max) = (0, 0);
@@ -998,7 +1006,8 @@ async fn settle_chat_turn(
             // calls: one automatic turn shows it the images and failures to
             // react to, and the chat keeps working until it ends. A Codex
             // chat made its images itself, and a follow-up never gets one.
-            if finished
+            if !is_eval_turn
+                && finished
                 && !caps_of(&run.harness).chat_inline_image_gen
                 && turn.trigger != TRIGGER_IMAGE_FOLLOWUP
             {
@@ -1016,7 +1025,8 @@ async fn settle_chat_turn(
                 image_followup = true;
                 followup = true;
             }
-            if !followup
+            if !is_eval_turn
+                && !followup
                 && !f.work.staged_pushes.is_empty()
                 && !(chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
                 && let Some(plan) =
@@ -1058,6 +1068,14 @@ async fn settle_chat_turn(
     if followup {
         // The same persona reacts to its images first; that turn's reply is
         // what hands the conversation on.
+        return Ok(out);
+    }
+    if is_eval_turn {
+        // An Eval Lab turn answers one benchmark case: it hands nothing on to
+        // other personas and releases its workspace right away.
+        let mut settled_chat = chat;
+        settled_chat.state = state.to_owned();
+        end_chat_segment(&mut *conn, settled_chat, "Eval turn finished.", "eval_done").await?;
         return Ok(out);
     }
     if chat.parent_chat_id.is_some() {

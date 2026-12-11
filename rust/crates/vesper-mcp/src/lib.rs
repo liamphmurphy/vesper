@@ -8,6 +8,7 @@
 //! [`ApplicationServices`] on [`Deps`].
 
 pub mod error;
+pub mod eval_executor;
 pub mod proxy;
 pub mod services;
 pub mod tools;
@@ -29,6 +30,7 @@ use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
+pub use crate::eval_executor::ChatTurnCaseExecutor;
 pub use crate::proxy::{ConnectorCallExtension, ConnectorCallProvider};
 pub use crate::services::{ApplicationServices, ApplicationServicesConfig};
 use crate::tools::dev_phase2::BrowserCoPilotTiming;
@@ -186,6 +188,7 @@ impl Deps {
         hub: Hub,
         services: Arc<ApplicationServices>,
     ) -> Self {
+        let services = ensure_eval_executor(services, &pool, &runs, &hub);
         Self {
             pool,
             runs,
@@ -259,7 +262,7 @@ impl Deps {
 
     #[must_use]
     pub fn with_services(mut self, services: Arc<ApplicationServices>) -> Self {
-        self.services = services;
+        self.services = ensure_eval_executor(services, &self.pool, &self.runs, &self.hub);
         self
     }
 
@@ -280,6 +283,28 @@ impl Deps {
         self.desktop_vm = Some(desktop_vm);
         self
     }
+}
+
+/// Ensures `services.evals` has the real chat-turn executor attached unless a
+/// caller (e.g. a test) already installed a custom [`vesper_dev::evals::CaseExecutor`].
+pub fn ensure_eval_executor(
+    services: Arc<ApplicationServices>,
+    pool: &PgPool,
+    runs: &Arc<RunsService>,
+    hub: &Hub,
+) -> Arc<ApplicationServices> {
+    if services.evals.executor.is_some() {
+        return services;
+    }
+    let mut next = (*services).clone();
+    let mut evals = (*next.evals).clone();
+    evals.executor = Some(Arc::new(ChatTurnCaseExecutor::new(
+        pool.clone(),
+        Arc::clone(runs),
+        Some(hub.clone()),
+    )));
+    next.evals = Arc::new(evals);
+    Arc::new(next)
 }
 
 /// Mounts `/mcp` (Streamable HTTP JSON-RPC 2.0) and `/api/v1/agent/*` (REST

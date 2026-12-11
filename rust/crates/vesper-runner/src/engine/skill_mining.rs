@@ -20,6 +20,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     EXPLORER_AGENT, HARNESS_LOCAL, HarnessOptions, OPTION_NO_TOOLS, Resolved, SUBAGENT_TIER_FAST,
+    is_eval_spec,
 };
 use vesper_harness::core::{Turn, TurnResult, Usage, Workspace};
 use vesper_harness::instructions::instruction_files;
@@ -608,8 +609,11 @@ impl Runner {
                 return;
             }
         };
-        // Never mine temporary chats or ephemeral read-only asides.
-        if chat.temporary || (chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none()) {
+        // Never mine temporary chats, Eval Lab turns, or ephemeral read-only asides.
+        if chat.temporary
+            || is_eval_spec(&c.spec)
+            || (chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
+        {
             return;
         }
 

@@ -176,9 +176,14 @@ impl AppState {
     ) -> Self {
         let version: Arc<str> = version.into();
         let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), configure));
-        let services = Arc::new(ApplicationServices::new(
-            ApplicationServicesConfig::new(pool.clone()).with_blobs(Some(Arc::clone(&blobs))),
-        ));
+        let services = vesper_mcp::ensure_eval_executor(
+            Arc::new(ApplicationServices::new(
+                ApplicationServicesConfig::new(pool.clone()).with_blobs(Some(Arc::clone(&blobs))),
+            )),
+            &pool,
+            &runs,
+            &hub,
+        );
         let desktop_vm = Arc::new(tokio::sync::RwLock::new(None));
         let mcp_deps = vesper_mcp::Deps::new_with_services(
             pool.clone(),
@@ -281,6 +286,8 @@ impl AppState {
 
     #[must_use]
     pub fn with_services(mut self, services: Arc<ApplicationServices>) -> Self {
+        let services =
+            vesper_mcp::ensure_eval_executor(services, &self.pool, &self.runs, &self.hub);
         self.services = Arc::clone(&services);
         self.mcp_deps.services = services;
         self
@@ -626,10 +633,12 @@ mod services_di_tests {
         let state = AppState::new(pool.clone(), hub, blobs, "0.1.0-test");
         assert!(Arc::ptr_eq(&state.services, &state.mcp_deps.services));
         assert!(state.services.connectors.is_some());
+        assert!(state.services.evals.executor.is_some());
 
         let updated = state.with_urls("https://vesper.example.com", "https://vesper.example.com");
         assert!(Arc::ptr_eq(&updated.services, &updated.mcp_deps.services));
         assert!(updated.services.connectors.is_some());
+        assert!(updated.services.evals.executor.is_some());
 
         let custom_cfg =
             ApplicationServicesConfig::new(pool).with_public_url("https://custom.example.com");
@@ -638,6 +647,7 @@ mod services_di_tests {
             &reconfigured.services,
             &reconfigured.mcp_deps.services
         ));
+        assert!(reconfigured.services.evals.executor.is_some());
         assert_eq!(
             reconfigured.public_url.as_ref(),
             "https://custom.example.com"

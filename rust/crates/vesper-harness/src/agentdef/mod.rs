@@ -123,6 +123,18 @@ impl HarnessKind {
         }
     }
 
+    /// Resolves a canonical harness name or common shorthand alias
+    /// (`claude` → `claude-code`, `agy` → `antigravity`, etc.).
+    pub fn from_alias(raw: &str) -> Option<HarnessKind> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => Some(HarnessKind::ClaudeCode),
+            "codex" => Some(HarnessKind::Codex),
+            "agy" | "antigravity" => Some(HarnessKind::Antigravity),
+            "local" => Some(HarnessKind::Local),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             HarnessKind::ClaudeCode => HARNESS_CLAUDE_CODE,
@@ -446,6 +458,9 @@ pub const SUBAGENT_TIER_DEEP: &str = "deep";
 pub const OPTION_CODE_MODE: &str = "code_mode";
 /// ("true") marks a Space Coordinator run's frozen spec.
 pub const OPTION_SPACE_COORDINATOR: &str = "space_coordinator";
+/// ("true") marks an Eval Lab chat turn: no follow-up prompts, no persona
+/// relays, no friction skill mining, and the segment ends once settled.
+pub const OPTION_EVAL: &str = "eval";
 
 /// Whether tier is one of the recognized subagent tiers.
 pub fn valid_subagent_tier(tier: &str) -> bool {
@@ -579,6 +594,11 @@ pub fn code_mode_on(spec: &Resolved) -> bool {
         && spec.option(OPTION_ASIDE) != "true"
 }
 
+/// Whether spec's run is an Eval Lab chat turn.
+pub fn is_eval_spec(spec: &Resolved) -> bool {
+    spec.option(OPTION_EVAL) == "true"
+}
+
 /// What a chat with Code Mode is told about run_script. Empty without it.
 pub fn code_mode_guide(spec: &Resolved) -> String {
     if !code_mode_on(spec) {
@@ -654,6 +674,9 @@ fn valid_options(field: &str, opts: &HarnessOptions) -> Result<(), ValidationErr
     }
     if opts.contains_key(OPTION_CODE_MODE) {
         return Err(assistant_only(OPTION_CODE_MODE));
+    }
+    if opts.contains_key(OPTION_EVAL) {
+        return Err(assistant_only(OPTION_EVAL));
     }
     if opts.contains_key(OPTION_SPACE_COORDINATOR) {
         return Err(invalid(
