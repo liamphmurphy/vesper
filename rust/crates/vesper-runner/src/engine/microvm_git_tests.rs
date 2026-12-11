@@ -836,6 +836,8 @@ async fn host_git_helpers_read_bare_repo_and_redact_diff() {
     let tree = HostBaseTree {
         bare_dir: bare,
         base,
+        target_tip_sha: String::new(),
+        head_contains_target_tip: None,
     };
     assert_eq!(
         tree.list_base_paths(&ctx).await,

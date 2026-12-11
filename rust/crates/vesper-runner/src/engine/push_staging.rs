@@ -57,6 +57,8 @@ use crate::store::{chat as qc, repositories as qrepo};
 
 pub const STAGED_MARKER: &str = "vesper-staged ";
 pub const BASE_MARKER: &str = "vesper-base ";
+pub const TARGET_TIP_MARKER: &str = "vesper-target-tip ";
+pub const BASE_CURRENT_MARKER: &str = "vesper-current-base ";
 pub const BUNDLE_MARKER: &str = "vesper-bundled";
 /// Printed when the staged commits change `.github/workflows/`; such a push
 /// waits for the person's approval.
@@ -251,9 +253,16 @@ fn push_bundle_script_with(
         "if [ -n \"$prereqs\" ]; then echo \"{BASE_MARKER}$(git log -1 --no-walk=sorted --format=%H $prereqs)\"; fi\n"
     ));
     if base {
-        b.push_str("def=$(git ls-remote --symref \"$url\" HEAD | sed -n 's|^ref: refs/heads/\\(.*\\)\tHEAD$|\\1|p')\n");
+        b.push_str("sym=$(git ls-remote --symref \"$url\" HEAD)\n");
+        b.push_str(
+            "def=$(printf '%s\\n' \"$sym\" | sed -n 's|^ref: refs/heads/\\(.*\\)\tHEAD$|\\1|p')\n",
+        );
         b.push_str("[ -n \"$def\" ] || { echo \"vesper: can't read the repository's default branch\" >&2; exit 4; }\n");
         b.push_str(&format!("echo \"{STAGED_MARKER}$def\"\n"));
+        b.push_str("tip=$(printf '%s\\n' \"$sym\" | sed -n 's|^\\([0-9a-f]\\{40,64\\}\\)\tHEAD$|\\1|p' | head -n 1)\n");
+        b.push_str(&format!(
+            "if [ -n \"$tip\" ]; then echo \"{TARGET_TIP_MARKER}$tip\"; if [ \"$tip\" = \"$(git rev-parse refs/heads/stage)\" ] || (git cat-file -e \"$tip^{{commit}}\" 2>/dev/null && git merge-base --is-ancestor \"$tip\" refs/heads/stage 2>/dev/null); then echo \"{BASE_CURRENT_MARKER}1\"; else echo \"{BASE_CURRENT_MARKER}0\"; fi; fi\n"
+        ));
     }
     if skip_if_remote_has {
         b.push_str("stage_sha=$(git rev-parse refs/heads/stage)\n");
@@ -280,11 +289,28 @@ pub fn marker_value(out: &str, marker: &str) -> String {
     let marker = marker.trim();
     let mut v = String::new();
     for line in out.split('\n') {
-        if let Some(rest) = line.trim().strip_prefix(marker) {
+        if let Some(rest) = line.trim().strip_prefix(marker)
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
             v = rest.trim().to_string();
         }
     }
     v
+}
+
+/// Parses [`TARGET_TIP_MARKER`] and [`BASE_CURRENT_MARKER`] emitted by
+/// [`push_bundle_script`] into `(target_tip_sha, head_contains_target_tip)`.
+pub fn parse_target_tip_markers(out: &str) -> (String, Option<bool>) {
+    let tip = marker_value(out, TARGET_TIP_MARKER);
+    if !is_commit(&tip) {
+        return (String::new(), None);
+    }
+    let current = match marker_value(out, BASE_CURRENT_MARKER).as_str() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    };
+    (tip, current)
 }
 
 /// Summarizes a failed push script's output, keeping the remote rejection
@@ -293,7 +319,12 @@ pub fn push_error_detail(out: &str, err: Option<&str>) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for raw in out.trim().split('\n') {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with(STAGED_MARKER) || l.starts_with(BASE_MARKER) {
+        if l.is_empty()
+            || l.starts_with(STAGED_MARKER)
+            || l.starts_with(BASE_MARKER)
+            || l.starts_with(TARGET_TIP_MARKER)
+            || l.starts_with(BASE_CURRENT_MARKER)
+        {
             continue;
         }
         lines.push(l.strip_prefix("vesper: ").unwrap_or(l));
@@ -457,9 +488,15 @@ struct WorkspaceBaseTree<'r> {
     run_id: String,
     git_dir: String,
     base: String,
+    target_tip_sha: String,
+    head_contains_target_tip: Option<bool>,
 }
 
 impl PushGateBase for WorkspaceBaseTree<'_> {
+    fn target_tip_status(&self) -> (String, Option<bool>) {
+        (self.target_tip_sha.clone(), self.head_contains_target_tip)
+    }
+
     fn read_base_file<'a>(
         &'a self,
         ctx: &'a Ctx,
@@ -803,11 +840,30 @@ impl Runner {
                 (Vec::new(), Vec::new())
             }
         };
+        let (target_tip_sha, mut head_contains_target_tip) = parse_target_tip_markers(&out);
+        if head_contains_target_tip == Some(false) && is_commit(&target_tip_sha) {
+            let ws_git_dir = if dir == "." { "" } else { dir };
+            if let Ok((_, _, 0)) = self
+                .git_cmd(
+                    ctx,
+                    &run_id,
+                    ws_git_dir,
+                    None,
+                    1024,
+                    &["merge-base", "--is-ancestor", &target_tip_sha, &head],
+                )
+                .await
+            {
+                head_contains_target_tip = Some(true);
+            }
+        }
         let tree = WorkspaceBaseTree {
             runner: self,
             run_id: run_id.clone(),
             git_dir: sdir.clone(),
             base: base.clone(),
+            target_tip_sha,
+            head_contains_target_tip,
         };
         let gate_report = self
             .evaluate_push_gates(
@@ -961,6 +1017,8 @@ impl Runner {
             run_id: run_id.clone(),
             git_dir: dir.to_string(),
             base: base.clone(),
+            target_tip_sha: String::new(),
+            head_contains_target_tip: None,
         };
         let gate_report = self
             .evaluate_push_gates(

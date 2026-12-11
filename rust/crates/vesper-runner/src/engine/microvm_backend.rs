@@ -1571,6 +1571,10 @@ impl MicroVm {
                     env.insert(MACOS_ENV.to_string(), "1".to_string());
                 }
             }
+        } else {
+            // Never leak VESPER_MACOS=1 from persona capabilities into a guest
+            // VM when the host runner has no macOS backend configured.
+            env.remove(MACOS_ENV);
         }
 
         // Hold the logins before writing them: a process exiting meanwhile
