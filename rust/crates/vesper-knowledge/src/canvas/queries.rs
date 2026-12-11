@@ -17,9 +17,9 @@ pub(crate) async fn create_chat_canvas(
     kind: &str,
     title: &str,
 ) -> sqlx::Result<ChatCanvase> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO chat_canvases (session_id, kind, title) VALUES ($1, $2, $3) RETURNING {CANVAS_COLUMNS}"
-    ))
+    )))
     .bind(session_id)
     .bind(kind)
     .bind(title)
@@ -36,10 +36,10 @@ pub(crate) async fn create_chat_canvas_version(
     author_type: &str,
     author_id: Uuid,
 ) -> sqlx::Result<ChatCanvasVersion> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO chat_canvas_versions (canvas_id, seq, body, note, author_type, author_id)
 VALUES ($1, $2, $3, $4, $5, $6) RETURNING {VERSION_COLUMNS}"
-    ))
+    )))
     .bind(canvas_id)
     .bind(seq)
     .bind(body)
@@ -55,9 +55,9 @@ pub(crate) async fn get_chat_canvas(
     id: Uuid,
     session_id: Uuid,
 ) -> sqlx::Result<Option<ChatCanvase>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CANVAS_COLUMNS} FROM chat_canvases WHERE id = $1 AND session_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(session_id)
     .fetch_optional(c)
@@ -69,9 +69,9 @@ pub(crate) async fn lock_chat_canvas(
     id: Uuid,
     session_id: Uuid,
 ) -> sqlx::Result<Option<ChatCanvase>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CANVAS_COLUMNS} FROM chat_canvases WHERE id = $1 AND session_id = $2 FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .bind(session_id)
     .fetch_optional(c)
@@ -82,9 +82,9 @@ pub(crate) async fn latest_chat_canvas_version(
     c: &mut PgConnection,
     canvas_id: Uuid,
 ) -> sqlx::Result<ChatCanvasVersion> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {VERSION_COLUMNS} FROM chat_canvas_versions WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1"
-    ))
+    )))
     .bind(canvas_id)
     .fetch_one(c)
     .await
@@ -95,9 +95,9 @@ pub(crate) async fn get_chat_canvas_version(
     canvas_id: Uuid,
     seq: i32,
 ) -> sqlx::Result<Option<ChatCanvasVersion>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {VERSION_COLUMNS} FROM chat_canvas_versions WHERE canvas_id = $1 AND seq = $2"
-    ))
+    )))
     .bind(canvas_id)
     .bind(seq)
     .fetch_optional(c)
@@ -116,9 +116,9 @@ pub(crate) async fn list_chat_canvas_comments(
     c: &mut PgConnection,
     canvas_id: Uuid,
 ) -> sqlx::Result<Vec<ChatCanvasComment>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COMMENT_COLUMNS} FROM chat_canvas_comments WHERE canvas_id = $1 ORDER BY created_at, id"
-    ))
+    )))
     .bind(canvas_id)
     .fetch_all(c)
     .await
@@ -129,9 +129,9 @@ pub(crate) async fn get_chat_canvas_comment(
     id: Uuid,
     canvas_id: Uuid,
 ) -> sqlx::Result<Option<ChatCanvasComment>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COMMENT_COLUMNS} FROM chat_canvas_comments WHERE id = $1 AND canvas_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(canvas_id)
     .fetch_optional(c)
@@ -154,10 +154,10 @@ pub(crate) async fn create_chat_canvas_comment(
     c: &mut PgConnection,
     r: NewCommentRow<'_>,
 ) -> sqlx::Result<ChatCanvasComment> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO chat_canvas_comments (canvas_id, parent_id, seq, author_type, author_id, body, anchor, status, suggestion)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {COMMENT_COLUMNS}"
-    ))
+    )))
     .bind(r.canvas_id)
     .bind(r.parent_id)
     .bind(r.seq)
@@ -195,9 +195,9 @@ pub(crate) async fn set_chat_canvas_comment_status(
     id: Uuid,
     status: &str,
 ) -> sqlx::Result<ChatCanvasComment> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE chat_canvas_comments SET status = $2, updated_at = now() WHERE id = $1 RETURNING {COMMENT_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(status)
     .fetch_one(c)

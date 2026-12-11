@@ -250,7 +250,7 @@ impl Service {
             RETURNING {MINING_JOB_SELECT_COLS}
             "#
         );
-        let inserted = sqlx::query(&insert_sql)
+        let inserted = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
             .bind(id)
             .bind(req.workspace_id)
             .bind(req.chat_id)
@@ -274,7 +274,7 @@ impl Service {
                 "SELECT {MINING_JOB_SELECT_COLS} FROM skill_mining_jobs \
                  WHERE workspace_id = $1 AND source_kind = $2 AND source_event_id = $3"
             );
-            let existing_row = sqlx::query(&select_sql)
+            let existing_row = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(req.workspace_id)
                 .bind(&req.source_kind)
                 .bind(&event_id)
@@ -319,7 +319,7 @@ impl Service {
             LIMIT 1
             "#
         );
-        let Some(row) = sqlx::query(&select_sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
             .bind(ws_id)
             .bind(chat_id)
             .fetch_optional(pool)
@@ -428,7 +428,7 @@ impl Service {
             RETURNING {MINING_JOB_SELECT_COLS}
             "#
         );
-        let Some(row) = sqlx::query(&sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_optional(pool)
             .await
             .map_err(AppError::internal)?
@@ -529,7 +529,7 @@ impl Service {
                  WHERE workspace_id = $1 AND chat_id = $2 \
                  ORDER BY created_at DESC LIMIT $3"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(ws_id)
                 .bind(cid)
                 .bind(limit)
@@ -542,7 +542,7 @@ impl Service {
                  WHERE workspace_id = $1 \
                  ORDER BY created_at DESC LIMIT $2"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(ws_id)
                 .bind(limit)
                 .fetch_all(pool)

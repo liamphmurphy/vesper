@@ -50,9 +50,9 @@ pub struct BrowserSession {
 
 /// GetLocalUser: the user every request acts as, the first one created.
 pub async fn get_local_user<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users ORDER BY created_at, id LIMIT 1"
-    ))
+    )))
     .fetch_optional(db)
     .await
 }
@@ -63,9 +63,9 @@ pub async fn get_user<'e>(
     id: Uuid,
     workspace_id: Uuid,
 ) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users WHERE id = $1 AND workspace_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(workspace_id)
     .fetch_optional(db)
@@ -185,11 +185,11 @@ pub async fn set_owner_password<'e>(
     password_hash: &str,
     signed_in: bool,
 ) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE users SET login = $1, password_hash = $2, password_set_at = now(), claimed_at = coalesce(claimed_at, now()) \
          WHERE id = $3 AND password_set_at IS NULL AND (claimed_at IS NULL OR $4::bool) \
          RETURNING {USER_COLUMNS}"
-    ))
+    )))
     .bind(login)
     .bind(password_hash)
     .bind(id)
@@ -206,11 +206,11 @@ pub async fn change_owner_password<'e>(
     login: Option<&str>,
     password_hash: &str,
 ) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE users SET login = $1, password_hash = $2, password_set_at = now() \
          WHERE id = $3 AND password_set_at IS NOT NULL \
          RETURNING {USER_COLUMNS}"
-    ))
+    )))
     .bind(login)
     .bind(password_hash)
     .bind(id)

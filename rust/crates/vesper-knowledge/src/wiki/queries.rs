@@ -23,9 +23,9 @@ pub(crate) async fn get_artifact(
     id: Uuid,
     viewer: Option<Uuid>,
 ) -> Result<Option<Artifact>, AppError> {
-    sqlx::query_as::<_, Artifact>(&format!(
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_visible(audience, owner_user_id, $3::uuid) AND id = $1 AND workspace_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(viewer)
@@ -41,9 +41,9 @@ pub(crate) async fn lock_artifact(
     id: Uuid,
     viewer: Option<Uuid>,
 ) -> Result<Option<Artifact>, AppError> {
-    sqlx::query_as::<_, Artifact>(&format!(
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id = $1 AND workspace_id = $2 AND artifact_visible(audience, owner_user_id, $3::uuid) FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(viewer)
@@ -65,10 +65,10 @@ pub(crate) async fn get_artifact_version(
         .map(|c| format!("v.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query_as::<_, ArtifactVersion>(&format!(
+    sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(format!(
         "SELECT {cols} FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id \
 WHERE artifact_visible(a.audience, a.owner_user_id, $4::uuid) AND v.id = $1 AND v.artifact_id = $2 AND a.workspace_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(artifact_id)
     .bind(ws)
@@ -171,10 +171,10 @@ pub(crate) async fn lock_suggestion(
         .map(|c| format!("v.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query_as::<_, ArtifactVersion>(&format!(
+    sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(format!(
         "SELECT {cols} FROM artifact_versions v JOIN artifacts ar ON ar.id = v.artifact_id
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $3::uuid) AND v.id = $1 AND ar.workspace_id = $2 FOR UPDATE OF v"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(viewer)
@@ -240,11 +240,11 @@ pub(crate) async fn find_notes_by_title(
     title: &str,
     viewer: Option<Uuid>,
 ) -> Result<Vec<Artifact>, AppError> {
-    sqlx::query_as::<_, Artifact>(&format!(
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type = 'note' AND lower(title) = lower($3)
   AND current_version_id IS NOT NULL
 ORDER BY (audience = 'private') DESC, length(path), path"
-    ))
+    )))
     .bind(ws)
     .bind(viewer)
     .bind(title)
@@ -343,13 +343,13 @@ pub(crate) async fn list_page_reviews(
         .map(|c| format!("v.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query_as::<_, ArtifactVersion>(&format!(
+    sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(format!(
         "SELECT {cols} FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id
 WHERE a.id = $1 AND a.workspace_id = $2
 AND artifact_visible(a.audience, a.owner_user_id, $3::uuid)
 AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
 ORDER BY v.seq"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(viewer)

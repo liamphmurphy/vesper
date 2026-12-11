@@ -93,12 +93,12 @@ impl Service {
 
     /// Lists all calendar sources for the user in the workspace.
     pub async fn list_sources(&self, ws: Uuid, user: Uuid) -> Result<Vec<Source>, AppError> {
-        let rows = sqlx::query_as::<_, CalendarSource>(&format!(
+        let rows = sqlx::query_as::<_, CalendarSource>(sqlx::AssertSqlSafe(format!(
             "SELECT {SOURCE_COLUMNS}
 		FROM calendar_sources
 		WHERE workspace_id = $1 AND user_id = $2
 		ORDER BY created_at ASC"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .fetch_all(&self.pool)
@@ -145,13 +145,13 @@ impl Service {
 
         if let Some(id) = input.id.filter(|i| !i.is_nil()) {
             let row = if let Some(pw_enc) = pw_enc {
-                sqlx::query_as::<_, CalendarSource>(&format!(
+                sqlx::query_as::<_, CalendarSource>(sqlx::AssertSqlSafe(format!(
                     "UPDATE calendar_sources
 				SET kind = $4, name = $5, caldav_url = $6, username = $7,
 				    password_enc = $8, color = $9, enabled = $10, updated_at = now()
 				WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 				RETURNING {SOURCE_COLUMNS}"
-                ))
+                )))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -165,13 +165,13 @@ impl Service {
                 .fetch_optional(&self.pool)
                 .await
             } else {
-                sqlx::query_as::<_, CalendarSource>(&format!(
+                sqlx::query_as::<_, CalendarSource>(sqlx::AssertSqlSafe(format!(
                     "UPDATE calendar_sources
 				SET kind = $4, name = $5, caldav_url = $6, username = $7,
 				    color = $8, enabled = $9, updated_at = now()
 				WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 				RETURNING {SOURCE_COLUMNS}"
-                ))
+                )))
                 .bind(id)
                 .bind(ws)
                 .bind(user)
@@ -190,11 +190,11 @@ impl Service {
                 .ok_or(AppError::NotFound);
         }
 
-        let row = sqlx::query_as::<_, CalendarSource>(&format!(
+        let row = sqlx::query_as::<_, CalendarSource>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO calendar_sources (workspace_id, user_id, kind, name, caldav_url, username, password_enc, color, enabled)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING {SOURCE_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(&kind)
@@ -238,11 +238,11 @@ impl Service {
         start: Option<DateTime<Utc>>,
         end: Option<DateTime<Utc>>,
     ) -> Result<SyncResult, AppError> {
-        let src = sqlx::query_as::<_, CalendarSource>(&format!(
+        let src = sqlx::query_as::<_, CalendarSource>(sqlx::AssertSqlSafe(format!(
             "SELECT {SOURCE_COLUMNS}
 		FROM calendar_sources
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(source_id)
         .bind(ws)
         .bind(user)

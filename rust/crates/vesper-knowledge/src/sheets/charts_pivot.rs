@@ -255,12 +255,12 @@ impl Service {
         workbook_id: Uuid,
     ) -> Result<Vec<SheetChart>, AppError> {
         self.load_workbook_pool(ws, user, workbook_id).await?;
-        let rows = sqlx::query_as::<_, SheetChartRow>(&format!(
+        let rows = sqlx::query_as::<_, SheetChartRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {CHART_COLUMNS}
 FROM sheet_charts
 WHERE workbook_id = $1 AND workspace_id = $2 AND user_id = $3
 ORDER BY position ASC, created_at ASC"
-        ))
+        )))
         .bind(workbook_id)
         .bind(ws)
         .bind(user)
@@ -299,14 +299,14 @@ ORDER BY position ASC, created_at ASC"
         } else {
             json!({})
         };
-        let row = sqlx::query_as::<_, SheetChartRow>(&format!(
+        let row = sqlx::query_as::<_, SheetChartRow>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO sheet_charts (
 workspace_id, user_id, workbook_id, sheet_name, title, chart_type,
 range_a1, category_col, value_cols_json, options_json, position
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING {CHART_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(workbook_id)
@@ -368,14 +368,14 @@ RETURNING {CHART_COLUMNS}"
         if let Some(p) = input.position {
             ch.position = p;
         }
-        let row = sqlx::query_as::<_, SheetChartRow>(&format!(
+        let row = sqlx::query_as::<_, SheetChartRow>(sqlx::AssertSqlSafe(format!(
             "UPDATE sheet_charts
 SET sheet_name = $1, title = $2, chart_type = $3, range_a1 = $4,
 category_col = $5, value_cols_json = $6, options_json = $7,
 position = $8, updated_at = now()
 WHERE id = $9 AND workbook_id = $10 AND workspace_id = $11 AND user_id = $12
 RETURNING {CHART_COLUMNS}"
-        ))
+        )))
         .bind(&ch.sheet_name)
         .bind(&ch.title)
         .bind(&ch.chart_type)
@@ -489,11 +489,11 @@ WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4",
         workbook_id: Uuid,
         chart_id: Uuid,
     ) -> Result<SheetChart, AppError> {
-        sqlx::query_as::<_, SheetChartRow>(&format!(
+        sqlx::query_as::<_, SheetChartRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {CHART_COLUMNS}
 FROM sheet_charts
 WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4"
-        ))
+        )))
         .bind(chart_id)
         .bind(workbook_id)
         .bind(ws)

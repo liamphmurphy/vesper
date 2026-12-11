@@ -93,6 +93,12 @@ public struct MTMathListBuilder {
     var currentFontStyle:MTFontStyle
     var spacesAllowed:Bool
     var mathMode: MathMode = .display
+    /// Size in effect (\large and the like), relative to \normalsize
+    var currentSize: CGFloat = 1
+    /// Size of the list being built: the size in effect where it started, which its font will have
+    var listSize: CGFloat = 1
+    /// True while reading a group or a font argument whose atoms go into the enclosing list
+    var buildsIntoEnclosingList = false
 
     /** Contains any error that occurred during parsing. */
     var error:NSError?
@@ -117,6 +123,18 @@ public struct MTMathListBuilder {
     }
 
     // Peek at next command without consuming it (for \not lookahead)
+    /// Reads the next character if \not can negate it (\not=, \not<, \not>) and returns the negated symbol;
+    /// otherwise leaves the input as it was.
+    mutating func readNegatableCharacter() -> String? {
+        let savedIndex = currentCharIndex
+        skipSpaces()
+        if hasCharacters, let negated = Self.notCombinations[String(getNextCharacter())] {
+            return negated
+        }
+        currentCharIndex = savedIndex
+        return nil
+    }
+
     mutating func peekNextCommand() -> String {
         let savedIndex = currentCharIndex
         skipSpaces()
@@ -175,16 +193,37 @@ public struct MTMathListBuilder {
         3 : ",",
         4 : ">",
         5 : ";",
+        9 : "enspace",
         (-3) : "!",
         18 : "quad",
         36 : "qquad",
     ]
     
+    /// The arrows stretched under their argument, by command; the arrow over it is an accent (`\overrightarrow`)
+    static let underArrowCommands: [String: MTExtensibleArrow] = [
+        "underrightarrow": .right,
+        "underleftarrow": .left,
+        "underleftrightarrow": .leftRight,
+    ]
+
     public static let styleToCommands: [MTLineStyle: String] = [
         .display: "displaystyle",
         .text: "textstyle",
         .script: "scriptstyle",
         .scriptOfScript: "scriptscriptstyle"
+    ]
+    
+    public static let sizeToCommands: [CGFloat: String] = [
+        0.5 : "tiny",
+        0.7 : "scriptsize",
+        0.8 : "footnotesize",
+        0.9 : "small",
+        1 : "normalsize",
+        1.2 : "large",
+        1.44 : "Large",
+        1.728 : "LARGE",
+        2.074 : "huge",
+        2.488 : "Huge",
     ]
 
     // Comprehensive mapping of \not command combinations to Unicode negated symbols
@@ -203,6 +242,49 @@ public struct MTMathListBuilder {
         "supset": "\u{2285}",   // ⊅ Not superset
         "supseteq": "\u{2289}", // ⊉ Not superset or equal
         "=": "\u{2260}",        // ≠ Not equal (alternative to \neq)
+        "<": "\u{226E}",        // ≮
+        ">": "\u{226F}",        // ≯
+        "leq": "\u{2270}",      // ≰
+        "le": "\u{2270}",
+        "geq": "\u{2271}",      // ≱
+        "ge": "\u{2271}",
+        "ni": "\u{220C}",       // ∌
+        "mid": "\u{2224}",      // ∤
+    ]
+
+    /// Commands that stand for a single ASCII character. They are not symbols, because a symbol
+    /// with the same nucleus would also make the character itself serialize as the command
+    /// (`<` as `\lt`).
+    public static let characterCommands: [String: Character] = [
+        "lt": "<",
+        "gt": ">",
+        "lbrack": "[",
+        "rbrack": "]",
+        "slash": "/",
+    ]
+
+    /// Constants, differentials and capital Greek letters that MathLive writes as commands. Each is
+    /// the letter set upright, like `\mathrm{d}` (ISO 80000-2).
+    public static let uprightLetterCommands: [String: Character] = [
+        "differentialD": "d",
+        "capitalDifferentialD": "D",
+        "exponentialE": "e",
+        "imaginaryI": "i",
+        "imaginaryJ": "j",
+        // Capital Greek letters that look like Latin ones
+        "Alpha": "A",
+        "Beta": "B",
+        "Epsilon": "E",
+        "Zeta": "Z",
+        "Eta": "H",
+        "Iota": "I",
+        "Kappa": "K",
+        "Mu": "M",
+        "Nu": "N",
+        "Omicron": "O",
+        "Rho": "P",
+        "Tau": "T",
+        "Chi": "X",
     ]
 
     /// Delimiter sizing commands with their size multipliers (relative to font size).
@@ -231,6 +313,41 @@ public struct MTMathListBuilder {
         "biggm": 1.8,
         "Biggm": 2.2,
     ]
+
+    /// The TeX atom-class commands with the class each gives its argument for spacing
+    public static let atomClassCommands: [String: MTMathAtomType] = [
+        "mathord": .ordinary,
+        "mathop": .largeOperator,
+        "mathbin": .binaryOperator,
+        "mathrel": .relation,
+        "mathopen": .open,
+        "mathclose": .close,
+        "mathpunct": .punctuation,
+        "mathinner": .inner,
+    ]
+
+    /// Whether the atom is a plain symbol whose class can be changed by retyping it
+    static func isRetypable(_ atom: MTMathAtom) -> Bool {
+        Swift.type(of: atom) == MTMathAtom.self
+            && [.ordinary, .binaryOperator, .unaryOperator, .relation, .open, .close, .punctuation].contains(atom.type)
+    }
+
+    /// The LaTeX for a symbol whose own class is `symbolType`, given the class the atom has (\mathbin{|}
+    /// for a | that is a binary operator); a command that already has that class (\lvert) is used instead
+    static func classed(_ symbol: String, symbolType: MTMathAtomType?, for atom: MTMathAtom) -> String {
+        guard let symbolType, symbolType != atom.type, isRetypable(atom), atom.type != .unaryOperator,
+              let command = atomClassCommands.first(where: { $0.value == atom.type })?.key else {
+            return symbol
+        }
+        let sameClass = MTMathAtomFactory.supportedLatexSymbols.filter { $0.value.nucleus == atom.nucleus && $0.value.type == atom.type }
+        if let name = sameClass.keys.min(by: { ($0.count, $0) < ($1.count, $1) }) {
+            return "\\\(name) "
+        }
+        return "\\\(command){\(symbol.trimmingCharacters(in: .whitespaces))}"
+    }
+
+    /// Commands that are a blackboard bold letter: \R is \mathbb{R}
+    static let blackboardLetterCommands: Set<String> = ["C", "N", "Q", "R", "Z"]
 
     init(string: String) {
         self.error = nil
@@ -390,7 +507,22 @@ public struct MTMathListBuilder {
     public mutating func buildInternal(_ oneCharOnly: Bool, stopChar stop: Character?) -> MTMathList? {
         let list = MTMathList()
         assert(!(oneCharOnly && stop != nil), "Cannot set both oneCharOnly and stopChar.")
+        // A font switch such as \em lasts until the end of the group being built.
+        let groupFontStyle = currentFontStyle
+        defer { currentFontStyle = groupFontStyle }
         var prevAtom: MTMathAtom? = nil
+        // A size command applies to the rest of its group or argument, and a list that is not
+        // laid out in the enclosing one (a numerator, a script) has the size in effect where it starts
+        let sizeBefore = currentSize
+        let listSizeBefore = listSize
+        if !buildsIntoEnclosingList {
+            listSize = currentSize
+        }
+        buildsIntoEnclosingList = false
+        defer {
+            currentSize = sizeBefore
+            listSize = listSizeBefore
+        }
         while self.hasCharacters {
             if error != nil { return nil } // If there is an error thus far then bail out.
             
@@ -436,18 +568,23 @@ public struct MTMathListBuilder {
                 continue
             } else if char == "{" {
                 // this puts us in a recursive routine, and sets oneCharOnly to false and no stop character
+                buildsIntoEnclosingList = true
                 if let subList = self.buildInternal(false, stopChar: "}") {
-                    prevAtom = subList.atoms.last
+                    prevAtom = Self.lastAtom(of: subList) ?? prevAtom
                     list.append(subList)
                     if oneCharOnly {
                         return list
                     }
+                    self.restoreSize(after: subList, in: list)
                 }
                 continue
             } else if char == "}" {
-                // \ means a command
                 assert(!oneCharOnly, "This should have been handled before")
-                assert(stop == nil, "This should have been handled before")
+                if let stop {
+                    // A matching brace already returned above. This argument still needs its terminator.
+                    self.setError(.characterNotFound, message: "Expected character not found: \(stop)")
+                    return nil
+                }
                 // Special case: } terminates implicit table (envName == nil) created by \\
                 // This happens when \\ is used inside braces: \substack{a \\ b}
                 if self.currentEnv != nil && self.currentEnv!.envName == nil {
@@ -470,23 +607,51 @@ public struct MTMathListBuilder {
                 if self.applyModifier(command, atom:prevAtom) {
                     continue
                 }
+                if self.applyFontSwitch(command) {
+                    continue
+                }
                 
                 if let fontStyle = MTMathAtomFactory.fontStyleWithName(command) {
                     let oldSpacesAllowed = spacesAllowed
-                    // Text has special consideration where it allows spaces without escaping.
-                    spacesAllowed = command == "text"
+                    // Text commands (\text, \textrm, \textbf, \textit, \textsf, \texttt, \mbox, \emph) typeset
+                    // their argument as text, which keeps spaces without escaping.
+                    spacesAllowed = command.hasPrefix("text") || command == "mbox" || command == "emph"
                     let oldFontStyle = currentFontStyle
                     currentFontStyle = fontStyle
+                    buildsIntoEnclosingList = true
                     if let sublist = self.buildInternal(true) {
                         // Restore the font style.
                         currentFontStyle = oldFontStyle
                         spacesAllowed = oldSpacesAllowed
                         
-                        prevAtom = sublist.atoms.last
+                        prevAtom = Self.lastAtom(of: sublist) ?? prevAtom
                         list.append(sublist)
+                        self.restoreSize(after: sublist, in: list)
                         if oneCharOnly {
                             return list
                         }
+                    }
+                    continue
+                }
+                if let letter = Self.uprightLetterCommands[command], let upright = MTMathAtomFactory.atom(forCharacter: letter) {
+                    // Upright, as \mathrm{d} would be, unless a font command around it already sets a style
+                    // (so \mathbf{\Alpha} stays bold).
+                    upright.fontStyle = currentFontStyle == .defaultStyle ? .roman : currentFontStyle
+                    list.add(upright)
+                    prevAtom = upright
+                    if oneCharOnly {
+                        return list
+                    }
+                    continue
+                }
+                if Self.blackboardLetterCommands.contains(command) && MTMathAtomFactory.atom(forLatexSymbol: command) == nil {
+                    // \C, \N, \Q, \R and \Z (texvc, as in MathLive and MediaWiki) are \mathbb{C}, \mathbb{N}, ...
+                    let letter = MTMathAtomFactory.atom(forCharacter: Character(command))!
+                    letter.fontStyle = .blackboard
+                    list.add(letter)
+                    prevAtom = letter
+                    if oneCharOnly {
+                        return list
                     }
                     continue
                 }
@@ -518,13 +683,14 @@ public struct MTMathListBuilder {
             } else {
                 atom = MTMathAtomFactory.atom(forCharacter: char)
                 if atom == nil {
-                    // Not a recognized character in standard math mode
-                    // In text mode (spacesAllowed && roman style), accept any Unicode character for fallback font support
-                    // This enables Chinese, Japanese, Korean, emoji, etc. in \text{} commands
-                    if spacesAllowed && currentFontStyle == .roman {
-                        atom = MTMathAtom(type: .ordinary, value: String(char))
-                    } else {
-                        // In math mode or non-text commands, skip unrecognized characters
+                    // Not an ASCII math character. Unicode symbols map to their commands in math mode
+                    // (× is \times, ≤ is \leq, α is \alpha) and any other visible character (Chinese,
+                    // Japanese, Korean, emoji, full-width punctuation, ...) is kept as an ordinary atom
+                    // drawn with the fallback font, in math mode as well as in text commands.
+                    // Dropping these silently changed the meaning: "36÷5" rendered as "365".
+                    atom = MTMathAtomFactory.atom(forUnicodeCharacter: char, inTextMode: spacesAllowed)
+                    if atom == nil {
+                        // ASCII control characters, whitespace in math mode, invisible format characters
                         continue
                     }
                 }
@@ -544,6 +710,24 @@ public struct MTMathListBuilder {
                         innerAtom.fontStyle = currentFontStyle
                     }
                 }
+            }
+            if let size = atom as? MTMathSize {
+                // The typesetter scales the font of the list, which already has the size the list started with
+                size.scale = size.size / listSize
+                currentSize = size.size
+                // Spaces after a command are skipped, also in text (\text{\Huge A})
+                while spacesAllowed && self.hasCharacters {
+                    if self.getNextCharacter() != " " {
+                        self.unlookCharacter()
+                        break
+                    }
+                }
+                list.add(size)
+                // A script after the size command belongs to the atom before it
+                if oneCharOnly {
+                    return list
+                }
+                continue
             }
             list.add(atom)
             prevAtom = atom
@@ -635,6 +819,9 @@ public struct MTMathListBuilder {
                             } else {
                                 str += "\\right. "
                             }
+                        } else if let atomClass = inner.atomClass,
+                                  let command = Self.atomClassCommands.first(where: { $0.value == atomClass })?.key {
+                            str += "\\\(command){\(mathListToString(inner.innerList!))}"
                         } else {
                             str += "{\(mathListToString(inner.innerList!))}"
                         }
@@ -676,13 +863,53 @@ public struct MTMathListBuilder {
                     }
                 } else if atom.type == .overline {
                     if let overline = atom as? MTOverLine {
-                        str += "\\overline"
-                        str += "{\(mathListToString(overline.innerList!))}"
+                        let inner = mathListToString(overline.innerList ?? MTMathList())
+                        switch overline.decoration {
+                        case .line: str += "\\overline{\(inner)}"
+                        case .brace: str += "\\overbrace{\(inner)}"
+                        case .stretchedArrow(let arrow):
+                            // Not made by the parser: \overrightarrow and the like parse back as an MTAccent
+                            str += Self.stretchedArrowToString(arrow, inner: inner, over: true)
+                        case .segment: str += "\\overlinesegment{\(inner)}"
+                        case .group: str += "\\overgroup{\(inner)}"
+                        case .nothing: str += "\\overset{\(mathListToString(overline.superScript ?? MTMathList()))}{\(inner)}"
+                        case .arrow(let arrow):
+                            str += "\\\(arrow.rawValue)"
+                            if let below = overline.subScript { str += "[\(mathListToString(below))]" }
+                            str += "{\(mathListToString(overline.superScript ?? MTMathList()))}"
+                        }
                     }
                 } else if atom.type == .underline {
                     if let underline = atom as? MTUnderLine {
-                        str += "\\underline"
-                        str += "{\(mathListToString(underline.innerList!))}"
+                        let inner = mathListToString(underline.innerList ?? MTMathList())
+                        switch underline.decoration {
+                        case .line, .arrow: str += "\\underline{\(inner)}"
+                        case .brace: str += "\\underbrace{\(inner)}"
+                        case .stretchedArrow(let arrow):
+                            str += Self.stretchedArrowToString(arrow, inner: inner, over: false)
+                        case .segment: str += "\\underlinesegment{\(inner)}"
+                        case .group: str += "\\undergroup{\(inner)}"
+                        case .nothing: str += "\\underset{\(mathListToString(underline.subScript ?? MTMathList()))}{\(inner)}"
+                        }
+                    }
+                } else if atom.type == .boxed {
+                    if let boxed = atom as? MTBoxed {
+                        str += "\\boxed{\(mathListToString(boxed.innerList ?? MTMathList()))}"
+                    }
+                } else if atom.type == .mathChoice {
+                    if let choice = atom as? MTMathChoice {
+                        let lists = [choice.display, choice.text, choice.script, choice.scriptScript]
+                        str += "\\mathchoice" + lists.map { "{\(mathListToString($0 ?? MTMathList()))}" }.joined()
+                    }
+                } else if atom.type == .enclose {
+                    if let enclose = atom as? MTEnclose {
+                        str += enclose.latex(withBody: mathListToString(enclose.innerList ?? MTMathList()))
+                    }
+                } else if atom.type == .rule {
+                    str += atom.string
+                } else if atom.type == .raiseBox {
+                    if let box = atom as? MTRaiseBox {
+                        str += box.latex(withBody: mathListToString(box.innerList ?? MTMathList()))
                     }
                 } else if atom.type == .accent {
                     if let accent = atom as? MTAccent {
@@ -691,6 +918,17 @@ public struct MTMathListBuilder {
                 } else if atom.type == .largeOperator {
                     let op = atom as! MTLargeOperator
                     let command = MTMathAtomFactory.latexSymbolName(for: atom)
+                    guard command != nil else {
+                        // A name with no command of its own (\operatorname, \mathop{\mathrm{argmax}})
+                        str += "\\operatorname\(op.limits ? "*" : ""){\(op.nucleus)}"
+                        if op.superScript != nil {
+                            str += "^{\(mathListToString(op.superScript!))}"
+                        }
+                        if op.subScript != nil {
+                            str += "_{\(mathListToString(op.subScript!))}"
+                        }
+                        continue
+                    }
                     let originalOp = MTMathAtomFactory.atom(forLatexSymbol: command!) as! MTLargeOperator
                     str += "\\\(command!) "
                     if originalOp.limits != op.limits {
@@ -714,27 +952,53 @@ public struct MTMathListBuilder {
                             str += "\\\(command) "
                         }
                     }
+                } else if atom.type == .size {
+                    if let size = atom as? MTMathSize {
+                        // A size that has no command is written as the nearest one
+                        if let command = Self.sizeToCommands[size.size] ?? Self.sizeToCommands.min(by: { abs($0.key - size.size) < abs($1.key - size.size) })?.value {
+                            str += "\\\(command) "
+                        }
+                    }
                 } else if atom.nucleus.isEmpty {
                     str += "{}"
                 } else if atom.nucleus == "\u{2236}" {
                     // math colon
-                    str += ":"
+                    str += Self.classed(":", symbolType: .relation, for: atom)
                 } else if atom.nucleus == "\u{2212}" {
                     // math minus
-                    str += "-"
+                    str += Self.classed("-", symbolType: .binaryOperator, for: atom)
+                } else if atom.type == .punctuation && atom.nucleus == "." {
+                    // \ldotp (a typed "." is a number)
+                    str += "\\ldotp "
                 } else {
-                    if let command = MTMathAtomFactory.latexSymbolName(for: atom) {
-                        str += "\\\(command) "
+                    let symbol: String
+                    let symbolType: MTMathAtomType?
+                    let command = MTMathAtomFactory.latexSymbolName(for: atom)
+                    if atom.nucleus.count == 1, let ch = atom.nucleus.first, ch.isASCII,
+                       MTMathAtomFactory.atom(forCharacter: ch) == nil,
+                       command.flatMap({ MTMathAtomFactory.atom(forLatexSymbol: $0)?.type }) != atom.type {
+                        // A TeX special character from \char ($, ^, ~, ...) with no command for it
+                        symbol = "\\char\(ch.utf32Char) "
+                        symbolType = nil
+                    } else if let command {
+                        symbol = "\\\(command) "
+                        symbolType = MTMathAtomFactory.atom(forLatexSymbol: command)?.type
                     } else {
-                        str += "\(atom.nucleus)"
+                        symbol = "\(atom.nucleus)"
+                        symbolType = atom.nucleus.count == 1 ? MTMathAtomFactory.atom(forCharacter: atom.nucleus.first!)?.type : nil
                     }
+                    str += Self.classed(symbol, symbolType: symbolType, for: atom)
                 }
                 
-                if atom.superScript != nil {
+                // \overset, \underset and the extensible arrows wrote their scripts as arguments
+                let decoration = (atom as? MTOverLine)?.decoration ?? (atom as? MTUnderLine)?.decoration
+                let ownsScripts = decoration == .nothing || { if case .arrow = decoration { return true } else { return false } }()
+
+                if atom.superScript != nil && !ownsScripts {
                     str += "^{\(mathListToString(atom.superScript!))}"
                 }
                 
-                if atom.subScript != nil {
+                if atom.subScript != nil && !ownsScripts {
                     str += "_{\(mathListToString(atom.subScript!))}"
                 }
             }
@@ -745,6 +1009,15 @@ public struct MTMathListBuilder {
         return str
     }
     
+    /// `\underrightarrow{inner}` and the like; an arrow with no such command (`.doubleRight`, set through the
+    /// API) is written as the extensible arrow stacked over or under the list, which keeps its kind
+    static func stretchedArrowToString(_ arrow: MTExtensibleArrow, inner: String, over: Bool) -> String {
+        if let command = Self.underArrowCommands.first(where: { $0.value == arrow })?.key {
+            return over ? "\\over\(command.dropFirst("under".count)){\(inner)}" : "\\\(command){\(inner)}"
+        }
+        return "\\\(over ? "overset" : "underset"){\\\(arrow.rawValue){}}{\(inner)}"
+    }
+
     public static func delimToString(delim: MTMathAtom) -> String {
         if let command = MTMathAtomFactory.getDelimiterName(of: delim) {
             let singleChars = [ "(", ")", "[", "]", "<", ">", "|", ".", "/"]
@@ -762,6 +1035,9 @@ public struct MTMathListBuilder {
     mutating func atomForCommand(_ command:String) -> MTMathAtom? {
         if let atom = MTMathAtomFactory.atom(forLatexSymbol: command) {
             return atom
+        }
+        if let character = Self.characterCommands[command] {
+            return MTMathAtomFactory.atom(forCharacter: character)
         }
         if let accent = MTMathAtomFactory.accent(withName: command) {
             // The command is an accent
@@ -825,11 +1101,16 @@ public struct MTMathListBuilder {
             frac.numerator = numerator
             frac.denominator = denominator
             return frac;
-        } else if command == "binom" {
-            // A binom command has 2 arguments
+        } else if command == "binom" || command == "tbinom" || command == "dbinom" {
+            // A binom command has 2 arguments; \tbinom and \dbinom force the style of both, like \tfrac and \dfrac
             let frac = MTFraction(hasRule: false)
             frac.numerator = self.buildInternal(true)
             frac.denominator = self.buildInternal(true)
+            if command != "binom" {
+                let style: MTLineStyle = command == "dbinom" ? .display : .text
+                frac.numerator?.insert(MTMathStyle(style: style), at: 0)
+                frac.denominator?.insert(MTMathStyle(style: style), at: 0)
+            }
             frac.leftDelimiter = "(";
             frac.rightDelimiter = ")";
             return frac;
@@ -893,6 +1174,35 @@ public struct MTMathListBuilder {
             }
 
             return MTLargeOperator(value: operatorName, limits: hasLimits)
+        } else if let atomClass = Self.atomClassCommands[command] {
+            // \mathbin{x}, \mathrel{x} and the like space their argument as an atom of that class:
+            // one plain symbol takes the class itself, anything else becomes a group of that class
+            guard let content = self.buildInternal(true) else { return nil }
+            if atomClass == .largeOperator {
+                if content.atoms.count == 1, let op = content.atoms.first as? MTLargeOperator {
+                    return op
+                }
+                // Spaces in the name (\mathop{\mathrm{arg\,max}}) are dropped, as \operatorname drops them
+                let letters = content.atoms.filter { $0.type != .space }
+                let isName = !letters.isEmpty && letters.allSatisfy {
+                    (Self.isRetypable($0) || ($0.type == .variable || $0.type == .number) && Swift.type(of: $0) == MTMathAtom.self)
+                        && $0.superScript == nil && $0.subScript == nil
+                        && ($0.fontStyle == currentFontStyle || $0.fontStyle == .roman)
+                }
+                if isName {
+                    // \mathop{\mathrm{argmax}} is an operator name with limits, like \operatorname*
+                    // (a name in another style, such as \mathbf, stays a group to keep its style)
+                    return MTLargeOperator(value: letters.map { $0.nucleus }.joined(), limits: true)
+                }
+            } else if atomClass != .inner, content.atoms.count == 1, let only = content.atoms.first,
+                      Self.isRetypable(only), only.fontStyle == currentFontStyle {
+                only.type = atomClass
+                return only
+            }
+            let group = MTInner()
+            group.innerList = content
+            group.atomClass = atomClass
+            return group
         } else if command == "sqrt" {
             // A sqrt command with one argument
             let rad = MTRadical()
@@ -910,7 +1220,8 @@ public struct MTMathListBuilder {
                 rad.radicand = self.buildInternal(true)
             }
             return rad;
-        } else if command == "left" {
+        } else if command == "left" || command == "mleft" {
+            // \mleft and \mright (mleftright package) are \left and \right
             // Save the current inner while a new one gets built.
             let oldInner = currentInnerAtom
             currentInnerAtom = MTInner()
@@ -939,6 +1250,167 @@ public struct MTMathListBuilder {
             let under = MTUnderLine()
             under.innerList = self.buildInternal(true)
             return under
+        } else if command == "underbrace" || command == "overbrace" {
+            // A brace under or over its argument; a following subscript (\underbrace) or
+            // superscript (\overbrace) is the label set below or above the brace.
+            if command == "underbrace" {
+                let under = MTUnderLine()
+                under.isBrace = true
+                under.innerList = self.buildInternal(true)
+                return under
+            }
+            let over = MTOverLine()
+            over.isBrace = true
+            over.innerList = self.buildInternal(true)
+            return over
+        } else if let arrow = Self.underArrowCommands[command] {
+            // An arrow as wide as its argument under it; a following subscript is set below the arrow
+            let under = MTUnderLine()
+            under.decoration = .stretchedArrow(arrow)
+            under.innerList = self.buildInternal(true)
+            return under
+        } else if command == "overlinesegment" || command == "underlinesegment" || command == "overgroup" || command == "undergroup" {
+            // A line segment or an arc as wide as its argument over or under it; a following superscript
+            // or subscript is set above or below it
+            let decoration: MTOverUnderDecoration = command.hasSuffix("group") ? .group : .segment
+            if command.hasPrefix("under") {
+                let under = MTUnderLine()
+                under.decoration = decoration
+                under.innerList = self.buildInternal(true)
+                return under
+            }
+            let over = MTOverLine()
+            over.decoration = decoration
+            over.innerList = self.buildInternal(true)
+            return over
+        } else if command == "overset" || command == "underset" || command == "stackrel" {
+            // \overset{top}{base}, \underset{bottom}{base}, \stackrel{top}{base}: the first argument is set
+            // above or below the base like a limit. The construct is spaced like a one-atom base that is a
+            // relation, binary operator or operator (\overset{?}{=} is a relation); \stackrel always is a relation.
+            let label = self.buildInternal(true)
+            let baseList = self.buildInternal(true)
+            var atomClass: MTMathAtomType? = nil
+            if command == "stackrel" {
+                atomClass = .relation
+            } else if let only = baseList?.atoms.first, baseList?.atoms.count == 1,
+                      [.relation, .binaryOperator, .largeOperator].contains(only.type) {
+                atomClass = only.type
+            }
+            if command == "underset" {
+                let under = MTUnderLine()
+                under.decoration = .nothing
+                under.innerList = baseList
+                under.subScript = label
+                under.atomClass = atomClass
+                return under
+            }
+            let over = MTOverLine()
+            over.decoration = .nothing
+            over.innerList = baseList
+            over.superScript = label
+            over.atomClass = atomClass
+            return over
+        } else if let arrow = MTExtensibleArrow(rawValue: command) {
+            // \xrightarrow[below]{above}: an arrow as wide as its labels, spaced as a relation
+            let over = MTOverLine()
+            over.decoration = .arrow(arrow)
+            over.atomClass = .relation
+            over.innerList = MTMathList()
+            if self.hasCharacters {
+                if self.getNextCharacter() == "[" {
+                    over.subScript = self.buildInternal(false, stopChar: "]")
+                } else {
+                    self.unlookCharacter()
+                }
+            }
+            over.superScript = self.buildInternal(true)
+            return over
+        } else if command == "boxed" {
+            // The boxed command has 1 argument
+            let boxed = MTBoxed()
+            boxed.innerList = self.buildInternal(true)
+            return boxed
+        } else if command == "mathchoice" {
+            // \mathchoice has 4 braced arguments: the lists for display, text, script and scriptscript
+            // style. The typesetter picks one by the style in effect where the atom is typeset.
+            var lists = [MTMathList]()
+            for _ in 0..<4 {
+                if !self.expectCharacter("{") {
+                    self.setError(.characterNotFound, message: "Missing { for \\mathchoice")
+                    return nil
+                }
+                let list = self.buildInternal(false, stopChar: "}")
+                if error != nil { return nil }
+                lists.append(list ?? MTMathList())
+            }
+            let choice = MTMathChoice()
+            choice.display = lists[0]
+            choice.text = lists[1]
+            choice.script = lists[2]
+            choice.scriptScript = lists[3]
+            return choice
+        } else if let encloseCommand = MTEncloseCommand(rawValue: command) {
+            // \cancel{body}, \bcancel{body}, \xcancel{body}, \enclose{notation}[style]{body} and \bbox[options]{body}
+            let enclose = MTEnclose()
+            enclose.command = encloseCommand
+            switch encloseCommand {
+            case .cancel: enclose.notation = .upDiagonalStrike
+            case .bcancel: enclose.notation = .downDiagonalStrike
+            case .xcancel: enclose.notation = [.upDiagonalStrike, .downDiagonalStrike]
+            case .enclose:
+                guard let names = self.readArgumentString() else { return nil }
+                enclose.notation = MTEncloseNotation(names: names)
+                if let style = self.readOptionalArgumentString() {
+                    guard self.applyEncloseStyle(style, to: enclose) else { return nil }
+                }
+            case .bbox:
+                if let options = self.readOptionalArgumentString() {
+                    guard self.applyBBoxOptions(options, to: enclose) else { return nil }
+                }
+            }
+            if self.error != nil { return nil }
+            guard let innerList = self.buildRequiredArgument(of: command) else { return nil }
+            enclose.innerList = innerList
+            return enclose
+        } else if command == "rule" {
+            // \rule[raise]{width}{height}
+            let rule = MTRule()
+            if let raise = self.readOptionalArgumentString() {
+                guard let dimension = self.dimension(fromString: raise) else { return nil }
+                rule.raise = dimension
+            }
+            guard let width = self.readDimensionArgument(bracesRequired: true),
+                  let height = self.readDimensionArgument(bracesRequired: true) else { return nil }
+            rule.width = width
+            rule.height = height
+            return rule
+        } else if let raiseCommand = MTRaiseBoxCommand(rawValue: command) {
+            // \raisebox{distance}{text}, \raise{distance}{body} and \lower{distance}{body}, and TeX's
+            // \raise<distance>\hbox{text}
+            let box = MTRaiseBox()
+            box.command = raiseCommand
+            guard let distance = self.readDimensionArgument(bracesRequired: raiseCommand == .raisebox) else { return nil }
+            box.distance = distance
+            if raiseCommand == .raisebox {
+                // LaTeX's \raisebox{distance}[height][depth]{text}
+                if let height = self.readOptionalArgumentString() {
+                    guard let dimension = self.dimension(fromString: height) else { return nil }
+                    box.height = dimension
+                    if let depth = self.readOptionalArgumentString() {
+                        guard let dimension = self.dimension(fromString: depth) else { return nil }
+                        box.depth = dimension
+                    }
+                }
+                if self.error != nil { return nil }
+                box.innerList = self.buildTextArgument(of: command)
+            } else if ["hbox", "mbox"].contains(self.peekNextCommand()) {
+                self.consumeNextCommand()
+                box.innerList = self.buildTextArgument(of: "hbox")
+            } else {
+                box.innerList = self.buildRequiredArgument(of: command)
+            }
+            if box.innerList == nil { return nil }
+            return box
         } else if command == "substack" {
             // \substack reads ONE braced argument containing rows separated by \\
             // Similar to how \frac reads {numerator}{denominator}
@@ -972,6 +1444,10 @@ public struct MTMathListBuilder {
             let env = self.readEnvironment()
             if env == nil {
                 return nil;
+            }
+            if let env, MTMathAtomFactory.columnCountEnvs.contains(env) {
+                // The number of column pairs is not needed: columns come from the &s
+                _ = self.buildInternal(true)
             }
             let table = self.buildTable(env: env, firstList:nil, isRow:false)
             return table
@@ -1029,12 +1505,57 @@ public struct MTMathListBuilder {
 
             inner.innerList = innerList
             return inner
+        } else if command == "ldotp" {
+            // TeX's \ldotp is \mathpunct{.}, a full stop spaced as punctuation
+            return MTMathAtom(type: .punctuation, value: ".")
+        } else if command == "char" {
+            // \char"2254, \char'42 or \char65: the character with that code, as if it was typed
+            guard let ch = self.readCharacterCode() else {
+                self.setError(.invalidCommand, message: "Invalid character code for \\char")
+                return nil
+            }
+            if spacesAllowed && ch == " " {
+                return MTMathAtomFactory.atom(forLatexSymbol: " ")
+            }
+            if let atom = MTMathAtomFactory.atom(forCharacter: ch) ?? MTMathAtomFactory.atom(forUnicodeCharacter: ch, inTextMode: spacesAllowed) {
+                return atom
+            }
+            if ch.utf32Char >= 0x21 && ch.utf32Char <= 0x7E {
+                // LaTeX control characters ($, %, #, ...) are drawn as they are
+                return MTMathAtom(type: .ordinary, value: String(ch))
+            }
+            // A space or an invisible character draws nothing
+            return MTMathAtom(type: .ordinary, value: "")
+        } else if command == "displaylines" {
+            // \displaylines{a \\ b}: centered lines, laid out like gather
+            if !self.expectCharacter("{") {
+                self.setError(.characterNotFound, message: "Missing {")
+                return nil
+            }
+            if !self.hasClosingBrace() {
+                self.setError(.mismatchBraces, message: "Missing closing brace")
+                return nil
+            }
+            // A table with no environment ends at (and reads) the closing brace, as in \substack
+            guard let lines = self.buildTable(env: nil, firstList: nil, isRow: false) as? MTMathTable else {
+                return nil
+            }
+            var error: NSError? = self.error
+            let table = MTMathAtomFactory.table(withEnvironment: "displaylines", rows: lines.cells, error: &error)
+            if table == nil && self.error == nil {
+                self.error = error
+                return nil
+            }
+            return table
         } else if command == "not" {
             // Handle \not command with lookahead for comprehensive negation support
             let nextCommand = self.peekNextCommand()
 
             if let negatedUnicode = Self.notCombinations[nextCommand] {
                 self.consumeNextCommand() // Remove base symbol from stream
+                return MTMathAtom(type: .relation, value: negatedUnicode)
+            } else if nextCommand.isEmpty, let negatedUnicode = self.readNegatableCharacter() {
+                // \not followed by a character: \not= \not< \not>
                 return MTMathAtom(type: .relation, value: negatedUnicode)
             } else {
                 let errorMessage = "Unsupported \\not\\\(nextCommand) combination"
@@ -1088,6 +1609,58 @@ public struct MTMathListBuilder {
         }
     }
 
+    /// Whether the input from here has the closing brace of a group that is already open
+    func hasClosingBrace() -> Bool {
+        var depth = 0
+        var index = currentCharIndex
+        while index < string.endIndex {
+            let ch = string[index]
+            if ch == "\\" {
+                // An escaped character (\{, \}, \\) is not a brace
+                index = string.index(after: index)
+                if index == string.endIndex { break }
+            } else if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                if depth == 0 { return true }
+                depth -= 1
+            }
+            index = string.index(after: index)
+        }
+        return false
+    }
+
+    /// Reads the number after \char: decimal, "hexadecimal or 'octal. Returns nil if it is not a character code.
+    mutating func readCharacterCode() -> Character? {
+        self.skipSpaces()
+        guard self.hasCharacters else { return nil }
+        var radix = 10
+        let prefix = self.getNextCharacter()
+        if prefix == "\"" {
+            radix = 16
+        } else if prefix == "'" {
+            radix = 8
+        } else {
+            self.unlookCharacter()
+        }
+        var digits = ""
+        while self.hasCharacters {
+            let ch = self.getNextCharacter()
+            if ch.isASCII && ch.isHexDigit && Int(String(ch), radix: radix) != nil {
+                digits.append(ch)
+            } else {
+                self.unlookCharacter()
+                break
+            }
+        }
+        // As in TeX, one space after the number ends it
+        if self.hasCharacters && self.string[self.currentCharIndex] == " " {
+            _ = self.getNextCharacter()
+        }
+        guard let code = UInt32(digits, radix: radix), let scalar = Unicode.Scalar(code) else { return nil }
+        return Character(scalar)
+    }
+
     mutating func readColor() -> String? {
         if !self.expectCharacter("{") {
             // We didn't find an opening brace, so no env found.
@@ -1119,6 +1692,196 @@ public struct MTMathListBuilder {
         return mutable;
     }
 
+    /// Reads a braced argument as it is written, such as the notations of `\enclose`
+    mutating func readArgumentString() -> String? {
+        if !self.expectCharacter("{") {
+            self.setError(.characterNotFound, message:"Missing {")
+            return nil
+        }
+        var depth = 0
+        var argument = ""
+        while self.hasCharacters {
+            let ch = self.getNextCharacter()
+            if ch == "}" {
+                if depth == 0 { return argument }
+                depth -= 1
+            } else if ch == "{" {
+                depth += 1
+            }
+            argument.append(ch)
+        }
+        self.setError(.characterNotFound, message:"Missing }")
+        return nil
+    }
+
+    /// Reads a dimension in braces, or, unless `bracesRequired`, one written without them as TeX
+    /// allows (`\raise.5ex`)
+    mutating func readDimensionArgument(bracesRequired: Bool) -> MTDimension? {
+        skipSpaces()
+        if bracesRequired || (hasCharacters && string[currentCharIndex] == "{") {
+            guard let argument = self.readArgumentString() else { return nil }
+            return self.dimension(fromString: argument)
+        }
+        var text = ""
+        while self.hasCharacters {
+            let ch = self.getNextCharacter()
+            if ch.isASCII && (ch.isNumber || ch == "." || ch == "-" || ch == "+" || ch == " ") {
+                text.append(ch)
+            } else {
+                self.unlookCharacter()
+                break
+            }
+        }
+        // The unit is two letters
+        while self.hasCharacters && text.filter({ $0.isLetter }).count < 2 {
+            let ch = self.getNextCharacter()
+            if ch.isASCII && ch.isLetter {
+                text.append(ch)
+            } else {
+                self.unlookCharacter()
+                break
+            }
+        }
+        return self.dimension(fromString: text)
+    }
+
+    /// Reads the argument of `command`, typeset as text as the argument of `\text` is
+    mutating func buildTextArgument(of command: String) -> MTMathList? {
+        let oldSpacesAllowed = spacesAllowed
+        let oldFontStyle = currentFontStyle
+        spacesAllowed = true
+        currentFontStyle = .roman
+        let list = self.buildRequiredArgument(of: command)
+        spacesAllowed = oldSpacesAllowed
+        currentFontStyle = oldFontStyle
+        return list
+    }
+
+    /// Reads an optional argument in square brackets as it is written, or returns nil if there is none
+    mutating func readOptionalArgumentString() -> String? {
+        skipSpaces()
+        guard hasCharacters && string[currentCharIndex] == "[" else { return nil }
+        _ = getNextCharacter() // consume '['
+        var argument = ""
+        while self.hasCharacters {
+            let ch = self.getNextCharacter()
+            if ch == "]" { return argument }
+            argument.append(ch)
+        }
+        self.setError(.characterNotFound, message:"Missing ]")
+        return nil
+    }
+
+    /// Splits options at the commas that are not inside parentheses or double quotes,
+    /// so that `rgb(1, 0, 0)` or `shadow="1px 1px"` stays one option
+    static func splitOptions(_ options: String) -> [String] {
+        var result = [String]()
+        var depth = 0
+        var inQuote = false
+        var current = ""
+        for ch in options {
+            if ch == "\"" { inQuote.toggle() }
+            else if !inQuote && ch == "(" { depth += 1 }
+            else if !inQuote && ch == ")" { depth = max(0, depth - 1) }
+            if ch == "," && depth == 0 && !inQuote {
+                result.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        result.append(current)
+        return result.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Reads a CSS border such as `2px dashed #ff0000`: a width, a line style and a color, each optional
+    static func applyBorder(_ border: String, to enclose: MTEnclose) {
+        for part in border.split(separator: " ") {
+            let token = String(part)
+            if let width = MTDimension(string: token) {
+                enclose.lineWidth = width
+            } else if let style = MTEncloseLineStyle(rawValue: token.lowercased()) {
+                enclose.lineStyle = style
+            } else if token.lowercased() != "currentcolor" {
+                enclose.colorString = token
+            }
+        }
+    }
+
+    /// The style of `\enclose`, as MathLive reads it: `mathbackground="..."`, `mathcolor="..."`,
+    /// `padding="..."` and a border such as `2px solid #ff0000`. A shadow is not drawn, and other
+    /// names are ignored, as MathLive ignores them. Returns false, with an error, if the padding is not a dimension.
+    mutating func applyEncloseStyle(_ style: String, to enclose: MTEnclose) -> Bool {
+        for option in Self.splitOptions(style) {
+            let parts = option.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else {
+                Self.applyBorder(option, to: enclose)
+                continue
+            }
+            let name = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = parts[1].trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"'")))
+            if name == "mathbackground" {
+                enclose.backgroundColorString = value
+            } else if name == "mathcolor" {
+                enclose.colorString = value
+            } else if name == "padding" {
+                guard let padding = self.dimension(fromString: value) else { return false }
+                enclose.padding = padding
+            }
+        }
+        return true
+    }
+
+    /// The options of `\bbox`, as MathJax reads them: a padding (also as `padding: ...`), `border: ...`
+    /// and a background color. Returns false, with an error, for another `name: value` option.
+    mutating func applyBBoxOptions(_ options: String, to enclose: MTEnclose) -> Bool {
+        for option in Self.splitOptions(options) {
+            let parts = option.split(separator: ":", maxSplits: 1)
+            if let padding = MTDimension(string: option) {
+                enclose.padding = padding
+            } else if parts.count == 1 {
+                enclose.backgroundColorString = option
+            } else {
+                let name = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = parts[1].trimmingCharacters(in: .whitespaces)
+                if name == "border" {
+                    enclose.notation.insert(.box)
+                    Self.applyBorder(value, to: enclose)
+                } else if name == "padding" {
+                    guard let padding = self.dimension(fromString: value) else { return false }
+                    enclose.padding = padding
+                } else {
+                    self.setError(.invalidCommand, message: "Unsupported \\bbox option \(option)")
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /// The dimension in `text`, or nil with an error if it is not one
+    mutating func dimension(fromString text: String) -> MTDimension? {
+        if let dimension = MTDimension(string: text) {
+            return dimension
+        }
+        self.setError(.invalidCommand, message: "Invalid dimension \(text)")
+        return nil
+    }
+
+    /// Reads the argument of `command`, which must be there: at the end of the input it is an error
+    /// rather than an empty list
+    mutating func buildRequiredArgument(of command: String) -> MTMathList? {
+        var index = currentCharIndex
+        while index < string.endIndex && string[index].isWhitespace {
+            index = string.index(after: index)
+        }
+        guard index < string.endIndex && string[index] != "}" else {
+            self.setError(.characterNotFound, message: "Missing argument for \\\(command)")
+            return nil
+        }
+        return self.buildInternal(true)
+    }
+
     mutating func skipSpaces() {
         while self.hasCharacters {
             let ch = self.getNextCharacter().utf32Char
@@ -1143,7 +1906,7 @@ public struct MTMathListBuilder {
     }
     
     mutating func stopCommand(_ command: String, list:MTMathList, stopChar:Character?) -> MTMathList? {
-        if command == "right" {
+        if command == "right" || command == "mright" {
             if currentInnerAtom == nil {
                 let errorMessage = "Missing \\left";
                 self.setError(.missingLeft, message:errorMessage)
@@ -1227,8 +1990,79 @@ public struct MTMathListBuilder {
                 op.limits = false
             }
             return true
+        } else if modifier == "displaylimits" {
+            // Limits above and below in display style and to the side otherwise, which is what an operator
+            // with limits already does
+            if atom?.type != .largeOperator {
+                let errorMessage = "Display limits can only be applied to an operator."
+                self.setError(.invalidLimits, message:errorMessage)
+            } else {
+                let op = atom as! MTLargeOperator
+                op.limits = true
+            }
+            return true
         }
         return false
+    }
+
+    /// The font command each argument of a font switch stands for (`{\fontshape{sc}Knuth}` is `\textsc{Knuth}`).
+    /// An argument that is not listed leaves the font style as it is.
+    static let fontSwitchArguments: [String: [String: String]] = [
+        "fontshape": ["n": "textup", "it": "textit", "sl": "textsl", "sc": "textsc"],
+        "fontseries": ["m": "textmd", "b": "textbf", "l": "textlf"],
+        "fontfamily": ["roman": "textrm", "cmr": "textrm", "sans-serif": "textsf", "cmss": "textsf",
+                       "monospace": "texttt", "cmtt": "texttt"],
+    ]
+
+    // Applies a font switch (\em, \fontshape{...}, \fontseries{...}, \fontfamily{...}) to the rest of
+    // the current group. Returns true if the command was a font switch.
+    mutating func applyFontSwitch(_ command:String) -> Bool {
+        var fontName: String? = nil
+        if command == "em" {
+            fontName = "emph"
+        } else if let arguments = Self.fontSwitchArguments[command] {
+            var argument = ""
+            if self.expectCharacter("{") {
+                // Read up to the matching closing brace; nested braces are part of the argument.
+                var depth = 1
+                while self.hasCharacters {
+                    let ch = self.getNextCharacter()
+                    if ch == "{" {
+                        depth += 1
+                    } else if ch == "}" {
+                        depth -= 1
+                        if depth == 0 { break }
+                    }
+                    argument.append(ch)
+                }
+                if depth > 0 {
+                    self.setError(.characterNotFound, message:"Missing }")
+                    return true
+                }
+            } else {
+                // Without braces the argument is a single token, as in TeX (`\fontshape n`).
+                let ch: Character? = self.hasCharacters ? self.getNextCharacter() : nil
+                if ch == nil || ch == "}" {
+                    self.setError(.characterNotFound, message:"Missing argument for \\\(command)")
+                    return true
+                }
+                argument = ch == "\\" ? self.readCommand() : String(ch!)
+            }
+            fontName = arguments[argument.trimmingCharacters(in: .whitespaces)]
+        } else {
+            return false
+        }
+        if let fontName = fontName, let fontStyle = MTMathAtomFactory.fontStyleWithName(fontName) {
+            currentFontStyle = fontStyle
+        }
+        // The space after the switch only separates it from the text, as in `{\em important text}`.
+        while self.hasCharacters {
+            if self.getNextCharacter() != " " {
+                self.unlookCharacter()
+                break
+            }
+        }
+        return true
     }
 
     mutating func setError(_ code:MTParseErrors, message:String) {
@@ -1588,8 +2422,21 @@ public struct MTMathListBuilder {
         return nil
     }
     
+    /// The last atom of a list that a script can go on, i.e. not a size command
+    static func lastAtom(of list: MTMathList) -> MTMathAtom? {
+        list.atoms.last { $0.type != .size }
+    }
+
+    /// After a group or a font argument that changed the size, goes back to the size in effect before it
+    mutating func restoreSize(after group: MTMathList, in list: MTMathList) {
+        guard let last = group.atoms.last(where: { $0.type == .size }) as? MTMathSize, last.size != currentSize else { return }
+        let size = MTMathSize(size: currentSize)
+        size.scale = currentSize / listSize
+        list.add(size)
+    }
+
     mutating func readCommand() -> String {
-        let singleChars = "{}$#%_| ,>;!\\"
+        let singleChars = "{}$#%&_| ,:>;!\\"
         if self.hasCharacters {
             let char = self.getNextCharacter()
             if let _ = singleChars.firstIndex(of: char)  {

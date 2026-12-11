@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use percent_encoding::percent_decode_str;
-use rand::RngCore;
+use rand::Rng as _;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -1848,7 +1848,7 @@ impl Runner {
 
 fn random_hex(n_bytes: usize) -> String {
     let mut b = vec![0u8; n_bytes];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     hex::encode(b)
 }
 

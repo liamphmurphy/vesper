@@ -231,13 +231,13 @@ impl Service {
             } else {
                 None
             };
-            a = sqlx::query_as::<_, Artifact>(&format!(
+            a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
                 "UPDATE artifacts SET audience=$1, owner_user_id=$2
 WHERE id=$3 AND workspace_id=$4
  AND $5::uuid IS NOT NULL
  AND artifact_visible(audience, owner_user_id, $5::uuid)
 RETURNING {ARTIFACT_COLUMNS}"
-            ))
+            )))
             .bind(&input.audience)
             .bind(owner)
             .bind(a.id)
@@ -718,11 +718,11 @@ pub(crate) async fn set_page_controls(
     direct: bool,
     paused: bool,
 ) -> Result<Artifact, AppError> {
-    sqlx::query_as::<_, Artifact>(&format!(
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "UPDATE artifacts SET persona_direct = $1, persona_paused = $2
 WHERE id = $3 AND workspace_id = $4
 AND artifact_visible(audience, owner_user_id, $5::uuid) RETURNING {ARTIFACT_COLUMNS}"
-    ))
+    )))
     .bind(direct)
     .bind(paused)
     .bind(id)
@@ -857,9 +857,9 @@ ON CONFLICT (artifact_id, path) DO UPDATE SET artifact_id = EXCLUDED.artifact_id
         .await
         .map_err(db)?;
     }
-    let a = sqlx::query_as::<_, Artifact>(&format!(
+    let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text) LIKE 'agents/%' OR lower($2::text) LIKE 'patterns/proposed/%' THEN 'agent' WHEN audience = 'agent' THEN 'shared' ELSE audience END WHERE id = $1 RETURNING {ARTIFACT_COLUMNS}"
-    ))
+    )))
     .bind(cur.id)
     .bind(&p)
     .bind(&cur.title)

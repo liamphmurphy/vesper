@@ -1268,12 +1268,12 @@ impl Service {
         workbook_id: Uuid,
     ) -> Result<Vec<DataFeed>, AppError> {
         self.load_workbook_pool(ws, user, workbook_id).await?;
-        let rows = sqlx::query_as::<_, SheetDataFeed>(&format!(
+        let rows = sqlx::query_as::<_, SheetDataFeed>(sqlx::AssertSqlSafe(format!(
             "SELECT {FEED_COLUMNS}
 FROM sheet_data_feeds
 WHERE workbook_id = $1 AND workspace_id = $2 AND user_id = $3
 ORDER BY updated_at DESC"
-        ))
+        )))
         .bind(workbook_id)
         .bind(ws)
         .bind(user)
@@ -1314,7 +1314,7 @@ ORDER BY updated_at DESC"
             return Err(AppError::invalid("schedule_minutes", "must be >= 0"));
         }
         let dedup = clean_column_list(&input.dedup_columns);
-        let row = sqlx::query_as::<_, SheetDataFeed>(&format!(
+        let row = sqlx::query_as::<_, SheetDataFeed>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO sheet_data_feeds (
 workspace_id, user_id, workbook_id, sheet_name, name, kind,
 http_request_id, json_path, dedup_columns_json, category_rules_json,
@@ -1322,7 +1322,7 @@ auto_categorize_local, schedule_minutes
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING {FEED_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(workbook_id)
@@ -1388,14 +1388,14 @@ RETURNING {FEED_COLUMNS}"
             }
             f.schedule_minutes = m;
         }
-        let row = sqlx::query_as::<_, SheetDataFeed>(&format!(
+        let row = sqlx::query_as::<_, SheetDataFeed>(sqlx::AssertSqlSafe(format!(
             "UPDATE sheet_data_feeds
 SET sheet_name = $1, name = $2, http_request_id = $3, json_path = $4,
 dedup_columns_json = $5, category_rules_json = $6,
 auto_categorize_local = $7, schedule_minutes = $8, updated_at = now()
 WHERE id = $9 AND workbook_id = $10 AND workspace_id = $11 AND user_id = $12
 RETURNING {FEED_COLUMNS}"
-        ))
+        )))
         .bind(&f.sheet_name)
         .bind(&f.name)
         .bind(f.http_request_id)
@@ -1522,13 +1522,13 @@ WHERE id = $2 AND workbook_id = $3 AND workspace_id = $4 AND user_id = $5",
         };
 
         let imported = i32::try_from(imp.rows_imported).unwrap_or(i32::MAX);
-        let row = sqlx::query_as::<_, SheetDataFeed>(&format!(
+        let row = sqlx::query_as::<_, SheetDataFeed>(sqlx::AssertSqlSafe(format!(
             "UPDATE sheet_data_feeds
 SET last_run_at = now(), last_status = 'ok', last_error = '',
 rows_imported = rows_imported + $1, updated_at = now()
 WHERE id = $2 AND workbook_id = $3 AND workspace_id = $4 AND user_id = $5
 RETURNING {FEED_COLUMNS}"
-        ))
+        )))
         .bind(imported)
         .bind(feed_id)
         .bind(workbook_id)
@@ -1580,11 +1580,11 @@ async fn load_feed(
     workbook_id: Uuid,
     feed_id: Uuid,
 ) -> Result<DataFeed, AppError> {
-    sqlx::query_as::<_, SheetDataFeed>(&format!(
+    sqlx::query_as::<_, SheetDataFeed>(sqlx::AssertSqlSafe(format!(
         "SELECT {FEED_COLUMNS}
 FROM sheet_data_feeds
 WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4"
-    ))
+    )))
     .bind(feed_id)
     .bind(workbook_id)
     .bind(ws)

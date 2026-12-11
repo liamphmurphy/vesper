@@ -15,7 +15,7 @@ vesper-client-rich-blocks = { path = "../vesper-client-rich-blocks" }
 vesper-proto.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-rusqlite = "0.32"
+rusqlite = "0.39"

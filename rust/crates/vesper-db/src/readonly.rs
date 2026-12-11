@@ -321,25 +321,29 @@ async fn ensure_role_cluster_once(
             tx.commit().await?;
             return Ok(false);
         }
-        sqlx::raw_sql(&format!("CREATE ROLE {role} {attrs}{password_clause}"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} {attrs}{password_clause}"
+        )))
+        .execute(&mut *tx)
+        .await?;
     } else if can_manage {
-        sqlx::raw_sql(&format!("ALTER ROLE {role} WITH {attrs}{password_clause}"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER ROLE {role} WITH {attrs}{password_clause}"
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
     if can_manage {
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER ROLE {role} SET default_transaction_read_only = on"
-        ))
+        )))
         .execute(&mut *tx)
         .await?;
     }
     if is_super {
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "REVOKE pg_read_server_files, pg_write_server_files, pg_execute_server_program FROM {role}"
-        ))
+        )))
         .execute(&mut *tx)
         .await?;
     }
@@ -361,7 +365,9 @@ async fn grant(pool: &PgPool) -> Result<(), sqlx::Error> {
         format!("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role}"),
         format!("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {role}"),
     ] {
-        sqlx::raw_sql(&stmt).execute(&mut *tx).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt))
+            .execute(&mut *tx)
+            .await?;
     }
     let existing: HashSet<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables
@@ -393,17 +399,19 @@ async fn grant(pool: &PgPool) -> Result<(), sqlx::Error> {
             if allowed.is_empty() {
                 continue;
             }
-            sqlx::raw_sql(&format!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "GRANT SELECT ({}) ON TABLE {table_ident} TO {role}",
                 allowed.join(", ")
-            ))
+            )))
             .execute(&mut *tx)
             .await?;
             continue;
         }
-        sqlx::raw_sql(&format!("GRANT SELECT ON TABLE {table_ident} TO {role}"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT SELECT ON TABLE {table_ident} TO {role}"
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }

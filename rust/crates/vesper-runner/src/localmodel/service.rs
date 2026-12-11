@@ -300,10 +300,10 @@ impl Service {
 
     /// All providers configured in a workspace, oldest first.
     pub async fn list_providers(&self, ws: Uuid) -> Result<Vec<Provider>, AppError> {
-        let rows: Vec<ProviderRow> = sqlx::query_as(&format!(
+        let rows: Vec<ProviderRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {PROVIDER_COLUMNS} FROM local_model_providers
              WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC"
-        ))
+        )))
         .bind(ws)
         .fetch_all(&self.pool)
         .await
@@ -321,10 +321,10 @@ impl Service {
         ws: Uuid,
         id: Uuid,
     ) -> Result<(Provider, Vec<u8>), AppError> {
-        let row: Option<ProviderRow> = sqlx::query_as(&format!(
+        let row: Option<ProviderRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {PROVIDER_COLUMNS} FROM local_model_providers
              WHERE workspace_id = $1 AND id = $2"
-        ))
+        )))
         .bind(ws)
         .bind(id)
         .fetch_optional(&self.pool)
@@ -370,14 +370,14 @@ impl Service {
                 Some(k) if !k.is_empty() => self.seal_api_key(ws, id, k)?,
                 _ => None,
             };
-            let row: ProviderRow = sqlx::query_as(&format!(
+            let row: ProviderRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO local_model_providers (
                     id, workspace_id, name, kind, base_url, api_key_enc,
                     default_model, fast_model, deep_model,
                     enabled, auto_fallback, background_tasks_local
                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
                 RETURNING {PROVIDER_COLUMNS}"
-            ))
+            )))
             .bind(id)
             .bind(ws)
             .bind(name)
@@ -402,7 +402,7 @@ impl Service {
             Some("") => None,
             Some(k) => self.seal_api_key(ws, id, k)?,
         };
-        let row: Option<ProviderRow> = sqlx::query_as(&format!(
+        let row: Option<ProviderRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE local_model_providers
              SET name = $3,
                  kind = $4,
@@ -417,7 +417,7 @@ impl Service {
                  updated_at = now()
              WHERE workspace_id = $1 AND id = $2
              RETURNING {PROVIDER_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(id)
         .bind(name)
@@ -489,7 +489,7 @@ impl Service {
             .discover_models(&p.base_url, &api_key, &CancellationToken::new())
             .await;
         let row: Option<ProviderRow> = match probed {
-            Err(e) => sqlx::query_as(&format!(
+            Err(e) => sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "UPDATE local_model_providers
                  SET last_checked_at = now(),
                      last_status = 'error',
@@ -497,7 +497,7 @@ impl Service {
                      updated_at = now()
                  WHERE workspace_id = $1 AND id = $2
                  RETURNING {PROVIDER_COLUMNS}"
-            ))
+            )))
             .bind(ws)
             .bind(id)
             .bind(error_message(&e))
@@ -506,7 +506,7 @@ impl Service {
             .map_err(db)?,
             Ok(models) => {
                 let raw = serde_json::to_string(&models).map_err(AppError::internal)?;
-                sqlx::query_as(&format!(
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "UPDATE local_model_providers
                      SET discovered_models_json = $3::jsonb,
                          last_checked_at = now(),
@@ -515,7 +515,7 @@ impl Service {
                          updated_at = now()
                      WHERE workspace_id = $1 AND id = $2
                      RETURNING {PROVIDER_COLUMNS}"
-                ))
+                )))
                 .bind(ws)
                 .bind(id)
                 .bind(raw)
@@ -601,10 +601,10 @@ impl Service {
         id: Uuid,
         local_only: bool,
     ) -> Result<(), AppError> {
-        let res = sqlx::query(&format!(
+        let res = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {table} SET local_only = $3, updated_at = now()
              WHERE workspace_id = $1 AND id = $2"
-        ))
+        )))
         .bind(ws)
         .bind(id)
         .bind(local_only)
@@ -700,10 +700,10 @@ impl Service {
         ws: Uuid,
         tier: &str,
     ) -> Result<(Provider, String, String), AppError> {
-        let rows: Vec<ProviderRow> = sqlx::query_as(&format!(
+        let rows: Vec<ProviderRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {PROVIDER_COLUMNS} FROM local_model_providers
              WHERE workspace_id = $1 AND enabled = true ORDER BY created_at ASC, id ASC"
-        ))
+        )))
         .bind(ws)
         .fetch_all(&self.pool)
         .await

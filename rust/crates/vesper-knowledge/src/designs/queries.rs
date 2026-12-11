@@ -30,12 +30,12 @@ pub(crate) async fn create_design_proposal(
     c: &mut PgConnection,
     p: &NewProposal,
 ) -> sqlx::Result<DesignProposal> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO design_proposals (canvas_id, chat_id, run_id, turn_id, agent_id, base_seq, summary, ops, status, result_seq, resolved_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
   CASE WHEN $9::text IN ('pending', 'draft') THEN NULL ELSE now() END)
 RETURNING {PROPOSAL_COLUMNS}"
-    ))
+    )))
     .bind(p.canvas_id)
     .bind(p.chat_id)
     .bind(p.run_id)
@@ -104,9 +104,9 @@ pub(crate) async fn get_design_asset(
     canvas_id: Uuid,
     id: &str,
 ) -> sqlx::Result<Option<DesignAsset>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ASSET_COLUMNS} FROM design_assets WHERE canvas_id = $1 AND id = $2"
-    ))
+    )))
     .bind(canvas_id)
     .bind(id)
     .fetch_optional(c)
@@ -117,10 +117,10 @@ pub(crate) async fn create_design_asset(
     c: &mut PgConnection,
     p: &crate::slides::NewAsset,
 ) -> sqlx::Result<DesignAsset> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO design_assets (canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {ASSET_COLUMNS}"
-    ))
+    )))
     .bind(p.canvas_id)
     .bind(&p.id)
     .bind(p.workspace_id)
@@ -139,9 +139,9 @@ pub(crate) async fn get_design_draft(
     canvas_id: Uuid,
     turn_id: Option<Uuid>,
 ) -> sqlx::Result<Option<DesignProposal>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PROPOSAL_COLUMNS} FROM design_proposals WHERE canvas_id = $1 AND turn_id = $2 AND status = 'draft'"
-    ))
+    )))
     .bind(canvas_id)
     .bind(turn_id)
     .fetch_optional(c)
@@ -154,9 +154,9 @@ pub(crate) async fn update_design_draft(
     ops: &Value,
     summary: &str,
 ) -> sqlx::Result<DesignProposal> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE design_proposals SET ops = $1, summary = $2 WHERE id = $3 AND status = 'draft' RETURNING {PROPOSAL_COLUMNS}"
-    ))
+    )))
     .bind(ops)
     .bind(summary)
     .bind(id)
@@ -188,9 +188,9 @@ pub(crate) async fn lock_design_draft(
     c: &mut PgConnection,
     id: Uuid,
 ) -> sqlx::Result<Option<DesignProposal>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PROPOSAL_COLUMNS} FROM design_proposals WHERE id = $1 AND status = 'draft' FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(c)
     .await
@@ -225,11 +225,11 @@ pub(crate) async fn publish_design_draft(
     base_seq: i32,
     result_seq: Option<i32>,
 ) -> sqlx::Result<DesignProposal> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE design_proposals SET status = $1, ops = $2, base_seq = $3, result_seq = $4,
   resolved_at = CASE WHEN $1::text = 'applied' THEN now() ELSE NULL END
 WHERE id = $5 AND status = 'draft' RETURNING {PROPOSAL_COLUMNS}"
-    ))
+    )))
     .bind(status)
     .bind(ops)
     .bind(base_seq)
@@ -244,9 +244,9 @@ pub(crate) async fn lock_design_proposal(
     id: Uuid,
     canvas_id: Uuid,
 ) -> sqlx::Result<Option<DesignProposal>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PROPOSAL_COLUMNS} FROM design_proposals WHERE id = $1 AND canvas_id = $2 FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .bind(canvas_id)
     .fetch_optional(c)
@@ -259,10 +259,10 @@ pub(crate) async fn resolve_design_proposal(
     decisions: &Value,
     result_seq: Option<i32>,
 ) -> sqlx::Result<DesignProposal> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE design_proposals SET status = 'resolved', decisions = $1, result_seq = $2, resolved_at = now()
 WHERE id = $3 RETURNING {PROPOSAL_COLUMNS}"
-    ))
+    )))
     .bind(decisions)
     .bind(result_seq)
     .bind(id)

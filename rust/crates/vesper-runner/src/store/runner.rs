@@ -54,7 +54,7 @@ pub async fn claim_pending_turn<'e>(
     execution_token: Option<Uuid>,
     execution_expires_at: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Option<RunTurn>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"UPDATE run_turns SET status = 'running', process_started_at = now(),
   execution_token = $1, execution_expires_at = $2
 WHERE status = 'pending' AND id = (
@@ -68,7 +68,7 @@ WHERE status = 'pending' AND id = (
 )
 RETURNING {TURN_COLUMNS}
 "#
-    ))
+    )))
     .bind(execution_token)
     .bind(execution_expires_at)
     .fetch_optional(db)
@@ -84,7 +84,7 @@ pub async fn claim_queued_run<'e>(
     execution_token: Option<Uuid>,
     execution_expires_at: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Option<Run>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"UPDATE runs SET state = 'starting', runner_id = $1,
   execution_token = $2, execution_expires_at = $3
 WHERE id = (
@@ -99,7 +99,7 @@ WHERE id = (
 )
 RETURNING {RUN_COLUMNS}
 "#
-    ))
+    )))
     .bind(runner_id)
     .bind(execution_token)
     .bind(execution_expires_at)
@@ -320,9 +320,9 @@ WHERE id = $1",
 
 /// GetTurn.
 pub async fn get_turn<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<RunTurn>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TURN_COLUMNS} FROM run_turns WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await
@@ -381,12 +381,12 @@ pub async fn hold_run<'e>(
     hold_reset_known: bool,
     id: Uuid,
 ) -> sqlx::Result<Option<Run>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE runs SET state = 'waiting_for_quota', wait_reason = NULL, hold_until = $1,
   hold_reset_known = $2, hold_attempts = hold_attempts + 1,
   hold_started_at = coalesce(hold_started_at, now())
 WHERE id = $3 RETURNING {RUN_COLUMNS}"
-    ))
+    )))
     .bind(hold_until)
     .bind(hold_reset_known)
     .bind(id)
@@ -446,17 +446,19 @@ pub async fn live_work_runs_count<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<i
 /// LockRunNoWait: plain read used by the runner (it locks inside its own
 /// transactions).
 pub async fn lock_run_no_wait<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<Run>> {
-    sqlx::query_as(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = $1"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {RUN_COLUMNS} FROM runs WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 /// LockTurn.
 pub async fn lock_turn<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<RunTurn>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TURN_COLUMNS} FROM run_turns WHERE id = $1 FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await
@@ -1394,13 +1396,13 @@ pub async fn previous_chat_workspaces<'e>(
     run_id: Uuid,
     chat_id: Uuid,
 ) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RUN_COLUMNS} FROM runs r WHERE r.id <> $1 AND r.purpose = 'chat'
 AND r.state IN ('completed', 'failed', 'cancelled') AND r.workspace_volume IS NOT NULL AND r.checkpoint_at IS NULL
 AND r.id IN (SELECT m.run_id FROM chat_messages m WHERE m.session_id = $2)
 ORDER BY r.ended_at, r.id
 "
-    ))
+    )))
     .bind(run_id)
     .bind(chat_id)
     .fetch_all(db)

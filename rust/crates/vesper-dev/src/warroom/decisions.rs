@@ -246,7 +246,7 @@ impl Service {
             {order_clause}
             "#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user_id)
             .fetch_all(&self.pool)

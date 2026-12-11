@@ -24,7 +24,7 @@ use http::header::{
     ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, WWW_AUTHENTICATE,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use rand::Rng as _;
+use rand::RngExt as _;
 use regex::Regex;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -832,7 +832,7 @@ impl CacheStore {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent dir")
         })?;
         fs::create_dir_all(parent)?;
-        let suffix: u64 = rand::thread_rng().r#gen();
+        let suffix: u64 = rand::rng().random();
         let tmp_path = parent.join(format!(".tmp-{suffix:016x}"));
         let write_res = (|| -> Result<(), std::io::Error> {
             let mut file = OpenOptions::new()

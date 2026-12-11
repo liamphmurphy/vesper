@@ -1,8 +1,8 @@
 # SwiftMath (vendored)
 
 Computer Inspirations' TeX math typesetter for Apple platforms, in pure Swift (a port of iosMath):
-https://github.com/mgriebling/SwiftMath, `main` at commit `0b0222e102ba415b352cd29f334075622bd4e6aa`
-(2026-10-28). Licence: `LICENSE` (MIT). The font's licences are in `Sources/mathFonts.bundle`
+https://github.com/mgriebling/SwiftMath, `main` at commit `f7ad032487d647730d1f06edf5228ea65bcf84c8`
+(2026-12-08). Licence: `LICENSE` (MIT). The font's licences are in `Sources/mathFonts.bundle`
 (`GUST-FONT-LICENSE.txt` for Latin Modern Math; `LICENSE` and `OFL.txt` as upstream ships them).
 
 Chat math (`Sources/VesperCore/ChatEmbeds/NativeMath.swift`) lays TeX out with it and draws it with

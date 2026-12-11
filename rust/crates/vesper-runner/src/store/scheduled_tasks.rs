@@ -168,7 +168,7 @@ pub async fn create_scheduled_task<'e>(
     db: impl PgExecutor<'e>,
     p: &CreateScheduledTaskParams,
 ) -> sqlx::Result<Option<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO scheduled_tasks (
   workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, space_id, chat_id,
   connector_ids, custom_app_id, custom_app_tool, custom_app_args,
@@ -181,7 +181,7 @@ VALUES (
   $14, $15, $16, $17, $18, $19, $20,
   $21, $22, $23, $24, $25
 ) RETURNING {TASK_COLUMNS}"
-    ))
+    )))
     .bind(p.workspace_id)
     .bind(p.user_id)
     .bind(&p.name)
@@ -264,9 +264,9 @@ pub async fn get_scheduled_task<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TASK_COLUMNS} FROM scheduled_tasks WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(workspace_id)
     .bind(user_id)
@@ -281,9 +281,9 @@ pub async fn get_scheduled_task_by_chat<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TASK_COLUMNS} FROM scheduled_tasks WHERE chat_id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(chat_id)
     .bind(workspace_id)
     .bind(user_id)
@@ -390,9 +390,9 @@ pub async fn list_scheduled_tasks<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Vec<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TASK_COLUMNS} FROM scheduled_tasks WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at, id"
-    ))
+    )))
     .bind(workspace_id)
     .bind(user_id)
     .fetch_all(db)
@@ -405,9 +405,9 @@ pub async fn list_scheduled_tasks<'e>(
 pub async fn next_due_scheduled_task<'e>(
     db: impl PgExecutor<'e>,
 ) -> sqlx::Result<Option<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TASK_COLUMNS} FROM scheduled_tasks WHERE enabled AND next_run_at <= now() ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED"
-    ))
+    )))
     .fetch_optional(db)
     .await
 }
@@ -577,9 +577,9 @@ pub async fn set_scheduled_task_chat<'e>(
     id: Uuid,
     chat_id: Option<Uuid>,
 ) -> sqlx::Result<Option<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE scheduled_tasks SET chat_id = $2, updated_at = now() WHERE id = $1 RETURNING {TASK_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(chat_id)
     .fetch_optional(db)
@@ -622,7 +622,7 @@ pub async fn update_scheduled_task<'e>(
     db: impl PgExecutor<'e>,
     p: &UpdateScheduledTaskParams,
 ) -> sqlx::Result<Option<ScheduledTask>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE scheduled_tasks
 SET name = $4, kind = $5, instructions = $6, workflow_id = $7, persona_id = $8, space_id = $9, chat_id = $10,
     connector_ids = $11, custom_app_id = $12, custom_app_tool = $13, custom_app_args = $14,
@@ -630,7 +630,7 @@ SET name = $4, kind = $5, instructions = $6, workflow_id = $7, persona_id = $8, 
     fresh_chat_per_run = $22, fresh_context_per_run = $23, max_minutes = $24, max_cost_micros = $25, next_run_at = $26,
     revision = revision + 1, updated_at = now()
 WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING {TASK_COLUMNS}"
-    ))
+    )))
     .bind(p.id)
     .bind(p.workspace_id)
     .bind(p.revision)

@@ -63,9 +63,9 @@ pub(crate) async fn lock_import_lease(
     conn: &mut PgConnection,
     job: &KnowledgeImport,
 ) -> Result<KnowledgeImport, AppError> {
-    sqlx::query_as::<_, KnowledgeImport>(&format!(
+    sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
         "SELECT {IMPORT_COLS} FROM knowledge_imports WHERE id=$1 AND lease_id=$2 AND state='importing' AND lease_until>now() FOR UPDATE"
-    ))
+    )))
     .bind(job.id)
     .bind(job.lease_id)
     .fetch_one(conn)
@@ -239,9 +239,9 @@ impl Service {
             )
             .await
             .map_err(AppError::internal)?;
-        let job = sqlx::query_as::<_, KnowledgeImport>(&format!(
+        let job = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO knowledge_imports(workspace_id,user_id,blob_key,folder)VALUES($1,$2,$3,$4) RETURNING {IMPORT_COLS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(&key)
@@ -362,11 +362,11 @@ impl Service {
     /// Claims and runs one queued import; false when none was waiting.
     pub async fn process_next_vault(&self) -> Result<bool, AppError> {
         let lease = Uuid::new_v4();
-        let claimed = sqlx::query_as::<_, KnowledgeImport>(&format!(
+        let claimed = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
             "UPDATE knowledge_imports SET state=CASE WHEN state IN('queued','scanning') THEN 'scanning' ELSE 'importing' END,
  lease_id=$1,lease_until=now()+interval '10 minutes',updated_at=now()
 WHERE id=(SELECT id FROM knowledge_imports WHERE state IN('queued','queued_commit') OR (state IN('scanning','importing') AND lease_until<now()) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING {IMPORT_COLS}"
-        ))
+        )))
         .bind(lease)
         .fetch_optional(&self.pool)
         .await
@@ -850,9 +850,9 @@ ON CONFLICT (artifact_id, path) DO UPDATE SET artifact_id = EXCLUDED.artifact_id
     async fn undo_vault_inner(&self, ws: Uuid, user: Uuid, id: Uuid) -> Result<(), AppError> {
         let viewer = Some(user);
         let mut tx = self.begin(ws).await?;
-        let job = sqlx::query_as::<_, KnowledgeImport>(&format!(
+        let job = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
             "SELECT {IMPORT_COLS} FROM knowledge_imports WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND state IN ('done','failed') FOR UPDATE"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -940,9 +940,9 @@ WHERE a.id=$3 AND artifact_visible(a.audience,a.owner_user_id,$4::uuid)",
                     a = rename_note(&mut tx, ws, a.id, bp).await?;
                 }
                 if let Some(bt) = &f.before_title {
-                    a = sqlx::query_as::<_, Artifact>(&format!(
+                    a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
                         "UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text) LIKE 'agents/%' OR lower($2::text) LIKE 'patterns/proposed/%' THEN 'agent' WHEN audience = 'agent' THEN 'shared' ELSE audience END WHERE id = $1 RETURNING {ARTIFACT_COLUMNS_PUB}"
-                    ))
+                    )))
                     .bind(a.id)
                     .bind(&a.path)
                     .bind(bt)
@@ -1086,9 +1086,9 @@ mod tests {
     }
 
     async fn job_of(e: &Env, id: Uuid) -> KnowledgeImport {
-        sqlx::query_as::<_, KnowledgeImport>(&format!(
+        sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
             "SELECT {IMPORT_COLS} FROM knowledge_imports WHERE id=$1 AND workspace_id=$2 AND user_id=$3"
-        ))
+        )))
         .bind(id)
         .bind(e.ws)
         .bind(e.me)

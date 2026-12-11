@@ -31,7 +31,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Swift entrypoint, vendor-agnostic, and gates parity lint
@@ -103,7 +103,7 @@ jobs:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
         run: echo "Docs-only pull request; skipping heavy Rust workspace steps."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.changes.outputs.docs_only != 'true'
       - name: Read pinned Rust toolchain
         if: needs.changes.outputs.docs_only != 'true'
@@ -141,7 +141,7 @@ jobs:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
         run: echo "Docs-only pull request; skipping Apple Rust FFI build."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.changes.outputs.docs_only != 'true'
       - name: Compute VesperClientFFI input stamp
         if: needs.changes.outputs.docs_only != 'true'
@@ -150,7 +150,7 @@ jobs:
       - name: Restore staged VesperClientFFI cache
         if: needs.changes.outputs.docs_only != 'true'
         id: ffi-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: macos/staged/rust-ffi
           key: vesper-rust-ffi-v2-${{ steps.stamp.outputs.stamp }}
@@ -174,7 +174,7 @@ jobs:
         run: CARGO_BUILD_JOBS=4 scripts/build-rust-apple.sh
       - name: Upload staged VesperClientFFI artifact
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rust-ffi
           path: macos/staged/rust-ffi
@@ -194,15 +194,15 @@ jobs:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
         run: echo "Docs-only pull request; skipping macOS app tests."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.changes.outputs.docs_only != 'true'
       - name: Download prebuilt VesperClientFFI
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: rust-ffi
           path: macos/staged/rust-ffi
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.changes.outputs.docs_only != 'true'
         with:
           path: macos/.build
@@ -234,11 +234,11 @@ jobs:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
         run: echo "Docs-only pull request; skipping iOS companion build."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.changes.outputs.docs_only != 'true'
       - name: Download prebuilt VesperClientFFI
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: rust-ffi
           path: macos/staged/rust-ffi
@@ -257,15 +257,15 @@ jobs:
       - name: Fast-pass docs-only pull request
         if: needs.changes.outputs.docs_only == 'true'
         run: echo "Docs-only pull request; skipping macOS live-stack E2E and sandbox tests."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.changes.outputs.docs_only != 'true'
       - name: Download prebuilt VesperClientFFI
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: rust-ffi
           path: macos/staged/rust-ffi
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         if: needs.changes.outputs.docs_only != 'true'
         with:
           path: macos/.build
@@ -296,7 +296,7 @@ jobs:
         run: cargo build --manifest-path rust/Cargo.toml --bins
       - name: Cache Homebrew bottles for Postgres 17
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/Homebrew
           key: homebrew-pg17-${{ runner.os }}-${{ runner.arch }}

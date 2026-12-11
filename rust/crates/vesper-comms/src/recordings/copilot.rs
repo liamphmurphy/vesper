@@ -73,7 +73,7 @@ impl Service {
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE"
         );
         let cur = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&select_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(recording_id)
                 .bind(ws)
                 .bind(user)
@@ -104,7 +104,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&update_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(update_sql.as_str()))
                 .bind(recording_id)
                 .bind(ws)
                 .bind(user)
@@ -590,7 +590,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(recording_id)
                 .bind(ws)
                 .bind(user)
@@ -657,7 +657,7 @@ impl Service {
                  RETURNING {RECORDING_COLUMNS}"
             );
             Recording::from(
-                sqlx::query_as::<_, MeetingRecording>(&sql)
+                sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(recording_id)
                     .bind(ws)
                     .bind(user)

@@ -3,7 +3,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore as _;
+use rand::Rng as _;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -30,7 +30,7 @@ pub enum TokenError {
 /// returned once; only its SHA-256 hash is stored.
 pub async fn mint_token(pool: &PgPool, user_id: Uuid) -> Result<String, TokenError> {
     let mut buf = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     let token = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(buf));
     sqlx::query(
         r#"

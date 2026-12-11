@@ -4,7 +4,7 @@
 #   - vesper-mac         (/usr/local/bin/mac)
 #   - vesper-screenshot  (/usr/local/bin/screenshot)
 # Build context is `rust/`.
-ARG RUST_ALPINE_IMAGE=rust:1.95-alpine
+ARG RUST_ALPINE_IMAGE=rust:1.99.1-alpine
 FROM --platform=linux/arm64 ${RUST_ALPINE_IMAGE} AS builder
 
 RUN apk add --no-cache musl-dev binutils file >/dev/null

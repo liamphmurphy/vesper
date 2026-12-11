@@ -66,9 +66,9 @@ pub async fn get_model_listing<'e>(
     workspace_id: Uuid,
     harness: &str,
 ) -> sqlx::Result<Option<HarnessModelListing>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {LISTING_COLUMNS} FROM harness_model_listings WHERE workspace_id = $1 AND harness = $2"
-    ))
+    )))
     .bind(workspace_id)
     .bind(harness)
     .fetch_optional(db)
@@ -107,14 +107,14 @@ pub async fn claim_model_listing<'e>(
     db: impl PgExecutor<'e>,
     runner_id: Option<&str>,
 ) -> sqlx::Result<Option<HarnessModelListing>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE harness_model_listings SET status = 'running', runner_id = $1, claimed_at = now(), claim_id = uuid_v7()
          WHERE (workspace_id, harness) = (
            SELECT l.workspace_id, l.harness FROM harness_model_listings l
            WHERE l.status = 'pending' OR (l.status = 'running' AND l.claimed_at < now() - interval '2 minutes')
            ORDER BY l.requested_at LIMIT 1 FOR UPDATE SKIP LOCKED)
          RETURNING {LISTING_COLUMNS}"
-    ))
+    )))
     .bind(runner_id)
     .fetch_optional(db)
     .await

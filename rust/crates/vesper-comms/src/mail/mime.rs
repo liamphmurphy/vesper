@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use base64::Engine as _;
 use chrono::{DateTime, FixedOffset, Utc};
-use mail_parser::decoders::charsets::map::charset_decoder;
+use mail_parser::decoders::charsets::charset_decoder;
 use scraper::node::Node;
 use scraper::{ElementRef, Html};
 
@@ -627,7 +627,7 @@ fn decode_base64_lenient(data: &[u8]) -> Vec<u8> {
     match engine.decode(&cleaned) {
         Ok(v) => v,
         Err(base64::DecodeError::InvalidByte(idx, _))
-        | Err(base64::DecodeError::InvalidLastSymbol(idx, _)) => {
+        | Err(base64::DecodeError::InvalidLastSymbol { offset: idx, .. }) => {
             let ok = idx / 4 * 4;
             engine.decode(&cleaned[..ok]).unwrap_or_default()
         }

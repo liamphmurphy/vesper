@@ -44,8 +44,8 @@ jobs:
     env:
       VESPER_IMAGES_DIR: ${{ github.workspace }}/.images
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         id: kernel
         with:
           path: |
@@ -53,7 +53,7 @@ jobs:
             .images/vmlinux.sha256
             .images/kernel.config
           key: vmlinux-${{ hashFiles('deploy/microvm/kernel.Dockerfile', 'deploy/microvm/kernel.fragment.config', 'deploy/microvm/build-images.sh') }}
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: steps.kernel.outputs.cache-hit != 'true'
       - name: Build kernel
         if: steps.kernel.outputs.cache-hit != 'true'
@@ -69,11 +69,11 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Identify the Swift compiler
         id: swift
         run: echo "version=$(swift --version 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: build
         with:
           path: macos/.build

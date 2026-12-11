@@ -66,6 +66,19 @@ public enum MTMathAtomType: Int, CustomStringConvertible, Comparable {
     case color
     case textcolor
     case colorBox
+    /// A math list with a frame around it (\boxed). Does not exist in TeX.
+    case boxed
+    /// Denotes size changes (\large, \small and the like) during rendering.
+    case size
+    /// A choice of four math lists, one per style (\mathchoice). The list for the style in effect
+    /// where the atom is typeset takes its place.
+    case mathChoice
+    /// A math list with lines over or around it (\cancel, \enclose, \bbox). Does not exist in TeX.
+    case enclose
+    /// A filled rectangle (\rule).
+    case rule
+    /// A math list moved up or down (\raisebox, \raise, \lower).
+    case raiseBox
     
     // Atoms after this point are not part of TeX and do not have the usual structure.
     
@@ -109,6 +122,12 @@ public enum MTMathAtomType: Int, CustomStringConvertible, Comparable {
             case .color:          return "Color"
             case .textcolor:      return "TextColor"
             case .colorBox:       return "Colorbox"
+            case .boxed:          return "Boxed"
+            case .size:           return "Size"
+            case .mathChoice:     return "Math Choice"
+            case .enclose:        return "Enclose"
+            case .rule:           return "Rule"
+            case .raiseBox:       return "RaiseBox"
             case .table:          return "Table"
         }
     }
@@ -241,6 +260,18 @@ public class MTMathAtom: NSObject {
                 return MTMathTextColor(self as? MTMathTextColor)
             case .colorBox:
                 return MTMathColorbox(self as? MTMathColorbox)
+            case .boxed:
+                return MTBoxed(self as? MTBoxed)
+            case .size:
+                return MTMathSize(self as? MTMathSize)
+            case .mathChoice:
+                return MTMathChoice(self as? MTMathChoice)
+            case .enclose:
+                return MTEnclose(self as? MTEnclose)
+            case .rule:
+                return MTRule(self as? MTRule)
+            case .raiseBox:
+                return MTRaiseBox(self as? MTRaiseBox)
             case .table:
                 return MTMathTable(self as! MTMathTable)
             default:
@@ -481,13 +512,19 @@ public class MTInner: MTMathAtom {
     /// delimiter sizing based on inner content. Used by \big, \Big, \bigg, \Bigg commands.
     public var delimiterHeight: CGFloat?
 
+    /// The TeX class of the whole atom for spacing, if not inner (`\mathbin{...}`, `\mathrel{...}` and
+    /// the like give a group without boundaries the class of their command)
+    public var atomClass: MTMathAtomType?
+
     init(_ inner:MTInner?) {
         super.init(inner)
         self.type = .inner
         self.innerList = MTMathList(inner?.innerList)
-        self.leftBoundary = MTMathAtom(inner?.leftBoundary)
-        self.rightBoundary = MTMathAtom(inner?.rightBoundary)
+        // A missing boundary stays missing (MTMathAtom(nil) is an empty atom, not nil)
+        self.leftBoundary = inner?.leftBoundary.map { MTMathAtom($0) }
+        self.rightBoundary = inner?.rightBoundary.map { MTMathAtom($0) }
         self.delimiterHeight = inner?.delimiterHeight
+        self.atomClass = inner?.atomClass
     }
     
     override init() {
@@ -520,10 +557,77 @@ public class MTInner: MTMathAtom {
     }
 }
 
+// MARK: - MTOverUnderDecoration
+
+/** What an `MTOverLine` or `MTUnderLine` draws over or under its list. */
+public enum MTOverUnderDecoration: Equatable {
+    /// A rule (`\overline`, `\underline`)
+    case line
+    /// A horizontal curly brace (`\overbrace`, `\underbrace`); the script on that side is a label
+    case brace
+    /// Nothing: the script on that side is set above or below the list (`\overset`, `\underset`, `\stackrel`)
+    case nothing
+    /// An extensible arrow as wide as its labels, over an empty list (`\xrightarrow[below]{above}` and the like)
+    case arrow(MTExtensibleArrow)
+    /// An extensible arrow as wide as the list (`\underrightarrow`, `\underleftarrow`, `\underleftrightarrow`).
+    /// The script on that side is set beyond it like a limit, as MathLive does for these commands.
+    case stretchedArrow(MTExtensibleArrow)
+    /// A horizontal line with a tick at each end, as wide as the list (`\overlinesegment`, `\underlinesegment`);
+    /// the script on that side is set beyond it like a limit
+    case segment
+    /// A horizontal arc, a curly brace without the point, as wide as the list (`\overgroup`, `\undergroup`);
+    /// the script on that side is set beyond it like a limit
+    case group
+
+    /// The scripts are part of the construct (labels, set above and below) rather than scripts beside it
+    public var setsOwnScripts: Bool { self != .line }
+}
+
+/** The extensible arrows, named by their command. */
+public enum MTExtensibleArrow: String, CaseIterable {
+    case right = "xrightarrow", left = "xleftarrow", leftRight = "xleftrightarrow"
+    case doubleRight = "xRightarrow", doubleLeft = "xLeftarrow", doubleLeftRight = "xLeftrightarrow"
+    case mapsTo = "xmapsto"
+
+    /// The arrow character
+    var character: UniChar {
+        switch self {
+        case .right: return 0x2192
+        case .left: return 0x2190
+        case .leftRight: return 0x2194
+        case .doubleRight: return 0x21D2
+        case .doubleLeft: return 0x21D0
+        case .doubleLeftRight: return 0x21D4
+        case .mapsTo: return 0x21A6
+        }
+    }
+
+    /// Where the arrow is a straight shaft, as fractions of its width: it is lengthened there
+    var shafts: [CGFloat] {
+        switch self {
+        case .right, .doubleRight: return [0.35]
+        case .left, .doubleLeft: return [0.65]
+        case .leftRight, .doubleLeftRight: return [0.5]
+        case .mapsTo: return [0.4]
+        }
+    }
+}
+
 // MARK: - MTOverLIne
 /** An atom with a line over the contained math list. */
 public class MTOverLine: MTMathAtom {
     public var innerList:  MTMathList?
+    /// What is drawn over the list (a line by default)
+    public var decoration = MTOverUnderDecoration.line
+    /// The TeX class of the whole construct for spacing, if not ordinary (`\stackrel` and the
+    /// extensible arrows are relations, `\overset` takes the class of a one-atom base)
+    public var atomClass: MTMathAtomType?
+    /// Draw a horizontal curly brace over the list instead of a line (`\overbrace`).
+    /// The superscript is then set above the brace as a label.
+    public var isBrace: Bool {
+        get { decoration == .brace }
+        set { decoration = newValue ? .brace : .line }
+    }
     
     override public var finalized: MTMathAtom {
         let newOverline = MTOverLine(self)
@@ -535,6 +639,8 @@ public class MTOverLine: MTMathAtom {
         super.init(over)
         self.type = .overline
         self.innerList = MTMathList(over!.innerList)
+        self.decoration = over?.decoration ?? .line
+        self.atomClass = over?.atomClass
     }
     
     override init() {
@@ -547,6 +653,17 @@ public class MTOverLine: MTMathAtom {
 /** An atom with a line under the contained math list. */
 public class MTUnderLine: MTMathAtom {
     public var innerList:  MTMathList?
+    /// What is drawn under the list (a line by default; never an arrow as wide as its labels)
+    public var decoration = MTOverUnderDecoration.line
+    /// The TeX class of the whole construct for spacing, if not ordinary (`\underset` takes the
+    /// class of a one-atom base)
+    public var atomClass: MTMathAtomType?
+    /// Draw a horizontal curly brace under the list instead of a line (`\underbrace`).
+    /// The subscript is then set below the brace as a label.
+    public var isBrace: Bool {
+        get { decoration == .brace }
+        set { decoration = newValue ? .brace : .line }
+    }
     
     override public var finalized: MTMathAtom {
         let newUnderline = super.finalized as! MTUnderLine
@@ -558,6 +675,8 @@ public class MTUnderLine: MTMathAtom {
         super.init(under)
         self.type = .underline
         self.innerList = MTMathList(under?.innerList)
+        self.decoration = under?.decoration ?? .line
+        self.atomClass = under?.atomClass
     }
     
     override init() {
@@ -625,6 +744,28 @@ public class MTMathSpace: MTMathAtom {
 }
 
 /**
+ Layout conventions of the typesetter. Choose them with `MTLayoutConventions.current`.
+ */
+public enum MTLayoutConventions {
+    /// Numerators, denominators and limits in text (inline) style keep the size of the surrounding
+    /// text, and the limits of operators like `\sum` and `\lim` go above and below them. Easy to read,
+    /// but inline formulas make taller lines.
+    case readable
+    /// As in TeX and KaTeX: numerators and denominators are one style smaller (script size in text
+    /// style), limits go to the side of the operator in text style, and a fraction has the null delimiter
+    /// space (0.12em) on each side. Inline formulas stay close to the height of the text around them.
+    case tex
+
+    /// The conventions used for typesetting (labels, images). Set it once, before typesetting.
+    public static var current: MTLayoutConventions {
+        get { lock.lock(); defer { lock.unlock() }; return _current }
+        set { lock.lock(); defer { lock.unlock() }; _current = newValue }
+    }
+    private static var _current: MTLayoutConventions = .readable
+    private static let lock = NSLock()
+}
+
+/**
  Styling of a line of math
  */
 public enum MTLineStyle:Int, Comparable {
@@ -665,6 +806,34 @@ public class MTMathStyle: MTMathAtom {
         super.init()
         self.type = .style
         self.style = style
+    }
+}
+
+// MARK: - MTMathSize
+/** An atom representing a size change (\tiny ... \Huge), which applies to the rest of the list.
+ Note: None of the usual fields of the `MTMathAtom` apply even though this
+ class inherits from `MTMathAtom`. i.e. it is meaningless to have a value
+ in the nucleus, subscript or superscript fields. */
+public class MTMathSize: MTMathAtom {
+    /// The font size relative to `\normalsize`, e.g. 1.2 for `\large`.
+    public var size: CGFloat = 1
+    /// The factor the typesetter scales the font of the list by. It is `size` divided by the size the list
+    /// itself has: `MTMathListBuilder` sets it, so `\small` in the numerator of `\Large\frac` is 0.9 of
+    /// `\normalsize`, not 0.9 of `\Large`. An atom made directly scales its list by `size`.
+    public var scale: CGFloat = 1
+
+    init(_ size:MTMathSize?) {
+        super.init(size)
+        self.type = .size
+        self.size = size!.size
+        self.scale = size!.scale
+    }
+
+    init(size:CGFloat) {
+        super.init()
+        self.type = .size
+        self.size = size
+        self.scale = size
     }
 }
 
@@ -764,6 +933,390 @@ public class MTMathColorbox: MTMathAtom {
     }
 }
 
+// MARK: - MTBoxed
+/** An atom representing a boxed math list (`\boxed`): the list is typeset in display
+ style with a frame around it, as LaTeX does with `\fbox`. */
+public class MTBoxed: MTMathAtom {
+    public var innerList: MTMathList?
+
+    init(_ boxed: MTBoxed?) {
+        super.init(boxed)
+        self.type = .boxed
+        self.innerList = MTMathList(boxed?.innerList)
+    }
+
+    override init() {
+        super.init()
+        self.type = .boxed
+    }
+
+    public override var string: String {
+        "\\boxed{\(self.innerList?.string ?? "")}"
+    }
+
+    override public var finalized: MTMathAtom {
+        let newBoxed = super.finalized as! MTBoxed
+        newBoxed.innerList = newBoxed.innerList?.finalized
+        return newBoxed
+    }
+}
+
+// MARK: - MTMathChoice
+/** An atom representing `\mathchoice{D}{T}{S}{SS}`: four math lists, for display, text, script
+ and scriptscript style. As in TeX, the choice is made when the atom is typeset, by the style in
+ effect there, and the chosen list takes the place of the atom.
+ Note: The nucleus, subscript and superscript fields of the `MTMathAtom` do not apply. */
+public class MTMathChoice: MTMathAtom {
+    public var display: MTMathList?
+    public var text: MTMathList?
+    public var script: MTMathList?
+    public var scriptScript: MTMathList?
+
+    init(_ choice: MTMathChoice?) {
+        super.init(choice)
+        self.type = .mathChoice
+        self.display = MTMathList(choice?.display)
+        self.text = MTMathList(choice?.text)
+        self.script = MTMathList(choice?.script)
+        self.scriptScript = MTMathList(choice?.scriptScript)
+    }
+
+    override init() {
+        super.init()
+        self.type = .mathChoice
+    }
+
+    /// The list typeset in the given style
+    public func list(for style: MTLineStyle) -> MTMathList? {
+        switch style {
+        case .display: return display
+        case .text: return text
+        case .script: return script
+        case .scriptOfScript: return scriptScript
+        }
+    }
+
+    public override var description: String {
+        "\\mathchoice{\(display?.description ?? "")}{\(text?.description ?? "")}{\(script?.description ?? "")}{\(scriptScript?.description ?? "")}"
+    }
+
+    public override var string: String {
+        "\\mathchoice{\(display?.string ?? "")}{\(text?.string ?? "")}{\(script?.string ?? "")}{\(scriptScript?.string ?? "")}"
+    }
+
+    override public var finalized: MTMathAtom {
+        let newChoice = super.finalized as! MTMathChoice
+        newChoice.display = newChoice.display?.finalized
+        newChoice.text = newChoice.text?.finalized
+        newChoice.script = newChoice.script?.finalized
+        newChoice.scriptScript = newChoice.scriptScript?.finalized
+        return newChoice
+    }
+}
+
+// MARK: - MTDimension
+/** A dimension as it is written in LaTeX, such as `0.3em` or `-2pt`.
+
+ Units tied to the font scale with it. The absolute units are taken in a 10pt font, as MathLive
+ does: a point is a tenth of an em, so a formula keeps its proportions at any font size. */
+public struct MTDimension: Equatable {
+    public enum Unit: String, CaseIterable {
+        case em, ex, mu, pt, px, mm, cm, `in`, bp, pc, dd
+    }
+
+    public var value: CGFloat
+    public var unit: Unit
+
+    public init(_ value: CGFloat, _ unit: Unit) {
+        self.value = value
+        self.unit = unit
+    }
+
+    /// Reads a number with an optional unit, such as `-0.5em`, `.1 em` or `3` (points, as in TeX).
+    /// Returns nil if the string is not a dimension.
+    public init?(string: String) {
+        let trimmed = string.trimmingCharacters(in: .whitespaces)
+        let number = trimmed.prefix { $0.isASCII && ($0.isNumber || $0 == "." || $0 == "-" || $0 == "+") }
+        guard let value = Double(number) else { return nil }
+        let unitName = trimmed.dropFirst(number.count).trimmingCharacters(in: .whitespaces).lowercased()
+        if unitName.isEmpty {
+            self.init(CGFloat(value), .pt)
+        } else if let unit = Unit(rawValue: unitName) {
+            self.init(CGFloat(value), unit)
+        } else {
+            return nil
+        }
+    }
+
+    /// TeX points per unit for the absolute units
+    private static let pointsPerUnit: [Unit: CGFloat] = [
+        .pt: 1, .px: 3.0 / 4, .mm: 7227.0 / 2540, .cm: 7227.0 / 254, .in: 72.27,
+        .bp: 803.0 / 800, .pc: 12, .dd: 1238.0 / 1157,
+    ]
+
+    /// The length in a font of size `fontSize` whose x-height is `xHeight`
+    public func length(fontSize: CGFloat, xHeight: CGFloat) -> CGFloat {
+        switch unit {
+        case .em: return value * fontSize
+        case .ex: return value * xHeight
+        case .mu: return value * fontSize / 18
+        default: return value * fontSize / 10 * (Self.pointsPerUnit[unit] ?? 1)
+        }
+    }
+
+    public var string: String {
+        // Plain decimal, never an exponent, which `init?(string:)` could not read back
+        var number = String(format: "%.10f", Double(value))
+        while number.hasSuffix("0") { number.removeLast() }
+        if number.hasSuffix(".") { number.removeLast() }
+        if number == "-0" { number = "0" }
+        return number + unit.rawValue
+    }
+}
+
+// MARK: - MTEnclose
+
+/** The lines `MTEnclose` draws: the notations of MathML's `menclose`, which `\enclose` names. */
+public struct MTEncloseNotation: OptionSet {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let box = MTEncloseNotation(rawValue: 1 << 0)
+    public static let roundedBox = MTEncloseNotation(rawValue: 1 << 1)
+    public static let circle = MTEncloseNotation(rawValue: 1 << 2)
+    public static let top = MTEncloseNotation(rawValue: 1 << 3)
+    public static let bottom = MTEncloseNotation(rawValue: 1 << 4)
+    public static let left = MTEncloseNotation(rawValue: 1 << 5)
+    public static let right = MTEncloseNotation(rawValue: 1 << 6)
+    public static let horizontalStrike = MTEncloseNotation(rawValue: 1 << 7)
+    public static let verticalStrike = MTEncloseNotation(rawValue: 1 << 8)
+    public static let upDiagonalStrike = MTEncloseNotation(rawValue: 1 << 9)
+    public static let downDiagonalStrike = MTEncloseNotation(rawValue: 1 << 10)
+
+    /// The lines around the list, which take up the thickness of a line on each side
+    static let frames: MTEncloseNotation = [.box, .roundedBox, .circle, .top, .bottom, .left, .right]
+
+    /// The names `\enclose` takes, in the order they are written back
+    static let names: [(String, MTEncloseNotation)] = [
+        ("box", .box), ("roundedbox", .roundedBox), ("circle", .circle),
+        ("top", .top), ("bottom", .bottom), ("left", .left), ("right", .right),
+        ("horizontalstrike", .horizontalStrike), ("verticalstrike", .verticalStrike),
+        ("updiagonalstrike", .upDiagonalStrike), ("downdiagonalstrike", .downDiagonalStrike),
+    ]
+
+    /// Reads a list of notation names separated by spaces or commas. `madruwb` and `actuarial`
+    /// are two sides of a box; names that are not drawn (`longdiv`, `phasorangle`,
+    /// `updiagonalarrow`) and unknown ones are left out, as MathLive leaves out unknown ones.
+    public init(names: String) {
+        self = []
+        for name in names.lowercased().split(whereSeparator: { $0 == "," || $0 == " " }) {
+            if let notation = Self.names.first(where: { $0.0 == name })?.1 {
+                insert(notation)
+            } else if name == "madruwb" {
+                insert([.bottom, .right])
+            } else if name == "actuarial" {
+                insert([.top, .right])
+            }
+        }
+    }
+
+    /// The notation names, separated by spaces
+    public var string: String {
+        Self.names.filter { contains($0.1) }.map { $0.0 }.joined(separator: " ")
+    }
+}
+
+/** The command an `MTEnclose` was written with. */
+public enum MTEncloseCommand: String {
+    case cancel, bcancel, xcancel, enclose, bbox
+
+    /// `\cancel`, `\bcancel` and `\xcancel` strike their argument without adding space around it
+    var isCancel: Bool { self == .cancel || self == .bcancel || self == .xcancel }
+}
+
+/** How the lines of an `MTEnclose` are drawn. */
+public enum MTEncloseLineStyle: String {
+    case solid, dashed, dotted
+}
+
+/** An atom representing a math list with lines over or around it, from MathJax and MathLive:
+ `\cancel`, `\bcancel` and `\xcancel` strike the list, `\enclose{notation}[style]{...}` draws the
+ notations of MathML's `menclose`, and `\bbox[padding,border: ...,background]{...}` puts it in a box
+ with an optional border and background. Colors are hex colors (`#ff0000`), as for `\color`; a
+ color written another way is kept for `string` but not drawn. */
+public class MTEnclose: MTMathAtom {
+    public var command = MTEncloseCommand.enclose
+    public var notation: MTEncloseNotation = []
+    public var innerList: MTMathList?
+    /// Space between the list and the lines; nil for none with `\cancel` and 0.3em otherwise
+    public var padding: MTDimension?
+    /// Thickness of the lines; nil for the thickness of a fraction rule
+    public var lineWidth: MTDimension?
+    public var lineStyle = MTEncloseLineStyle.solid
+    /// Color of the lines; nil for the text color
+    public var colorString: String?
+    /// Color behind the list; nil for none
+    public var backgroundColorString: String?
+
+    init(_ enclose: MTEnclose?) {
+        super.init(enclose)
+        self.type = .enclose
+        self.command = enclose?.command ?? .enclose
+        self.notation = enclose?.notation ?? []
+        self.innerList = MTMathList(enclose?.innerList)
+        self.padding = enclose?.padding
+        self.lineWidth = enclose?.lineWidth
+        self.lineStyle = enclose?.lineStyle ?? .solid
+        self.colorString = enclose?.colorString
+        self.backgroundColorString = enclose?.backgroundColorString
+    }
+
+    override init() {
+        super.init()
+        self.type = .enclose
+    }
+
+    /// Scripts are set after the box, as for an ordinary atom
+    override func isScriptAllowed() -> Bool { true }
+
+    /// The LaTeX for this atom around `body`, the LaTeX of its list
+    func latex(withBody body: String) -> String {
+        switch command {
+        case .cancel, .bcancel, .xcancel:
+            return "\\\(command.rawValue){\(body)}"
+        case .enclose:
+            var style = [String]()
+            if let backgroundColorString {
+                style.append("mathbackground=\"\(backgroundColorString)\"")
+            }
+            if lineWidth != nil || lineStyle != .solid {
+                style.append([lineWidth?.string, lineStyle.rawValue, colorString ?? "currentColor"].compactMap { $0 }.joined(separator: " "))
+            } else if let colorString {
+                style.append("mathcolor=\"\(colorString)\"")
+            }
+            if let padding {
+                style.append("padding=\"\(padding.string)\"")
+            }
+            let options = style.isEmpty ? "" : "[\(style.joined(separator: ","))]"
+            return "\\enclose{\(notation.string)}\(options){\(body)}"
+        case .bbox:
+            var options = [String]()
+            if let padding {
+                options.append(padding.string)
+            }
+            if notation.contains(.box) {
+                options.append("border: " + [lineWidth?.string, lineStyle.rawValue, colorString].compactMap { $0 }.joined(separator: " "))
+            }
+            if let backgroundColorString {
+                options.append(backgroundColorString)
+            }
+            return "\\bbox" + (options.isEmpty ? "" : "[\(options.joined(separator: ","))]") + "{\(body)}"
+        }
+    }
+
+    public override var string: String {
+        latex(withBody: self.innerList?.string ?? "")
+    }
+
+    override public var finalized: MTMathAtom {
+        let newEnclose = super.finalized as! MTEnclose
+        newEnclose.innerList = newEnclose.innerList?.finalized
+        return newEnclose
+    }
+}
+
+// MARK: - MTRule
+/** An atom representing a filled rectangle (`\rule[raise]{width}{height}`), drawn in the text color
+ from `raise` above the baseline. */
+public class MTRule: MTMathAtom {
+    public var width = MTDimension(0, .pt)
+    public var height = MTDimension(0, .pt)
+    /// Distance from the baseline to the bottom of the rectangle; nil for none
+    public var raise: MTDimension?
+
+    init(_ rule: MTRule?) {
+        super.init(rule)
+        self.type = .rule
+        self.width = rule?.width ?? MTDimension(0, .pt)
+        self.height = rule?.height ?? MTDimension(0, .pt)
+        self.raise = rule?.raise
+    }
+
+    override init() {
+        super.init()
+        self.type = .rule
+    }
+
+    /// Scripts are set after the rule, as for an ordinary atom
+    override func isScriptAllowed() -> Bool { true }
+
+    public override var string: String {
+        "\\rule" + (raise.map { "[\($0.string)]" } ?? "") + "{\(width.string)}{\(height.string)}"
+    }
+}
+
+// MARK: - MTRaiseBox
+
+/** The command an `MTRaiseBox` was written with. */
+public enum MTRaiseBoxCommand: String {
+    /// `\raisebox{distance}{text}`, LaTeX's, whose argument is text
+    case raisebox
+    /// `\raise{distance}{body}` as MathLive writes it, or TeX's `\raise<distance>\hbox{text}`
+    case raise
+    /// `\lower{distance}{body}` as MathLive writes it, or TeX's `\lower<distance>\hbox{text}`
+    case lower
+}
+
+/** An atom representing a math list moved up (`\raisebox`, `\raise`) or down (`\lower`) by a distance. */
+public class MTRaiseBox: MTMathAtom {
+    public var command = MTRaiseBoxCommand.raisebox
+    /// The distance as written: up for `\raisebox` and `\raise`, down for `\lower`
+    public var distance = MTDimension(0, .pt)
+    /// The height and depth the box is given (`\raisebox{distance}[height][depth]{text}`); nil for its own
+    public var height: MTDimension?
+    public var depth: MTDimension?
+    public var innerList: MTMathList?
+
+    init(_ box: MTRaiseBox?) {
+        super.init(box)
+        self.type = .raiseBox
+        self.command = box?.command ?? .raisebox
+        self.distance = box?.distance ?? MTDimension(0, .pt)
+        self.height = box?.height
+        self.depth = box?.depth
+        self.innerList = MTMathList(box?.innerList)
+    }
+
+    override init() {
+        super.init()
+        self.type = .raiseBox
+    }
+
+    /// Scripts are set after the box, as for an ordinary atom
+    override func isScriptAllowed() -> Bool { true }
+
+    /// How far the list is moved up; negative for down
+    var shiftUp: MTDimension {
+        command == .lower ? MTDimension(-distance.value, distance.unit) : distance
+    }
+
+    /// The LaTeX for this atom around `body`, the LaTeX of its list
+    func latex(withBody body: String) -> String {
+        "\\\(command.rawValue){\(distance.string)}" + (height.map { "[\($0.string)]" } ?? "")
+            + (depth.map { "[\($0.string)]" } ?? "") + "{\(body)}"
+    }
+
+    public override var string: String {
+        latex(withBody: self.innerList?.string ?? "")
+    }
+
+    override public var finalized: MTMathAtom {
+        let newBox = super.finalized as! MTRaiseBox
+        newBox.innerList = newBox.innerList?.finalized
+        return newBox
+    }
+}
+
 /**
     Alignment for a column of MTMathTable
  */
@@ -800,9 +1353,11 @@ public class MTMathTable: MTMathAtom {
     
     override public var finalized: MTMathAtom {
         let table = super.finalized as! MTMathTable
-        for var row in table.cells {
-            for i in 0..<row.count {
-                row[i] = row[i].finalized
+        // Assign through the table: `for var row in table.cells` changed a copy of each row, so cells
+        // were never finalized (a minus at the start of a cell stayed a binary operator, "− 1")
+        for row in table.cells.indices {
+            for column in table.cells[row].indices {
+                table.cells[row][column] = table.cells[row][column].finalized
             }
         }
         return table
@@ -922,7 +1477,11 @@ public class MTMathList : NSObject {
         let finalizedList = MTMathList()
         let zeroRange = NSMakeRange(0, 0)
         
+        // The previous atom for TeX's rules 5 and 6. Style changes and spaces are not atoms in TeX,
+        // so "\textstyle -1" (the start of a matrix cell) or "a\quad -" don't count them.
         var prevNode: MTMathAtom? = nil
+        // The atom added last, for index ranges and joining digits into one number
+        var lastAdded: MTMathAtom? = nil
         for atom in self.atoms {
             let newNode = atom.finalized
             
@@ -931,12 +1490,12 @@ public class MTMathList : NSObject {
                 // If location is NSNotFound, treat as if there's no prevNode
                 // This prevents negative overflow when creating NSMakeRange
                 let index: Int
-                if prevNode == nil || prevNode!.indexRange.location == NSNotFound {
+                if lastAdded == nil || lastAdded!.indexRange.location == NSNotFound {
                     index = 0
                 } else {
                     // Additional safety: check for potential overflow
-                    let location = prevNode!.indexRange.location
-                    let length = prevNode!.indexRange.length
+                    let location = lastAdded!.indexRange.location
+                    let length = lastAdded!.indexRange.length
                     // If either value is suspicious (negative or too large), reset to 0
                     if location < 0 || length < 0 || location > Int.max - length {
                         index = 0
@@ -957,14 +1516,17 @@ public class MTMathList : NSObject {
                     prevNode!.type = .unaryOperator
                 }
             case .number:
-                if prevNode != nil && prevNode!.type == .number && prevNode!.subScript == nil && prevNode!.superScript == nil {
-                    prevNode!.fuse(with: newNode)
+                if let lastAdded, lastAdded.type == .number && lastAdded.subScript == nil && lastAdded.superScript == nil {
+                    lastAdded.fuse(with: newNode)
                     continue // skip the current node, we are done here.
                 }
             default: break
             }
             finalizedList.add(newNode)
-            prevNode = newNode
+            lastAdded = newNode
+            if newNode.type != .style && newNode.type != .size && newNode.type != .space {
+                prevNode = newNode
+            }
         }
         if prevNode != nil && prevNode!.type == .binaryOperator {
             prevNode!.type = .unaryOperator

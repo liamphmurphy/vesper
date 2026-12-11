@@ -2745,11 +2745,11 @@ async fn fetch_artifact(
     id: Uuid,
     viewer: Option<Uuid>,
 ) -> Result<Option<Artifact>, McpError> {
-    let row = sqlx::query_as::<_, Artifact>(&format!(
+    let row = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {ARTIFACT_COLS} FROM artifacts \
          WHERE id = $1 AND workspace_id = $2 \
            AND (audience <> 'private' OR owner_user_id = $3)"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(viewer)
@@ -2764,12 +2764,12 @@ async fn fetch_adr_by_number(
     number: i32,
     viewer: Option<Uuid>,
 ) -> Result<Option<Artifact>, McpError> {
-    let row = sqlx::query_as::<_, Artifact>(&format!(
+    let row = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(format!(
         "SELECT {ARTIFACT_COLS} FROM artifacts \
          WHERE workspace_id = $1 AND type = 'adr' AND number = $2 \
            AND (audience <> 'private' OR owner_user_id = $3) \
          LIMIT 1"
-    ))
+    )))
     .bind(ws)
     .bind(number)
     .bind(viewer)
@@ -4266,14 +4266,14 @@ async fn list_page_versions(ctx: ToolContext, args: Value) -> Result<Value, McpE
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "list_page_versions").await?;
     let ws = ctx.caller.agent.workspace_id;
     let (a, v) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
-    let rows = sqlx::query_as::<_, ArtifactVersion>(&format!(
+    let rows = sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(format!(
         "SELECT av.{cols} FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE av.artifact_id = $1 AND av.state = 'published' \
            AND (a.audience <> 'private' OR a.owner_user_id = $2) \
          ORDER BY av.seq DESC",
         cols = ARTIFACT_VERSION_COLS.replace(", ", ", av.")
-    ))
+    )))
     .bind(a.id)
     .bind(scope.user_id)
     .fetch_all(&ctx.deps.pool)
@@ -4769,11 +4769,11 @@ async fn import_state_error(
 
 async fn list_imports(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "list_imports").await?;
-    let jobs = sqlx::query_as::<_, KnowledgeImport>(&format!(
+    let jobs = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
         "SELECT {IMPORT_COLS} FROM knowledge_imports \
          WHERE workspace_id = $1 AND user_id = $2 \
          ORDER BY created_at DESC"
-    ))
+    )))
     .bind(ctx.caller.agent.workspace_id)
     .bind(scope.user_id)
     .fetch_all(&ctx.deps.pool)
@@ -4796,11 +4796,11 @@ async fn confirm_import(ctx: ToolContext, args: Value) -> Result<Value, McpError
         return Err(AppError::invalid("policy", "choose skip, replace or keep_both").into());
     }
     let ws = ctx.caller.agent.workspace_id;
-    let job = sqlx::query_as::<_, KnowledgeImport>(&format!(
+    let job = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
         "UPDATE knowledge_imports SET policy = $4, state = 'confirmed', updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'ready' \
          RETURNING {IMPORT_COLS}"
-    ))
+    )))
     .bind(input.import_id)
     .bind(ws)
     .bind(scope.user_id)
@@ -4824,12 +4824,12 @@ async fn cancel_import(ctx: ToolContext, args: Value) -> Result<Value, McpError>
     let input: ImportIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "cancel_import").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let job = sqlx::query_as::<_, KnowledgeImport>(&format!(
+    let job = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
         "UPDATE knowledge_imports SET state = 'canceled', updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3 \
            AND state IN ('queued', 'scanning', 'ready') \
          RETURNING {IMPORT_COLS}"
-    ))
+    )))
     .bind(input.import_id)
     .bind(ws)
     .bind(scope.user_id)
@@ -4866,10 +4866,10 @@ async fn undo_import(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         }
         return Err(err.into());
     }
-    let job = sqlx::query_as::<_, KnowledgeImport>(&format!(
+    let job = sqlx::query_as::<_, KnowledgeImport>(sqlx::AssertSqlSafe(format!(
         "SELECT {IMPORT_COLS} FROM knowledge_imports \
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(input.import_id)
     .bind(ws)
     .bind(scope.user_id)
@@ -5151,9 +5151,9 @@ async fn fetch_chat_canvas(
     chat_id: Uuid,
     id: Uuid,
 ) -> Result<ChatCanvas, McpError> {
-    sqlx::query_as::<_, ChatCanvas>(&format!(
+    sqlx::query_as::<_, ChatCanvas>(sqlx::AssertSqlSafe(format!(
         "SELECT {CANVAS_COLS} FROM chat_canvases WHERE id = $1 AND session_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(chat_id)
     .fetch_optional(pool)
@@ -5165,10 +5165,10 @@ async fn fetch_latest_canvas_version(
     pool: &sqlx::PgPool,
     canvas_id: Uuid,
 ) -> Result<ChatCanvasVersion, McpError> {
-    sqlx::query_as::<_, ChatCanvasVersion>(&format!(
+    sqlx::query_as::<_, ChatCanvasVersion>(sqlx::AssertSqlSafe(format!(
         "SELECT {CANVAS_VERSION_COLS} FROM chat_canvas_versions \
          WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1"
-    ))
+    )))
     .bind(canvas_id)
     .fetch_optional(pool)
     .await?
@@ -5180,10 +5180,10 @@ async fn fetch_canvas_version(
     canvas_id: Uuid,
     seq: i32,
 ) -> Result<ChatCanvasVersion, McpError> {
-    sqlx::query_as::<_, ChatCanvasVersion>(&format!(
+    sqlx::query_as::<_, ChatCanvasVersion>(sqlx::AssertSqlSafe(format!(
         "SELECT {CANVAS_VERSION_COLS} FROM chat_canvas_versions \
          WHERE canvas_id = $1 AND seq = $2"
-    ))
+    )))
     .bind(canvas_id)
     .bind(seq)
     .fetch_optional(pool)

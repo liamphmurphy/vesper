@@ -232,7 +232,7 @@ impl Service {
             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
             RETURNING {FOLLOWUP_SELECT_COLS}"
         );
-        let row = sqlx::query_as::<_, MailFollowup>(&sql)
+        let row = sqlx::query_as::<_, MailFollowup>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user)
             .bind(input.account_id)
@@ -401,7 +401,7 @@ impl Service {
         let sql = format!(
             "SELECT {FOLLOWUP_SELECT_COLS} FROM mail_followups WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
         );
-        let existing = sqlx::query_as::<_, MailFollowup>(&sql)
+        let existing = sqlx::query_as::<_, MailFollowup>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(ws)
             .bind(user)
@@ -447,18 +447,19 @@ impl Service {
              WHERE id = $5 AND workspace_id = $6 AND user_id = $7
              RETURNING {FOLLOWUP_SELECT_COLS}"
         );
-        let updated: Followup = sqlx::query_as::<_, MailFollowup>(&sql)
-            .bind(due_at)
-            .bind(&note)
-            .bind(&status)
-            .bind(resolved_at)
-            .bind(id)
-            .bind(ws)
-            .bind(user)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(AppError::internal)?
-            .into();
+        let updated: Followup =
+            sqlx::query_as::<_, MailFollowup>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(due_at)
+                .bind(&note)
+                .bind(&status)
+                .bind(resolved_at)
+                .bind(id)
+                .bind(ws)
+                .bind(user)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(AppError::internal)?
+                .into();
 
         if updated.kind == FOLLOWUP_KIND_SNOOZE {
             if updated.status == FOLLOWUP_STATUS_DISMISSED
@@ -527,15 +528,16 @@ impl Service {
                AND kind = 'waiting_for'
                AND status IN ('active', 'due')"
         );
-        let open: Vec<Followup> = sqlx::query_as::<_, MailFollowup>(&sql)
-            .bind(ws)
-            .bind(user)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(AppError::internal)?
-            .into_iter()
-            .map(Followup::from)
-            .collect();
+        let open: Vec<Followup> =
+            sqlx::query_as::<_, MailFollowup>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(ws)
+                .bind(user)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(AppError::internal)?
+                .into_iter()
+                .map(Followup::from)
+                .collect();
         if open.is_empty() {
             return Ok(0);
         }

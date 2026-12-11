@@ -2408,12 +2408,12 @@ pub async fn design_feedback_between<'e>(
     after_seq: i64,
     before_seq: i64,
 ) -> sqlx::Result<Vec<ChatMessage>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CHAT_MESSAGE_COLUMNS} FROM chat_messages
 WHERE session_id = $1 AND role = 'system' AND seq > $2 AND seq < $3
   AND context_refs @> '[{{\"kind\": \"canvas\"}}]'::jsonb
 ORDER BY seq"
-    ))
+    )))
     .bind(session_id)
     .bind(after_seq)
     .bind(before_seq)
@@ -2430,12 +2430,12 @@ pub async fn mockup_feedback_between<'e>(
     after_seq: i64,
     before_seq: i64,
 ) -> sqlx::Result<Vec<ChatMessage>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CHAT_MESSAGE_COLUMNS} FROM chat_messages
 WHERE session_id = $1 AND role = 'system' AND seq > $2 AND seq < $3
   AND context_refs @> '[{{\"kind\": \"artifact\"}}]'::jsonb
 ORDER BY seq"
-    ))
+    )))
     .bind(session_id)
     .bind(after_seq)
     .bind(before_seq)

@@ -308,8 +308,7 @@ RETURNING id",
         .await
         .map_err(db)?;
 
-        self.sync_base_binding(ws, user, workbook_id, binding_id)
-            .await
+        Box::pin(self.sync_base_binding(ws, user, workbook_id, binding_id)).await
     }
 
     /// Lists all Knowledge Base bindings attached to a workbook.
@@ -320,12 +319,12 @@ RETURNING id",
         workbook_id: Uuid,
     ) -> Result<Vec<BaseBinding>, AppError> {
         self.load_workbook_pool(ws, user, workbook_id).await?;
-        let rows = sqlx::query_as::<_, SheetBaseBinding>(&format!(
+        let rows = sqlx::query_as::<_, SheetBaseBinding>(sqlx::AssertSqlSafe(format!(
             "SELECT {BINDING_COLUMNS}
 FROM sheet_base_bindings
 WHERE workbook_id = $1 AND workspace_id = $2 AND user_id = $3
 ORDER BY created_at ASC"
-        ))
+        )))
         .bind(workbook_id)
         .bind(ws)
         .bind(user)
@@ -392,10 +391,10 @@ WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4",
             None => parse_base_spec(&query_text(&binding.query_json))?,
         };
 
-        let res = pageview::person(user, async {
+        let res = Box::pin(pageview::person(user, async {
             let mut conn = wiki.pool.acquire().await.map_err(db)?;
-            evaluate_base(&mut conn, ws, spec).await
-        })
+            Box::pin(evaluate_base(&mut conn, ws, spec)).await
+        }))
         .await?;
 
         let bound_cols = build_bound_columns(&binding.columns, &res);
@@ -674,7 +673,9 @@ RETURNING last_synced_at, updated_at",
                 set.insert(prop_key.clone(), coerce_property_value(&ed.value));
                 upd.set = set;
             }
-            if let Err(e) = bulk_update_base_properties_as_user(wiki, ws, user, &[upd]).await {
+            if let Err(e) =
+                Box::pin(bulk_update_base_properties_as_user(wiki, ws, user, &[upd])).await
+            {
                 refuse(&mut out, res, &e.to_string());
                 continue;
             }
@@ -778,11 +779,11 @@ RETURNING last_synced_at, updated_at",
         workbook_id: Uuid,
         binding_id: Uuid,
     ) -> Result<BaseBinding, AppError> {
-        sqlx::query_as::<_, SheetBaseBinding>(&format!(
+        sqlx::query_as::<_, SheetBaseBinding>(sqlx::AssertSqlSafe(format!(
             "SELECT {BINDING_COLUMNS}
 FROM sheet_base_bindings
 WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4"
-        ))
+        )))
         .bind(binding_id)
         .bind(workbook_id)
         .bind(ws)
@@ -801,11 +802,11 @@ WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4"
         workbook_id: Uuid,
         sheet_name: &str,
     ) -> Result<BaseBinding, AppError> {
-        sqlx::query_as::<_, SheetBaseBinding>(&format!(
+        sqlx::query_as::<_, SheetBaseBinding>(sqlx::AssertSqlSafe(format!(
             "SELECT {BINDING_COLUMNS}
 FROM sheet_base_bindings
 WHERE workbook_id = $1 AND workspace_id = $2 AND user_id = $3 AND lower(sheet_name) = lower($4)"
-        ))
+        )))
         .bind(workbook_id)
         .bind(ws)
         .bind(user)

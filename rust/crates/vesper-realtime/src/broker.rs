@@ -174,7 +174,7 @@ async fn migrate_in_tx(conn: &mut PgConnection, sql: &str) -> Result<i64, Migrat
 /// sum across statements.
 async fn last_rows_affected(conn: &mut PgConnection, sql: &str) -> Result<u64, sqlx::Error> {
     // raw_sql uses the simple protocol, so multi-statement migrations work.
-    let mut results = conn.fetch_many(sqlx::raw_sql(sql));
+    let mut results = conn.fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned())));
     let mut rows = 0;
     while let Some(item) = results.try_next().await? {
         if let Either::Left(done) = item {

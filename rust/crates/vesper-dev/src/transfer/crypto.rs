@@ -10,8 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng as _;
 
 pub const ENCRYPTED_EXTENSION: &str = ".vesper.enc";
 pub const BACKUP_PASSWORD_SCOPE: &str = "backup:password";
@@ -87,7 +86,7 @@ pub fn is_encrypted_file(path: &Path) -> io::Result<bool> {
 
 fn new_header(mem_kib: u32, time: u32, threads: u8, chunk_size: u32) -> StreamHeader {
     let mut salt = [0u8; SALT_LEN];
-    OsRng.fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut salt);
     let mut raw = [0u8; HEADER_LEN];
     raw[0..8].copy_from_slice(ENCRYPTED_MAGIC);
     raw[8..12].copy_from_slice(&mem_kib.to_be_bytes());

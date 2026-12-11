@@ -91,11 +91,11 @@ impl Service {
             None | Some(serde_json::Value::Null) => serde_json::json!({}),
             Some(v) => v,
         };
-        sqlx::query_as::<_, CalendarProposal>(&format!(
+        sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO calendar_proposals (workspace_id, user_id, session_id, persona_id, kind, payload_json, reason)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING {PROPOSAL_COLUMNS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(input.session_id)
@@ -198,12 +198,12 @@ impl Service {
         id: Uuid,
     ) -> Result<ApproveProposalResult, AppError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let p = sqlx::query_as::<_, CalendarProposal>(&format!(
+        let p = sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
             "SELECT {PROPOSAL_COLUMNS}
 		FROM calendar_proposals
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		FOR UPDATE"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -277,12 +277,12 @@ impl Service {
             }
         }
 
-        let updated = sqlx::query_as::<_, CalendarProposal>(&format!(
+        let updated = sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
             "UPDATE calendar_proposals
 		SET status = 'approved', applied_event_id = $4, applied_reminder_id = $5, decided_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {PROPOSAL_COLUMNS}"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -307,12 +307,12 @@ impl Service {
         user: Uuid,
         id: Uuid,
     ) -> Result<CalendarProposal, AppError> {
-        let rejected = sqlx::query_as::<_, CalendarProposal>(&format!(
+        let rejected = sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
             "UPDATE calendar_proposals
 		SET status = 'rejected', decided_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND status = 'pending'
 		RETURNING {PROPOSAL_COLUMNS}"
-        ))
+        )))
         .bind(id)
         .bind(ws)
         .bind(user)
@@ -407,14 +407,14 @@ impl Service {
             .with_timezone(&Utc);
         let day_end = day_start + Duration::hours(24);
 
-        let events = sqlx::query_as::<_, CalendarEvent>(&format!(
+        let events = sqlx::query_as::<_, CalendarEvent>(sqlx::AssertSqlSafe(format!(
             "SELECT {EVENT_COLUMNS}
 		FROM calendar_events
 		WHERE workspace_id = $1 AND user_id = $2
 		  AND status <> 'cancelled'
 		  AND end_at > $3 AND start_at < $4
 		ORDER BY start_at ASC, id ASC"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(day_start)
@@ -426,14 +426,14 @@ impl Service {
         .map(Event::from_row)
         .collect();
 
-        let reminders = sqlx::query_as::<_, Reminder>(&format!(
+        let reminders = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
             "SELECT {REMINDER_COLUMNS}
 		FROM reminders
 		WHERE workspace_id = $1 AND user_id = $2
 		  AND completed = false
 		  AND due_at IS NOT NULL AND due_at < $3
 		ORDER BY due_at ASC, priority DESC"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(day_end)

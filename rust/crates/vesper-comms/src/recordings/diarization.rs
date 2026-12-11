@@ -186,14 +186,15 @@ async fn upsert_voiceprint_tx(
         "SELECT {VOICEPRINT_COLUMNS} FROM speaker_voiceprints \
          WHERE workspace_id = $1 AND user_id = $2 AND speaker_name = $3 FOR UPDATE"
     );
-    let existing = sqlx::query_as::<_, DbSpeakerVoiceprint>(&select_sql)
-        .bind(ws)
-        .bind(user)
-        .bind(name)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::internal)?
-        .map(SpeakerVoiceprint::from);
+    let existing =
+        sqlx::query_as::<_, DbSpeakerVoiceprint>(sqlx::AssertSqlSafe(select_sql.as_str()))
+            .bind(ws)
+            .bind(user)
+            .bind(name)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::internal)?
+            .map(SpeakerVoiceprint::from);
 
     let Some(existing) = existing else {
         let emb_json = serde_json::to_value(&input.embedding).map_err(AppError::internal)?;
@@ -203,15 +204,16 @@ async fn upsert_voiceprint_tx(
              ) VALUES ($1, $2, $3, $4, $5, 1)
              RETURNING {VOICEPRINT_COLUMNS}"
         );
-        let row = sqlx::query_as::<_, DbSpeakerVoiceprint>(&insert_sql)
-            .bind(ws)
-            .bind(user)
-            .bind(name)
-            .bind(&email)
-            .bind(emb_json)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
+        let row =
+            sqlx::query_as::<_, DbSpeakerVoiceprint>(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                .bind(ws)
+                .bind(user)
+                .bind(name)
+                .bind(&email)
+                .bind(emb_json)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::internal)?;
         return Ok(SpeakerVoiceprint::from(row));
     };
 
@@ -243,7 +245,7 @@ async fn upsert_voiceprint_tx(
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3
          RETURNING {VOICEPRINT_COLUMNS}"
     );
-    let row = sqlx::query_as::<_, DbSpeakerVoiceprint>(&update_sql)
+    let row = sqlx::query_as::<_, DbSpeakerVoiceprint>(sqlx::AssertSqlSafe(update_sql.as_str()))
         .bind(existing.id)
         .bind(ws)
         .bind(user)
@@ -268,7 +270,7 @@ impl Service {
              WHERE workspace_id = $1 AND user_id = $2 \
              ORDER BY updated_at DESC, speaker_name ASC"
         );
-        let rows = sqlx::query_as::<_, DbSpeakerVoiceprint>(&sql)
+        let rows = sqlx::query_as::<_, DbSpeakerVoiceprint>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user)
             .fetch_all(&self.pool)
@@ -333,7 +335,7 @@ impl Service {
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE"
         );
         let mut cur = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&select_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(recording_id)
                 .bind(ws)
                 .bind(user)
@@ -478,7 +480,7 @@ impl Service {
              RETURNING {RECORDING_COLUMNS}"
         );
         let updated = Recording::from(
-            sqlx::query_as::<_, MeetingRecording>(&update_sql)
+            sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(update_sql.as_str()))
                 .bind(recording_id)
                 .bind(ws)
                 .bind(user)

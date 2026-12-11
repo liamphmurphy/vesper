@@ -1917,7 +1917,7 @@ async fn list_library_items(
          ORDER BY l.created_at DESC, l.id DESC \
          LIMIT $4 OFFSET $5"
     );
-    let rows: Vec<LibraryItemRow> = sqlx::query_as(&sql)
+    let rows: Vec<LibraryItemRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(user.workspace_id)
         .bind(user.id)
         .bind(&q.kind)
@@ -1949,7 +1949,7 @@ async fn get_library_item(
         "{LIBRARY_ITEM_DETAIL_SELECT} \
          WHERE l.id = $1 AND l.workspace_id = $2 AND l.user_id = $3"
     );
-    let row: Option<LibraryItemRow> = sqlx::query_as(&sql)
+    let row: Option<LibraryItemRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(item_id)
         .bind(user.workspace_id)
         .bind(user.id)
@@ -2229,7 +2229,7 @@ async fn upload_library_item(
         .await
         .map_err(|e| ApiError::internal("create library audio", e))?;
         let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-        let row: LibraryItemRow = sqlx::query_as(&sql)
+        let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_one(&state.pool)
             .await
@@ -2286,7 +2286,7 @@ async fn upload_library_item(
         .await
         .map_err(|e| ApiError::internal("create library file", e))?;
         let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-        let row: LibraryItemRow = sqlx::query_as(&sql)
+        let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_one(&state.pool)
             .await
@@ -2343,7 +2343,7 @@ async fn upload_library_item(
     .await
     .map_err(|e| ApiError::internal("create library image", e))?;
     let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-    let row: LibraryItemRow = sqlx::query_as(&sql)
+    let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&state.pool)
         .await
@@ -2386,7 +2386,7 @@ async fn rename_library_item(
         return Err(not_found());
     };
     let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-    let row: LibraryItemRow = sqlx::query_as(&sql)
+    let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&state.pool)
         .await
@@ -2490,7 +2490,7 @@ async fn save_library_diagram(
     };
 
     let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-    let row: LibraryItemRow = sqlx::query_as(&sql)
+    let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&state.pool)
         .await
@@ -2777,7 +2777,7 @@ async fn save_library_link(State(state): State<AppState>, ext: Extensions, body:
     };
 
     let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-    let row: LibraryItemRow = sqlx::query_as(&sql)
+    let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&state.pool)
         .await
@@ -2943,7 +2943,7 @@ async fn save_library_link_summary(
     .map_err(|e| ApiError::internal("set library link summary", e))?;
 
     let sql = format!("{LIBRARY_ITEM_DETAIL_SELECT} WHERE l.id = $1");
-    let row: LibraryItemRow = sqlx::query_as(&sql)
+    let row: LibraryItemRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&state.pool)
         .await

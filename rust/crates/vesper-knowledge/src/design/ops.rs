@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rand::RngCore;
+use rand::Rng as _;
 use serde_json::{Map, Value};
 use vesper_core::error::AppError;
 
@@ -21,7 +21,7 @@ pub const MAX_WHY: usize = 280;
 pub fn new_id(prefix: &str) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut b = [0u8; 10];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     let mut out = String::with_capacity(prefix.len() + 1 + 10);
     out.push_str(prefix);
     out.push('_');

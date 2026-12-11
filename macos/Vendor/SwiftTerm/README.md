@@ -1,14 +1,15 @@
 # SwiftTerm (vendored)
 
 Miguel de Icaza's terminal emulator for AppKit, in pure Swift: https://github.com/migueldeicaza/SwiftTerm,
-tag `v1.18.0`, commit `7691f85b222a67a66b58499e1b2647443cf0dda7`. Licence: `LICENSE` (MIT; it carries the
+tag `v1.21.0`, commit `222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5`. Licence: `LICENSE` (MIT; it carries the
 xterm.js authors' notice too, since SwiftTerm's parser started as a port of xterm.js).
 
 The Dev workspace's terminal (`Sources/Vesper/Native/Dev/`) draws with its `TerminalView`. Vendored so the
 Mac app's build fetches nothing (the package has no SwiftPM dependencies; the macOS build VM has no network).
 SwiftTerm over libghostty because it builds with SwiftPM alone: libghostty needs Zig and a prebuilt
-xcframework. `v1.18.0` is the last release whose library target needs no build-tool plugin (from `v1.19.0`
-a plugin generates build-info and terminfo sources with git at build time).
+xcframework. From `v1.19.0`, upstream's `SwiftTermBuildInfoPlugin` generates `SwiftTermBuildInfo.swift`
+at build time; we commit the generated `Sources/SwiftTermBuildInfo.swift` directly so no build plugin
+or git invocation is needed inside the offline macOS build VM.
 
 Only the library's sources are here: upstream `Sources/SwiftTerm/` without `iOS/` (UIKit only),
 `Documentation.docc/`, `Mac/README.md` and `Apple/Metal/Shaders.metal` (the Metal renderer is opt-in and

@@ -14,8 +14,8 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::TryRng;
+use rand::rngs::{SysError, SysRng};
 use uuid::Uuid;
 
 /// AES-GCM's standard nonce length, the only one Go's `cipher.NewGCM` uses.
@@ -44,7 +44,7 @@ pub enum SecretsError {
     #[error("secrets: encrypt {name}")]
     Encrypt { name: String },
     #[error("secrets: read random nonce: {0}")]
-    Random(#[from] rand::Error),
+    Random(#[from] SysError),
 }
 
 /// Seals values with one AES-256-GCM key (Go `secrets.Box`).
@@ -90,12 +90,12 @@ impl SecretBox {
     /// that hold their own ciphertext (Go `Box.Seal`).
     pub fn seal(&self, ws: Uuid, scope: &str, plaintext: &[u8]) -> Result<Sealed, SecretsError> {
         let mut nonce = [0u8; NONCE_LEN];
-        OsRng.try_fill_bytes(&mut nonce)?;
+        SysRng.try_fill_bytes(&mut nonce)?;
         let aad = aad(ws, scope);
         let ciphertext = self
             .aead
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: plaintext,
                     aad: &aad,
@@ -127,10 +127,11 @@ impl SecretBox {
         if nonce.len() != NONCE_LEN {
             return Err(err());
         }
+        let nonce = Nonce::try_from(nonce).map_err(|_| err())?;
         let aad = aad(ws, scope);
         self.aead
             .decrypt(
-                Nonce::from_slice(nonce),
+                &nonce,
                 Payload {
                     msg: ciphertext,
                     aad: &aad,
@@ -152,7 +153,7 @@ mod tests {
 
     fn random_key() -> String {
         let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
+        SysRng.try_fill_bytes(&mut key).unwrap();
         base64::engine::general_purpose::STANDARD.encode(key)
     }
 
@@ -190,8 +191,9 @@ mod tests {
         let b = some_box(GO_KEY);
         let ws = Uuid::parse_str(GO_WS).unwrap_or_default();
         let aad = aad(ws, GO_SCOPE);
+        let nonce = Nonce::try_from(b64(GO_NONCE).as_slice()).unwrap();
         let ct = b.aead.encrypt(
-            Nonce::from_slice(&b64(GO_NONCE)),
+            &nonce,
             Payload {
                 msg: b"ghp_golden-token",
                 aad: &aad,

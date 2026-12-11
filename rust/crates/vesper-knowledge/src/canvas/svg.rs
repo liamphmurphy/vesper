@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use rand::RngCore;
+use rand::Rng as _;
 use regex::Regex;
 use vesper_core::error::AppError;
 
@@ -241,7 +241,7 @@ fn check_root(body: &str, all: &[Elem]) -> Result<(), AppError> {
 fn new_vid() -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut b = [0u8; 5];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     let n = b.iter().fold(0u64, |n, &x| (n << 8) | u64::from(x));
     (0..8)
         .rev()

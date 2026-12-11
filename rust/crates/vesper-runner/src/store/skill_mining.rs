@@ -674,7 +674,7 @@ impl SkillMiningStore {
              )
              RETURNING {MINING_JOB_SELECT_COLS}"
         );
-        let row: Option<MiningJobRow> = sqlx::query_as(&sql)
+        let row: Option<MiningJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_optional(&self.pool)
             .await
             .map_err(AppError::internal)?;
@@ -780,24 +780,25 @@ impl SkillMiningStore {
              ON CONFLICT (workspace_id, source_kind, source_event_id) DO NOTHING
              RETURNING {MINING_JOB_SELECT_COLS}"
         );
-        let inserted: Option<MiningJobRow> = sqlx::query_as(&insert_sql)
-            .bind(id)
-            .bind(req.workspace_id)
-            .bind(req.chat_id)
-            .bind(req.run_id)
-            .bind(req.turn_id)
-            .bind(req.persona_id)
-            .bind(req.space_id)
-            .bind(req.harness.trim())
-            .bind(req.model.trim())
-            .bind(req.local_only)
-            .bind(&req.source_kind)
-            .bind(&event_id)
-            .bind(&raw_payload)
-            .bind(run_after)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(AppError::internal)?;
+        let inserted: Option<MiningJobRow> =
+            sqlx::query_as(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                .bind(id)
+                .bind(req.workspace_id)
+                .bind(req.chat_id)
+                .bind(req.run_id)
+                .bind(req.turn_id)
+                .bind(req.persona_id)
+                .bind(req.space_id)
+                .bind(req.harness.trim())
+                .bind(req.model.trim())
+                .bind(req.local_only)
+                .bind(&req.source_kind)
+                .bind(&event_id)
+                .bind(&raw_payload)
+                .bind(run_after)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(AppError::internal)?;
 
         let Some(row) = inserted else {
             let select_sql = format!(
@@ -805,7 +806,7 @@ impl SkillMiningStore {
                  FROM skill_mining_jobs
                  WHERE workspace_id = $1 AND source_kind = $2 AND source_event_id = $3"
             );
-            let existing: MiningJobRow = sqlx::query_as(&select_sql)
+            let existing: MiningJobRow = sqlx::query_as(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(req.workspace_id)
                 .bind(&req.source_kind)
                 .bind(&event_id)
@@ -852,7 +853,7 @@ impl SkillMiningStore {
              ORDER BY created_at DESC
              LIMIT 1"
         );
-        let row: Option<MiningJobRow> = sqlx::query_as(&select_sql)
+        let row: Option<MiningJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(select_sql.as_str()))
             .bind(ws_id)
             .bind(chat_id)
             .fetch_optional(&self.pool)
@@ -938,7 +939,7 @@ impl SkillMiningStore {
                  ORDER BY created_at DESC
                  LIMIT $3"
             );
-            sqlx::query_as(&sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(ws_id)
                 .bind(cid)
                 .bind(limit)
@@ -953,7 +954,7 @@ impl SkillMiningStore {
                  ORDER BY created_at DESC
                  LIMIT $2"
             );
-            sqlx::query_as(&sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(ws_id)
                 .bind(limit)
                 .fetch_all(&self.pool)
@@ -1045,7 +1046,7 @@ impl SkillMiningStore {
              ORDER BY COALESCE(resolved_at, created_at) DESC
              LIMIT $2"
         );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws_id)
             .bind(limit)
             .fetch_all(&self.pool)
@@ -1148,7 +1149,7 @@ impl SkillMiningStore {
                  FROM skill_proposals
                  WHERE workspace_id = $1 AND source_kind = $2 AND source_event_id = $3"
             );
-            if let Some(existing) = sqlx::query_as::<_, Proposal>(&sql)
+            if let Some(existing) = sqlx::query_as::<_, Proposal>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(req.workspace_id)
                 .bind(&source_kind)
                 .bind(&source_event_id)
@@ -1254,7 +1255,7 @@ impl SkillMiningStore {
              ORDER BY created_at DESC
              LIMIT 100"
         );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws_id)
             .bind(status)
             .fetch_all(&self.pool)
@@ -1276,7 +1277,7 @@ impl SkillMiningStore {
              FROM skill_proposals
              WHERE workspace_id = $1 AND id = $2"
         );
-        let mut p: Proposal = sqlx::query_as(&select_sql)
+        let mut p: Proposal = sqlx::query_as(sqlx::AssertSqlSafe(select_sql.as_str()))
             .bind(ws_id)
             .bind(id)
             .fetch_one(&self.pool)

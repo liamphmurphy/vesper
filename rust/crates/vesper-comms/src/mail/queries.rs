@@ -18,14 +18,14 @@ pub async fn get_mail_account<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> Res<Option<MailAccount>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ACCOUNT_COLS}
          FROM mail_accounts
          WHERE workspace_id = $1
            AND user_id = $2
          ORDER BY is_primary DESC, created_at ASC, id ASC
          LIMIT 1"
-    ))
+    )))
     .bind(workspace_id)
     .bind(user_id)
     .fetch_optional(db)
@@ -33,12 +33,12 @@ pub async fn get_mail_account<'e>(
 }
 
 pub async fn list_enabled_mail_accounts<'e>(db: impl PgExecutor<'e>) -> Res<Vec<MailAccount>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ACCOUNT_COLS}
          FROM mail_accounts
          WHERE enabled = true
          ORDER BY last_synced_at ASC NULLS FIRST, id"
-    ))
+    )))
     .fetch_all(db)
     .await
 }
@@ -65,7 +65,7 @@ pub async fn upsert_mail_account<'e>(
     db: impl PgExecutor<'e>,
     p: &UpsertMailAccountParams,
 ) -> Res<MailAccount> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO mail_accounts (
            workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url,
            password_nonce, password_ciphertext, default_folder, allowed_folders,
@@ -90,7 +90,7 @@ pub async fn upsert_mail_account<'e>(
            poll_interval_seconds = EXCLUDED.poll_interval_seconds,
            updated_at            = now()
          RETURNING {ACCOUNT_COLS}"
-    ))
+    )))
     .bind(p.workspace_id)
     .bind(p.user_id)
     .bind(p.enabled)
@@ -115,7 +115,7 @@ pub async fn update_mail_account_by_id<'e>(
     id: Uuid,
     p: &UpsertMailAccountParams,
 ) -> Res<MailAccount> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE mail_accounts SET
            enabled               = $1,
            dry_run               = $2,
@@ -135,7 +135,7 @@ pub async fn update_mail_account_by_id<'e>(
            AND workspace_id = $15
            AND user_id = $16
          RETURNING {ACCOUNT_COLS}"
-    ))
+    )))
     .bind(p.enabled)
     .bind(p.dry_run)
     .bind(&p.email)
@@ -275,12 +275,12 @@ pub async fn is_mail_contact<'e>(
 }
 
 pub async fn list_mail_rules<'e>(db: impl PgExecutor<'e>, account_id: Uuid) -> Res<Vec<MailRule>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RULE_COLS}
          FROM mail_rules
          WHERE account_id = $1
          ORDER BY priority ASC, created_at ASC, id ASC"
-    ))
+    )))
     .bind(account_id)
     .fetch_all(db)
     .await
@@ -291,9 +291,9 @@ pub async fn get_mail_rule<'e>(
     id: Uuid,
     account_id: Uuid,
 ) -> Res<Option<MailRule>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RULE_COLS} FROM mail_rules WHERE id = $1 AND account_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(account_id)
     .fetch_optional(db)
@@ -315,14 +315,14 @@ pub async fn create_mail_rule<'e>(
     db: impl PgExecutor<'e>,
     p: &CreateMailRuleParams,
 ) -> Res<MailRule> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO mail_rules (
            account_id, priority, name, match_field, match_value, action, target_folder, enabled
          ) VALUES (
            $1, $2, $3, $4, lower(btrim($5::text)), $6, $7, $8
          )
          RETURNING {RULE_COLS}"
-    ))
+    )))
     .bind(p.account_id)
     .bind(p.priority)
     .bind(&p.name)
@@ -352,7 +352,7 @@ pub async fn update_mail_rule<'e>(
     account_id: Uuid,
     p: &UpdateMailRuleParams,
 ) -> Res<Option<MailRule>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE mail_rules SET
            priority      = coalesce($1, priority),
            name          = coalesce($2, name),
@@ -365,7 +365,7 @@ pub async fn update_mail_rule<'e>(
          WHERE id = $8
            AND account_id = $9
          RETURNING {RULE_COLS}"
-    ))
+    )))
     .bind(p.priority)
     .bind(&p.name)
     .bind(&p.match_field)
@@ -412,7 +412,7 @@ pub async fn create_mail_triage_log<'e>(
     db: impl PgExecutor<'e>,
     p: &CreateMailTriageLogParams,
 ) -> Res<MailTriageLog> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO mail_triage_log (
            account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject,
            source_folder, action, target_folder, tier, reason, dry_run
@@ -421,7 +421,7 @@ pub async fn create_mail_triage_log<'e>(
            $8, $9, $10, $11, $12, $13
          )
          RETURNING {LOG_COLS}"
-    ))
+    )))
     .bind(p.account_id)
     .bind(p.imap_uid)
     .bind(p.uid_validity)
@@ -444,9 +444,9 @@ pub async fn get_mail_triage_log<'e>(
     id: Uuid,
     account_id: Uuid,
 ) -> Res<Option<MailTriageLog>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {LOG_COLS} FROM mail_triage_log WHERE id = $1 AND account_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(account_id)
     .fetch_optional(db)
@@ -458,14 +458,14 @@ pub async fn list_mail_triage_log<'e>(
     account_id: Uuid,
     row_limit: i32,
 ) -> Res<Vec<MailTriageLog>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {LOG_COLS}
          FROM mail_triage_log
          WHERE account_id = $1
            AND dismissed_at IS NULL
          ORDER BY created_at DESC, id DESC
          LIMIT $2::int"
-    ))
+    )))
     .bind(account_id)
     .bind(row_limit)
     .fetch_all(db)
@@ -477,14 +477,14 @@ pub async fn mark_mail_triage_log_undone<'e>(
     id: Uuid,
     account_id: Uuid,
 ) -> Res<Option<MailTriageLog>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE mail_triage_log SET
            undone_at = now()
          WHERE id = $1
            AND account_id = $2
            AND undone_at IS NULL
          RETURNING {LOG_COLS}"
-    ))
+    )))
     .bind(id)
     .bind(account_id)
     .fetch_optional(db)
@@ -565,7 +565,7 @@ pub async fn enqueue_mail_triage<'e>(
     db: impl PgExecutor<'e>,
     p: &EnqueueMailTriageParams,
 ) -> Res<Option<MailTriageQueue>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO mail_triage_queue (
            account_id, workspace_id, user_id, imap_uid, uid_validity, message_id,
            from_email, from_name, subject, list_unsubscribe, snippet, received_at
@@ -575,7 +575,7 @@ pub async fn enqueue_mail_triage<'e>(
          )
          ON CONFLICT (account_id, uid_validity, imap_uid) DO NOTHING
          RETURNING {QUEUE_COLS}"
-    ))
+    )))
     .bind(p.account_id)
     .bind(p.workspace_id)
     .bind(p.user_id)
@@ -597,14 +597,14 @@ pub async fn list_decided_mail_triage_items<'e>(
     account_id: Uuid,
     row_limit: i32,
 ) -> Res<Vec<MailTriageQueue>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {QUEUE_COLS}
          FROM mail_triage_queue
          WHERE account_id = $1
            AND status = 'decided'
          ORDER BY created_at ASC
          LIMIT $2::int"
-    ))
+    )))
     .bind(account_id)
     .bind(row_limit)
     .fetch_all(db)

@@ -114,7 +114,7 @@ pub async fn create_vm_dependency_request<'e>(
     db: impl PgExecutor<'e>,
     p: &CreateVmDependencyRequestParams,
 ) -> sqlx::Result<VmDependencyRequest> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO vm_dependency_requests (
   workspace_id, user_id, chat_id, run_id, persona_id, space_id,
   kind, packages, remove_packages, replace_packages, capability, flake_ref, repo_key, reason,
@@ -127,7 +127,7 @@ VALUES (
   CASE WHEN $15 <> 'pending' THEN now() ELSE NULL END
 )
 RETURNING {VM_DEP_COLUMNS}"
-    ))
+    )))
     .bind(p.workspace_id)
     .bind(p.user_id)
     .bind(p.chat_id)
@@ -154,9 +154,9 @@ pub async fn get_vm_dependency_request<'e>(
     db: impl PgExecutor<'e>,
     id: Uuid,
 ) -> sqlx::Result<Option<VmDependencyRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {VM_DEP_COLUMNS} FROM vm_dependency_requests WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await
@@ -167,7 +167,7 @@ pub async fn get_vm_dependency_request<'e>(
 pub async fn claim_approved_vm_dependency_request<'e>(
     db: impl PgExecutor<'e>,
 ) -> sqlx::Result<Option<VmDependencyRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE vm_dependency_requests
 SET state = 'installing'
 WHERE id = (
@@ -178,7 +178,7 @@ WHERE id = (
   LIMIT 1
 )
 RETURNING {VM_DEP_COLUMNS}"
-    ))
+    )))
     .fetch_optional(db)
     .await
 }
@@ -204,12 +204,12 @@ pub async fn finish_vm_dependency_request<'e>(
     state: &str,
     progress: &serde_json::Value,
 ) -> sqlx::Result<Option<VmDependencyRequest>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE vm_dependency_requests
 SET state = $2, progress = $3::jsonb, completed_at = now()
 WHERE id = $1
 RETURNING {VM_DEP_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(state)
     .bind(progress)
@@ -283,11 +283,11 @@ pub async fn create_runner_cache_job<'e>(
     target: &str,
     flake_ref: &str,
 ) -> sqlx::Result<RunnerCacheJob> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO runner_cache_jobs (workspace_id, op, target, flake_ref)
 VALUES ($1, $2, $3, $4)
 RETURNING {CACHE_JOB_COLUMNS}"
-    ))
+    )))
     .bind(workspace_id)
     .bind(op)
     .bind(target)
@@ -301,7 +301,7 @@ RETURNING {CACHE_JOB_COLUMNS}"
 pub async fn claim_runner_cache_job<'e>(
     db: impl PgExecutor<'e>,
 ) -> sqlx::Result<Option<RunnerCacheJob>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE runner_cache_jobs
 SET status = 'running'
 WHERE id = (
@@ -312,7 +312,7 @@ WHERE id = (
   LIMIT 1
 )
 RETURNING {CACHE_JOB_COLUMNS}"
-    ))
+    )))
     .fetch_optional(db)
     .await
 }
@@ -344,12 +344,12 @@ pub async fn list_recent_runner_cache_jobs<'e>(
     db: impl PgExecutor<'e>,
     workspace_id: Uuid,
 ) -> sqlx::Result<Vec<RunnerCacheJob>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CACHE_JOB_COLUMNS} FROM runner_cache_jobs
 WHERE workspace_id = $1
 ORDER BY created_at DESC, id DESC
 LIMIT 12"
-    ))
+    )))
     .bind(workspace_id)
     .fetch_all(db)
     .await

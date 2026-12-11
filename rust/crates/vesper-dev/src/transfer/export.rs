@@ -112,10 +112,12 @@ impl Exporter {
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
         for t in &schema.tables {
-            let row_count: i64 =
-                sqlx::query_scalar(&format!("SELECT count(*) FROM {}", quote_ident(&t.name)))
-                    .fetch_one(&mut *tx)
-                    .await?;
+            let row_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {}",
+                quote_ident(&t.name)
+            )))
+            .fetch_one(&mut *tx)
+            .await?;
 
             let entry = format!("db/{}.csv", t.name);
             zw.start_file(&entry, opts)?;

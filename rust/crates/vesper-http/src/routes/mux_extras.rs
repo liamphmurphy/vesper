@@ -843,9 +843,9 @@ async fn repair_doctor_action(
                 ("heartbeat_configs", "heartbeat_configs"),
                 ("messaging_bridge_configs", "messaging_bridge_configs"),
             ] {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO {table} (workspace_id) VALUES ($1) ON CONFLICT (workspace_id) DO NOTHING"
-                ))
+                )))
                 .bind(ws)
                 .execute(&state.pool)
                 .await

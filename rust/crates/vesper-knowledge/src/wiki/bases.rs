@@ -1365,9 +1365,9 @@ fn to_knowledge_base(r: KnowledgeBaseRow) -> Result<KnowledgeBase, AppError> {
 }
 
 pub async fn list_bases(pool: &PgPool, ws: Uuid) -> Result<Vec<KnowledgeBase>, AppError> {
-    sqlx::query_as::<_, KnowledgeBaseRow>(&format!(
+    sqlx::query_as::<_, KnowledgeBaseRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {BASE_COLUMNS} FROM knowledge_bases WHERE workspace_id = $1 ORDER BY updated_at DESC, id DESC"
-    ))
+    )))
     .bind(ws)
     .fetch_all(pool)
     .await
@@ -1378,9 +1378,9 @@ pub async fn list_bases(pool: &PgPool, ws: Uuid) -> Result<Vec<KnowledgeBase>, A
 }
 
 pub async fn get_base(pool: &PgPool, ws: Uuid, id: Uuid) -> Result<KnowledgeBase, AppError> {
-    let r = sqlx::query_as::<_, KnowledgeBaseRow>(&format!(
+    let r = sqlx::query_as::<_, KnowledgeBaseRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {BASE_COLUMNS} FROM knowledge_bases WHERE id = $1 AND workspace_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .fetch_optional(pool)
@@ -1399,9 +1399,9 @@ pub async fn get_base_by_name(
     if name.is_empty() {
         return Err(AppError::invalid("name", "is required"));
     }
-    let r = sqlx::query_as::<_, KnowledgeBaseRow>(&format!(
+    let r = sqlx::query_as::<_, KnowledgeBaseRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {BASE_COLUMNS} FROM knowledge_bases WHERE workspace_id = $1 AND lower(name) = lower($2) ORDER BY updated_at DESC LIMIT 1"
-    ))
+    )))
     .bind(ws)
     .bind(name)
     .fetch_optional(pool)
@@ -1418,11 +1418,11 @@ pub async fn create_base(
     input: BaseInput,
 ) -> Result<KnowledgeBase, AppError> {
     let (name, view_type, folder, spec) = normalize_base_input(&input)?;
-    let r = sqlx::query_as::<_, KnowledgeBaseRow>(&format!(
+    let r = sqlx::query_as::<_, KnowledgeBaseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO knowledge_bases (workspace_id, created_by, name, description, folder, view_type, spec)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING {BASE_COLUMNS}"
-    ))
+    )))
     .bind(ws)
     .bind(created_by)
     .bind(name)
@@ -1443,7 +1443,7 @@ pub async fn update_base(
     input: BaseInput,
 ) -> Result<KnowledgeBase, AppError> {
     let (name, view_type, folder, spec) = normalize_base_input(&input)?;
-    let r = sqlx::query_as::<_, KnowledgeBaseRow>(&format!(
+    let r = sqlx::query_as::<_, KnowledgeBaseRow>(sqlx::AssertSqlSafe(format!(
         "UPDATE knowledge_bases
 SET name = $3,
     description = $4,
@@ -1453,7 +1453,7 @@ SET name = $3,
     updated_at = now()
 WHERE id = $1 AND workspace_id = $2
 RETURNING {BASE_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(name)

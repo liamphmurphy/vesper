@@ -155,7 +155,7 @@ pub(crate) async fn create_event_q(
     let status = normalize_event_status(&input.status);
     let att_json = attendees_json(&input.attendees)?;
 
-    let ev = sqlx::query_as::<_, CalendarEvent>(&format!(
+    let ev = sqlx::query_as::<_, CalendarEvent>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO calendar_events (
 			workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
 			title, notes, location, location_title, location_lat, location_lng,
@@ -168,7 +168,7 @@ pub(crate) async fn create_event_q(
 			$18, $19, $20
 		)
 		RETURNING {EVENT_COLUMNS}"
-    ))
+    )))
     .bind(ws)
     .bind(user)
     .bind(input.source_id)
@@ -214,11 +214,11 @@ pub(crate) async fn update_event_q(
     id: Uuid,
     input: UpdateEventInput,
 ) -> Result<Event, AppError> {
-    let row = sqlx::query_as::<_, CalendarEvent>(&format!(
+    let row = sqlx::query_as::<_, CalendarEvent>(sqlx::AssertSqlSafe(format!(
         "SELECT {EVENT_COLUMNS}
 		FROM calendar_events
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)
@@ -298,7 +298,7 @@ pub(crate) async fn update_event_q(
     }
 
     let att_json = attendees_json(&cur.attendees)?;
-    let row = sqlx::query_as::<_, CalendarEvent>(&format!(
+    let row = sqlx::query_as::<_, CalendarEvent>(sqlx::AssertSqlSafe(format!(
         "UPDATE calendar_events
 		SET calendar_name = $4, calendar_color = $5, title = $6, notes = $7,
 		    location = $8, location_title = $9, location_lat = $10, location_lng = $11,
@@ -307,7 +307,7 @@ pub(crate) async fn update_event_q(
 		    updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {EVENT_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)
@@ -716,7 +716,7 @@ pub(crate) async fn create_reminder_q(
     };
     let completed_at = input.completed.then(Utc::now);
 
-    let r = sqlx::query_as::<_, Reminder>(&format!(
+    let r = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO reminders (
 			workspace_id, user_id, source_id, external_id, list_name,
 			title, notes, due_at, priority, completed, completed_at
@@ -725,7 +725,7 @@ pub(crate) async fn create_reminder_q(
 			$6, $7, $8, $9, $10, $11
 		)
 		RETURNING {REMINDER_COLUMNS}"
-    ))
+    )))
     .bind(ws)
     .bind(user)
     .bind(input.source_id)
@@ -751,11 +751,11 @@ pub(crate) async fn update_reminder_q(
     id: Uuid,
     input: UpdateReminderInput,
 ) -> Result<Reminder, AppError> {
-    let mut cur = sqlx::query_as::<_, Reminder>(&format!(
+    let mut cur = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
         "SELECT {REMINDER_COLUMNS}
 		FROM reminders
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)
@@ -804,13 +804,13 @@ pub(crate) async fn update_reminder_q(
         }
     }
 
-    let r = sqlx::query_as::<_, Reminder>(&format!(
+    let r = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
         "UPDATE reminders
 		SET list_name = $4, title = $5, notes = $6, due_at = $7,
 		    priority = $8, completed = $9, completed_at = $10, updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {REMINDER_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)
@@ -836,12 +836,12 @@ pub(crate) async fn complete_reminder_q(
     completed: bool,
 ) -> Result<Reminder, AppError> {
     let completed_at = completed.then(Utc::now);
-    let r = sqlx::query_as::<_, Reminder>(&format!(
+    let r = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
         "UPDATE reminders
 		SET completed = $4, completed_at = $5, updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {REMINDER_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)

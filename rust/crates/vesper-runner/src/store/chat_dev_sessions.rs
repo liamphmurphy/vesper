@@ -117,7 +117,7 @@ pub async fn claim_chat_dev_session_action<'e>(
     runner_id: Option<&str>,
     stack: Option<&str>,
 ) -> sqlx::Result<Option<ClaimChatDevSessionActionRow>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"WITH claimed AS (
   SELECT chat_id, action AS claimed_action
   FROM chat_dev_sessions
@@ -134,7 +134,7 @@ SET action = NULL,
 FROM claimed
 WHERE s.chat_id = claimed.chat_id
 RETURNING {COLUMNS_S}, claimed.claimed_action"#
-    ))
+    )))
     .bind(runner_id)
     .bind(stack)
     .fetch_optional(db)
@@ -162,7 +162,7 @@ pub async fn update_chat_dev_session_state<'e>(
     db: impl PgExecutor<'e>,
     p: &UpdateChatDevSessionStateParams,
 ) -> sqlx::Result<Option<ChatDevSession>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"UPDATE chat_dev_sessions
 SET state = $2,
     port = $3,
@@ -177,7 +177,7 @@ SET state = $2,
     updated_at = now()
 WHERE chat_id = $1
 RETURNING {COLUMNS}"#
-    ))
+    )))
     .bind(p.chat_id)
     .bind(&p.state)
     .bind(p.port)
@@ -220,11 +220,11 @@ pub async fn list_attached_chat_dev_sessions<'e>(
     db: impl PgExecutor<'e>,
     stack: Option<&str>,
 ) -> sqlx::Result<Vec<ChatDevSession>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT {COLUMNS} FROM chat_dev_sessions
 WHERE state = 'attached' AND ($1::text IS NULL OR stack = $1::text)
 ORDER BY updated_at"#
-    ))
+    )))
     .bind(stack)
     .fetch_all(db)
     .await

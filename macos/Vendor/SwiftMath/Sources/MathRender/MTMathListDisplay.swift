@@ -479,6 +479,7 @@ class MTRadicalDisplay : MTDisplay {
 
     func setDegree(_ degree:MTMathListDisplay?, fontMetrics:MTFontMathTable?) {
         // sets up the degree of the radical
+        let degree = degree ?? MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0))
         var kernBefore = fontMetrics!.radicalKernBeforeDegree;
         let kernAfter = fontMetrics!.radicalKernAfterDegree;
         let raise = fontMetrics!.radicalDegreeBottomRaisePercent * (self.ascent - self.descent);
@@ -488,7 +489,7 @@ class MTRadicalDisplay : MTDisplay {
         self.degree = degree;
 
         // the radical is now shifted by kernBefore + degree.width + kernAfter
-        _radicalShift = kernBefore + degree!.width + kernAfter;
+        _radicalShift = kernBefore + degree.width + kernAfter;
         if _radicalShift < 0 {
             // we can't have the radical shift backwards, so instead we increase the kernBefore such
             // that _radicalShift will be 0.
@@ -836,6 +837,327 @@ class MTLineDisplay : MTDisplay {
         self.inner?.position = CGPointMake(self.position.x, self.position.y);
     }
     
+}
+
+// MARK: - MTLineSegmentDisplay
+
+/// A line with a tick across each end, over or under a list (`\overlinesegment`, `\underlinesegment`).
+class MTLineSegmentDisplay : MTLineDisplay {
+
+    /// The height of the ticks, centered on the line
+    var tickHeight:CGFloat=0
+
+    override func draw(_ context:CGContext) {
+        super.draw(context)
+
+        context.saveGState();
+
+        self.textColor?.setStroke()
+
+        // draw a vertical tick inside each end of the line
+        let path = MTBezierPath()
+        let lineY = self.position.y + self.lineShiftUp
+        for x in [self.position.x + self.lineThickness / 2, self.position.x + self.width - self.lineThickness / 2] {
+            path.move(to: CGPointMake(x, lineY - self.tickHeight / 2))
+            path.addLine(to: CGPointMake(x, lineY + self.tickHeight / 2))
+        }
+        path.lineWidth = self.lineThickness;
+        path.stroke()
+
+        context.restoreGState();
+    }
+}
+
+// MARK: - MTBoxDisplay
+
+/// Rendering of a list with a frame around it (`\boxed`), or with the lines of `\cancel`,
+/// `\enclose` or `\bbox` over or around it
+class MTBoxDisplay : MTDisplay {
+
+    /** A display representing the boxed list. Its position is relative to the parent and is
+     not treated as a sub-display. */
+    var inner: MTMathListDisplay?
+    /// Space between the list and the frame
+    var padding: CGFloat = 0
+    /// Thickness of the frame
+    var ruleThickness: CGFloat = 0
+    /// The lines drawn: a frame for `\boxed`
+    var notation: MTEncloseNotation = .box
+    /// Color of the lines, if it is not the text color
+    var lineColor: MTColor?
+    var lineStyle = MTEncloseLineStyle.solid
+    /// Color the box is filled with, if any
+    var fillColor: MTColor?
+    /// Radius of the corners of a rounded box
+    var cornerRadius: CGFloat = 0
+    /// How far the list and its box are moved up (`\raisebox`); negative for down. The box keeps no
+    /// negative height or depth, like a box TeX packs.
+    var shiftUp: CGFloat = 0 {
+        didSet {
+            ascent = max((inner?.ascent ?? 0) + verticalMargin + shiftUp, 0)
+            descent = max((inner?.descent ?? 0) + verticalMargin - shiftUp, 0)
+            position = super.position
+        }
+    }
+    /// Distance from the list to the left and right edges of the display
+    private(set) var horizontalMargin: CGFloat = 0
+    /// Distance from the list to the top and bottom edges of the display
+    private(set) var verticalMargin: CGFloat = 0
+
+    convenience init(withInner inner: MTMathListDisplay?, padding: CGFloat, ruleThickness: CGFloat, range: NSRange) {
+        self.init(withInner: inner, padding: padding, ruleThickness: ruleThickness, notation: .box, range: range)
+    }
+
+    init(withInner inner: MTMathListDisplay?, padding: CGFloat, ruleThickness: CGFloat, notation: MTEncloseNotation, range: NSRange) {
+        super.init()
+        self.inner = inner
+        self.padding = padding
+        self.ruleThickness = ruleThickness
+        self.notation = notation
+        self.range = range
+        // Lines around the list take up their thickness; strikes are drawn over it.
+        let lines = notation.isDisjoint(with: MTEncloseNotation.frames) ? 0 : ruleThickness
+        horizontalMargin = padding + lines
+        verticalMargin = padding + lines
+        if notation.contains(.circle) {
+            // An ellipse through the corners of the padded list, with the proportions of the list
+            let innerWidth = (inner?.width ?? 0) + 2 * padding
+            let innerHeight = (inner?.ascent ?? 0) + (inner?.descent ?? 0) + 2 * padding
+            horizontalMargin += innerWidth * (CGFloat(2).squareRoot() - 1) / 2
+            verticalMargin += innerHeight * (CGFloat(2).squareRoot() - 1) / 2
+        }
+        self.width = (inner?.width ?? 0) + 2 * horizontalMargin
+        self.ascent = (inner?.ascent ?? 0) + verticalMargin
+        self.descent = (inner?.descent ?? 0) + verticalMargin
+    }
+
+    override var textColor: MTColor? {
+        set {
+            super.textColor = newValue
+            inner?.textColor = newValue
+        }
+        get { super.textColor }
+    }
+
+    override var position: CGPoint {
+        set {
+            super.position = newValue
+            inner?.position = CGPointMake(newValue.x + horizontalMargin, newValue.y + shiftUp)
+        }
+        get { super.position }
+    }
+
+    override func draw(_ context: CGContext) {
+        super.draw(context)
+        let bounds = CGRect(x: position.x, y: position.y + shiftUp - (inner?.descent ?? 0) - verticalMargin, width: width,
+                            height: (inner?.ascent ?? 0) + (inner?.descent ?? 0) + 2 * verticalMargin)
+        // The frame is drawn inside the box: its outer edge is the edge of the display.
+        let frame = bounds.insetBy(dx: ruleThickness / 2, dy: ruleThickness / 2)
+        let radius = min(cornerRadius, frame.width / 2, frame.height / 2)
+
+        if let fillColor {
+            context.saveGState()
+            context.setFillColor(fillColor.cgColor)
+            if notation.contains(.circle) {
+                context.fillEllipse(in: frame)
+            } else if notation.contains(.roundedBox) {
+                context.addPath(CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                context.fillPath()
+            } else {
+                context.fill(bounds)
+            }
+            context.restoreGState()
+        }
+
+        inner?.draw(context)
+        // A line of no thickness is not drawn (Core Graphics would draw it one pixel wide)
+        guard ruleThickness > 0 else { return }
+
+        context.saveGState()
+        context.setStrokeColor((lineColor ?? textColor ?? MTColor.black).cgColor)
+        context.setLineWidth(ruleThickness)
+        switch lineStyle {
+        case .solid: break
+        case .dashed: context.setLineDash(phase: 0, lengths: [3 * ruleThickness, 2 * ruleThickness])
+        case .dotted: context.setLineDash(phase: 0, lengths: [ruleThickness, ruleThickness])
+        }
+        if notation.contains(.box) {
+            context.stroke(frame)
+        }
+        if notation.contains(.roundedBox) {
+            context.addPath(CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.strokePath()
+        }
+        if notation.contains(.circle) {
+            context.strokeEllipse(in: frame)
+        }
+
+        // Single sides and strikes. The strikes cross the list itself, corner to corner, as in MathLive.
+        let content = CGRect(x: position.x + horizontalMargin, y: position.y + shiftUp - (inner?.descent ?? 0),
+                             width: inner?.width ?? 0, height: (inner?.ascent ?? 0) + (inner?.descent ?? 0))
+        var lines = [(CGPoint, CGPoint)]()
+        if notation.contains(.top) { lines.append((CGPoint(x: bounds.minX, y: frame.maxY), CGPoint(x: bounds.maxX, y: frame.maxY))) }
+        if notation.contains(.bottom) { lines.append((CGPoint(x: bounds.minX, y: frame.minY), CGPoint(x: bounds.maxX, y: frame.minY))) }
+        if notation.contains(.left) { lines.append((CGPoint(x: frame.minX, y: bounds.minY), CGPoint(x: frame.minX, y: bounds.maxY))) }
+        if notation.contains(.right) { lines.append((CGPoint(x: frame.maxX, y: bounds.minY), CGPoint(x: frame.maxX, y: bounds.maxY))) }
+        if notation.contains(.horizontalStrike) { lines.append((CGPoint(x: content.minX, y: content.midY), CGPoint(x: content.maxX, y: content.midY))) }
+        if notation.contains(.verticalStrike) { lines.append((CGPoint(x: content.midX, y: content.minY), CGPoint(x: content.midX, y: content.maxY))) }
+        if notation.contains(.upDiagonalStrike) { lines.append((CGPoint(x: content.minX, y: content.minY), CGPoint(x: content.maxX, y: content.maxY))) }
+        if notation.contains(.downDiagonalStrike) { lines.append((CGPoint(x: content.minX, y: content.maxY), CGPoint(x: content.maxX, y: content.minY))) }
+        for (start, end) in lines {
+            context.move(to: start)
+            context.addLine(to: end)
+        }
+        context.strokePath()
+        context.restoreGState()
+    }
+}
+
+// MARK: - MTRuleDisplay
+
+/// Rendering of a filled rectangle (`\rule`) in the text color
+class MTRuleDisplay : MTDisplay {
+
+    /// Height of the rectangle
+    var height: CGFloat = 0
+    /// Distance from the baseline to the bottom of the rectangle
+    var raise: CGFloat = 0
+
+    init(width: CGFloat, height: CGFloat, raise: CGFloat, range: NSRange) {
+        super.init()
+        self.width = max(width, 0)
+        self.height = max(height, 0)
+        self.raise = raise
+        self.range = range
+        // Like a box TeX packs, the rule has no negative height or depth
+        self.ascent = max(raise + self.height, 0)
+        self.descent = max(-raise, 0)
+    }
+
+    override func draw(_ context: CGContext) {
+        super.draw(context)
+        context.saveGState()
+        context.setFillColor((textColor ?? MTColor.black).cgColor)
+        context.fill(CGRect(x: position.x, y: position.y + raise, width: width, height: height))
+        context.restoreGState()
+    }
+}
+
+// MARK: - MTStretchedGlyphDisplay
+
+/// A glyph stretched to a width, over or under a list or on its own: the curly brace of
+/// `\underbrace` and `\overbrace`, the arrow of `\xrightarrow` and the like.
+///
+/// Math fonts have these glyphs in a few widths and no way to assemble a longer one. When the
+/// glyph is wider than needed it is drawn narrower; when it is too short it is cut where it is a
+/// straight bar (`bars`, as fractions of its width: a quarter and three quarters for a brace, the
+/// shaft for an arrow) and the bars are lengthened, so the hooks, the tip or the arrowhead keep
+/// their shape at any width.
+class MTStretchedGlyphDisplay : MTDisplay {
+
+    /** A display representing the list under or over the glyph, if any. Its position is relative
+     to the parent and is not treated as a sub-display. */
+    var inner: MTMathListDisplay?
+    var glyph: CGGlyph
+    var font: MTFont
+    /// The advance of the glyph at its natural size
+    var glyphWidth: CGFloat
+    /// Where the glyph is a straight bar, as fractions of its width
+    var bars: [CGFloat]
+    /// Vertical position of the glyph origin relative to the baseline
+    var glyphShiftUp: CGFloat = 0
+
+    init(withInner inner: MTMathListDisplay?, glyph: CGGlyph, glyphWidth: CGFloat, bars: [CGFloat], font: MTFont, width: CGFloat, range: NSRange) {
+        self.inner = inner
+        self.glyph = glyph
+        self.glyphWidth = glyphWidth
+        self.bars = bars.sorted()
+        self.font = font
+        super.init()
+        self.range = range
+        self.width = width
+    }
+
+    override var textColor: MTColor? {
+        set {
+            super.textColor = newValue
+            inner?.textColor = newValue
+        }
+        get { super.textColor }
+    }
+
+    override var position: CGPoint {
+        set {
+            super.position = newValue
+            inner?.position = CGPointMake(newValue.x + (width - (inner?.width ?? 0)) / 2, newValue.y)
+        }
+        get { super.position }
+    }
+
+    override func draw(_ context: CGContext) {
+        super.draw(context)
+        inner?.draw(context)
+        guard glyphWidth > 0, width > 0 else { return }
+
+        context.saveGState()
+        context.setFillColor((textColor ?? MTColor.black).cgColor)
+        context.translateBy(x: position.x, y: position.y + glyphShiftUp)
+        context.textPosition = CGPoint.zero
+        let extra = width - glyphWidth
+        if extra <= 0 || bars.isEmpty {
+            context.scaleBy(x: width / glyphWidth, y: 1)
+            drawGlyph(context)
+        } else {
+            // Pieces of the glyph between the bars, each followed by a lengthened bar
+            let share = extra / CGFloat(bars.count)
+            var from: CGFloat = 0
+            var at: CGFloat = 0
+            for bar in bars.map({ $0 * glyphWidth }) {
+                drawPart(context, from: from, to: bar, at: at)
+                at += bar - from
+                drawBar(context, around: bar, from: at, length: share)
+                at += share
+                from = bar
+            }
+            drawPart(context, from: from, to: glyphWidth, at: at)
+        }
+        context.restoreGState()
+    }
+
+    private func drawGlyph(_ context: CGContext) {
+        var glyph = self.glyph
+        var origin = CGPoint.zero
+        CTFontDrawGlyphs(font.ctFont, &glyph, &origin, 1, context)
+    }
+
+    /// Clip rectangle covering the glyph vertically, between two x positions. The pieces overlap
+    /// a little so that no hairline gap shows between them.
+    private func clip(_ context: CGContext, _ minX: CGFloat, _ maxX: CGFloat) {
+        let overlap = font.fontSize * 0.01
+        context.clip(to: CGRect(x: minX - overlap, y: -font.fontSize * 2, width: maxX - minX + 2 * overlap, height: font.fontSize * 4))
+    }
+
+    /// Draws the part of the glyph between `from` and `to` starting at `x`.
+    private func drawPart(_ context: CGContext, from: CGFloat, to: CGFloat, at x: CGFloat) {
+        context.saveGState()
+        clip(context, x, x + to - from)
+        context.translateBy(x: x - from, y: 0)
+        drawGlyph(context)
+        context.restoreGState()
+    }
+
+    /// Draws a straight piece of bar `length` long starting at `x`, made by stretching a thin slice
+    /// of the glyph around `bar`.
+    private func drawBar(_ context: CGContext, around bar: CGFloat, from x: CGFloat, length: CGFloat) {
+        let slice = glyphWidth / 100
+        context.saveGState()
+        clip(context, x, x + length)
+        context.translateBy(x: x, y: 0)
+        context.scaleBy(x: length / slice, y: 1)
+        context.translateBy(x: -(bar - slice / 2), y: 0)
+        drawGlyph(context)
+        context.restoreGState()
+    }
 }
 
 // MARK: - MTAccentDisplay

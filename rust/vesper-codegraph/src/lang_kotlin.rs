@@ -379,8 +379,9 @@ fn extract_kotlin_call_ref(
         "navigation_expression" => {
             let count = callee.named_child_count();
             if count >= 2
+                && let Ok(last_idx) = u32::try_from(count - 1)
                 && let Some(target) = callee.named_child(0)
-                && let Some(suffix) = callee.named_child(count - 1)
+                && let Some(suffix) = callee.named_child(last_idx)
             {
                 let sym = node_text(suffix, src).trim().trim_start_matches('.');
                 let container = node_text(target, src)

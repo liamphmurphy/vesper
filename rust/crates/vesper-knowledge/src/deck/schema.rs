@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize, Serializer};
 use vesper_core::error::AppError;
 
@@ -337,12 +337,12 @@ pub(crate) fn is_in(v: &str, set: &[&str]) -> bool {
 /// Mints an id with `prefix` (`s`, `e` or `a`) and 10 random base32 characters.
 pub fn new_id(prefix: &str) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut out = String::with_capacity(prefix.len() + 11);
     out.push_str(prefix);
     out.push('_');
     for _ in 0..10 {
-        out.push(char::from(ALPHABET[rng.gen_range(0..ALPHABET.len())]));
+        out.push(char::from(ALPHABET[rng.random_range(0..ALPHABET.len())]));
     }
     out
 }

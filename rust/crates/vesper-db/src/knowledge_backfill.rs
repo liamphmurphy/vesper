@@ -130,7 +130,7 @@ pub async fn backfill_knowledge(pool: &PgPool) -> Result<()> {
                AND artifact_visible(audience, owner_user_id, $3::uuid)
              FOR UPDATE"
         );
-        let a = sqlx::query_as::<_, Artifact>(&lock_sql)
+        let a = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(lock_sql))
             .bind(page.id)
             .bind(page.workspace_id)
             .bind(viewer)
@@ -208,7 +208,7 @@ pub async fn backfill_knowledge(pool: &PgPool) -> Result<()> {
                AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
              ORDER BY v.seq"
         );
-        let reviews = sqlx::query_as::<_, ArtifactVersion>(&reviews_sql)
+        let reviews = sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(reviews_sql))
             .bind(a.id)
             .bind(a.workspace_id)
             .bind(viewer)
@@ -365,7 +365,7 @@ async fn get_artifact_version(
          WHERE artifact_visible(a.audience, a.owner_user_id, $4::uuid)
            AND v.id = $1 AND v.artifact_id = $2 AND a.workspace_id = $3"
     );
-    let row = sqlx::query_as::<_, ArtifactVersion>(&sql)
+    let row = sqlx::query_as::<_, ArtifactVersion>(sqlx::AssertSqlSafe(sql))
         .bind(version_id)
         .bind(artifact_id)
         .bind(workspace_id)

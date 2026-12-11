@@ -227,11 +227,11 @@ pub(crate) async fn list_semantic_embeddings(
     pool: &PgPool,
     ws: Uuid,
 ) -> Result<Vec<SemanticEmbedding>, AppError> {
-    sqlx::query_as::<_, SemanticEmbedding>(&format!(
+    sqlx::query_as::<_, SemanticEmbedding>(sqlx::AssertSqlSafe(format!(
         "SELECT {EMBEDDING_COLUMNS} FROM semantic_embeddings
          WHERE workspace_id = $1
          ORDER BY source_kind, source_id, chunk_index"
-    ))
+    )))
     .bind(ws)
     .fetch_all(pool)
     .await
@@ -740,7 +740,7 @@ pub(crate) async fn upsert_memory_insight(
     pool: &PgPool,
     p: &UpsertInsight,
 ) -> Result<MemoryInsight, AppError> {
-    sqlx::query_as::<_, MemoryInsight>(&format!(
+    sqlx::query_as::<_, MemoryInsight>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO memory_insights (
            workspace_id, user_id, persona_id, kind, fingerprint,
            title, summary, detail, source_refs, confidence
@@ -756,7 +756,7 @@ pub(crate) async fn upsert_memory_insight(
            confidence  = CASE WHEN memory_insights.status = 'open' THEN EXCLUDED.confidence ELSE memory_insights.confidence END,
            updated_at  = CASE WHEN memory_insights.status = 'open' THEN now() ELSE memory_insights.updated_at END
          RETURNING {INSIGHT_COLUMNS}"
-    ))
+    )))
     .bind(p.workspace_id)
     .bind(p.user_id)
     .bind(p.persona_id)
@@ -780,7 +780,7 @@ pub(crate) async fn list_memory_insights(
     kind: Option<&str>,
     limit: i32,
 ) -> Result<Vec<MemoryInsight>, AppError> {
-    sqlx::query_as::<_, MemoryInsight>(&format!(
+    sqlx::query_as::<_, MemoryInsight>(sqlx::AssertSqlSafe(format!(
         "SELECT {INSIGHT_COLUMNS} FROM memory_insights
          WHERE workspace_id = $1
            AND user_id = $2
@@ -788,7 +788,7 @@ pub(crate) async fn list_memory_insights(
            AND ($4::text IS NULL OR kind = $4::text)
          ORDER BY confidence DESC, updated_at DESC, id DESC
          LIMIT $5"
-    ))
+    )))
     .bind(ws)
     .bind(user)
     .bind(status)
@@ -805,10 +805,10 @@ pub(crate) async fn get_memory_insight(
     ws: Uuid,
     user: Uuid,
 ) -> Result<Option<MemoryInsight>, AppError> {
-    sqlx::query_as::<_, MemoryInsight>(&format!(
+    sqlx::query_as::<_, MemoryInsight>(sqlx::AssertSqlSafe(format!(
         "SELECT {INSIGHT_COLUMNS} FROM memory_insights
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)
@@ -824,14 +824,14 @@ pub(crate) async fn resolve_memory_insight(
     user: Uuid,
     status: &str,
 ) -> Result<MemoryInsight, AppError> {
-    sqlx::query_as::<_, MemoryInsight>(&format!(
+    sqlx::query_as::<_, MemoryInsight>(sqlx::AssertSqlSafe(format!(
         "UPDATE memory_insights
          SET status = $4,
              resolved_at = now(),
              updated_at = now()
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3
          RETURNING {INSIGHT_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(ws)
     .bind(user)

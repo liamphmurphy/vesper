@@ -437,26 +437,26 @@ impl Service {
         let limit = if limit <= 0 { 50 } else { limit.min(200) };
         let status = status.trim();
         let rows = if status.is_empty() {
-            sqlx::query_as::<_, MailDraft>(&format!(
+            sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
                 "SELECT {DRAFT_SELECT_COLS}
                  FROM mail_drafts
                  WHERE workspace_id = $1 AND user_id = $2
                  ORDER BY created_at DESC
                  LIMIT $3"
-            ))
+            )))
             .bind(ws)
             .bind(user)
             .bind(limit)
             .fetch_all(&self.pool)
             .await
         } else {
-            sqlx::query_as::<_, MailDraft>(&format!(
+            sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
                 "SELECT {DRAFT_SELECT_COLS}
                  FROM mail_drafts
                  WHERE workspace_id = $1 AND user_id = $2 AND status = $3
                  ORDER BY created_at DESC
                  LIMIT $4"
-            ))
+            )))
             .bind(ws)
             .bind(user)
             .bind(status)
@@ -470,11 +470,11 @@ impl Service {
 
     /// A single draft owned by the user.
     pub async fn get_draft(&self, ws: Uuid, user: Uuid, draft_id: Uuid) -> Result<Draft> {
-        sqlx::query_as::<_, MailDraft>(&format!(
+        sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
             "SELECT {DRAFT_SELECT_COLS}
              FROM mail_drafts
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
-        ))
+        )))
         .bind(draft_id)
         .bind(ws)
         .bind(user)
@@ -494,7 +494,7 @@ impl Service {
     /// Creates a new pending_approval outbound email draft.
     pub async fn create_draft(&self, ws: Uuid, user: Uuid, input: DraftInput) -> Result<Draft> {
         let (to, cc, bcc) = clean_recipients(&input)?;
-        let row = sqlx::query_as::<_, MailDraft>(&format!(
+        let row = sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO mail_drafts (
                 workspace_id, user_id, session_id, persona_id,
                 to_addrs, cc_addrs, bcc_addrs,
@@ -506,7 +506,7 @@ impl Service {
                 $8, $9, $10, $11,
                 $12, $13, 'pending_approval', $14
             ) RETURNING {DRAFT_SELECT_COLS}"
-        ))
+        )))
         .bind(ws)
         .bind(user)
         .bind(input.session_id)
@@ -542,7 +542,7 @@ impl Service {
             ));
         }
         let (to, cc, bcc) = clean_recipients(&input)?;
-        let row = sqlx::query_as::<_, MailDraft>(&format!(
+        let row = sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
             "UPDATE mail_drafts
              SET to_addrs = $1, cc_addrs = $2, bcc_addrs = $3,
                  subject = $4, body_text = $5,
@@ -550,7 +550,7 @@ impl Service {
                  reason = $8, updated_at = now()
              WHERE id = $9 AND workspace_id = $10 AND user_id = $11 AND status = 'pending_approval'
              RETURNING {DRAFT_SELECT_COLS}"
-        ))
+        )))
         .bind(serde_json::json!(to))
         .bind(serde_json::json!(cc))
         .bind(serde_json::json!(bcc))
@@ -607,12 +607,12 @@ impl Service {
             "" => existing.reason.clone(),
             r => r.to_string(),
         };
-        let row = sqlx::query_as::<_, MailDraft>(&format!(
+        let row = sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
             "UPDATE mail_drafts
              SET status = 'rejected', reason = $1, updated_at = now()
              WHERE id = $2 AND workspace_id = $3 AND user_id = $4 AND status = 'pending_approval'
              RETURNING {DRAFT_SELECT_COLS}"
-        ))
+        )))
         .bind(reason)
         .bind(draft_id)
         .bind(ws)
@@ -686,12 +686,12 @@ impl Service {
             ic.close().await;
             let uid = res?;
             let uid_ptr = if uid > 0 { Some(i64::from(uid)) } else { None };
-            let row = sqlx::query_as::<_, MailDraft>(&format!(
+            let row = sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
                 "UPDATE mail_drafts
                  SET status = 'saved_to_imap', imap_draft_uid = $1, updated_at = now()
                  WHERE id = $2 AND workspace_id = $3 AND user_id = $4 AND status = 'pending_approval'
                  RETURNING {DRAFT_SELECT_COLS}"
-            ))
+            )))
             .bind(uid_ptr)
             .bind(draft_id)
             .bind(ws)
@@ -718,12 +718,12 @@ impl Service {
         self.sender()
             .send(&creds, &acct.email, &recipients, &raw)
             .await?;
-        let row = sqlx::query_as::<_, MailDraft>(&format!(
+        let row = sqlx::query_as::<_, MailDraft>(sqlx::AssertSqlSafe(format!(
             "UPDATE mail_drafts
              SET status = 'sent', sent_at = now(), updated_at = now()
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND status = 'pending_approval'
              RETURNING {DRAFT_SELECT_COLS}"
-        ))
+        )))
         .bind(draft_id)
         .bind(ws)
         .bind(user)
