@@ -32,6 +32,7 @@ struct ChatTurnInspectorView: View {
     @State private var expandedPaths: Set<String> = []
     @State private var checkpointCount = 0
     @State private var showingPromoteEval = false
+    @State private var exportingTranscript = false
 
     // Inline Mid-Turn Line Steer composer state.
     @State private var steerTarget: LineSteerTarget?
@@ -192,6 +193,8 @@ struct ChatTurnInspectorView: View {
 
             Spacer(minLength: 4)
 
+            transcriptExportMenu(p: p)
+
             if let onStepIntoRun, chat?.currentRunId != nil, chat?.archived != true {
                 Button(action: onStepIntoRun) {
                     HStack(spacing: 4) {
@@ -220,6 +223,66 @@ struct ChatTurnInspectorView: View {
         .padding(.vertical, 8)
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.rowBorder).frame(height: 1)
+        }
+    }
+
+    // MARK: - Transcript Export
+
+    private func transcriptExportMenu(p: NativePalette) -> some View {
+        Menu {
+            Button("Export Transcript…") {
+                exportTranscript(includeDebugTrace: false)
+            }
+            Button("Export Debug Transcript (thoughts, tool calls, timing)…") {
+                exportTranscript(includeDebugTrace: true)
+            }
+        } label: {
+            Group {
+                if exportingTranscript {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "square.and.arrow.up")
+                        .imageScale(.small)
+                        .foregroundStyle(p.secondaryText)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(exportingTranscript || chat == nil)
+        .help("Export this chat's full transcript, optionally with the persona's thoughts, tool calls and timing")
+    }
+
+    private func exportTranscript(includeDebugTrace: Bool) {
+        guard let session = chat, let client = context.store.client, !exportingTranscript else { return }
+        exportingTranscript = true
+        Task { @MainActor in
+            defer { exportingTranscript = false }
+            do {
+                if let url = try await ChatExportHelper.exportFullTranscript(
+                    session: session,
+                    client: client,
+                    includeDebugTrace: includeDebugTrace
+                ) {
+                    context.showToast(ToastItemModel(
+                        id: "chat.transcript.export.ok",
+                        title: "Exported \(url.lastPathComponent)",
+                        tone: .success
+                    ))
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "chat.transcript.export.err",
+                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
         }
     }
 
