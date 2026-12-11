@@ -63,8 +63,8 @@ pub const SCOPE_DENY: &str = "deny";
 // store hashes and hit the host pull-through Nix cache
 // (http://cache.vesper.internal/nix) even offline.
 pub const DEFAULT_NIXPKGS_CHANNEL: &str = "nixos-unstable";
-pub const DEFAULT_NIXPKGS_REV: &str = "c555305170f8bdcc9d420912c04cdf3d6d61d08c";
-const DEFAULT_NIXPKGS_SHORT_REV: &str = "c555305";
+pub const DEFAULT_NIXPKGS_REV: &str = "a349d4b3ce421fa2a68b233bf13609665ebf0884";
+const DEFAULT_NIXPKGS_SHORT_REV: &str = "a349d4b";
 pub const LEGACY_INVALID_NIXPKGS_REV: &str = "8f3e2c1a9b4402e79c5a2c7c8d64024f50e1c9a2";
 pub const DEFAULT_AUTO_UPDATE: bool = true;
 pub const DEFAULT_REFRESH_INTERVAL_DAYS: i32 = 14;

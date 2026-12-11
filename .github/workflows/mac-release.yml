@@ -70,19 +70,19 @@ jobs:
     env:
       VESPER_IMAGES_DIR: ${{ github.workspace }}/.images
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
       # Guest binaries (vesper-guest-agent, mac, screenshot) are cross-compiled as
       # static linux/arm64 musl Rust ELFs inside Docker by scripts/build-rust-guest-agent.sh,
       # so no host Rust toolchain is needed here.
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       # The kernel only changes with its Dockerfile, config fragment or version.
       # Restore only: a cache saved from a tag can't be read by the next tag, so
       # release-caches.yml saves it from main. Keep the key identical to the one
       # there. On a miss (say, a tag pushed before that run finished) the
       # kernel is built below as before.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: |
             .images/vmlinux
@@ -100,7 +100,7 @@ jobs:
             echo "::error::agent-base.erofs is $size bytes, over GitHub's 2 GiB release asset limit"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel
           retention-days: 3
@@ -109,7 +109,7 @@ jobs:
             .images/vmlinux
             .images/vmlinux.sha256
             .images/agent-base.erofs.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rootfs
           retention-days: 3
@@ -125,7 +125,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
           fetch-depth: 0 # build-app.sh numbers the build by commit count
@@ -141,12 +141,12 @@ jobs:
         with:
           workspaces: rust
       # scripts/bundle-postgres-darwin.sh takes Postgres 17 from nixpkgs.
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
       # The kernel and the agent image's checksum go into the DMG; the image itself is downloaded on first launch.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: kernel
           path: ~/.cache/vesper/images
@@ -157,7 +157,7 @@ jobs:
       - name: Identify the Swift compiler
         id: swift
         run: echo "version=$(swift --version 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: macos/.build
           key: mac-release-build-${{ runner.os }}-${{ steps.swift.outputs.version }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/scripts/build-app.sh') }}
@@ -219,7 +219,7 @@ jobs:
         run: |
           security delete-keychain "$SIGNING_KEYCHAIN" 2>/dev/null || true
           if [ -n "$SIGNING_PROFILE" ]; then rm -f "$SIGNING_PROFILE"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dmg
           retention-days: 3
@@ -236,11 +236,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dmg
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: rootfs
           path: dist

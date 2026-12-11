@@ -3,9 +3,9 @@
 # common toolchains and both harness CLIs. Projects can extend it.
 # Nix lets a turn install any tool it needs without root (nix profile
 # install nixpkgs#protobuf).
-FROM nixos/nix:2.35.6 AS nix
+FROM nixos/nix:2.36.0 AS nix
 
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 
 # ffmpeg, numpy and Pillow let a coding chat render videos with code (chat
 # videos encode H.264 MP4s); python3-venv lets it install anything else it
@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The docker CLI only: turns get a Docker API through the runner's sandboxing
 # proxy (DOCKER_HOST), never the host's daemon or socket.
-ARG DOCKER_CLI_VERSION=29.10.1
+ARG DOCKER_CLI_VERSION=29.10.2
 RUN arch="$(uname -m)" \
  && curl -fsSL "https://download.docker.com/linux/static/stable/${arch}/docker-${DOCKER_CLI_VERSION}.tgz" \
     | tar -xz -C /usr/local/bin --strip-components=1 docker/docker
@@ -47,8 +47,8 @@ ENV NIX_REMOTE=daemon
 ENV PATH="/home/node/.nix-profile/bin:${PATH}:/nix/var/nix/profiles/default/bin"
 
 # Harness CLI versions (adapters in rust/crates/vesper-harness).
-ARG CLAUDE_CODE_VERSION=2.1.337
-ARG CODEX_VERSION=0.174.0
+ARG CLAUDE_CODE_VERSION=2.1.341
+ARG CODEX_VERSION=0.177.1
 RUN npm install -g --no-fund --no-audit \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_VERSION} \
  && npm cache clean --force
@@ -59,9 +59,9 @@ RUN npm install -g --no-fund --no-audit \
 # A failed install fails the build: an image without agy breaks every Antigravity
 # turn. Pass --build-arg INSTALL_ANTIGRAVITY=false to omit it.
 ARG INSTALL_ANTIGRAVITY=true
-ARG AGY_RELEASE=1.5.25-4542227695927296
-ARG AGY_SHA512_AMD64=b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a
-ARG AGY_SHA512_ARM64=dc0b974affde9623b159eec34d72fd48f0d220538a7fa60c68ff78615e65b732a3e02069f0c46c3c7d25493a19f9a6da6fe60dd71d35dc3eb1dc5718b747d446
+ARG AGY_RELEASE=1.5.29-4984632496750592
+ARG AGY_SHA512_AMD64=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
+ARG AGY_SHA512_ARM64=040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b
 RUN if [ "$INSTALL_ANTIGRAVITY" = true ]; then \
       set -eu; \
       arch="$(dpkg --print-architecture)"; \
@@ -81,7 +81,7 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
 
 # Browser system libraries are installed once in the image. Browser revisions
 # follow each project's Playwright lockfile and live in the persistent cache.
-ARG PLAYWRIGHT_VERSION=1.65.2
+ARG PLAYWRIGHT_VERSION=1.66.0
 RUN npx --yes playwright@${PLAYWRIGHT_VERSION} install-deps chromium
 
 # `screenshot` (rust/bins/vesper-screenshot) needs a browser in every run, whatever
@@ -93,9 +93,9 @@ RUN PLAYWRIGHT_BROWSERS_PATH=/opt/vesper/browsers \
 
 # Pinned sccache binary (musl static, verified with SHA-256) so Rust builds
 # share per-repo compiled artifacts through http://cache.vesper.internal/build/rust/.
-ARG SCCACHE_VERSION=v0.20.1
-ARG SCCACHE_SHA256_AMD64=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
-ARG SCCACHE_SHA256_ARM64=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
+ARG SCCACHE_VERSION=v0.21.0
+ARG SCCACHE_SHA256_AMD64=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
+ARG SCCACHE_SHA256_ARM64=3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
