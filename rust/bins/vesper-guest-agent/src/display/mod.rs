@@ -5,7 +5,7 @@ pub mod session;
 pub mod wayland;
 pub mod wl_wire;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,7 +23,8 @@ const DEFAULT_SCALE_X100: u16 = 200;
 const DEFAULT_WAYLAND_DISPLAY: &str = "wayland-0";
 const DEFAULT_RUNTIME_DIR: &str = "/run/user/1000";
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
-const COMPOSITOR_BOOT_TIMEOUT: Duration = Duration::from_secs(5);
+const COMPOSITOR_BOOT_TIMEOUT: Duration = Duration::from_secs(10);
+const COMPOSITOR_LOG_TAIL_BYTES: usize = 2048;
 
 /// Factory creating a fresh [`DisplayBackend`] per incoming `PORT_DISPLAY` client.
 pub type BackendFactory =
@@ -174,8 +175,9 @@ impl DesktopManager {
         prepare_runtime_dir(&info.runtime_dir)?;
         let socket_path = info.socket_path();
         let _ = std::fs::remove_file(&socket_path);
+        let log_path = info.runtime_dir.join("labwc.log");
 
-        let mut compositor = spawn_labwc(&self.compositor_bin, &info)?;
+        let mut compositor = spawn_labwc(&self.compositor_bin, &info, &log_path)?;
 
         // Wait until labwc creates `$XDG_RUNTIME_DIR/wayland-0` or exits early.
         let deadline = tokio::time::Instant::now() + COMPOSITOR_BOOT_TIMEOUT;
@@ -184,16 +186,27 @@ impl DesktopManager {
                 break;
             }
             if let Ok(Some(status)) = compositor.try_wait() {
-                return Err(format!(
-                    "labwc exited before creating Wayland socket ({status})"
-                ));
+                let tail = read_compositor_log_tail(&log_path, COMPOSITOR_LOG_TAIL_BYTES);
+                return Err(if tail.is_empty() {
+                    format!("labwc exited before creating Wayland socket ({status})")
+                } else {
+                    format!("labwc exited before creating Wayland socket ({status}): {tail}")
+                });
             }
             if tokio::time::Instant::now() >= deadline {
                 let _ = compositor.start_kill();
-                return Err(format!(
-                    "timed out waiting for Wayland socket {}",
-                    socket_path.display()
-                ));
+                let tail = read_compositor_log_tail(&log_path, COMPOSITOR_LOG_TAIL_BYTES);
+                return Err(if tail.is_empty() {
+                    format!(
+                        "timed out waiting for Wayland socket {}",
+                        socket_path.display()
+                    )
+                } else {
+                    format!(
+                        "timed out waiting for Wayland socket {}: {tail}",
+                        socket_path.display()
+                    )
+                });
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -337,19 +350,49 @@ fn prepare_runtime_dir(dir: &PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-fn spawn_labwc(bin: &str, info: &DesktopRuntimeInfo) -> Result<Child, String> {
+fn spawn_labwc(bin: &str, info: &DesktopRuntimeInfo, log_path: &Path) -> Result<Child, String> {
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.env("WLR_BACKENDS", "headless")
+    // Explicitly remove WAYLAND_DISPLAY: wlroots/labwc must bind a fresh
+    // headless socket (`wayland-0`) rather than trying to nest inside a parent
+    // Wayland display.
+    cmd.env_remove("WAYLAND_DISPLAY")
+        .env("WLR_BACKENDS", "headless")
         .env("WLR_RENDERER", "pixman")
         .env("WLR_LIBINPUT_NO_DEVICES", "1")
         .env("WLR_HEADLESS_OUTPUTS", "1")
+        .env("WLR_NO_HARDWARE_CURSORS", "1")
+        .env("LIBSEAT_BACKEND", "noop")
+        .env("XDG_CONFIG_HOME", "/etc/xdg")
         .env("XDG_RUNTIME_DIR", &info.runtime_dir)
-        .env("WAYLAND_DISPLAY", &info.wayland_display)
         .env("HOME", "/home/node")
         .env("USER", "node")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit());
+        .stdin(std::process::Stdio::null());
+
+    if let Ok(stderr_file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_path)
+    {
+        #[cfg(target_os = "linux")]
+        {
+            if unsafe { libc::geteuid() } == 0
+                && let Ok(cpath) = std::ffi::CString::new(log_path.as_os_str().as_encoded_bytes())
+            {
+                // SAFETY: valid NUL-terminated path for chown(2).
+                let _ = unsafe { libc::chown(cpath.as_ptr(), 1000, 1000) };
+            }
+        }
+        if let Ok(stdout_file) = stderr_file.try_clone() {
+            cmd.stdout(std::process::Stdio::from(stdout_file));
+        } else {
+            cmd.stdout(std::process::Stdio::null());
+        }
+        cmd.stderr(std::process::Stdio::from(stderr_file));
+    } else {
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -360,6 +403,23 @@ fn spawn_labwc(bin: &str, info: &DesktopRuntimeInfo) -> Result<Child, String> {
 
     cmd.spawn()
         .map_err(|e| format!("spawn compositor {bin}: {e}"))
+}
+
+fn read_compositor_log_tail(log_path: &Path, max_bytes: usize) -> String {
+    let Ok(bytes) = std::fs::read(log_path) else {
+        return String::new();
+    };
+    let slice = if bytes.len() > max_bytes {
+        &bytes[bytes.len() - max_bytes..]
+    } else {
+        &bytes[..]
+    };
+    String::from_utf8_lossy(slice)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 fn spawn_audio_daemons(info: &DesktopRuntimeInfo) -> Vec<Child> {
@@ -406,4 +466,91 @@ fn spawn_session_cmd(script: &str, info: &DesktopRuntimeInfo) -> Result<Child, S
 
     cmd.spawn()
         .map_err(|e| format!("spawn desktop session cmd: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn test_manager_with_compositor(
+        runtime_dir: PathBuf,
+        compositor_bin: String,
+    ) -> DesktopManager {
+        DesktopManager {
+            state: Mutex::new(None),
+            backend_factory: Arc::new(|_| Err("unused in compositor spawn test".to_owned())),
+            runtime_dir,
+            compositor_bin,
+        }
+    }
+
+    #[tokio::test]
+    async fn start_desktop_unsets_wayland_display_and_surfaces_labwc_stderr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime_dir = tmp.path().join("run");
+        let fake_bin = tmp.path().join("fake-labwc");
+        std::fs::write(
+            &fake_bin,
+            "#!/bin/sh\n\
+             if [ -n \"${WAYLAND_DISPLAY:-}\" ]; then\n\
+               echo \"BUG: WAYLAND_DISPLAY was set to $WAYLAND_DISPLAY\" >&2\n\
+               exit 99\n\
+             fi\n\
+             echo \"backend=$WLR_BACKENDS renderer=$WLR_RENDERER seat=$LIBSEAT_BACKEND cursors=$WLR_NO_HARDWARE_CURSORS\" >&2\n\
+             echo \"fatal: simulated compositor error\" >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mgr = test_manager_with_compositor(runtime_dir, fake_bin.display().to_string());
+        let err = mgr
+            .start_desktop(StartDesktopReq::default())
+            .await
+            .expect_err("fake compositor exiting 1 must return an error");
+
+        assert!(
+            !err.contains("BUG: WAYLAND_DISPLAY"),
+            "WAYLAND_DISPLAY must be unset for labwc; got: {err}"
+        );
+        assert!(
+            err.contains("backend=headless renderer=pixman seat=noop cursors=1"),
+            "expected headless wlroots env vars in diagnostics; got: {err}"
+        );
+        assert!(
+            err.contains("fatal: simulated compositor error"),
+            "expected labwc stderr tail in error; got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_desktop_succeeds_when_compositor_binds_socket_without_wayland_display() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime_dir = tmp.path().join("run");
+        let fake_bin = tmp.path().join("fake-labwc-ok");
+        std::fs::write(
+            &fake_bin,
+            "#!/bin/sh\n\
+             if [ -n \"${WAYLAND_DISPLAY:-}\" ]; then exit 99; fi\n\
+             : > \"$XDG_RUNTIME_DIR/wayland-0\"\n\
+             sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mgr = test_manager_with_compositor(runtime_dir, fake_bin.display().to_string());
+        let resp = mgr
+            .start_desktop(StartDesktopReq {
+                width: 1280,
+                height: 800,
+                scale_x100: 200,
+                session_cmd: "true".to_owned(),
+            })
+            .await
+            .expect("fake compositor creating wayland-0 must succeed");
+        assert_eq!(resp.wayland_display, "wayland-0");
+        assert_eq!(resp.port, PORT_DISPLAY);
+        mgr.stop_desktop().await.unwrap();
+    }
 }

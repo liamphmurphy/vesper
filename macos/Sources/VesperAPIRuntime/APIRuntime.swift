@@ -6,7 +6,7 @@ import Foundation
 public enum API {}
 
 /// How the shell's own calls fail. 401 and 403 are `.unauthorized` (the session is gone).
-public enum APIError: Error, Equatable, Sendable {
+public enum APIError: Error, LocalizedError, Equatable, Sendable {
     case unauthorized
     case http(status: Int, message: String)
     case timeout
@@ -27,6 +27,8 @@ public enum APIError: Error, Equatable, Sendable {
         case .encoding: return "Vesper couldn't send that."
         }
     }
+
+    public var errorDescription: String? { userMessage }
 }
 
 // MARK: Values

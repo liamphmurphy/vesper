@@ -74,6 +74,17 @@ pub fn runtime_services_from_egress(egress_cfg: EgressConfig) -> VmRuntimeServic
     }
 }
 
+/// Returns true when `path` contains the ext4 superblock magic (`0xEF53` LE at
+/// byte offset `1024 + 0x38`).
+pub fn has_ext4_magic(path: &Path) -> bool {
+    use std::os::unix::fs::FileExt;
+    let Ok(f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 2];
+    f.read_exact_at(&mut buf, 1024 + 0x38).is_ok() && buf == [0x53, 0xEF]
+}
+
 /// Ensures a sparse ext4 overlay image exists at `path` with apparent length
 /// `size_bytes`. Formats it via `mkfs.ext4` when available on the host; on
 /// hosts without `mkfs.ext4` (or in unit tests), retains the sparse file.
@@ -310,5 +321,23 @@ mod tests {
 
         assert!(build_host_virtiofs_shares(&["relative/path".into()]).is_err());
         assert!(build_host_virtiofs_shares(&["/nonexistent/vesper/path/12345".into()]).is_err());
+    }
+
+    #[test]
+    fn has_ext4_magic_distinguishes_zeroed_sparse_from_formatted_image() {
+        use std::os::unix::fs::FileExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("overlay.ext4");
+        let f = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&disk)
+            .unwrap();
+        f.set_len(2 * 1024 * 1024).unwrap();
+        assert!(!has_ext4_magic(&disk));
+        f.write_all_at(&[0x53, 0xEF], 1024 + 0x38).unwrap();
+        assert!(has_ext4_magic(&disk));
     }
 }

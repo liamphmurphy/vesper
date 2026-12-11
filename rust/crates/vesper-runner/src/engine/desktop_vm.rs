@@ -554,6 +554,18 @@ impl DesktopVmManager {
         }
     }
 
+    fn resolved_desktop_rootfs_path(&self) -> PathBuf {
+        if self
+            .cfg
+            .desktop_rootfs_path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return self.cfg.desktop_rootfs_path.clone();
+        }
+        resolve_desktop_rootfs_path(&self.cfg.desktop_rootfs_path)
+    }
+
     async fn boot_linux_vm(
         &self,
         info: &DesktopVmInfo,
@@ -565,16 +577,19 @@ impl DesktopVmManager {
                 self.cfg.kernel_path.display()
             ));
         }
-        if !self.cfg.desktop_rootfs_path.exists() {
+        let desktop_rootfs_path = self.resolved_desktop_rootfs_path();
+        if !desktop_rootfs_path.exists() {
             return Err(format!(
                 "desktop rootfs image missing at {} — run deploy/microvm/build-images.sh --desktop-rootfs",
-                self.cfg.desktop_rootfs_path.display()
+                desktop_rootfs_path.display()
             ));
         }
         let overlay = self.ensure_overlay_disk(&info.id)?;
+        let needs_overlay_format =
+            !self.cfg.driver.is_memory() && !vm_runtime::has_ext4_magic(&overlay);
         let mut drives = vec![
             DriveSpec {
-                path: self.cfg.desktop_rootfs_path.clone(),
+                path: desktop_rootfs_path,
                 read_only: true,
             },
             DriveSpec {
@@ -593,8 +608,9 @@ impl DesktopVmManager {
 
         let vm_cfg = VmConfig {
             kernel_path: self.cfg.kernel_path.clone(),
-            command_line: "console=hvc0 root=/dev/vda ro rootfstype=erofs init=/sbin/init quiet"
-                .to_owned(),
+            // Leave empty so the driver (VesperVZ / KVM) uses its tested default
+            // kernel command line with console diagnostics instead of `quiet`.
+            command_line: String::new(),
             macos: None,
             cpus: info.cpus.clamp(1, 16),
             memory_bytes: info.memory_mb.clamp(512, 65536) << 20,
@@ -609,6 +625,11 @@ impl DesktopVmManager {
             .start(vm_cfg)
             .await
             .map_err(|e| format!("boot desktop microVM: {e}"))?;
+
+        if needs_overlay_format && let Err(e) = format_and_mount_home_overlay(&vm).await {
+            let _ = vm.stop().await;
+            return Err(e);
+        }
 
         if let Some(rt) = &self.cfg.runtime
             && let Err(e) = vm_runtime::bootstrap_guest_runtime(&vm, rt).await
@@ -641,7 +662,7 @@ impl DesktopVmManager {
 
 impl DesktopVmBackend for DesktopVmManager {
     fn capabilities(&self) -> DesktopCapabilities {
-        let has_image = self.cfg.desktop_rootfs_path.exists();
+        let has_image = self.resolved_desktop_rootfs_path().exists();
         DesktopCapabilities {
             available: true,
             has_desktop_image: has_image,
@@ -1217,11 +1238,65 @@ fn build_dev_overlay_script(req: &DesktopDevOverlayReq) -> String {
     lines.join("\n")
 }
 
+/// Formats an uninitialized sparse `/dev/vdb` overlay disk as `ext4` (`vesper-home`)
+/// inside the newly booted guest (needed on macOS hosts lacking `mkfs.ext4`) and
+/// mounts it on `/home/node` immediately so even the first session persists.
+async fn format_and_mount_home_overlay(vm: &Arc<dyn Vm>) -> Result<(), String> {
+    let client = vm.client();
+    let mut proc = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.start_exec(&ExecReq {
+            argv: vec![
+                "/bin/sh".into(),
+                "-ec".into(),
+                "/sbin/mkfs.ext4 -L vesper-home -F -q /dev/vdb && mkdir -p /home/node && mount -t ext4 -o noatime,nosuid,nodev /dev/vdb /home/node && chown 1000:1000 /home/node".into(),
+            ],
+            ..ExecReq::default()
+        }),
+    )
+    .await
+    .map_err(|_| "timed out starting ext4 overlay formatter".to_owned())?
+    .map_err(|e| format!("start ext4 overlay formatter: {e}"))?;
+
+    let mut out_rx = proc.take_stdout();
+    let mut err_rx = proc.take_stderr();
+    let out_task = tokio::spawn(async move {
+        if let Some(ref mut r) = out_rx {
+            let _ = tokio::io::copy(r, &mut tokio::io::sink()).await;
+        }
+    });
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = err_rx {
+            use tokio::io::AsyncReadExt;
+            let _ = r.take(16 << 10).read_to_end(&mut buf).await;
+        }
+        buf
+    });
+
+    let exit = tokio::time::timeout(Duration::from_secs(30), proc.wait())
+        .await
+        .map_err(|_| "timed out formatting desktop home overlay (/dev/vdb)".to_owned())?
+        .map_err(|e| format!("wait for ext4 overlay formatter: {e}"))?;
+    let _ = out_task.await;
+    let err_bytes = err_task.await.unwrap_or_default();
+    if exit.code != 0 {
+        let stderr = String::from_utf8_lossy(&err_bytes);
+        return Err(format!(
+            "format desktop home overlay (/dev/vdb) exited {}: {}",
+            exit.code,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Resolves the `desktop-base.erofs` image path:
 /// 1. Explicit `VESPER_DESKTOP_ROOTFS_PATH` env var override
 /// 2. Sibling `desktop-base.erofs` adjacent to `agent-base.erofs` (if present)
-/// 3. `~/.cache/vesper/images/desktop-base.erofs` built by `make mac-app` / `build-images.sh`
-/// 4. Fallback sibling path adjacent to `agent-base.erofs`
+/// 3. `$VESPER_IMAGES_DIR/desktop-base.erofs` (if set and present)
+/// 4. `~/.cache/vesper/images/desktop-base.erofs` built by `make mac-app` / `build-images.sh`
+/// 5. Fallback sibling path adjacent to `agent-base.erofs`
 pub fn resolve_desktop_rootfs_path(agent_rootfs_path: &Path) -> PathBuf {
     if let Ok(override_path) = std::env::var("VESPER_DESKTOP_ROOTFS_PATH")
         && !override_path.trim().is_empty()
@@ -1234,6 +1309,17 @@ pub fn resolve_desktop_rootfs_path(agent_rootfs_path: &Path) -> PathBuf {
     );
     if sibling.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         return sibling;
+    }
+    if let Ok(images_dir) = std::env::var("VESPER_IMAGES_DIR")
+        && !images_dir.trim().is_empty()
+    {
+        let candidate = PathBuf::from(images_dir.trim()).join("desktop-base.erofs");
+        if candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return candidate;
+        }
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
@@ -2118,5 +2204,25 @@ mod tests {
             mgr.get_desktop(&vm.id).await.unwrap().state,
             DesktopVmState::Stopped
         );
+    }
+
+    #[test]
+    fn capabilities_pick_up_desktop_rootfs_built_after_manager_init() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = tmp.path().join("vmlinux");
+        let rootfs = tmp.path().join("desktop-base.erofs");
+        fs::write(&kernel, b"fake-kernel").unwrap();
+
+        let mgr = DesktopVmManager::new(DesktopVmManagerConfig {
+            driver: Arc::new(MemDriver::new()),
+            state_dir: tmp.path().join("state"),
+            kernel_path: kernel,
+            desktop_rootfs_path: rootfs.clone(),
+            runtime: None,
+        });
+        assert!(!mgr.capabilities().has_desktop_image);
+
+        fs::write(&rootfs, b"fake-erofs").unwrap();
+        assert!(mgr.capabilities().has_desktop_image);
     }
 }
