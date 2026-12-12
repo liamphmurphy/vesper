@@ -982,11 +982,6 @@ impl MicroVm {
             .map(|c| Arc::clone(c).router())
     }
 
-    #[cfg(test)]
-    pub(crate) fn st_run_vm(&self, run_id: &str) -> Arc<RunVm> {
-        self.run_vm(run_id)
-    }
-
     fn run_vm(&self, run_id: &str) -> Arc<RunVm> {
         let mut r = lock(&self.st.runs);
         r.vms

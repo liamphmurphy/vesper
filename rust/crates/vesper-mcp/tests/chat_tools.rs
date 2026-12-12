@@ -28,7 +28,6 @@ struct Harness {
     persona: Uuid,
     other_persona: Uuid,
     space: Uuid,
-    chat_id: Uuid,
     run_id: Uuid,
 }
 
@@ -117,7 +116,7 @@ impl Harness {
         .await
         .unwrap();
 
-        let chat_id: Uuid = sqlx::query_scalar(
+        let _: Uuid = sqlx::query_scalar(
             "INSERT INTO chat_sessions \
              (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id, space_id) \
              VALUES ($1, '', $2, $3, 'claude', 'sonnet', $4, 'running', $5, $6) \
@@ -152,7 +151,6 @@ impl Harness {
             persona,
             other_persona,
             space,
-            chat_id,
             run_id,
         })
     }
