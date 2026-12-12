@@ -337,8 +337,8 @@ struct KnowledgeBaseView: View {
 
         do {
             if let baseId, !baseId.isEmpty {
-                async let baseFetch = client.send(KnowledgeBasesAPI.getBase(id: baseId))
-                async let rowsFetch = client.send(KnowledgeBasesAPI.getBaseRows(id: baseId))
+                async let baseFetch = KnowledgeBasesAPI.getBase(id: baseId, using: client)
+                async let rowsFetch = KnowledgeBasesAPI.getBaseRows(id: baseId, using: client)
                 let (fetchedBase, fetchedRows) = try await (baseFetch, rowsFetch)
                 savedBase = fetchedBase
                 result = fetchedRows
@@ -356,7 +356,7 @@ struct KnowledgeBaseView: View {
                     includeAgent: controller.viewMode == .agent ? true : nil,
                     view: viewType
                 )
-                let fetchedRows = try await client.send(KnowledgeBasesAPI.queryBase(spec: spec))
+                let fetchedRows = try await KnowledgeBasesAPI.queryBase(spec: spec, using: client)
                 result = fetchedRows
                 viewType = fetchedRows.viewType
                 groupBy = fetchedRows.spec.groupBy
@@ -383,7 +383,7 @@ struct KnowledgeBaseView: View {
         loadError = nil
         defer { isLoading = false }
         do {
-            let fetched = try await client.send(KnowledgeBasesAPI.queryBase(spec: currentSpec()))
+            let fetched = try await KnowledgeBasesAPI.queryBase(spec: currentSpec(), using: client)
             result = fetched
         } catch {
             context.showToast(ToastItemModel(
@@ -416,10 +416,10 @@ struct KnowledgeBaseView: View {
             spec: currentSpec()
         )
         do {
-            let updated = try await context.store.mutate(
-                KnowledgeBasesAPI.updateBase(id: saved.id, input),
-                invalidating: KnowledgeBasesAPI.invalidation
-            )
+            let savedId = saved.id
+            let updated = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+                try await KnowledgeBasesAPI.updateBase(id: savedId, input, using: $0)
+            }
             savedBase = updated
             _ = await context.store.refetch(KnowledgeShellController.basesRequest)
             context.showToast(ToastItemModel(
@@ -450,10 +450,9 @@ struct KnowledgeBaseView: View {
         }
 
         do {
-            let resp = try await context.store.mutate(
-                KnowledgeBasesAPI.updateCells([update]),
-                invalidating: KnowledgeBasesAPI.invalidation
-            )
+            let resp = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+                try await KnowledgeBasesAPI.updateCells([update], using: $0)
+            }
             if let serverRow = resp.updated.first, var current = result {
                 if let idx = current.rows.firstIndex(where: { $0.id == serverRow.id }) {
                     current.rows[idx] = serverRow
@@ -495,10 +494,9 @@ struct KnowledgeBaseView: View {
         let update = KnowledgeBaseLogic.cellUpdateForMove(rowId: rowId, toGroupKey: targetGroupKey, groupByField: field)
 
         do {
-            _ = try await context.store.mutate(
-                KnowledgeBasesAPI.updateCells([update]),
-                invalidating: KnowledgeBasesAPI.invalidation
-            )
+            _ = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+                try await KnowledgeBasesAPI.updateCells([update], using: $0)
+            }
         } catch {
             result = previous
             context.showToast(ToastItemModel(
@@ -647,7 +645,7 @@ struct InlineBaseBlockView: View {
         loadError = nil
         defer { isLoading = false }
         do {
-            let fetched = try await client.send(KnowledgeBasesAPI.queryBase(raw: rawSpec))
+            let fetched = try await KnowledgeBasesAPI.queryBase(raw: rawSpec, using: client)
             result = fetched
             viewType = fetched.viewType
             activeSort = fetched.spec.sort?.first
@@ -663,10 +661,9 @@ struct InlineBaseBlockView: View {
             ? KnowledgeBaseCellUpdate(pageId: pageId, set: [key: value!], unset: nil)
             : KnowledgeBaseCellUpdate(pageId: pageId, set: nil, unset: [key])
         do {
-            _ = try await context.store.mutate(
-                KnowledgeBasesAPI.updateCells([update]),
-                invalidating: KnowledgeBasesAPI.invalidation
-            )
+            _ = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+                try await KnowledgeBasesAPI.updateCells([update], using: $0)
+            }
         } catch {
             result = previous
             context.showToast(ToastItemModel(
@@ -685,10 +682,9 @@ struct InlineBaseBlockView: View {
         result = KnowledgeBaseLogic.moveCard(in: previous, rowId: rowId, toGroupKey: targetGroupKey, groupByField: field)
         let update = KnowledgeBaseLogic.cellUpdateForMove(rowId: rowId, toGroupKey: targetGroupKey, groupByField: field)
         do {
-            _ = try await context.store.mutate(
-                KnowledgeBasesAPI.updateCells([update]),
-                invalidating: KnowledgeBasesAPI.invalidation
-            )
+            _ = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+                try await KnowledgeBasesAPI.updateCells([update], using: $0)
+            }
         } catch {
             result = previous
             context.showToast(ToastItemModel(
@@ -1690,10 +1686,9 @@ struct KnowledgeBaseFormSheet: View {
             spec: spec
         )
         do {
-            let created = try await context.store.mutate(
-                KnowledgeBasesAPI.createBase(input),
-                invalidating: KnowledgeBasesAPI.invalidation
-            )
+            let created = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+                try await KnowledgeBasesAPI.createBase(input, using: $0)
+            }
             await onCreated(created)
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription

@@ -39,7 +39,7 @@ chmod 0755 "${res_dir}/bin/vesper"
 # The Swift package links the Rust client core (macos/Package.swift), so SwiftPM can't load it
 # until VesperClientFFI is staged. Skips when current.
 if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
-  "${repo_root}/scripts/build-rust-apple.sh"
+  "${repo_root}/scripts/build-rust-apple.sh" --macos-only
 fi
 
 # Stage the native Apple Silicon Vision matting CLI if Swift is available on macOS
@@ -90,7 +90,9 @@ fi
 # vesper-codegraph (polyglot tree-sitter symbol indexer + native grep).
 if command -v cargo >/dev/null 2>&1; then
   echo "Building Rust sidecar helpers (vesper-sandbox, vesper-codegraph)..."
-  cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release --bins
+  cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release \
+    -p vesper-sandbox --bin vesper-sandbox \
+    -p vesper-codegraph --bin vesper-codegraph
 fi
 for rust_bin in vesper-sandbox vesper-codegraph; do
   if [[ -x "${repo_root}/rust/target/release/${rust_bin}" ]]; then

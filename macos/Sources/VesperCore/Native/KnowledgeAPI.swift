@@ -4,18 +4,38 @@ import VesperClient
 private enum KnowledgeAPIRust {
     static func classify(_ embed: KnowledgeEmbed) -> KnApiEmbedClassification {
         knApiClassifyEmbed(input: KnApiEmbedClassifyInput(
-            refVal: embed.ref,
-            kind: embed.kind,
-            title: embed.title,
-            markdown: embed.markdown,
-            url: embed.url,
-            contentType: embed.contentType,
-            available: embed.available
+            refVal: embed.ref, kind: embed.kind, title: embed.title,
+            markdown: embed.markdown, url: embed.url, contentType: embed.contentType, available: embed.available
         ))
     }
 
     static func buildPath(_ route: String, id: String? = nil, versionId: String? = nil) -> String {
         knApiBuildPath(route: route, id: id, versionId: versionId) ?? "/api/v1/knowledge"
+    }
+
+    static func decodeProperties(_ json: String) -> [String: JSONValue] {
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    static func mapPageRow(_ r: ApiKnPageRow) -> KnowledgePageRow {
+        KnowledgePageRow(
+            id: r.id, title: r.title, path: r.path,
+            audience: KnowledgeAudience(rawValue: knApiNormalizeAudience(raw: r.audience)) ?? .private,
+            summary: r.summary, properties: decodeProperties(r.propertiesJson),
+            updatedAt: r.updatedAt, versionId: r.versionId,
+            pending: Int(r.pending), unresolved: Int(r.unresolved), wordCount: Int(r.wordCount),
+            kind: KnowledgePageKind(rawValue: knApiNormalizePageKind(raw: r.kind)) ?? .document,
+            canvasId: r.canvasId, sheetWorkbookId: r.sheetWorkbookId
+        )
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func opt<T: Decodable>(_ key: Key, _ fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
     }
 }
 
@@ -28,24 +48,18 @@ public enum KnowledgeAudience: String, Codable, Sendable, CaseIterable, Hashable
 
     public init(from decoder: any Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        let normalized = knApiNormalizeAudience(raw: raw)
-        self = KnowledgeAudience(rawValue: normalized) ?? .private
+        self = KnowledgeAudience(rawValue: knApiNormalizeAudience(raw: raw)) ?? .private
     }
 }
 
 public enum KnowledgePageKind: String, Codable, Sendable, CaseIterable, Hashable {
-    case document
-    case sheet
-    case deck
-    case design
+    case document, sheet, deck, design
 
     public init(from decoder: any Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        let normalized = knApiNormalizePageKind(raw: raw)
-        self = KnowledgePageKind(rawValue: normalized) ?? .document
+        self = KnowledgePageKind(rawValue: knApiNormalizePageKind(raw: raw)) ?? .document
     }
 }
-
 
 // MARK: - Pages, Embeds, Reviews & Versions
 
@@ -66,61 +80,33 @@ public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifi
     public var sheetWorkbookId: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, path, audience, summary, properties
-        case updatedAt = "updated_at"
-        case versionId = "version_id"
-        case pending, unresolved, kind
-        case wordCount = "word_count"
-        case canvasId = "canvas_id"
-        case sheetWorkbookId = "sheet_workbook_id"
+        case id, title, path, audience, summary, properties, pending, unresolved, kind
+        case updatedAt = "updated_at", versionId = "version_id", wordCount = "word_count"
+        case canvasId = "canvas_id", sheetWorkbookId = "sheet_workbook_id"
     }
 
     public init(
-        id: String,
-        title: String,
-        path: String,
-        audience: KnowledgeAudience = .private,
-        summary: String = "",
-        properties: [String: JSONValue] = [:],
-        updatedAt: String = "",
-        versionId: String? = nil,
-        pending: Int = 0,
-        unresolved: Int = 0,
-        wordCount: Int = 0,
-        kind: KnowledgePageKind = .document,
-        canvasId: String? = nil,
-        sheetWorkbookId: String? = nil
+        id: String, title: String, path: String, audience: KnowledgeAudience = .private,
+        summary: String = "", properties: [String: JSONValue] = [:], updatedAt: String = "",
+        versionId: String? = nil, pending: Int = 0, unresolved: Int = 0, wordCount: Int = 0,
+        kind: KnowledgePageKind = .document, canvasId: String? = nil, sheetWorkbookId: String? = nil
     ) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.audience = audience
-        self.summary = summary
-        self.properties = properties
-        self.updatedAt = updatedAt
-        self.versionId = versionId
-        self.pending = pending
-        self.unresolved = unresolved
-        self.wordCount = wordCount
-        self.kind = kind
-        self.canvasId = canvasId
+        self.id = id; self.title = title; self.path = path; self.audience = audience
+        self.summary = summary; self.properties = properties; self.updatedAt = updatedAt
+        self.versionId = versionId; self.pending = pending; self.unresolved = unresolved
+        self.wordCount = wordCount; self.kind = kind; self.canvasId = canvasId
         self.sheetWorkbookId = sheetWorkbookId
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
-        audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
-        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
-        properties = try c.decodeIfPresent([String: JSONValue].self, forKey: .properties) ?? [:]
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        title = try c.opt(.title, ""); path = try c.opt(.path, "")
+        audience = try c.opt(.audience, .private); summary = try c.opt(.summary, "")
+        properties = try c.opt(.properties, [:]); updatedAt = try c.opt(.updatedAt, "")
         versionId = try c.decodeIfPresent(String.self, forKey: .versionId)
-        pending = try c.decodeIfPresent(Int.self, forKey: .pending) ?? 0
-        unresolved = try c.decodeIfPresent(Int.self, forKey: .unresolved) ?? 0
-        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
-        kind = try c.decodeIfPresent(KnowledgePageKind.self, forKey: .kind) ?? .document
+        pending = try c.opt(.pending, 0); unresolved = try c.opt(.unresolved, 0)
+        wordCount = try c.opt(.wordCount, 0); kind = try c.opt(.kind, .document)
         canvasId = try c.decodeIfPresent(String.self, forKey: .canvasId)
         sheetWorkbookId = try c.decodeIfPresent(String.self, forKey: .sheetWorkbookId)
     }
@@ -137,16 +123,12 @@ public struct KnowledgePageTable: Codable, Sendable, Equatable {
     }
 
     public init(columns: [String] = [], rows: [KnowledgePageRow] = [], hasMore: Bool = false) {
-        self.columns = columns
-        self.rows = rows
-        self.hasMore = hasMore
+        self.columns = columns; self.rows = rows; self.hasMore = hasMore
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        columns = try c.decodeIfPresent([String].self, forKey: .columns) ?? []
-        rows = try c.decodeIfPresent([KnowledgePageRow].self, forKey: .rows) ?? []
-        hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+        columns = try c.opt(.columns, []); rows = try c.opt(.rows, []); hasMore = try c.opt(.hasMore, false)
     }
 }
 
@@ -167,43 +149,21 @@ public struct KnowledgePageQuery: Encodable, Sendable, Equatable {
     public var offset: Int?
 
     public init(
-        text: String? = nil,
-        folder: String? = nil,
-        tag: String? = nil,
-        audience: KnowledgeAudience? = nil,
-        properties: [String: JSONValue]? = nil,
-        after: String? = nil,
-        before: String? = nil,
-        linksTo: String? = nil,
-        orphans: Bool? = nil,
-        unresolved: Bool? = nil,
-        includeAgent: Bool? = nil,
-        kind: KnowledgePageKind? = nil,
-        limit: Int? = nil,
-        offset: Int? = nil
+        text: String? = nil, folder: String? = nil, tag: String? = nil,
+        audience: KnowledgeAudience? = nil, properties: [String: JSONValue]? = nil,
+        after: String? = nil, before: String? = nil, linksTo: String? = nil,
+        orphans: Bool? = nil, unresolved: Bool? = nil, includeAgent: Bool? = nil,
+        kind: KnowledgePageKind? = nil, limit: Int? = nil, offset: Int? = nil
     ) {
-        self.text = text
-        self.folder = folder
-        self.tag = tag
-        self.audience = audience
-        self.properties = properties
-        self.after = after
-        self.before = before
-        self.linksTo = linksTo
-        self.orphans = orphans
-        self.unresolved = unresolved
-        self.includeAgent = includeAgent
-        self.kind = kind
-        self.limit = limit
-        self.offset = offset
+        self.text = text; self.folder = folder; self.tag = tag; self.audience = audience
+        self.properties = properties; self.after = after; self.before = before
+        self.linksTo = linksTo; self.orphans = orphans; self.unresolved = unresolved
+        self.includeAgent = includeAgent; self.kind = kind; self.limit = limit; self.offset = offset
     }
 
     enum CodingKeys: String, CodingKey {
-        case text, folder, tag, audience, properties, after, before
-        case linksTo = "links_to"
-        case orphans, unresolved
-        case includeAgent = "include_agent"
-        case kind, limit, offset
+        case text, folder, tag, audience, properties, after, before, orphans, unresolved, kind, limit, offset
+        case linksTo = "links_to", includeAgent = "include_agent"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -226,24 +186,12 @@ public struct KnowledgePageQuery: Encodable, Sendable, Equatable {
 }
 
 extension KnowledgeEmbed {
-    public var isImageEmbed: Bool {
-        KnowledgeAPIRust.classify(self).isImage
-    }
-    public var isVideoEmbed: Bool {
-        KnowledgeAPIRust.classify(self).isVideo
-    }
-    public var isAudioEmbed: Bool {
-        KnowledgeAPIRust.classify(self).isAudio
-    }
-    public var isPDFEmbed: Bool {
-        KnowledgeAPIRust.classify(self).isPdf
-    }
-    public var isFileEmbed: Bool {
-        KnowledgeAPIRust.classify(self).isFile
-    }
-    public var hasInlinePreview: Bool {
-        KnowledgeAPIRust.classify(self).hasInlinePreview
-    }
+    public var isImageEmbed: Bool { KnowledgeAPIRust.classify(self).isImage }
+    public var isVideoEmbed: Bool { KnowledgeAPIRust.classify(self).isVideo }
+    public var isAudioEmbed: Bool { KnowledgeAPIRust.classify(self).isAudio }
+    public var isPDFEmbed: Bool { KnowledgeAPIRust.classify(self).isPdf }
+    public var isFileEmbed: Bool { KnowledgeAPIRust.classify(self).isFile }
+    public var hasInlinePreview: Bool { KnowledgeAPIRust.classify(self).hasInlinePreview }
 }
 
 public struct KnowledgePageChange: Codable, Sendable, Equatable {
@@ -261,18 +209,13 @@ public struct KnowledgePageChange: Codable, Sendable, Equatable {
         return nil
     }
 
-    public init(raw: [String: JSONValue] = [:]) {
-        self.raw = raw
-    }
+    public init(raw: [String: JSONValue] = [:]) { self.raw = raw }
 
     public init(from decoder: any Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        raw = (try? c.decode([String: JSONValue].self)) ?? [:]
+        raw = (try? decoder.singleValueContainer().decode([String: JSONValue].self)) ?? [:]
     }
 
-    public func encode(to encoder: any Encoder) throws {
-        try raw.encode(to: encoder)
-    }
+    public func encode(to encoder: any Encoder) throws { try raw.encode(to: encoder) }
 }
 
 public struct KnowledgeReview: Codable, Sendable, Equatable, Identifiable {
@@ -284,37 +227,25 @@ public struct KnowledgeReview: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: String
 
     enum CodingKeys: String, CodingKey {
-        case id, state
-        case reviewState = "review_state"
-        case changes
-        case authorId = "author_id"
-        case createdAt = "created_at"
+        case id, state, changes
+        case reviewState = "review_state", authorId = "author_id", createdAt = "created_at"
     }
 
     public init(
-        id: String,
-        state: String,
-        reviewState: String? = nil,
-        changes: [KnowledgePageChange] = [],
-        authorId: String = "",
-        createdAt: String = ""
+        id: String, state: String, reviewState: String? = nil,
+        changes: [KnowledgePageChange] = [], authorId: String = "", createdAt: String = ""
     ) {
-        self.id = id
-        self.state = state
-        self.reviewState = reviewState
-        self.changes = changes
-        self.authorId = authorId
-        self.createdAt = createdAt
+        self.id = id; self.state = state; self.reviewState = reviewState
+        self.changes = changes; self.authorId = authorId; self.createdAt = createdAt
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        state = try c.opt(.state, "")
         reviewState = try c.decodeIfPresent(String.self, forKey: .reviewState)
-        changes = try c.decodeIfPresent([KnowledgePageChange].self, forKey: .changes) ?? []
-        authorId = try c.decodeIfPresent(String.self, forKey: .authorId) ?? ""
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        changes = try c.opt(.changes, [])
+        authorId = try c.opt(.authorId, ""); createdAt = try c.opt(.createdAt, "")
     }
 }
 
@@ -332,56 +263,30 @@ public struct PendingKnowledgeReview: Codable, Sendable, Equatable, Identifiable
     public var createdAt: String
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case pageId = "page_id"
-        case pageTitle = "page_title"
-        case pagePath = "page_path"
-        case audience, state
-        case reviewState = "review_state"
-        case changes, note
-        case authorId = "author_id"
-        case createdAt = "created_at"
+        case id, audience, state, changes, note
+        case pageId = "page_id", pageTitle = "page_title", pagePath = "page_path"
+        case reviewState = "review_state", authorId = "author_id", createdAt = "created_at"
     }
 
     public init(
-        id: String,
-        pageId: String,
-        pageTitle: String,
-        pagePath: String = "",
-        audience: KnowledgeAudience = .private,
-        state: String = "suggested",
-        reviewState: String? = "pending",
-        changes: [KnowledgePageChange] = [],
-        note: String = "",
-        authorId: String = "",
-        createdAt: String = ""
+        id: String, pageId: String, pageTitle: String, pagePath: String = "",
+        audience: KnowledgeAudience = .private, state: String = "suggested",
+        reviewState: String? = "pending", changes: [KnowledgePageChange] = [],
+        note: String = "", authorId: String = "", createdAt: String = ""
     ) {
-        self.id = id
-        self.pageId = pageId
-        self.pageTitle = pageTitle
-        self.pagePath = pagePath
-        self.audience = audience
-        self.state = state
-        self.reviewState = reviewState
-        self.changes = changes
-        self.note = note
-        self.authorId = authorId
-        self.createdAt = createdAt
+        self.id = id; self.pageId = pageId; self.pageTitle = pageTitle; self.pagePath = pagePath
+        self.audience = audience; self.state = state; self.reviewState = reviewState
+        self.changes = changes; self.note = note; self.authorId = authorId; self.createdAt = createdAt
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        pageId = try c.decode(String.self, forKey: .pageId)
-        pageTitle = try c.decodeIfPresent(String.self, forKey: .pageTitle) ?? ""
-        pagePath = try c.decodeIfPresent(String.self, forKey: .pagePath) ?? ""
-        audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
-        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        id = try c.decode(String.self, forKey: .id); pageId = try c.decode(String.self, forKey: .pageId)
+        pageTitle = try c.opt(.pageTitle, ""); pagePath = try c.opt(.pagePath, "")
+        audience = try c.opt(.audience, .private); state = try c.opt(.state, "")
         reviewState = try c.decodeIfPresent(String.self, forKey: .reviewState)
-        changes = try c.decodeIfPresent([KnowledgePageChange].self, forKey: .changes) ?? []
-        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
-        authorId = try c.decodeIfPresent(String.self, forKey: .authorId) ?? ""
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        changes = try c.opt(.changes, []); note = try c.opt(.note, "")
+        authorId = try c.opt(.authorId, ""); createdAt = try c.opt(.createdAt, "")
     }
 
     /// Pending changes that still need an accept or reject decision.
@@ -395,20 +300,13 @@ public struct PendingKnowledgeReview: Codable, Sendable, Equatable, Identifiable
 public struct PendingKnowledgeReviewsResponse: Codable, Sendable, Equatable {
     public var reviews: [PendingKnowledgeReview]
 
-    public init(reviews: [PendingKnowledgeReview] = []) {
-        self.reviews = reviews
-    }
+    public init(reviews: [PendingKnowledgeReview] = []) { self.reviews = reviews }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        reviews = try c.decodeIfPresent([PendingKnowledgeReview].self, forKey: .reviews) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case reviews
+        reviews = try c.opt(.reviews, [])
     }
 }
-
 
 public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     public var id: String
@@ -432,83 +330,42 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     public var versions: [KnowledgeVersion]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, path, audience, kind
-        case canvasId = "canvas_id"
-        case sheetWorkbookId = "sheet_workbook_id"
-        case bodyMd = "body_md"
-        case wordCount = "word_count"
-        case versionId = "version_id"
-        case seq, properties, direct, paused
-        case chatId = "chat_id"
-        case url, embeds, reviews, versions
+        case id, title, path, audience, kind, seq, properties, direct, paused, url, embeds, reviews, versions
+        case canvasId = "canvas_id", sheetWorkbookId = "sheet_workbook_id"
+        case bodyMd = "body_md", wordCount = "word_count", versionId = "version_id", chatId = "chat_id"
     }
 
     public init(
-        id: String,
-        title: String,
-        path: String? = nil,
-        audience: KnowledgeAudience = .private,
-        kind: KnowledgePageKind = .document,
-        canvasId: String? = nil,
-        sheetWorkbookId: String? = nil,
-        bodyMd: String? = nil,
-        wordCount: Int = 0,
-        versionId: String = "",
-        seq: Int = 1,
-        properties: [String: JSONValue] = [:],
-        direct: Bool = false,
-        paused: Bool = false,
-        chatId: String? = nil,
-        url: String = "",
-        embeds: [KnowledgeEmbed] = [],
-        reviews: [KnowledgeReview] = [],
-        versions: [KnowledgeVersion] = []
+        id: String, title: String, path: String? = nil, audience: KnowledgeAudience = .private,
+        kind: KnowledgePageKind = .document, canvasId: String? = nil, sheetWorkbookId: String? = nil,
+        bodyMd: String? = nil, wordCount: Int = 0, versionId: String = "", seq: Int = 1,
+        properties: [String: JSONValue] = [:], direct: Bool = false, paused: Bool = false,
+        chatId: String? = nil, url: String = "", embeds: [KnowledgeEmbed] = [],
+        reviews: [KnowledgeReview] = [], versions: [KnowledgeVersion] = []
     ) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.audience = audience
-        self.kind = kind
-        self.canvasId = canvasId
-        self.sheetWorkbookId = sheetWorkbookId
-        self.bodyMd = bodyMd
-        self.wordCount = wordCount
-        self.versionId = versionId
-        self.seq = seq
-        self.properties = properties
-        self.direct = direct
-        self.paused = paused
-        self.chatId = chatId
-        self.url = url
-        self.embeds = embeds
-        self.reviews = reviews
-        self.versions = versions
+        self.id = id; self.title = title; self.path = path; self.audience = audience; self.kind = kind
+        self.canvasId = canvasId; self.sheetWorkbookId = sheetWorkbookId; self.bodyMd = bodyMd
+        self.wordCount = wordCount; self.versionId = versionId; self.seq = seq
+        self.properties = properties; self.direct = direct; self.paused = paused; self.chatId = chatId
+        self.url = url; self.embeds = embeds; self.reviews = reviews; self.versions = versions
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        id = try c.decode(String.self, forKey: .id); title = try c.opt(.title, "")
         path = try c.decodeIfPresent(String.self, forKey: .path)
-        audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
-        kind = try c.decodeIfPresent(KnowledgePageKind.self, forKey: .kind) ?? .document
+        audience = try c.opt(.audience, .private); kind = try c.opt(.kind, .document)
         canvasId = try c.decodeIfPresent(String.self, forKey: .canvasId)
         sheetWorkbookId = try c.decodeIfPresent(String.self, forKey: .sheetWorkbookId)
         bodyMd = try c.decodeIfPresent(String.self, forKey: .bodyMd)
-        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
-        versionId = try c.decodeIfPresent(String.self, forKey: .versionId) ?? ""
-        seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
-        properties = try c.decodeIfPresent([String: JSONValue].self, forKey: .properties) ?? [:]
-        direct = try c.decodeIfPresent(Bool.self, forKey: .direct) ?? false
-        paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        wordCount = try c.opt(.wordCount, 0); versionId = try c.opt(.versionId, "")
+        seq = try c.opt(.seq, 0); properties = try c.opt(.properties, [:])
+        direct = try c.opt(.direct, false); paused = try c.opt(.paused, false)
         chatId = try c.decodeIfPresent(String.self, forKey: .chatId)
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        embeds = try c.decodeIfPresent([KnowledgeEmbed].self, forKey: .embeds) ?? []
-        reviews = try c.decodeIfPresent([KnowledgeReview].self, forKey: .reviews) ?? []
-        versions = try c.decodeIfPresent([KnowledgeVersion].self, forKey: .versions) ?? []
+        url = try c.opt(.url, ""); embeds = try c.opt(.embeds, [])
+        reviews = try c.opt(.reviews, []); versions = try c.opt(.versions, [])
     }
 }
-
 
 // MARK: - Network Graph
 
@@ -518,52 +375,32 @@ public struct KnowledgeNetworkNode: Codable, Sendable, Equatable, Identifiable {
     public var path: String
     public var audience: KnowledgeAudience
 
-    enum CodingKeys: String, CodingKey {
-        case id, title, path, audience
-    }
-
     public init(id: String, title: String, path: String, audience: KnowledgeAudience = .private) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.audience = audience
+        self.id = id; self.title = title; self.path = path; self.audience = audience
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
-        audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
+        id = try c.decode(String.self, forKey: .id); title = try c.opt(.title, "")
+        path = try c.opt(.path, ""); audience = try c.opt(.audience, .private)
     }
 }
-
 
 public struct KnowledgeNetwork: Codable, Sendable, Equatable {
     public var nodes: [KnowledgeNetworkNode]
     public var links: [KnowledgeNetworkLink]
 
-    enum CodingKeys: String, CodingKey {
-        case nodes, links
-    }
-
     public init(nodes: [KnowledgeNetworkNode] = [], links: [KnowledgeNetworkLink] = []) {
-        self.nodes = nodes
-        self.links = links
+        self.nodes = nodes; self.links = links
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        nodes = try c.decodeIfPresent([KnowledgeNetworkNode].self, forKey: .nodes) ?? []
-        links = try c.decodeIfPresent([KnowledgeNetworkLink].self, forKey: .links) ?? []
+        nodes = try c.opt(.nodes, []); links = try c.opt(.links, [])
     }
 }
 
-// MARK: - Vault Imports
-
-
-// MARK: - Supporting Responses & Request Bodies
-
+// MARK: - Attachments & Headings
 
 public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
@@ -581,85 +418,48 @@ public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Ident
 
     enum CodingKeys: String, CodingKey {
         case id, filename, title, path, ref, url
-        case contentType = "content_type"
-        case sizeBytes = "size_bytes"
-        case createdAt = "created_at"
-        case usageCount = "usage_count"
-        case usedIn = "used_in"
-        case isOwner = "is_owner"
+        case contentType = "content_type", sizeBytes = "size_bytes", createdAt = "created_at"
+        case usageCount = "usage_count", usedIn = "used_in", isOwner = "is_owner"
     }
 
     public init(
-        id: String,
-        filename: String,
-        title: String? = nil,
-        path: String? = nil,
-        ref: String,
-        url: String,
-        contentType: String,
-        sizeBytes: Int64 = 0,
-        createdAt: String = "",
-        usageCount: Int? = nil,
-        usedIn: [KnowledgeAttachmentUsage] = [],
+        id: String, filename: String, title: String? = nil, path: String? = nil,
+        ref: String, url: String, contentType: String, sizeBytes: Int64 = 0,
+        createdAt: String = "", usageCount: Int? = nil, usedIn: [KnowledgeAttachmentUsage] = [],
         isOwner: Bool = true
     ) {
-        self.id = id
-        self.filename = filename
-        self.title = title ?? filename
-        self.path = path ?? "attachments/\(filename)"
-        self.ref = ref
-        self.url = url
-        self.contentType = contentType
-        self.sizeBytes = sizeBytes
-        self.createdAt = createdAt
-        self.usedIn = usedIn
-        self.usageCount = usageCount ?? usedIn.count
-        self.isOwner = isOwner
+        self.id = id; self.filename = filename; self.title = title ?? filename
+        self.path = path ?? "attachments/\(filename)"; self.ref = ref; self.url = url
+        self.contentType = contentType; self.sizeBytes = sizeBytes; self.createdAt = createdAt
+        self.usedIn = usedIn; self.usageCount = usageCount ?? usedIn.count; self.isOwner = isOwner
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        filename = try c.decodeIfPresent(String.self, forKey: .filename) ?? ""
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? filename
-        path = try c.decodeIfPresent(String.self, forKey: .path) ?? "attachments/\(filename)"
-        ref = try c.decodeIfPresent(String.self, forKey: .ref) ?? ""
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        contentType = try c.decodeIfPresent(String.self, forKey: .contentType) ?? "application/octet-stream"
-        sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        let decodedUsedIn = try c.decodeIfPresent([KnowledgeAttachmentUsage].self, forKey: .usedIn) ?? []
+        filename = try c.opt(.filename, "")
+        title = try c.opt(.title, filename)
+        path = try c.opt(.path, "attachments/\(filename)")
+        ref = try c.opt(.ref, ""); url = try c.opt(.url, "")
+        contentType = try c.opt(.contentType, "application/octet-stream")
+        sizeBytes = try c.opt(.sizeBytes, 0); createdAt = try c.opt(.createdAt, "")
+        let decodedUsedIn = try c.opt(.usedIn, [KnowledgeAttachmentUsage]())
         usedIn = decodedUsedIn
-        usageCount = try c.decodeIfPresent(Int.self, forKey: .usageCount) ?? decodedUsedIn.count
-        isOwner = try c.decodeIfPresent(Bool.self, forKey: .isOwner) ?? true
+        usageCount = try c.opt(.usageCount, decodedUsedIn.count)
+        isOwner = try c.opt(.isOwner, true)
     }
 
     public var isOrphaned: Bool { usageCount == 0 }
-
-    public var usageSummary: String {
-        knApiAttachmentUsageSummary(usageCount: Int64(usageCount))
-    }
+    public var usageSummary: String { knApiAttachmentUsageSummary(usageCount: Int64(usageCount)) }
 
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        let e = knApiAttachmentAsEmbed(
-            refVal: ref,
-            filename: filename,
-            title: title,
-            url: url,
-            contentType: contentType
-        )
+        let e = knApiAttachmentAsEmbed(refVal: ref, filename: filename, title: title, url: url, contentType: contentType)
         return KnowledgeEmbed(
-            ref: e.refVal,
-            kind: e.kind,
-            title: e.title,
-            markdown: e.markdown,
-            url: e.url,
-            contentType: e.contentType,
-            available: e.available
+            ref: e.refVal, kind: e.kind, title: e.title, markdown: e.markdown,
+            url: e.url, contentType: e.contentType, available: e.available
         )
     }
 }
-
 
 public struct KnowledgeHeadingRow: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String { "\(pageId):\(position):\(anchor)" }
@@ -673,55 +473,37 @@ public struct KnowledgeHeadingRow: Codable, Sendable, Equatable, Hashable, Ident
     public var position: Int
 
     enum CodingKeys: String, CodingKey {
-        case pageId = "page_id"
-        case pageTitle = "page_title"
-        case pagePath = "page_path"
+        case pageId = "page_id", pageTitle = "page_title", pagePath = "page_path"
         case audience, level, anchor, heading, position
     }
 
     public init(
-        pageId: String,
-        pageTitle: String,
-        pagePath: String = "",
-        audience: KnowledgeAudience = .private,
-        level: Int = 1,
-        anchor: String = "",
-        heading: String,
-        position: Int = 0
+        pageId: String, pageTitle: String, pagePath: String = "",
+        audience: KnowledgeAudience = .private, level: Int = 1,
+        anchor: String = "", heading: String, position: Int = 0
     ) {
-        self.pageId = pageId
-        self.pageTitle = pageTitle
-        self.pagePath = pagePath
-        self.audience = audience
-        self.level = level
-        self.anchor = anchor
-        self.heading = heading
-        self.position = position
+        self.pageId = pageId; self.pageTitle = pageTitle; self.pagePath = pagePath
+        self.audience = audience; self.level = level; self.anchor = anchor
+        self.heading = heading; self.position = position
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         pageId = try c.decode(String.self, forKey: .pageId)
-        pageTitle = try c.decodeIfPresent(String.self, forKey: .pageTitle) ?? ""
-        pagePath = try c.decodeIfPresent(String.self, forKey: .pagePath) ?? ""
-        audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
-        level = try c.decodeIfPresent(Int.self, forKey: .level) ?? 1
-        anchor = try c.decodeIfPresent(String.self, forKey: .anchor) ?? ""
-        heading = try c.decodeIfPresent(String.self, forKey: .heading) ?? ""
-        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        pageTitle = try c.opt(.pageTitle, ""); pagePath = try c.opt(.pagePath, "")
+        audience = try c.opt(.audience, .private); level = try c.opt(.level, 1)
+        anchor = try c.opt(.anchor, ""); heading = try c.opt(.heading, ""); position = try c.opt(.position, 0)
     }
 }
 
 public struct KnowledgeHeadingsResponse: Codable, Sendable, Equatable {
     public var headings: [KnowledgeHeadingRow]
 
-    public init(headings: [KnowledgeHeadingRow] = []) {
-        self.headings = headings
-    }
+    public init(headings: [KnowledgeHeadingRow] = []) { self.headings = headings }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        headings = try c.decodeIfPresent([KnowledgeHeadingRow].self, forKey: .headings) ?? []
+        headings = try c.opt(.headings, [])
     }
 }
 
@@ -730,188 +512,95 @@ public struct KnowledgeAttachmentsResponse: Codable, Sendable, Equatable {
     public var attachments: [KnowledgeAttachment]
 
     public init(folder: String = "attachments", attachments: [KnowledgeAttachment] = []) {
-        self.folder = folder
-        self.attachments = attachments
+        self.folder = folder; self.attachments = attachments
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? "attachments"
-        attachments = try c.decodeIfPresent([KnowledgeAttachment].self, forKey: .attachments) ?? []
+        folder = try c.opt(.folder, "attachments"); attachments = try c.opt(.attachments, [])
     }
 }
 
 extension KnowledgeUploadedAsset {
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        let e = knApiUploadedAssetAsEmbed(
-            refVal: ref,
-            filename: filename,
-            url: url,
-            contentType: contentType
-        )
+        let e = knApiUploadedAssetAsEmbed(refVal: ref, filename: filename, url: url, contentType: contentType)
         return KnowledgeEmbed(
-            ref: e.refVal,
-            kind: e.kind,
-            title: e.title,
-            markdown: e.markdown,
-            url: e.url,
-            contentType: e.contentType,
-            available: e.available
+            ref: e.refVal, kind: e.kind, title: e.title, markdown: e.markdown,
+            url: e.url, contentType: e.contentType, available: e.available
         )
     }
 }
 
-
-private struct KnowledgeDailyBody: Encodable, Sendable {
-    var date: String?
-    var folder: String?
-    var template: String?
-}
-
-private struct KnowledgeFolderMoveBody: Encodable, Sendable {
-    var from: String
-    var to: String
-    var agent: Bool
-}
-
-private struct KnowledgeFolderDeleteBody: Encodable, Sendable {
-    var folder: String
-    var agent: Bool
-}
-
-private struct KnowledgeControlsBody: Encodable, Sendable {
-    var direct: Bool
-    var paused: Bool
-}
-
+private struct KnowledgeDailyBody: Encodable, Sendable { var date: String?; var folder: String?; var template: String? }
+private struct KnowledgeFolderMoveBody: Encodable, Sendable { var from: String; var to: String; var agent: Bool }
+private struct KnowledgeFolderDeleteBody: Encodable, Sendable { var folder: String; var agent: Bool }
+private struct KnowledgeControlsBody: Encodable, Sendable { var direct: Bool; var paused: Bool }
 private struct KnowledgeChatBody: Encodable, Sendable {
     var chatId: String
     enum CodingKeys: String, CodingKey { case chatId = "chat_id" }
 }
-
-private struct KnowledgeReviewResolveBody: Encodable, Sendable {
-    var decisions: [KnowledgeReviewDecision]
-}
-
-private struct KnowledgeFileCaptureBody: Encodable, Sendable {
-    var folder: String?
-    var merge: String?
-}
-
+private struct KnowledgeReviewResolveBody: Encodable, Sendable { var decisions: [KnowledgeReviewDecision] }
+private struct KnowledgeFileCaptureBody: Encodable, Sendable { var folder: String?; var merge: String? }
 private struct KnowledgeFromCanvasBody: Encodable, Sendable {
-    var chatId: String
-    var canvasId: String
-    var folder: String?
-    enum CodingKeys: String, CodingKey {
-        case chatId = "chat_id"
-        case canvasId = "canvas_id"
-        case folder
-    }
+    var chatId: String; var canvasId: String; var folder: String?
+    enum CodingKeys: String, CodingKey { case chatId = "chat_id", canvasId = "canvas_id", folder }
 }
-
-private struct KnowledgeConfirmImportBody: Encodable, Sendable {
-    var policy: KnowledgeImportPolicy
-}
-
-private struct KnowledgeAttachmentRenameBody: Encodable, Sendable {
-    var filename: String
-}
+private struct KnowledgeConfirmImportBody: Encodable, Sendable { var policy: KnowledgeImportPolicy }
+private struct KnowledgeAttachmentRenameBody: Encodable, Sendable { var filename: String }
 
 // MARK: - Requests & Cache Invalidation
 
 public enum KnowledgeAPI {
     public static let invalidation = QueryInvalidation(prefixes: [["knowledge"], ["wiki"], ["artifacts"]])
 
+    private static func queryItems(_ pairs: [(String, String?)]) -> [URLQueryItem] {
+        var query: [URLQueryItem] = []
+        for (name, value) in pairs {
+            if let value, !value.isEmpty { APIQuery.append(&query, name, value) }
+        }
+        return query
+    }
+
     /// GET /api/v1/knowledge/pages — query-string based so `QueryStore` caches distinct filters cleanly.
     public static func listPages(
-        q: String? = nil,
-        tag: String? = nil,
-        folder: String? = nil,
-        audience: KnowledgeAudience? = nil,
-        includeAgent: Bool = false,
-        orphans: Bool = false,
-        unresolved: Bool = false,
-        kind: KnowledgePageKind? = nil,
-        limit: Int? = nil,
-        offset: Int? = nil
+        q: String? = nil, tag: String? = nil, folder: String? = nil,
+        audience: KnowledgeAudience? = nil, includeAgent: Bool = false,
+        orphans: Bool = false, unresolved: Bool = false,
+        kind: KnowledgePageKind? = nil, limit: Int? = nil, offset: Int? = nil
     ) -> APIRequest<KnowledgePageTable> {
         let query = knApiListPagesQuery(input: KnApiListPagesQueryInput(
-            q: q,
-            tag: tag,
-            folder: folder,
-            audience: audience?.rawValue,
-            includeAgent: includeAgent,
-            orphans: orphans,
-            unresolved: unresolved,
-            kind: kind?.rawValue,
-            limit: limit.map(Int64.init),
-            offset: offset.map(Int64.init)
+            q: q, tag: tag, folder: folder, audience: audience?.rawValue,
+            includeAgent: includeAgent, orphans: orphans, unresolved: unresolved,
+            kind: kind?.rawValue, limit: limit.map(Int64.init), offset: offset.map(Int64.init)
         )).map { URLQueryItem(name: $0.name, value: $0.value) }
-        return APIRequest(
-            method: "GET",
-            template: "/knowledge/pages",
-            path: "/api/v1/knowledge/pages",
-            query: query,
-            decode: .json
-        )
+        return .get("/knowledge/pages", query: query)
     }
 
     /// POST /api/v1/knowledge/query — use via `client.send(...)` when filtering by `properties` or `linksTo`.
     public static func queryPages(_ body: KnowledgePageQuery) -> APIRequest<KnowledgePageTable> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/query",
-            path: "/api/v1/knowledge/query",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/knowledge/query", body: .json(body))
     }
 
-    /// Fetches every explorer page across 200-row pages (matching web `useAllPages`).
+    /// Fetches every explorer page across 200-row pages via Rust `api_kn_fetch_all_pages`.
     public static func fetchAllPages(includeAgent: Bool, using client: APIClient) async throws -> [KnowledgePageRow] {
-        var out: [KnowledgePageRow] = []
-        var offset = 0
-        while offset <= 20_000 {
-            let table = try await client.send(listPages(
-                audience: includeAgent ? .agent : nil,
-                includeAgent: includeAgent,
-                limit: 200,
-                offset: offset
-            ))
-            out.append(contentsOf: table.rows)
-            if !table.hasMore || table.rows.isEmpty { break }
-            offset += 200
-        }
-        return out
+        let rows = try await apiKnFetchAllPages(
+            config: client.rustSessionConfig,
+            transport: client.asRustTransport(),
+            includeAgent: includeAgent
+        )
+        return rows.map(KnowledgeAPIRust.mapPageRow)
     }
 
     public static func getPage(id: String) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/pages/{id}",
-            path: KnowledgeAPIRust.buildPath("page", id: id),
-            decode: .json
-        )
+        .get(KnowledgeAPIRust.buildPath("page", id: id), template: "/knowledge/pages/{id}")
     }
 
     public static func createPage(_ body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/pages",
-            path: "/api/v1/knowledge/pages",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/knowledge/pages", body: .json(body))
     }
 
     public static func savePage(id: String, body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "PUT",
-            template: "/knowledge/pages/{id}",
-            path: KnowledgeAPIRust.buildPath("page", id: id),
-            body: .json(body),
-            decode: .json
-        )
+        .put(KnowledgeAPIRust.buildPath("page", id: id), template: "/knowledge/pages/{id}", body: .json(body))
     }
 
     public static func updatePage(id: String, body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
@@ -923,289 +612,116 @@ public enum KnowledgeAPI {
     }
 
     public static func deletePage(id: String) -> APIRequest<KnowledgeDeleteResponse> {
-        APIRequest(
-            method: "DELETE",
-            template: "/knowledge/pages/{id}",
-            path: KnowledgeAPIRust.buildPath("page", id: id),
-            decode: .json
-        )
+        .delete(KnowledgeAPIRust.buildPath("page", id: id), template: "/knowledge/pages/{id}")
     }
 
     public static func captureNote(_ body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/capture",
-            path: "/api/v1/knowledge/capture",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/knowledge/capture", body: .json(body))
     }
 
     public static func dailyNote(date: String? = nil, folder: String? = nil, template: String? = nil) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/daily",
-            path: "/api/v1/knowledge/daily",
-            body: .json(KnowledgeDailyBody(date: date, folder: folder, template: template)),
-            decode: .json
-        )
+        .post("/knowledge/daily", body: .json(KnowledgeDailyBody(date: date, folder: folder, template: template)))
     }
 
     public static func updatePageControls(id: String, direct: Bool, paused: Bool) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "PUT",
-            template: "/knowledge/pages/{id}/controls",
-            path: KnowledgeAPIRust.buildPath("page_controls", id: id),
-            body: .json(KnowledgeControlsBody(direct: direct, paused: paused)),
-            decode: .json
-        )
+        .put(KnowledgeAPIRust.buildPath("page_controls", id: id), template: "/knowledge/pages/{id}/controls", body: .json(KnowledgeControlsBody(direct: direct, paused: paused)))
     }
 
     public static func attachChat(id: String, chatId: String) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "PUT",
-            template: "/knowledge/pages/{id}/chat",
-            path: KnowledgeAPIRust.buildPath("page_chat", id: id),
-            body: .json(KnowledgeChatBody(chatId: chatId)),
-            decode: .json
-        )
+        .put(KnowledgeAPIRust.buildPath("page_chat", id: id), template: "/knowledge/pages/{id}/chat", body: .json(KnowledgeChatBody(chatId: chatId)))
     }
 
     public static func listPendingReviews() -> APIRequest<PendingKnowledgeReviewsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/reviews",
-            path: "/api/v1/knowledge/reviews",
-            decode: .json
-        )
+        .get("/knowledge/reviews")
     }
 
     public static func resolveReview(id: String, versionId: String, decisions: [KnowledgeReviewDecision]) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/pages/{id}/reviews/{version}/resolve",
-            path: KnowledgeAPIRust.buildPath("page_review_resolve", id: id, versionId: versionId),
-            body: .json(KnowledgeReviewResolveBody(decisions: decisions)),
-            decode: .json
-        )
+        .post(KnowledgeAPIRust.buildPath("page_review_resolve", id: id, versionId: versionId), template: "/knowledge/pages/{id}/reviews/{version}/resolve", body: .json(KnowledgeReviewResolveBody(decisions: decisions)))
     }
 
     public static func restoreVersion(id: String, versionId: String) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/pages/{id}/restore/{version}",
-            path: KnowledgeAPIRust.buildPath("page_restore", id: id, versionId: versionId),
-            decode: .json
-        )
+        .post(KnowledgeAPIRust.buildPath("page_restore", id: id, versionId: versionId), template: "/knowledge/pages/{id}/restore/{version}")
     }
 
     public static func fileCapture(id: String, folder: String? = nil, merge: String? = nil) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/pages/{id}/file",
-            path: KnowledgeAPIRust.buildPath("page_file", id: id),
-            body: .json(KnowledgeFileCaptureBody(folder: folder, merge: merge)),
-            decode: .json
-        )
+        .post(KnowledgeAPIRust.buildPath("page_file", id: id), template: "/knowledge/pages/{id}/file", body: .json(KnowledgeFileCaptureBody(folder: folder, merge: merge)))
     }
 
     public static func moveCanvasToPage(chatId: String, canvasId: String, folder: String? = nil) -> APIRequest<KnowledgePage> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/pages/from-canvas",
-            path: "/api/v1/knowledge/pages/from-canvas",
-            body: .json(KnowledgeFromCanvasBody(chatId: chatId, canvasId: canvasId, folder: folder)),
-            decode: .json
-        )
+        .post("/knowledge/pages/from-canvas", body: .json(KnowledgeFromCanvasBody(chatId: chatId, canvasId: canvasId, folder: folder)))
     }
 
     public static func moveFolder(from: String, to: String, agent: Bool) -> APIRequest<KnowledgeMoveFolderResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/folders/move",
-            path: "/api/v1/knowledge/folders/move",
-            body: .json(KnowledgeFolderMoveBody(from: from, to: to, agent: agent)),
-            decode: .json
-        )
+        .post("/knowledge/folders/move", body: .json(KnowledgeFolderMoveBody(from: from, to: to, agent: agent)))
     }
 
     public static func deleteFolder(folder: String, agent: Bool) -> APIRequest<KnowledgeDeleteResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/folders/delete",
-            path: "/api/v1/knowledge/folders/delete",
-            body: .json(KnowledgeFolderDeleteBody(folder: folder, agent: agent)),
-            decode: .json
-        )
+        .post("/knowledge/folders/delete", body: .json(KnowledgeFolderDeleteBody(folder: folder, agent: agent)))
     }
 
     public static func getSavedQuery(id: String) -> APIRequest<KnowledgePageTable> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/pages/{id}/query",
-            path: KnowledgeAPIRust.buildPath("page_saved_query", id: id),
-            decode: .json
-        )
+        .get(KnowledgeAPIRust.buildPath("page_saved_query", id: id), template: "/knowledge/pages/{id}/query")
     }
 
     public static func getNetwork(includeAgent: Bool = false) -> APIRequest<KnowledgeNetwork> {
-        var query: [URLQueryItem] = []
-        if includeAgent { APIQuery.append(&query, "include_agent", true) }
-        return APIRequest(
-            method: "GET",
-            template: "/knowledge/network",
-            path: "/api/v1/knowledge/network",
-            query: query,
-            decode: .json
-        )
+        .get("/knowledge/network", query: queryItems([("include_agent", includeAgent ? "true" : nil)]))
     }
 
     public static func getTemplates() -> APIRequest<KnowledgeTemplatesResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/templates",
-            path: "/api/v1/knowledge/templates",
-            decode: .json
-        )
+        .get("/knowledge/templates")
     }
 
     public static func listAssets(q: String? = nil) -> APIRequest<KnowledgeAssetsResponse> {
-        var query: [URLQueryItem] = []
-        if let q, !q.isEmpty { APIQuery.append(&query, "q", q) }
-        return APIRequest(
-            method: "GET",
-            template: "/knowledge/assets",
-            path: "/api/v1/knowledge/assets",
-            query: query,
-            decode: .json
-        )
+        .get("/knowledge/assets", query: queryItems([("q", q)]))
     }
 
     public static func listAttachments(q: String? = nil) -> APIRequest<KnowledgeAttachmentsResponse> {
-        var query: [URLQueryItem] = []
-        if let q, !q.isEmpty { APIQuery.append(&query, "q", q) }
-        return APIRequest(
-            method: "GET",
-            template: "/knowledge/attachments",
-            path: "/api/v1/knowledge/attachments",
-            query: query,
-            decode: .json
-        )
+        .get("/knowledge/attachments", query: queryItems([("q", q)]))
     }
 
     public static func renameAttachment(id: String, filename: String) -> APIRequest<KnowledgeAttachment> {
-        APIRequest(
-            method: "PATCH",
-            template: "/knowledge/attachments/{id}",
-            path: KnowledgeAPIRust.buildPath("attachment", id: id),
-            body: .json(KnowledgeAttachmentRenameBody(filename: filename)),
-            decode: .json
-        )
+        .patch(KnowledgeAPIRust.buildPath("attachment", id: id), template: "/knowledge/attachments/{id}", body: .json(KnowledgeAttachmentRenameBody(filename: filename)))
     }
 
     public static func deleteAttachment(id: String) -> APIRequest<KnowledgeAttachmentDeleteResponse> {
-        APIRequest(
-            method: "DELETE",
-            template: "/knowledge/attachments/{id}",
-            path: KnowledgeAPIRust.buildPath("attachment", id: id),
-            decode: .json
-        )
+        .delete(KnowledgeAPIRust.buildPath("attachment", id: id), template: "/knowledge/attachments/{id}")
     }
 
     public static func listHeadings(q: String? = nil, includeAgent: Bool = false) -> APIRequest<KnowledgeHeadingsResponse> {
-        var query: [URLQueryItem] = []
-        if let q, !q.isEmpty { APIQuery.append(&query, "q", q) }
-        if includeAgent { APIQuery.append(&query, "include_agent", true) }
-        return APIRequest(
-            method: "GET",
-            template: "/knowledge/headings",
-            path: "/api/v1/knowledge/headings",
-            query: query,
-            decode: .json
-        )
+        .get("/knowledge/headings", query: queryItems([("q", q), ("include_agent", includeAgent ? "true" : nil)]))
     }
 
     public static func uploadAsset(data: Data, filename: String) -> APIRequest<KnowledgeUploadedAsset> {
-        var query: [URLQueryItem] = []
-        if !filename.isEmpty { APIQuery.append(&query, "filename", filename) }
-        return APIRequest(
-            method: "POST",
-            template: "/knowledge/assets",
-            path: "/api/v1/knowledge/assets",
-            query: query,
-            body: .raw(data, contentType: "application/octet-stream"),
-            decode: .json
-        )
+        .post("/knowledge/assets", query: queryItems([("filename", filename)]), body: .raw(data, contentType: "application/octet-stream"))
     }
 
     public static func resolveLegacy(path: String) -> APIRequest<KnowledgeLegacyResponse> {
         var query: [URLQueryItem] = []
         APIQuery.append(&query, "path", path)
-        return APIRequest(
-            method: "GET",
-            template: "/knowledge/legacy",
-            path: "/api/v1/knowledge/legacy",
-            query: query,
-            decode: .json
-        )
+        return .get("/knowledge/legacy", query: query)
     }
 
     public static func listImports() -> APIRequest<KnowledgeImportsListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/imports",
-            path: "/api/v1/knowledge/imports",
-            decode: .json
-        )
+        .get("/knowledge/imports")
     }
 
     public static func getImport(id: String) -> APIRequest<KnowledgeImportJob> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/imports/{id}",
-            path: KnowledgeAPIRust.buildPath("import", id: id),
-            decode: .json
-        )
+        .get(KnowledgeAPIRust.buildPath("import", id: id), template: "/knowledge/imports/{id}")
     }
 
     public static func uploadVault(zipData: Data, folder: String = "") -> APIRequest<KnowledgeImportJob> {
-        var query: [URLQueryItem] = []
-        if !folder.isEmpty { APIQuery.append(&query, "folder", folder) }
-        return APIRequest(
-            method: "POST",
-            template: "/knowledge/imports",
-            path: "/api/v1/knowledge/imports",
-            query: query,
-            body: .raw(zipData, contentType: "application/zip"),
-            decode: .json
-        )
+        .post("/knowledge/imports", query: queryItems([("folder", folder)]), body: .raw(zipData, contentType: "application/zip"))
     }
 
     public static func confirmImport(id: String, policy: KnowledgeImportPolicy) -> APIRequest<KnowledgeImportJob> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/imports/{id}/confirm",
-            path: KnowledgeAPIRust.buildPath("import_confirm", id: id),
-            body: .json(KnowledgeConfirmImportBody(policy: policy)),
-            decode: .json
-        )
+        .post(KnowledgeAPIRust.buildPath("import_confirm", id: id), template: "/knowledge/imports/{id}/confirm", body: .json(KnowledgeConfirmImportBody(policy: policy)))
     }
 
     public static func cancelImport(id: String) -> APIRequest<KnowledgeImportJob> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/imports/{id}/cancel",
-            path: KnowledgeAPIRust.buildPath("import_cancel", id: id),
-            decode: .json
-        )
+        .post(KnowledgeAPIRust.buildPath("import_cancel", id: id), template: "/knowledge/imports/{id}/cancel")
     }
 
     public static func undoImport(id: String) -> APIRequest<KnowledgeImportJob> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/imports/{id}/undo",
-            path: KnowledgeAPIRust.buildPath("import_undo", id: id),
-            decode: .json
-        )
+        .post(KnowledgeAPIRust.buildPath("import_undo", id: id), template: "/knowledge/imports/{id}/undo")
     }
 }
