@@ -8,6 +8,8 @@ needed to run it; start with the [README](../../README.md) and the
   cite its sections (for example `docs/dev/plan.md §6.5`). The repository
   layout and phase notes describe the project as it was planned, before the
   rename from LazyAgents.
+- [native-mac-app.md](native-mac-app.md): the native Swift macOS app, how it
+  supervises `vesper app`, and how to build and test it.
 - [microvm-architecture.md](microvm-architecture.md): architecture, security
   gates, single-DMG packaging, and bare-metal macOS build-out plan for the
   `microvm` runner backend.
