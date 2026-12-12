@@ -1,0 +1,176 @@
+{{- include "vesper-runner.validate" . -}}
+{{- $wi := .Values.serviceAccount.workloadIdentity -}}
+{{- $needsToken := or .Values.serviceAccount.automountServiceAccountToken (not (empty $wi.eksRoleArn)) (not (empty $wi.gkeServiceAccount)) (not (empty $wi.aksClientId)) -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "vesper-runner.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-runner.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "vesper-runner.fullname" . }}
+  replicas: {{ int .Values.replicaCount }}
+  podManagementPolicy: {{ .Values.podManagementPolicy | default "Parallel" }}
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "vesper-runner.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "vesper-runner.labels" . | nindent 8 }}
+        app.kubernetes.io/profile: {{ .Values.runner.profile | quote }}
+        {{- if $wi.aksClientId }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "vesper-runner.serviceAccountName" . }}
+      automountServiceAccountToken: {{ $needsToken }}
+      {{- if .Values.runtimeClassName }}
+      runtimeClassName: {{ .Values.runtimeClassName | quote }}
+      {{- end }}
+      {{- if .Values.priorityClassName }}
+      priorityClassName: {{ .Values.priorityClassName | quote }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int .Values.lifecycle.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.enrollment.nodeKeySecret }}
+      initContainers:
+        - name: stage-node-key
+          image: {{ include "vesper-runner.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              if [ ! -f "{{ .Values.runner.dataDir }}/node.key" ]; then
+                cp /var/run/secrets/vesper-node-key/node.key "{{ .Values.runner.dataDir }}/node.key.tmp"
+                chmod 0600 "{{ .Values.runner.dataDir }}/node.key.tmp"
+                mv -f "{{ .Values.runner.dataDir }}/node.key.tmp" "{{ .Values.runner.dataDir }}/node.key"
+              fi
+          volumeMounts:
+            - name: runner-data
+              mountPath: {{ .Values.runner.dataDir | quote }}
+            - name: node-key-secret
+              mountPath: /var/run/secrets/vesper-node-key
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
+      containers:
+        - name: vesper-runner
+          image: {{ include "vesper-runner.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            {{- include "vesper-runner.env" . | nindent 12 }}
+          {{- with .Values.runner.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /usr/local/bin/vesper
+                  - runner
+                  - drain
+                  - --server-url
+                  - {{ .Values.controlPlane.serverUrl | quote }}
+                  - --data-dir
+                  - {{ .Values.runner.dataDir | quote }}
+                  - --timeout-secs
+                  - {{ int .Values.lifecycle.drainTimeoutSeconds | quote }}
+          resources:
+            {{- include "vesper-runner.containerResources" . | nindent 12 }}
+          volumeMounts:
+            - name: runner-data
+              mountPath: {{ .Values.runner.dataDir | quote }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.enrollment.existingSecret }}
+            - name: enroll-token
+              mountPath: /var/run/secrets/vesper
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if not .Values.persistence.enabled }}
+        - name: runner-data
+          emptyDir: {}
+        {{- end }}
+        {{- if .Values.enrollment.existingSecret }}
+        - name: enroll-token
+          secret:
+            secretName: {{ .Values.enrollment.existingSecret | quote }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.enrollment.secretKey | quote }}
+                path: enroll-token
+        {{- end }}
+        {{- if .Values.enrollment.nodeKeySecret }}
+        - name: node-key-secret
+          secret:
+            secretName: {{ .Values.enrollment.nodeKeySecret | quote }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.enrollment.nodeKeySecretKey | quote }}
+                path: node.key
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: runner-data
+        {{- if or .Values.persistence.keepOnUninstall .Values.persistence.annotations }}
+        annotations:
+          {{- if .Values.persistence.keepOnUninstall }}
+          "helm.sh/resource-policy": keep
+          {{- end }}
+          {{- with .Values.persistence.annotations }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+        {{- end }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- if .Values.persistence.storageClassName }}
+        storageClassName: {{ .Values.persistence.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size | quote }}
+  {{- end }}

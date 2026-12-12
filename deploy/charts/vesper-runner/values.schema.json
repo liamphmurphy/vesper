@@ -1,0 +1,427 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vesper.dev/schemas/vesper-runner/values.schema.json",
+  "title": "Vesper Runner (Plane 2 Zero-DB Execution Plane) Helm Values",
+  "description": "Schema enforcing Zero-DB / Zero-Secret isolation, KVM & bubblewrap execution profiles, StatefulSet persistence, graceful preStop drain, PDB, and outbound-only NetworkPolicy for vesper-runner.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "replicaCount",
+    "image",
+    "controlPlane",
+    "enrollment",
+    "runner",
+    "persistence",
+    "lifecycle",
+    "pdb",
+    "networkPolicy",
+    "serviceAccount",
+    "resources",
+    "podSecurityContext",
+    "securityContext"
+  ],
+  "properties": {
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of stateless/Zero-DB StatefulSet compute runner pods."
+    },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "pullPolicy"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        },
+        "tag": {
+          "type": "string"
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "controlPlane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serverUrl"],
+      "properties": {
+        "serverUrl": {
+          "type": "string",
+          "pattern": "^https?://[^\\s]+$"
+        }
+      }
+    },
+    "enrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "existingSecret",
+        "secretKey",
+        "nodeKeySecret",
+        "nodeKeySecretKey",
+        "requireSecret"
+      ],
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "secretKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nodeKeySecret": {
+          "type": "string"
+        },
+        "nodeKeySecretKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requireSecret": {
+          "type": "boolean"
+        },
+        "enrollToken": {
+          "type": "string",
+          "description": "Forbidden inline plaintext trap; non-empty values fail chart rendering."
+        },
+        "nodeToken": {
+          "type": "string",
+          "description": "Forbidden inline plaintext trap; non-empty values fail chart rendering."
+        }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "slots", "acOnly", "dataDir", "kvm"],
+      "properties": {
+        "profile": {
+          "type": "string",
+          "enum": ["kvm", "bwrap"]
+        },
+        "slots": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "acOnly": {
+          "type": "boolean"
+        },
+        "dataDir": {
+          "type": "string",
+          "pattern": "^/.+"
+        },
+        "kvm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["devicePluginResource", "deviceCount"],
+          "properties": {
+            "devicePluginResource": {
+              "type": "string",
+              "minLength": 3
+            },
+            "deviceCount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kernelUrl": {
+              "type": "string"
+            },
+            "kernelSha256": {
+              "type": "string",
+              "pattern": "^(|[0-9a-fA-F]{64})$"
+            },
+            "rootfsUrl": {
+              "type": "string"
+            },
+            "rootfsSha256": {
+              "type": "string",
+              "pattern": "^(|[0-9a-fA-F]{64})$"
+            }
+          }
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "extraEnvFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "accessModes", "size", "keepOnUninstall"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "accessModes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["ReadWriteOnce", "ReadWriteOncePod"]
+          }
+        },
+        "size": {
+          "type": "string",
+          "minLength": 2
+        },
+        "storageClassName": {
+          "type": "string"
+        },
+        "keepOnUninstall": {
+          "type": "boolean"
+        },
+        "annotations": {
+          "type": "object"
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terminationGracePeriodSeconds", "drainTimeoutSeconds"],
+      "properties": {
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 30
+        },
+        "drainTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 5
+        }
+      }
+    },
+    "pdb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "maxUnavailable"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "maxUnavailable": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]+%$"
+            }
+          ]
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "allowDnsEgress", "egressCidrs"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowDnsEgress": {
+          "type": "boolean"
+        },
+        "egressCidrs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 3
+          }
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["create", "automountServiceAccountToken", "workloadIdentity"],
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "automountServiceAccountToken": {
+          "type": "boolean"
+        },
+        "annotations": {
+          "type": "object"
+        },
+        "workloadIdentity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "eksRoleArn": {
+              "type": "string"
+            },
+            "gkeServiceAccount": {
+              "type": "string"
+            },
+            "aksClientId": {
+              "type": "string"
+            },
+            "aksTenantId": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        }
+      }
+    },
+    "podSecurityContext": {
+      "type": "object",
+      "required": ["runAsNonRoot", "runAsUser", "runAsGroup", "fsGroup", "seccompProfile"],
+      "properties": {
+        "runAsNonRoot": {
+          "type": "boolean",
+          "enum": [true]
+        },
+        "runAsUser": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "runAsGroup": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fsGroup": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fsGroupChangePolicy": {
+          "type": "string"
+        },
+        "seccompProfile": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["RuntimeDefault", "Localhost"]
+            },
+            "localhostProfile": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "securityContext": {
+      "type": "object",
+      "required": [
+        "allowPrivilegeEscalation",
+        "readOnlyRootFilesystem",
+        "runAsNonRoot",
+        "runAsUser",
+        "capabilities"
+      ],
+      "properties": {
+        "allowPrivilegeEscalation": {
+          "type": "boolean",
+          "enum": [false]
+        },
+        "readOnlyRootFilesystem": {
+          "type": "boolean",
+          "enum": [true]
+        },
+        "runAsNonRoot": {
+          "type": "boolean",
+          "enum": [true]
+        },
+        "runAsUser": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "runAsGroup": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "capabilities": {
+          "type": "object",
+          "required": ["drop"],
+          "properties": {
+            "drop": {
+              "type": "array",
+              "contains": {
+                "type": "string",
+                "enum": ["ALL"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "podManagementPolicy": {
+      "type": "string",
+      "enum": ["OrderedReady", "Parallel"]
+    },
+    "runtimeClassName": {
+      "type": "string"
+    },
+    "podAnnotations": {
+      "type": "object"
+    },
+    "podLabels": {
+      "type": "object"
+    },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array"
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "topologySpreadConstraints": {
+      "type": "array"
+    },
+    "priorityClassName": {
+      "type": "string"
+    }
+  }
+}
