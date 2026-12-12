@@ -87,6 +87,10 @@ fn is_zero_i32(v: &i32) -> bool {
     *v == 0
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavItem {
     pub id: String,
@@ -141,6 +145,8 @@ pub struct Manifest {
     pub entry: String,
     #[serde(default, skip_serializing_if = "is_empty_str")]
     pub mcp_entry: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub headless: bool,
     #[serde(default)]
     pub tool_scope: String,
     #[serde(default, skip_serializing_if = "is_empty_str")]
@@ -579,16 +585,20 @@ pub fn normalize_manifest(
     mut m: Manifest,
     files: &HashMap<String, String>,
 ) -> Result<Manifest, AppError> {
-    m.entry = m.entry.trim().to_string();
-    if m.entry.is_empty() {
-        m.entry = "app.tsx".to_string();
-    }
-    m.entry = clean_posix_path(m.entry.trim_start_matches('/'));
-    if !files.contains_key(&m.entry) {
-        return Err(AppError::invalid(
-            "manifest",
-            format!("entry file {:?} not found in files", m.entry),
-        ));
+    if m.headless {
+        m.entry = String::new();
+    } else {
+        m.entry = m.entry.trim().to_string();
+        if m.entry.is_empty() {
+            m.entry = "app.tsx".to_string();
+        }
+        m.entry = clean_posix_path(m.entry.trim_start_matches('/'));
+        if !files.contains_key(&m.entry) {
+            return Err(AppError::invalid(
+                "manifest",
+                format!("entry file {:?} not found in files", m.entry),
+            ));
+        }
     }
     m.mcp_entry = m.mcp_entry.trim().to_string();
     if !m.mcp_entry.is_empty() {
@@ -601,8 +611,16 @@ pub fn normalize_manifest(
         }
     } else if files.contains_key("server.ts") {
         m.mcp_entry = "server.ts".to_string();
+    } else if m.headless && files.contains_key("mcp.ts") {
+        m.mcp_entry = "mcp.ts".to_string();
     } else if files.contains_key("server.js") {
         m.mcp_entry = "server.js".to_string();
+    }
+    if m.headless && m.mcp_entry.is_empty() {
+        return Err(AppError::invalid(
+            "mcp_entry",
+            "headless custom apps require an MCP server entry file (e.g. server.ts)",
+        ));
     }
 
     m.tool_scope = m.tool_scope.trim().to_string();
@@ -823,7 +841,7 @@ pub(crate) fn decode_mounts(raw: &Value) -> Mounts {
 
 pub(crate) fn decode_manifest(raw: &Value) -> Manifest {
     let mut m: Manifest = serde_json::from_value(raw.clone()).unwrap_or_default();
-    if m.entry.is_empty() {
+    if !m.headless && m.entry.is_empty() {
         m.entry = "app.tsx".to_string();
     }
     if m.tool_scope.is_empty() {
@@ -915,5 +933,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replaced_all["app.tsx"], "bar bar");
+    }
+
+    #[test]
+    fn headless_manifest_validation_and_autodetect() {
+        // Accepts { "server.ts": "..." } with no app.tsx and auto-selects server.ts
+        let files = HashMap::from([("server.ts".to_string(), "export default {};".to_string())]);
+        let m = normalize_manifest(
+            Manifest {
+                headless: true,
+                entry: "app.tsx".to_string(),
+                ..Default::default()
+            },
+            &files,
+        )
+        .unwrap();
+        assert!(m.headless);
+        assert_eq!(m.entry, "");
+        assert_eq!(m.mcp_entry, "server.ts");
+
+        // Auto-selects mcp.ts when server.ts is absent
+        let mcp_files = HashMap::from([("mcp.ts".to_string(), "export default {};".to_string())]);
+        let m_mcp = normalize_manifest(
+            Manifest {
+                headless: true,
+                ..Default::default()
+            },
+            &mcp_files,
+        )
+        .unwrap();
+        assert_eq!(m_mcp.entry, "");
+        assert_eq!(m_mcp.mcp_entry, "mcp.ts");
+
+        // Rejects headless apps with no MCP entry file
+        let no_mcp_files = HashMap::from([("README.md".to_string(), "# hello".to_string())]);
+        let err = normalize_manifest(
+            Manifest {
+                headless: true,
+                ..Default::default()
+            },
+            &no_mcp_files,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::Invalid { ref field, .. } if field == "mcp_entry"));
+
+        // decode_manifest keeps entry empty when headless is true
+        let encoded = serde_json::to_value(&m).unwrap();
+        assert_eq!(encoded["headless"], serde_json::json!(true));
+        let decoded = decode_manifest(&encoded);
+        assert!(decoded.headless);
+        assert_eq!(decoded.entry, "");
+
+        // Non-headless manifest still requires app.tsx and omits headless when false
+        let non_headless = Manifest::default();
+        let non_headless_json = serde_json::to_value(&non_headless).unwrap();
+        assert!(non_headless_json.get("headless").is_none());
+        assert!(normalize_manifest(non_headless, &files).is_err());
     }
 }

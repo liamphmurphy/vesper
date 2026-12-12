@@ -11,8 +11,9 @@
 //! - Messaging Bridges & Notifications (`messaging_bridge.go`: `list_messaging_bridges` and
 //!   `send_channel_notification`, replacing the Phase 3a stub in `chat.rs`)
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -2342,10 +2343,13 @@ async fn complete_reminder(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 // Connectors (`connectors.go` — `list_connectors` is registered in `chat.rs`)
 // ===========================================================================
 
+const MAX_BUNDLE_FILES: usize = 50;
+const MAX_BUNDLE_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
 fn register_connectors(reg: &mut ToolRegistry) {
     reg.register(ToolDef::new(
         "propose_connector",
-        "Ask the person to add an MCP connector. Nothing connects until they review it, sign in and approve; you then get access with write tools on Ask.",
+        "Ask the person to add an MCP connector or managed plugin (remote_http, server_stdio, or desktop_stdio). Nothing connects or launches until they review it, sign in if needed, and approve; you then get access with write tools on Ask.",
         json!({
             "type": "object",
             "properties": {
@@ -2353,23 +2357,153 @@ fn register_connectors(reg: &mut ToolRegistry) {
                     "type": "string",
                     "description": "A short display name, 1–60 characters"
                 },
+                "kind": {
+                    "type": "string",
+                    "enum": ["remote_http", "server_stdio", "desktop_stdio"],
+                    "description": "Connector runtime kind: remote_http (default), server_stdio (managed headless plugin on server), or desktop_stdio (managed plugin on the person's desktop)"
+                },
                 "url": {
                     "type": "string",
-                    "description": "The MCP server's URL. Must be https, or http on localhost"
+                    "description": "The MCP server's URL (required for remote_http; omit for server_stdio/desktop_stdio). Must be https, or http on localhost"
                 },
                 "auth": {
                     "type": "string",
-                    "description": "How the person signs in: oauth (default), token or none. Never ask them for a token in chat"
+                    "description": "How the person signs in: oauth (default for remote_http), token, or none (default for server_stdio/desktop_stdio). Never ask them for a token in chat"
+                },
+                "source_type": {
+                    "type": "string",
+                    "enum": ["nix_flake", "npx_uvx", "local_binary"],
+                    "description": "Package/launch source for server_stdio or desktop_stdio plugins"
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Executable command for local_binary or scripted plugins"
+                },
+                "args": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Command-line arguments passed to the plugin process"
+                },
+                "env": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "Non-secret environment variables for the plugin process"
+                },
+                "flake_ref": {
+                    "type": "string",
+                    "description": "Nix flake reference when source_type is nix_flake"
+                },
+                "package_spec": {
+                    "type": "string",
+                    "description": "npx/uvx package spec when source_type is npx_uvx"
+                },
+                "working_dir": {
+                    "type": "string",
+                    "description": "Optional working directory (may use ${WORKTREE_LOCAL_PATH} or ${WORKSPACE_PATH})"
+                },
+                "idle_timeout_sec": {
+                    "type": "integer",
+                    "description": "Optional idle timeout in seconds (>= 0)"
+                },
+                "space_ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional list of Space UUIDs to restrict this connector to"
+                },
+                "requested_capabilities": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Human-readable permission strings requested by the plugin"
                 },
                 "reason": {
                     "type": "string",
                     "description": "One sentence for the person on why it helps, at most 500 characters"
                 }
             },
-            "required": ["name", "url"]
+            "required": ["name"]
         }),
         false,
         propose_connector,
+    ));
+
+    reg.register(ToolDef::new(
+        "propose_mcp_service",
+        "Stage a persona-authored MCP service (headless server or scripted desktop bundle) for human review, content-hash pinning, and approval — either as a new install or a version update to an existing plugin (update_connector_id). Never auto-deploys on desktop.",
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "A short display name, 1–60 characters"
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["server", "desktop"],
+                    "description": "Where the MCP service runs: server (server_stdio) or desktop (desktop_stdio)"
+                },
+                "source_type": {
+                    "type": "string",
+                    "enum": ["scripted_bundle", "nix_flake", "npx_uvx", "local_binary"],
+                    "description": "Bundle source type (default: scripted_bundle)"
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Entrypoint command (required for scripted_bundle and local_binary)"
+                },
+                "args": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Command-line arguments passed to the service"
+                },
+                "env": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "Non-secret environment variables"
+                },
+                "flake_ref": {
+                    "type": "string",
+                    "description": "Nix flake reference when source_type is nix_flake"
+                },
+                "package_spec": {
+                    "type": "string",
+                    "description": "npx/uvx package spec when source_type is npx_uvx"
+                },
+                "working_dir": {
+                    "type": "string",
+                    "description": "Optional working directory"
+                },
+                "idle_timeout_sec": {
+                    "type": "integer",
+                    "description": "Optional idle timeout in seconds (>= 0)"
+                },
+                "files": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "Relative file paths (e.g. server.ts, package.json, pyproject.toml, flake.nix) mapped to source contents (max 50 files / 2 MB total)"
+                },
+                "requested_capabilities": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Human-readable permission strings (e.g. workspace:read, network:localhost, macos:screen-capture, secret:openai)"
+                },
+                "space_ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional list of Space UUIDs to restrict this service to"
+                },
+                "update_connector_id": {
+                    "type": "string",
+                    "description": "Optional UUID of an existing connector to propose a content-hash-pinned version update for"
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "One sentence for the person on why this service or update helps, at most 500 characters"
+                }
+            },
+            "required": ["name", "target"]
+        }),
+        false,
+        propose_mcp_service,
     ));
 }
 
@@ -2378,9 +2512,65 @@ struct ProposeConnectorIn {
     #[serde(default)]
     name: String,
     #[serde(default)]
+    kind: String,
+    #[serde(default)]
     url: String,
     #[serde(default)]
     auth: String,
+    #[serde(default)]
+    source_type: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: HashMap<String, String>,
+    #[serde(default)]
+    flake_ref: Option<String>,
+    #[serde(default)]
+    package_spec: Option<String>,
+    #[serde(default)]
+    working_dir: Option<String>,
+    #[serde(default)]
+    idle_timeout_sec: Option<i32>,
+    #[serde(default)]
+    space_ids: Option<Vec<String>>,
+    #[serde(default)]
+    requested_capabilities: Vec<String>,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct ProposeMcpServiceIn {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    source_type: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: HashMap<String, String>,
+    #[serde(default)]
+    flake_ref: Option<String>,
+    #[serde(default)]
+    package_spec: Option<String>,
+    #[serde(default)]
+    working_dir: Option<String>,
+    #[serde(default)]
+    idle_timeout_sec: Option<i32>,
+    #[serde(default)]
+    files: HashMap<String, String>,
+    #[serde(default)]
+    requested_capabilities: Vec<String>,
+    #[serde(default)]
+    space_ids: Option<Vec<String>>,
+    #[serde(default)]
+    update_connector_id: Option<String>,
     #[serde(default)]
     reason: String,
 }
@@ -2391,18 +2581,20 @@ struct ConnectorProposalOut {
     state: String,
 }
 
-async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: ProposeConnectorIn = parse_args(args)?;
+async fn require_connector_proposal_scope(
+    ctx: &ToolContext,
+    tool_name: &str,
+) -> Result<(ChatScope, Uuid, Uuid), McpError> {
     let s = chat_scope_for(&ctx.deps, &ctx.caller)
         .await?
         .ok_or_else(|| {
-            McpError::conflict("propose_connector only works in a chat with a persona")
+            McpError::conflict(format!("{tool_name} only works in a chat with a persona"))
         })?;
     let persona_id = s.persona_id.ok_or_else(|| {
-        McpError::conflict("propose_connector only works in a chat with a persona")
+        McpError::conflict(format!("{tool_name} only works in a chat with a persona"))
     })?;
     let run_id = ctx.caller.run_id.ok_or_else(|| {
-        McpError::conflict("propose_connector only works in a chat with a persona")
+        McpError::conflict(format!("{tool_name} only works in a chat with a persona"))
     })?;
 
     let can_create: Option<bool> = sqlx::query_scalar(
@@ -2421,27 +2613,6 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         ));
     }
 
-    let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err(McpError::invalid("name: must be 1–60 characters"));
-    }
-    let server = comms_connectors::validate_url(&input.url)?;
-    let kind = if input.auth.is_empty() {
-        comms_connectors::AUTH_OAUTH
-    } else {
-        input.auth.as_str()
-    };
-    if kind != comms_connectors::AUTH_OAUTH
-        && kind != comms_connectors::AUTH_TOKEN
-        && kind != comms_connectors::AUTH_NONE
-    {
-        return Err(McpError::invalid("auth: must be oauth, token or none"));
-    }
-    let reason = input.reason.trim();
-    if reason.chars().count() > 500 {
-        return Err(McpError::invalid("reason: must be at most 500 characters"));
-    }
-
     let pending_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM connector_proposals WHERE chat_id = $1 AND state = 'pending'",
     )
@@ -2454,9 +2625,158 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         ));
     }
 
+    Ok((s, persona_id, run_id))
+}
+
+fn parse_optional_space_ids(raw: Option<Vec<String>>) -> Result<Option<Vec<Uuid>>, McpError> {
+    let Some(list) = raw else {
+        return Ok(None);
+    };
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        out.push(parse_uuid("space_ids", &item)?);
+    }
+    Ok(Some(out))
+}
+
+fn validate_bundle_files(
+    files: HashMap<String, String>,
+) -> Result<BTreeMap<String, String>, McpError> {
+    if files.len() > MAX_BUNDLE_FILES {
+        return Err(McpError::invalid(format!(
+            "files: at most {MAX_BUNDLE_FILES} files allowed"
+        )));
+    }
+    let mut total_bytes: usize = 0;
+    let mut out = BTreeMap::new();
+    for (path, content) in files {
+        if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+            return Err(McpError::invalid(format!(
+                "files: invalid relative path {path:?}"
+            )));
+        }
+        let mut comp_count = 0usize;
+        for comp in Path::new(&path).components() {
+            match comp {
+                Component::Normal(_) => comp_count += 1,
+                _ => {
+                    return Err(McpError::invalid(format!(
+                        "files: invalid relative path {path:?} (must not contain '..' or root prefixes)"
+                    )));
+                }
+            }
+        }
+        if comp_count == 0 {
+            return Err(McpError::invalid(format!(
+                "files: invalid relative path {path:?}"
+            )));
+        }
+        total_bytes = total_bytes
+            .saturating_add(path.len())
+            .saturating_add(content.len());
+        if total_bytes > MAX_BUNDLE_TOTAL_BYTES {
+            return Err(McpError::invalid(
+                "files: total bundle size exceeds 2 MB limit",
+            ));
+        }
+        out.insert(path, content);
+    }
+    Ok(out)
+}
+
+async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let input: ProposeConnectorIn = parse_args(args)?;
+    let (s, persona_id, run_id) =
+        require_connector_proposal_scope(&ctx, "propose_connector").await?;
+
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(McpError::invalid("name: must be 1–60 characters"));
+    }
+
+    let kind = if input.kind.trim().is_empty() {
+        comms_connectors::KIND_REMOTE_HTTP
+    } else {
+        input.kind.trim()
+    };
+    if kind != comms_connectors::KIND_REMOTE_HTTP
+        && kind != comms_connectors::KIND_SERVER_STDIO
+        && kind != comms_connectors::KIND_DESKTOP_STDIO
+    {
+        return Err(McpError::invalid(
+            "kind: must be remote_http, server_stdio, or desktop_stdio",
+        ));
+    }
+
+    let (server, auth_kind, source_type, launch_spec_json) =
+        if kind == comms_connectors::KIND_REMOTE_HTTP {
+            let server = comms_connectors::validate_url(&input.url)?;
+            let auth_kind = if input.auth.trim().is_empty() {
+                comms_connectors::AUTH_OAUTH
+            } else {
+                input.auth.trim()
+            };
+            if auth_kind != comms_connectors::AUTH_OAUTH
+                && auth_kind != comms_connectors::AUTH_TOKEN
+                && auth_kind != comms_connectors::AUTH_NONE
+            {
+                return Err(McpError::invalid("auth: must be oauth, token or none"));
+            }
+            (server, auth_kind, "", json!({}))
+        } else {
+            let auth_kind = if input.auth.trim().is_empty() {
+                comms_connectors::AUTH_NONE
+            } else {
+                input.auth.trim()
+            };
+            if auth_kind != comms_connectors::AUTH_OAUTH
+                && auth_kind != comms_connectors::AUTH_TOKEN
+                && auth_kind != comms_connectors::AUTH_NONE
+            {
+                return Err(McpError::invalid("auth: must be oauth, token or none"));
+            }
+            let source_type = input.source_type.trim();
+            if source_type != comms_connectors::SOURCE_NIX_FLAKE
+                && source_type != comms_connectors::SOURCE_NPX_UVX
+                && source_type != comms_connectors::SOURCE_LOCAL_BINARY
+            {
+                return Err(McpError::invalid(
+                    "source_type: must be nix_flake, npx_uvx, or local_binary",
+                ));
+            }
+            let spec = comms_connectors::LaunchSpec {
+                command: input.command,
+                args: input.args,
+                env: input.env,
+                flake_ref: input.flake_ref,
+                package_spec: input.package_spec,
+                working_dir: input.working_dir,
+                idle_timeout_sec: input.idle_timeout_sec,
+                requested_capabilities: input.requested_capabilities.clone(),
+            };
+            comms_connectors::validate_launch_spec(kind, source_type, &spec)?;
+            let spec_json = serde_json::to_value(&spec)
+                .map_err(|e| McpError::invalid(format!("launch_spec: {e}")))?;
+            (String::new(), auth_kind, source_type, spec_json)
+        };
+
+    let reason = input.reason.trim();
+    if reason.chars().count() > 500 {
+        return Err(McpError::invalid("reason: must be at most 500 characters"));
+    }
+    let space_ids = parse_optional_space_ids(input.space_ids)?;
+    let requested_caps_json = serde_json::to_value(&input.requested_capabilities)
+        .map_err(|e| McpError::invalid(format!("requested_capabilities: {e}")))?;
+
     let out: ConnectorProposalOut = sqlx::query_as(
-        "INSERT INTO connector_proposals (chat_id, run_id, proposed_by, name, url, auth_kind, reason) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+        "INSERT INTO connector_proposals ( \
+             chat_id, run_id, proposed_by, name, url, auth_kind, reason, \
+             kind, source_type, launch_spec, space_ids, proposal_kind, requested_capabilities \
+         ) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
          RETURNING id, state",
     )
     .bind(s.chat_id)
@@ -2464,15 +2784,167 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     .bind(persona_id)
     .bind(name)
     .bind(&server)
-    .bind(kind)
+    .bind(auth_kind)
     .bind(reason)
+    .bind(kind)
+    .bind(source_type)
+    .bind(&launch_spec_json)
+    .bind(&space_ids)
+    .bind(comms_connectors::PROPOSAL_INSTALL)
+    .bind(&requested_caps_json)
     .fetch_one(&ctx.deps.pool)
     .await?;
 
     Ok(json!({
         "proposal_id": out.id,
         "state": out.state,
-        "tell_the_person": "Proposed. The person sees a card in the chat to review it and sign in. Don't describe it as connected yet.",
+        "kind": kind,
+        "tell_the_person": "Proposed. The person sees a card in the chat to review and approve it. Don't describe it as connected yet.",
+    }))
+}
+
+async fn propose_mcp_service(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let input: ProposeMcpServiceIn = parse_args(args)?;
+    let (s, persona_id, run_id) =
+        require_connector_proposal_scope(&ctx, "propose_mcp_service").await?;
+    let ws = ctx.caller.agent.workspace_id;
+
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(McpError::invalid("name: must be 1–60 characters"));
+    }
+
+    let target = input.target.trim();
+    let kind = match target {
+        "server" => comms_connectors::KIND_SERVER_STDIO,
+        "desktop" => comms_connectors::KIND_DESKTOP_STDIO,
+        _ => {
+            return Err(McpError::invalid(
+                "target: must be \"server\" or \"desktop\"",
+            ));
+        }
+    };
+
+    let source_type = if input.source_type.trim().is_empty() {
+        comms_connectors::SOURCE_SCRIPTED_BUNDLE
+    } else {
+        input.source_type.trim()
+    };
+    if source_type != comms_connectors::SOURCE_SCRIPTED_BUNDLE
+        && source_type != comms_connectors::SOURCE_NIX_FLAKE
+        && source_type != comms_connectors::SOURCE_NPX_UVX
+        && source_type != comms_connectors::SOURCE_LOCAL_BINARY
+    {
+        return Err(McpError::invalid(
+            "source_type: must be scripted_bundle, nix_flake, npx_uvx, or local_binary",
+        ));
+    }
+
+    let reason = input.reason.trim();
+    if reason.chars().count() > 500 {
+        return Err(McpError::invalid("reason: must be at most 500 characters"));
+    }
+
+    let files_btree = validate_bundle_files(input.files)?;
+    let space_ids = parse_optional_space_ids(input.space_ids)?;
+
+    let spec = comms_connectors::LaunchSpec {
+        command: input.command,
+        args: input.args,
+        env: input.env,
+        flake_ref: input.flake_ref,
+        package_spec: input.package_spec,
+        working_dir: input.working_dir,
+        idle_timeout_sec: input.idle_timeout_sec,
+        requested_capabilities: input.requested_capabilities.clone(),
+    };
+    comms_connectors::validate_launch_spec(kind, source_type, &spec)?;
+
+    let bundle_sha256 = comms_connectors::compute_bundle_sha256(&spec, &files_btree);
+
+    let (proposal_kind, target_connector_id, diff_summary) = if let Some(raw_cid) = input
+        .update_connector_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let cid = parse_uuid("update_connector_id", raw_cid)?;
+        let exists: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        )
+        .bind(cid)
+        .bind(ws)
+        .bind(s.user_id)
+        .fetch_optional(&ctx.deps.pool)
+        .await?;
+        if exists.is_none() {
+            return Err(McpError::not_found(format!(
+                "connector {cid} not found for update"
+            )));
+        }
+        let latest_files: Option<Value> = sqlx::query_scalar(
+            "SELECT files FROM connector_bundles \
+                 WHERE connector_id = $1 \
+                 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(cid)
+        .fetch_optional(&ctx.deps.pool)
+        .await?;
+        let old_files: BTreeMap<String, String> = latest_files
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let diff = comms_connectors::diff_bundle_files(&old_files, &files_btree);
+        (comms_connectors::PROPOSAL_UPDATE, Some(cid), diff)
+    } else {
+        (comms_connectors::PROPOSAL_INSTALL, None, String::new())
+    };
+
+    let launch_spec_json =
+        serde_json::to_value(&spec).map_err(|e| McpError::invalid(format!("launch_spec: {e}")))?;
+    let bundle_files_json =
+        serde_json::to_value(&files_btree).map_err(|e| McpError::invalid(format!("files: {e}")))?;
+    let requested_caps_json = serde_json::to_value(&input.requested_capabilities)
+        .map_err(|e| McpError::invalid(format!("requested_capabilities: {e}")))?;
+
+    let out: ConnectorProposalOut = sqlx::query_as(
+        "INSERT INTO connector_proposals ( \
+             chat_id, run_id, proposed_by, name, url, auth_kind, reason, \
+             kind, source_type, launch_spec, space_ids, proposal_kind, \
+             target_connector_id, bundle_files, bundle_sha256, \
+             requested_capabilities, diff_summary \
+         ) \
+         VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+         RETURNING id, state",
+    )
+    .bind(s.chat_id)
+    .bind(run_id)
+    .bind(persona_id)
+    .bind(name)
+    .bind(comms_connectors::AUTH_NONE)
+    .bind(reason)
+    .bind(kind)
+    .bind(source_type)
+    .bind(&launch_spec_json)
+    .bind(&space_ids)
+    .bind(proposal_kind)
+    .bind(target_connector_id)
+    .bind(&bundle_files_json)
+    .bind(&bundle_sha256)
+    .bind(&requested_caps_json)
+    .bind(&diff_summary)
+    .fetch_one(&ctx.deps.pool)
+    .await?;
+
+    let diff_summary_bytes = diff_summary.len();
+    Ok(json!({
+        "id": out.id,
+        "proposal_id": out.id,
+        "state": out.state,
+        "proposal_kind": proposal_kind,
+        "target": target,
+        "bundle_sha256": bundle_sha256,
+        "diff_summary_bytes": diff_summary_bytes,
+        "tell_the_person": "Staged for review with its pinned content hash. Nothing runs or deploys until the person inspects and approves it.",
     }))
 }
 
@@ -4178,8 +4650,9 @@ mod tests {
         ("list_reminders", true),
         ("create_reminder", false),
         ("complete_reminder", false),
-        // Connectors (1)
+        // Connectors (2)
         ("propose_connector", false),
+        ("propose_mcp_service", false),
         // Recordings & Live Meeting Co-Pilot (8)
         ("list_recordings", true),
         ("read_recording", true),

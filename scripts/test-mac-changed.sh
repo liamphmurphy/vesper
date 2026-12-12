@@ -217,7 +217,7 @@ if [ "$mode" = "plan" ]; then
 fi
 
 # VesperCore links the Rust client core; this skips in a second when it's current.
-"$(dirname "$0")/build-rust-apple.sh"
+"$(dirname "$0")/build-rust-apple.sh" --macos-only
 
 if [ -n "$filter" ]; then
   echo "Testing macOS Swift suites (--filter '$filter')"

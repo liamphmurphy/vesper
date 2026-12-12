@@ -53,22 +53,18 @@ test-worker:
 	@echo "design-worker removed; design rendering runs in-process in Rust (vesper-design)"
 
 # Rust build-speed hygiene (Knowledge: Architecture/Go server to Rust migration plan):
-# link through mold on Linux when ld.mold is installed, and run tests with
-# cargo-nextest when it's installed. The linker flag goes in the host target's
-# rustflags only for these targets (`mold --run` isn't usable through Nix's ld
-# wrapper), so make test-rust and lint-rust share one build cache with each
-# other but not with plain cargo. Server-crate DB tests need TEST_DATABASE_URL;
-# they skip without it locally and fail in CI or a Vesper run.
-RUST_HOST := $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
-RUST_LINK := $(if $(and $(filter Linux,$(shell uname -s)),$(shell command -v ld.mold 2>/dev/null),$(RUST_HOST)),CARGO_TARGET_$(shell echo '$(RUST_HOST)' | tr 'a-z-' 'A-Z_')_RUSTFLAGS='-C link-arg=-fuse-ld=mold',)
+# Linux targets link through mold via .cargo/config.toml so make test-rust,
+# lint-rust, and plain cargo invocations all share the same sccache build cache.
+# Server-crate DB tests need TEST_DATABASE_URL; they skip without it locally and
+# fail in CI or a Vesper run.
 RUST_NEXTEST := $(shell cargo nextest --version >/dev/null 2>&1 && echo yes)
 
 test-rust: ## Run the Rust workspace tests (client, sidecars, TUI and server crates)
 ifeq ($(RUST_NEXTEST),yes)
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace --doc
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/Cargo.toml --workspace --doc
 else
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/Cargo.toml --workspace
 endif
 
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
@@ -86,7 +82,7 @@ build-ios: build-rust-apple ## Build the iOS companion app, share extension, and
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
 
 XTASK_TARGET_DIR ?= $${TMPDIR:-/tmp}/vesper-xtask-target
-XTASK := CARGO_TARGET_DIR="$(XTASK_TARGET_DIR)" $(RUST_LINK) cargo run -q --manifest-path rust/Cargo.toml -p xtask --
+XTASK := CARGO_TARGET_DIR="$(XTASK_TARGET_DIR)" cargo run -q --manifest-path rust/Cargo.toml -p xtask --
 
 gen-icons: ## Regenerate macOS AppIcon.icns and menu bar tray template PNGs via Rust xtask (resvg)
 	@$(XTASK) gen-icons
@@ -100,10 +96,10 @@ lint-worker:
 
 lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
 check-rust-sql: ## Check every Rust SQL literal against the migrated schema (needs TEST_DATABASE_URL)
-	@CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo run -q --manifest-path rust/Cargo.toml -p xtask -- check-sql
+	@CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo run -q --manifest-path rust/Cargo.toml -p xtask -- check-sql
 
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@$(XTASK) lint-vendor
@@ -114,7 +110,7 @@ lint-gates-parity: ## Verify .vesper/gates.yaml v2 checks, embedded Rust paths, 
 lint: lint-rust lint-macos lint-vendor-agnostic lint-gates-parity ## Run all static lint and formatting checks
 
 build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} $(RUST_LINK) cargo build --manifest-path rust/Cargo.toml --bins
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo build --manifest-path rust/Cargo.toml --bins
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins
