@@ -668,7 +668,11 @@ mod tests {
     fn loopback_app_node_profile_advertises_expected_backends_and_capabilities() {
         let (fake_b, fake_caps) = loopback_app_node_profile("fake");
         assert!(fake_b.iter().any(|b| b == "fake"));
-        assert!(fake_b.iter().any(|b| b == "claude-code"));
+        assert!(
+            vesper_node::default_node_backends()
+                .iter()
+                .all(|d| fake_b.contains(d))
+        );
         assert!(fake_caps.iter().any(|c| c == "fake"));
 
         let (bwrap_b, bwrap_caps) = loopback_app_node_profile("bwrap");
