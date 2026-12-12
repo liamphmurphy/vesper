@@ -8,22 +8,32 @@
 
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::ws::WebSocketUpgrade;
+use axum::body::{Body, Bytes};
+use axum::extract::ws::{
+    CloseFrame as AxumCloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade,
+};
 use axum::extract::{Path, Query, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde::{Deserialize, Serialize};
+use tokio_tungstenite::tungstenite::Message as TungMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame as TungCloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use uuid::Uuid;
 use vesper_proto::error::ErrorCode;
+use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
+use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHttpResponse};
 use vesper_runner::engine::desktop_vm::{
     CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq,
-    DesktopOpenBranchReq, DesktopOs, DesktopScriptResult, DesktopSnapshotInfo, DesktopVmBackend,
-    DesktopVmInfo,
+    DesktopOpenBranchReq, DesktopOs, DesktopVmBackend, DesktopVmInfo,
 };
 use vesper_runner::engine::terminal_shared::{pump_display_websocket, pump_pty_websocket};
 
@@ -63,6 +73,14 @@ struct PtyQuery {
     cols: u16,
     #[serde(default)]
     rows: u16,
+    #[serde(default)]
+    node_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DesktopNodeQuery {
+    #[serde(default)]
+    node_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -110,14 +128,305 @@ async fn get_backend(state: &AppState) -> Option<Arc<dyn DesktopVmBackend>> {
     state.desktop_vm.read().await.clone()
 }
 
-async fn require_backend(state: &AppState) -> Result<Arc<dyn DesktopVmBackend>, ApiError> {
-    get_backend(state).await.ok_or_else(|| {
+const DESKTOP_TUNNEL_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const DESKTOP_TUNNEL_WS_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn extract_desktop_capability_port(capabilities: &[String]) -> Option<u16> {
+    for cap in capabilities {
+        let trimmed = cap.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("desktop:port=")
+            && let Ok(port) = rest.trim().parse::<u16>()
+            && port > 0
+        {
+            return Some(port);
+        }
+    }
+    None
+}
+
+fn resolve_remote_desktop_node(
+    state: &AppState,
+    workspace_id: Uuid,
+    query_node_id: Option<&str>,
+    headers: &HeaderMap,
+) -> Option<(String, u16)> {
+    let requested_node = query_node_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-vesper-node-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let header_port = headers
+        .get("x-vesper-node-port")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&p| p > 0);
+
+    let connected = state.node_leases.connected_nodes(workspace_id);
+    if let Some(req_id) = requested_node {
+        if let Some(snap) = connected.iter().find(|n| n.node_id == req_id) {
+            let port =
+                header_port.or_else(|| extract_desktop_capability_port(&snap.capabilities))?;
+            return Some((snap.node_id.clone(), port));
+        }
+        if let Some(port) = header_port
+            && state.node_tunnels.has_node(req_id)
+            && state
+                .node_leases
+                .connected_node(req_id)
+                .is_none_or(|n| n.workspace_id == workspace_id)
+        {
+            return Some((req_id.to_owned(), port));
+        }
+        return None;
+    }
+
+    if let Some((snap, port)) = connected.iter().find_map(|n| {
+        header_port
+            .or_else(|| extract_desktop_capability_port(&n.capabilities))
+            .map(|p| (n, p))
+    }) {
+        return Some((snap.node_id.clone(), port));
+    }
+    None
+}
+
+fn is_hop_by_hop_desktop_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("keep-alive")
+        || name.eq_ignore_ascii_case("proxy-authenticate")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("te")
+        || name.eq_ignore_ascii_case("trailer")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("upgrade")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("x-vesper-node-id")
+        || name.eq_ignore_ascii_case("x-vesper-node-port")
+}
+
+fn map_desktop_tunnel_err(err: NodeTunnelError) -> ApiError {
+    match err {
+        NodeTunnelError::NodeNotConnected(_) | NodeTunnelError::NodeDisconnected(_) => {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Internal,
+                err.to_string(),
+            )
+        }
+        NodeTunnelError::OpenTimeout { .. } => ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::Conflict,
+            err.to_string(),
+        ),
+        other => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            other.to_string(),
+        ),
+    }
+}
+
+fn desktop_tunnel_resp_to_axum(resp: TunnelHttpResponse) -> Response {
+    let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut out = Response::new(Body::from(resp.body));
+    *out.status_mut() = status;
+    for (name, val) in resp.headers {
+        if is_hop_by_hop_desktop_header(&name) {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            out.headers_mut().append(hn, hv);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_desktop_http(
+    state: &AppState,
+    node_id: &str,
+    port: u16,
+    workload_id: Option<String>,
+    method: Method,
+    path_and_query: String,
+    headers: &HeaderMap,
+    body: Vec<u8>,
+) -> Result<Response, ApiError> {
+    let mut fwd_headers = Vec::new();
+    fwd_headers.push(("Host".to_owned(), format!("127.0.0.1:{port}")));
+    for (name, val) in headers {
+        let n = name.as_str();
+        if is_hop_by_hop_desktop_header(n) {
+            continue;
+        }
+        if let Ok(v) = val.to_str() {
+            fwd_headers.push((n.to_owned(), v.to_owned()));
+        }
+    }
+    let req = TunnelHttpRequest {
+        method: method.as_str().to_owned(),
+        path_and_query: path_and_query.clone(),
+        headers: fwd_headers,
+        body,
+    };
+    let open = TunnelOpen {
+        tunnel_id: format!("dt-http-{}", Uuid::now_v7()),
+        workload_id,
+        run_id: None,
+        protocol: TunnelProtocol::Http,
+        target_host: "127.0.0.1".to_owned(),
+        target_port: port,
+        path: Some(path_and_query),
+    };
+    let resp = state
+        .node_tunnels
+        .proxy_http(node_id, open, &req, DESKTOP_TUNNEL_HTTP_TIMEOUT)
+        .await
+        .map_err(map_desktop_tunnel_err)?;
+    Ok(desktop_tunnel_resp_to_axum(resp))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_desktop_ws(
+    state: &AppState,
+    node_id: &str,
+    port: u16,
+    desktop_id: String,
+    protocol: TunnelProtocol,
+    path_and_query: String,
+    headers: &HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");
+    let mut upstream_req = ws_url.into_client_request().map_err(|e| {
         ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Internal,
-            "desktop microVM backend is not active (requires the local microVM runner)",
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("invalid desktop WebSocket URI: {e}"),
         )
-    })
+    })?;
+    if let Some(proto) = headers.get(header::SEC_WEBSOCKET_PROTOCOL) {
+        upstream_req
+            .headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, proto.clone());
+    }
+
+    let open = TunnelOpen {
+        tunnel_id: format!("dt-ws-{}", Uuid::now_v7()),
+        workload_id: Some(desktop_id),
+        run_id: None,
+        protocol,
+        target_host: "127.0.0.1".to_owned(),
+        target_port: port,
+        path: Some(path_and_query),
+    };
+    let stream = state
+        .node_tunnels
+        .open_tunnel(node_id, open, DESKTOP_TUNNEL_WS_TIMEOUT)
+        .await
+        .map_err(map_desktop_tunnel_err)?;
+
+    let (upstream, upstream_resp) = tokio::time::timeout(
+        DESKTOP_TUNNEL_WS_TIMEOUT,
+        tokio_tungstenite::client_async(upstream_req, stream),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::Conflict,
+            "remote desktop WebSocket handshake timed out",
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("remote desktop WebSocket upgrade failed: {e}"),
+        )
+    })?;
+
+    let mut upgrade = ws;
+    if let Some(proto) = upstream_resp
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+    {
+        upgrade = upgrade.protocols([proto.to_owned()]);
+    }
+    Ok(upgrade.on_upgrade(move |client| pump_remote_desktop_ws(client, upstream)))
+}
+
+async fn pump_remote_desktop_ws<S>(
+    client: WebSocket,
+    upstream: tokio_tungstenite::WebSocketStream<S>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut client_tx, mut client_rx) = client.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream.split();
+
+    let c2u = async {
+        while let Some(Ok(msg)) = client_rx.next().await {
+            let out = match msg {
+                AxumWsMessage::Text(t) => TungMessage::Text(t.as_str().to_owned().into()),
+                AxumWsMessage::Binary(b) => TungMessage::Binary(b),
+                AxumWsMessage::Ping(p) => TungMessage::Ping(p),
+                AxumWsMessage::Pong(p) => TungMessage::Pong(p),
+                AxumWsMessage::Close(cf) => {
+                    let close = cf.map(|f| TungCloseFrame {
+                        code: CloseCode::from(f.code),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = upstream_tx.send(TungMessage::Close(close)).await;
+                    break;
+                }
+            };
+            if upstream_tx.send(out).await.is_err() {
+                break;
+            }
+        }
+        let _ = upstream_tx.close().await;
+    };
+
+    let u2c = async {
+        while let Some(Ok(msg)) = upstream_rx.next().await {
+            let out = match msg {
+                TungMessage::Text(t) => AxumWsMessage::Text(t.as_str().to_owned().into()),
+                TungMessage::Binary(b) => AxumWsMessage::Binary(b),
+                TungMessage::Ping(p) => AxumWsMessage::Ping(p),
+                TungMessage::Pong(p) => AxumWsMessage::Pong(p),
+                TungMessage::Close(cf) => {
+                    let close = cf.map(|f| AxumCloseFrame {
+                        code: f.code.into(),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = client_tx.send(AxumWsMessage::Close(close)).await;
+                    break;
+                }
+                TungMessage::Frame(_) => continue,
+            };
+            if client_tx.send(out).await.is_err() {
+                break;
+            }
+        }
+        let _ = client_tx.close().await;
+    };
+
+    tokio::select! {
+        () = c2u => {}
+        () = u2c => {}
+    }
 }
 
 fn map_backend_err(err: String) -> ApiError {
@@ -130,12 +439,46 @@ fn map_backend_err(err: String) -> ApiError {
     }
 }
 
+fn parse_desktop_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, e.to_string()))
+}
+
+fn no_desktop_backend_err() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Internal,
+        "desktop microVM backend is not active (requires the local microVM runner)",
+    )
+}
+
 async fn list_desktops(
     State(state): State<AppState>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<Json<DesktopListResp>, ApiError> {
-    let _user = acting_user(&ext)?;
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
     let Some(backend) = get_backend(&state).await else {
+        if let Some((node_id, port)) =
+            resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+        {
+            let pq = uri
+                .path_and_query()
+                .map_or_else(|| "/api/v1/desktops".to_owned(), |p| p.as_str().to_owned());
+            return proxy_desktop_http(
+                &state,
+                &node_id,
+                port,
+                None,
+                Method::GET,
+                pq,
+                &headers,
+                Vec::new(),
+            )
+            .await;
+        }
         return Ok(Json(DesktopListResp {
             capabilities: DesktopCapabilities {
                 available: false,
@@ -145,208 +488,550 @@ async fn list_desktops(
                 note: Some("Start Vesper with the local microVM runner to launch desktops.".into()),
             },
             desktops: Vec::new(),
-        }));
+        })
+        .into_response());
     };
     let capabilities = backend.capabilities();
     let desktops = backend.list_desktops().await;
     Ok(Json(DesktopListResp {
         capabilities,
         desktops,
-    }))
+    })
+    .into_response())
 }
 
 async fn create_desktop(
     State(state): State<AppState>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-    Json(spec): Json<CreateDesktopSpec>,
-) -> Result<(StatusCode, Json<DesktopVmInfo>), ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend
-        .create_desktop(spec)
-        .await
-        .map_err(map_backend_err)?;
-    Ok((StatusCode::CREATED, Json(info)))
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let spec: CreateDesktopSpec = parse_desktop_json(&body)?;
+        let info = backend
+            .create_desktop(spec)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok((StatusCode::CREATED, Json(info)).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri
+        .path_and_query()
+        .map_or_else(|| "/api/v1/desktops".to_owned(), |p| p.as_str().to_owned());
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        None,
+        Method::POST,
+        pq,
+        &headers,
+        body.to_vec(),
+    )
+    .await
 }
 
 async fn get_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<Json<DesktopVmInfo>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend.get_desktop(&id).await.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            format!("desktop {id} not found"),
-        )
-    })?;
-    Ok(Json(info))
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let info = backend.get_desktop(&id).await.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                format!("desktop {id} not found"),
+            )
+        })?;
+        return Ok(Json(info).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::GET,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn delete_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<StatusCode, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    backend.delete_desktop(&id).await.map_err(map_backend_err)?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        backend.delete_desktop(&id).await.map_err(map_backend_err)?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::DELETE,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn start_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<Json<DesktopVmInfo>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend.start_desktop(&id).await.map_err(map_backend_err)?;
-    Ok(Json(info))
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let info = backend.start_desktop(&id).await.map_err(map_backend_err)?;
+        return Ok(Json(info).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/start"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn stop_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<Json<DesktopVmInfo>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend.stop_desktop(&id).await.map_err(map_backend_err)?;
-    Ok(Json(info))
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let info = backend.stop_desktop(&id).await.map_err(map_backend_err)?;
+        return Ok(Json(info).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/stop"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn set_control_mode(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-    Json(req): Json<ControlModeReq>,
-) -> Result<Json<DesktopVmInfo>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend
-        .set_control_mode(&id, req.control_mode)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(Json(info))
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let req: ControlModeReq = parse_desktop_json(&body)?;
+        let info = backend
+            .set_control_mode(&id, req.control_mode)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(Json(info).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/control"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::PATCH,
+        pq,
+        &headers,
+        body.to_vec(),
+    )
+    .await
 }
 
 async fn create_snapshot(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-    Json(req): Json<CreateSnapshotReq>,
-) -> Result<(StatusCode, Json<DesktopSnapshotInfo>), ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let snap = backend
-        .create_snapshot(&id, req.name)
-        .await
-        .map_err(map_backend_err)?;
-    Ok((StatusCode::CREATED, Json(snap)))
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let req: CreateSnapshotReq = parse_desktop_json(&body)?;
+        let snap = backend
+            .create_snapshot(&id, req.name)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok((StatusCode::CREATED, Json(snap)).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/snapshots"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        body.to_vec(),
+    )
+    .await
 }
 
 async fn restore_snapshot(
     State(state): State<AppState>,
     Path((id, snapshot_id)): Path<(String, String)>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<Json<DesktopVmInfo>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend
-        .restore_snapshot(&id, &snapshot_id)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(Json(info))
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let info = backend
+            .restore_snapshot(&id, &snapshot_id)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(Json(info).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/snapshots/{snapshot_id}/restore"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn ensure_desktop_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-) -> Result<Json<DesktopVmInfo>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let info = backend
-        .ensure_desktop_session(&id)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(Json(info))
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let info = backend
+            .ensure_desktop_session(&id)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(Json(info).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/desktop-session"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn sync_dev_overlay(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-    Json(req): Json<DesktopDevOverlayReq>,
-) -> Result<Json<DesktopScriptResult>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let res = backend
-        .sync_dev_overlay(&id, req)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(Json(res))
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let req: DesktopDevOverlayReq = parse_desktop_json(&body)?;
+        let res = backend
+            .sync_dev_overlay(&id, req)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(Json(res).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/dev-overlay"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        body.to_vec(),
+    )
+    .await
 }
 
 async fn open_branch(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-    Json(req): Json<DesktopOpenBranchReq>,
-) -> Result<Json<DesktopScriptResult>, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let res = backend
-        .open_branch(&id, req)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(Json(res))
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let req: DesktopOpenBranchReq = parse_desktop_json(&body)?;
+        let res = backend
+            .open_branch(&id, req)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(Json(res).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/open-branch"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        body.to_vec(),
+    )
+    .await
 }
 
 async fn pty_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<PtyQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let pty = backend
-        .open_pty(&id, q.cols, q.rows)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(ws.on_upgrade(move |socket| pump_pty_websocket(socket, pty)))
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let pty = backend
+            .open_pty(&id, q.cols, q.rows)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(ws.on_upgrade(move |socket| pump_pty_websocket(socket, pty)));
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/pty?cols={}&rows={}", q.cols, q.rows),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_ws(
+        &state,
+        &node_id,
+        port,
+        id,
+        TunnelProtocol::Pty,
+        pq,
+        &headers,
+        ws,
+    )
+    .await
 }
 
 async fn screenshot_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
 ) -> Result<Response, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let frame = backend
-        .capture_frame_png(&id)
-        .await
-        .map_err(map_backend_err)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-    Ok((StatusCode::OK, headers, frame.png_bytes).into_response())
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let frame = backend
+            .capture_frame_png(&id)
+            .await
+            .map_err(map_backend_err)?;
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+        return Ok((StatusCode::OK, resp_headers, frame.png_bytes).into_response());
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/screenshot"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_http(
+        &state,
+        &node_id,
+        port,
+        Some(id),
+        Method::POST,
+        pq,
+        &headers,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn send_frame_to_chat(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
-    Json(req): Json<SendFrameReq>,
-) -> Result<(StatusCode, Json<SendFrameResp>), ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let user = acting_user(&ext)?;
+    let Some(backend) = get_backend(&state).await else {
+        let Some((node_id, port)) =
+            resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+        else {
+            return Err(no_desktop_backend_err());
+        };
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/desktops/{id}/send-frame"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_desktop_http(
+            &state,
+            &node_id,
+            port,
+            Some(id),
+            Method::POST,
+            pq,
+            &headers,
+            body.to_vec(),
+        )
+        .await;
+    };
+    let req: SendFrameReq = parse_desktop_json(&body)?;
     let info = backend
         .get_desktop(&id)
         .await
@@ -400,22 +1085,47 @@ async fn send_frame_to_chat(
             chat_id: req.chat_id.or(info.chat_id),
             caption,
         }),
-    ))
+    )
+        .into_response())
 }
 
 async fn stream_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DesktopNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let _user = acting_user(&ext)?;
-    let backend = require_backend(&state).await?;
-    let stream = backend
-        .open_display_stream(&id)
-        .await
-        .map_err(map_backend_err)?;
-    Ok(ws.on_upgrade(move |socket| pump_display_websocket(socket, stream)))
+    let user = acting_user(&ext)?;
+    if let Some(backend) = get_backend(&state).await {
+        let stream = backend
+            .open_display_stream(&id)
+            .await
+            .map_err(map_backend_err)?;
+        return Ok(ws.on_upgrade(move |socket| pump_display_websocket(socket, stream)));
+    }
+    let Some((node_id, port)) =
+        resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
+    else {
+        return Err(no_desktop_backend_err());
+    };
+    let pq = uri.path_and_query().map_or_else(
+        || format!("/api/v1/desktops/{id}/stream"),
+        |p| p.as_str().to_owned(),
+    );
+    proxy_desktop_ws(
+        &state,
+        &node_id,
+        port,
+        id,
+        TunnelProtocol::WebSocket,
+        pq,
+        &headers,
+        ws,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -433,7 +1143,9 @@ mod tests {
         read_client_msg, write_server_msg,
     };
     use vesper_realtime::hub::Hub;
-    use vesper_runner::engine::desktop_vm::{DesktopMode, DesktopTransportKind, DesktopVmState};
+    use vesper_runner::engine::desktop_vm::{
+        DesktopMode, DesktopScriptResult, DesktopSnapshotInfo, DesktopTransportKind, DesktopVmState,
+    };
     use vesper_runner::engine::sandbox_shared::DevPty;
     use vesper_runner::engine::terminal_shared::read_raw_display_envelope;
     use vesper_runner::microvm::driver::{BoxFuture, ByteStream};

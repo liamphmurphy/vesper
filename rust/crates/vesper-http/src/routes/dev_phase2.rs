@@ -3,18 +3,28 @@
 //! Ported from `server/internal/httpapi/{github_reviews,playgrounds,war_room,browser_extension,browser_copilot,evals,skill_proposals,checkpoints,folder_sync,packs}.go`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ws::{
+    CloseFrame as AxumCloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade,
+    rejection::WebSocketUpgradeRejection,
+};
 use axum::extract::{Path, Query, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
+use tokio_tungstenite::tungstenite::Message as TungMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame as TungCloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use uuid::Uuid;
 use vesper_dev::browserext::{
     self, CoPilotCommandResultInput, MAX_PROMPT_RUNES, MAX_SELECTION_RUNES, MAX_TITLE_RUNES,
@@ -41,6 +51,8 @@ use vesper_knowledge::wiki::{
     Service as WikiService,
 };
 use vesper_proto::error::ErrorCode;
+use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
+use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHttpResponse};
 use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
 
 use crate::error::{ApiError, json_response};
@@ -71,6 +83,14 @@ pub fn router() -> Router<AppState> {
         )
         // Playgrounds (OpenAPI)
         .route("/api/v1/chats/{id}/playground", get(get_chat_playground))
+        .route(
+            "/api/v1/chats/{id}/playground/proxy",
+            any(proxy_chat_playground_root),
+        )
+        .route(
+            "/api/v1/chats/{id}/playground/proxy/{*path}",
+            any(proxy_chat_playground_path),
+        )
         .route(
             "/api/v1/chats/{id}/playground/{action}",
             post(chat_playground_action),
@@ -598,6 +618,432 @@ async fn chat_playground_action(
     })?;
 
     Ok(json_response(StatusCode::OK, &playground_row_to_json(&row)))
+}
+
+const MAX_PLAYGROUND_PROXY_BODY: usize = 16 << 20;
+const PLAYGROUND_TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
+const PLAYGROUND_WS_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn is_hop_by_hop_proxy_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("keep-alive")
+        || name.eq_ignore_ascii_case("proxy-authenticate")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("te")
+        || name.eq_ignore_ascii_case("trailer")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("upgrade")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("host")
+}
+
+fn map_playground_tunnel_err(err: NodeTunnelError) -> ApiError {
+    match err {
+        NodeTunnelError::NodeNotConnected(_) | NodeTunnelError::NodeDisconnected(_) => {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Conflict,
+                err.to_string(),
+            )
+        }
+        NodeTunnelError::OpenTimeout { .. } => ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::Conflict,
+            err.to_string(),
+        ),
+        other => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            other.to_string(),
+        ),
+    }
+}
+
+fn tunnel_http_response_to_axum(resp: TunnelHttpResponse) -> Response {
+    let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut out = Response::new(Body::from(resp.body));
+    *out.status_mut() = status;
+    for (name, val) in resp.headers {
+        if is_hop_by_hop_proxy_header(&name) {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            out.headers_mut().append(hn, hv);
+        }
+    }
+    out
+}
+
+async fn pump_proxied_ws<S>(client: WebSocket, upstream: tokio_tungstenite::WebSocketStream<S>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut client_tx, mut client_rx) = client.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream.split();
+
+    let c2u = async {
+        while let Some(Ok(msg)) = client_rx.next().await {
+            let out = match msg {
+                AxumWsMessage::Text(t) => TungMessage::Text(t.as_str().to_owned().into()),
+                AxumWsMessage::Binary(b) => TungMessage::Binary(b),
+                AxumWsMessage::Ping(p) => TungMessage::Ping(p),
+                AxumWsMessage::Pong(p) => TungMessage::Pong(p),
+                AxumWsMessage::Close(cf) => {
+                    let close = cf.map(|f| TungCloseFrame {
+                        code: CloseCode::from(f.code),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = upstream_tx.send(TungMessage::Close(close)).await;
+                    break;
+                }
+            };
+            if upstream_tx.send(out).await.is_err() {
+                break;
+            }
+        }
+        let _ = upstream_tx.close().await;
+    };
+
+    let u2c = async {
+        while let Some(Ok(msg)) = upstream_rx.next().await {
+            let out = match msg {
+                TungMessage::Text(t) => AxumWsMessage::Text(t.as_str().to_owned().into()),
+                TungMessage::Binary(b) => AxumWsMessage::Binary(b),
+                TungMessage::Ping(p) => AxumWsMessage::Ping(p),
+                TungMessage::Pong(p) => AxumWsMessage::Pong(p),
+                TungMessage::Close(cf) => {
+                    let close = cf.map(|f| AxumCloseFrame {
+                        code: f.code.into(),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = client_tx.send(AxumWsMessage::Close(close)).await;
+                    break;
+                }
+                TungMessage::Frame(_) => continue,
+            };
+            if client_tx.send(out).await.is_err() {
+                break;
+            }
+        }
+        let _ = client_tx.close().await;
+    };
+
+    tokio::select! {
+        () = c2u => {}
+        () = u2c => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_chat_playground_root(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ext: Extensions,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    body: Body,
+) -> Handled {
+    proxy_chat_playground_inner(state, id, "", method, uri, headers, ext, ws, body).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_chat_playground_path(
+    State(state): State<AppState>,
+    Path((id, subpath)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ext: Extensions,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    body: Body,
+) -> Handled {
+    proxy_chat_playground_inner(state, id, &subpath, method, uri, headers, ext, ws, body).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_chat_playground_inner(
+    state: AppState,
+    id: String,
+    subpath: &str,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ext: Extensions,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let chat_id = parse_uuid(&id, "id")?;
+    require_own_chat(&state, user.workspace_id, user.id, chat_id).await?;
+
+    let row = sqlx::query(
+        "SELECT id, run_id, runner_id, port, state \
+         FROM playgrounds WHERE chat_id = $1 AND workspace_id = $2",
+    )
+    .bind(chat_id)
+    .bind(user.workspace_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get playground proxy target", e))?
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "playground not found",
+        )
+    })?;
+
+    let pg_id: Uuid = row.get("id");
+    let run_id: Option<Uuid> = row.get("run_id");
+    let runner_id: Option<String> = row.get("runner_id");
+    let port_i32: Option<i32> = row.get("port");
+    let pg_state: String = row.get("state");
+
+    let Some(port) = port_i32
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| pg_state == "running" && p > 0)
+    else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "playground is not running",
+        ));
+    };
+
+    let _ = sqlx::query("UPDATE playgrounds SET last_used_at = now() WHERE id = $1")
+        .bind(pg_id)
+        .execute(&state.pool)
+        .await;
+
+    let clean_sub = subpath.trim_start_matches('/');
+    let base_path = if clean_sub.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{clean_sub}")
+    };
+    let path_and_query = match uri.query().filter(|q| !q.is_empty()) {
+        Some(q) => format!("{base_path}?{q}"),
+        None => base_path,
+    };
+
+    let remote_node_id = runner_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|rid| !rid.is_empty())
+        .filter(|rid| state.node_leases.is_node_connected(rid) || state.node_tunnels.has_node(rid))
+        .map(ToOwned::to_owned);
+
+    if let Ok(ws_upgrade) = ws {
+        let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");
+        let mut upstream_req = ws_url.into_client_request().map_err(|e| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                format!("invalid playground WebSocket path: {e}"),
+            )
+        })?;
+        if let Some(proto) = headers.get(header::SEC_WEBSOCKET_PROTOCOL) {
+            upstream_req
+                .headers_mut()
+                .insert(header::SEC_WEBSOCKET_PROTOCOL, proto.clone());
+        }
+
+        if let Some(node_id) = remote_node_id {
+            let open = TunnelOpen {
+                tunnel_id: format!("pg-ws-{}", Uuid::now_v7()),
+                workload_id: Some(pg_id.to_string()),
+                run_id: run_id.map(|r| r.to_string()),
+                protocol: TunnelProtocol::WebSocket,
+                target_host: "127.0.0.1".to_owned(),
+                target_port: port,
+                path: Some(path_and_query),
+            };
+            let stream = state
+                .node_tunnels
+                .open_tunnel(&node_id, open, PLAYGROUND_WS_TIMEOUT)
+                .await
+                .map_err(map_playground_tunnel_err)?;
+            let (upstream, upstream_resp) = tokio::time::timeout(
+                PLAYGROUND_WS_TIMEOUT,
+                tokio_tungstenite::client_async(upstream_req, stream),
+            )
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    ErrorCode::Conflict,
+                    "playground WebSocket handshake timed out",
+                )
+            })?
+            .map_err(|e| {
+                ApiError::new(
+                    StatusCode::BAD_GATEWAY,
+                    ErrorCode::Conflict,
+                    format!("playground WebSocket upgrade failed: {e}"),
+                )
+            })?;
+            let mut upgrade = ws_upgrade;
+            if let Some(proto) = upstream_resp
+                .headers()
+                .get(header::SEC_WEBSOCKET_PROTOCOL)
+                .and_then(|v| v.to_str().ok())
+            {
+                upgrade = upgrade.protocols([proto.to_owned()]);
+            }
+            return Ok(upgrade.on_upgrade(move |client| pump_proxied_ws(client, upstream)));
+        }
+
+        let tcp = tokio::time::timeout(
+            PLAYGROUND_WS_TIMEOUT,
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                ErrorCode::Conflict,
+                "local playground TCP connect timed out",
+            )
+        })?
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::Conflict,
+                format!("local playground connect failed: {e}"),
+            )
+        })?;
+        let (upstream, upstream_resp) = tokio::time::timeout(
+            PLAYGROUND_WS_TIMEOUT,
+            tokio_tungstenite::client_async(upstream_req, tcp),
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                ErrorCode::Conflict,
+                "local playground WebSocket handshake timed out",
+            )
+        })?
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::Conflict,
+                format!("local playground WebSocket upgrade failed: {e}"),
+            )
+        })?;
+        let mut upgrade = ws_upgrade;
+        if let Some(proto) = upstream_resp
+            .headers()
+            .get(header::SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|v| v.to_str().ok())
+        {
+            upgrade = upgrade.protocols([proto.to_owned()]);
+        }
+        return Ok(upgrade.on_upgrade(move |client| pump_proxied_ws(client, upstream)));
+    }
+
+    let req_bytes = to_bytes(body, MAX_PLAYGROUND_PROXY_BODY)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "playground request body exceeds maximum size",
+            )
+        })?;
+
+    if let Some(node_id) = remote_node_id {
+        let mut fwd_headers = Vec::new();
+        fwd_headers.push(("Host".to_owned(), format!("127.0.0.1:{port}")));
+        for (name, val) in &headers {
+            let n = name.as_str();
+            if is_hop_by_hop_proxy_header(n) {
+                continue;
+            }
+            if let Ok(v) = val.to_str() {
+                fwd_headers.push((n.to_owned(), v.to_owned()));
+            }
+        }
+        let tunnel_req = TunnelHttpRequest {
+            method: method.as_str().to_owned(),
+            path_and_query: path_and_query.clone(),
+            headers: fwd_headers,
+            body: req_bytes.to_vec(),
+        };
+        let open = TunnelOpen {
+            tunnel_id: format!("pg-http-{}", Uuid::now_v7()),
+            workload_id: Some(pg_id.to_string()),
+            run_id: run_id.map(|r| r.to_string()),
+            protocol: TunnelProtocol::Http,
+            target_host: "127.0.0.1".to_owned(),
+            target_port: port,
+            path: Some(path_and_query),
+        };
+        let resp = state
+            .node_tunnels
+            .proxy_http(&node_id, open, &tunnel_req, PLAYGROUND_TUNNEL_TIMEOUT)
+            .await
+            .map_err(map_playground_tunnel_err)?;
+        return Ok(tunnel_http_response_to_axum(resp));
+    }
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(PLAYGROUND_TUNNEL_TIMEOUT)
+        .build()
+        .map_err(|e| ApiError::internal("build playground proxy client", e))?;
+
+    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "unsupported HTTP method",
+        )
+    })?;
+    let local_url = format!("http://127.0.0.1:{port}{path_and_query}");
+    let mut builder = client.request(req_method, &local_url);
+    for (name, val) in &headers {
+        if is_hop_by_hop_proxy_header(name.as_str()) {
+            continue;
+        }
+        builder = builder.header(name, val);
+    }
+    if !req_bytes.is_empty() {
+        builder = builder.body(req_bytes.to_vec());
+    }
+    let upstream_resp = builder.send().await.map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("local playground request failed: {e}"),
+        )
+    })?;
+    let resp_status =
+        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let resp_headers = upstream_resp.headers().clone();
+    let resp_bytes = upstream_resp.bytes().await.map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("read local playground response: {e}"),
+        )
+    })?;
+
+    let mut out = Response::new(Body::from(resp_bytes));
+    *out.status_mut() = resp_status;
+    for (name, val) in &resp_headers {
+        if is_hop_by_hop_proxy_header(name.as_str()) {
+            continue;
+        }
+        out.headers_mut().append(name.clone(), val.clone());
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------

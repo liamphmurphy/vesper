@@ -24,12 +24,14 @@ use axum::routing::{get, patch, post, put};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_runner::localmodel::{
-    PatchProviderInput, Service as LocalModelService, UpsertProviderInput,
+    CatalogModel, MeshLocalModelOffer, PatchProviderInput, Provider, Service as LocalModelService,
+    UpsertProviderInput, discover_mesh_local_models,
 };
 
 use crate::error::{ApiError, json_response};
@@ -225,22 +227,29 @@ async fn probe_provider(
     ))
 }
 
-async fn get_status(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let svc = local_models_service(&state.pool)?;
-    let providers = svc
-        .list_providers(user.workspace_id)
-        .await
-        .map_err(map_local_model_err)?;
-    let models = svc
-        .local_models_for_catalog(user.workspace_id)
-        .await
-        .map_err(map_local_model_err)?;
+fn mesh_provider_uuid(node_id: &str, provider_kind: &str) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(b"vesper-mesh-local-model:");
+    hasher.update(node_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(provider_kind.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
 
+fn build_local_models_status_json(
+    providers: &[Provider],
+    mut models: Vec<CatalogModel>,
+    mesh_models: &[MeshLocalModelOffer],
+) -> serde_json::Value {
     let mut auto_fallback = false;
     let mut background_tasks_local = false;
     let mut has_healthy = false;
-    for p in &providers {
+    for p in providers {
         if !p.enabled {
             continue;
         }
@@ -254,16 +263,65 @@ async fn get_status(State(state): State<AppState>, ext: Extensions) -> Handled {
             has_healthy = true;
         }
     }
+    if !mesh_models.is_empty() {
+        has_healthy = true;
+    }
+
+    for offer in mesh_models {
+        if let Some(mid) = offer
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !models.iter().any(|m| m.model_id == mid)
+        {
+            let provider_name = if offer.node_name.trim().is_empty() {
+                format!("Mesh ({})", offer.node_id)
+            } else {
+                offer.node_name.clone()
+            };
+            models.push(CatalogModel {
+                provider_id: mesh_provider_uuid(&offer.node_id, &offer.provider_kind),
+                provider_name,
+                provider_kind: offer.provider_kind.clone(),
+                model_id: mid.to_owned(),
+                owned_by: offer.node_id.clone(),
+                context_window: 0,
+                tiers: Vec::new(),
+            });
+        }
+    }
+
+    json!({
+        "providers": providers,
+        "models": models,
+        "mesh_models": mesh_models,
+        "auto_fallback": auto_fallback,
+        "background_tasks_local": background_tasks_local,
+        "has_healthy_provider": has_healthy,
+    })
+}
+
+async fn get_status(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let user = acting_user(&ext)?;
+    let svc = local_models_service(&state.pool)?;
+    let providers = svc
+        .list_providers(user.workspace_id)
+        .await
+        .map_err(map_local_model_err)?;
+    let models = svc
+        .local_models_for_catalog(user.workspace_id)
+        .await
+        .map_err(map_local_model_err)?;
+    let runner_nodes =
+        vesper_db::runner_nodes::list_workspace_runner_nodes(&state.pool, user.workspace_id)
+            .await
+            .unwrap_or_default();
+    let mesh_models = discover_mesh_local_models(&runner_nodes, chrono::Utc::now());
 
     Ok(no_store_json(
         StatusCode::OK,
-        &json!({
-            "providers": providers,
-            "models": models,
-            "auto_fallback": auto_fallback,
-            "background_tasks_local": background_tasks_local,
-            "has_healthy_provider": has_healthy,
-        }),
+        &build_local_models_status_json(&providers, models, &mesh_models),
     ))
 }
 
@@ -365,5 +423,63 @@ mod tests {
         assert!(!parsed.local_only);
         let parsed: LocalOnlyBody = serde_json::from_str(r#"{"local_only":true}"#).unwrap();
         assert!(parsed.local_only);
+    }
+
+    #[test]
+    fn status_payload_serializes_mesh_models_and_appends_unique_catalog_ids() {
+        let now = chrono::Utc::now();
+        let node = vesper_db::models::RunnerNode {
+            id: "studio-m3".into(),
+            workspace_id: Uuid::nil(),
+            name: "Mac Studio M3".into(),
+            hostname: "studio.ts.net".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: vec!["local".into()],
+            capabilities: vec![
+                "inference:ollama:qwen2.5-coder:32b".into(),
+                "inference:ollama:llama3.2:3b".into(),
+                "inference:mlx".into(),
+            ],
+            slot_limit: 4,
+            active_slots: 1,
+            power_state: "ac".into(),
+            ac_only: true,
+            state: "active".into(),
+            tailscale_addrs: vec!["100.64.0.10".into()],
+            disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+            version: "0.2.0".into(),
+            token_hash: vec![0_u8; 32],
+            enrolled_at: now - chrono::Duration::minutes(5),
+            last_heartbeat_at: Some(now - chrono::Duration::seconds(5)),
+            revoked_at: None,
+        };
+
+        let mesh_models = discover_mesh_local_models(&[node], now);
+        assert_eq!(mesh_models.len(), 3);
+
+        let existing = vec![CatalogModel {
+            provider_id: Uuid::nil(),
+            provider_name: "Local Ollama".into(),
+            provider_kind: "ollama".into(),
+            model_id: "llama3.2:3b".into(),
+            owned_by: "ollama".into(),
+            context_window: 131_072,
+            tiers: vec!["fast".into()],
+        }];
+
+        let payload = build_local_models_status_json(&[], existing, &mesh_models);
+        assert_eq!(payload["has_healthy_provider"], true);
+        assert_eq!(payload["mesh_models"].as_array().unwrap().len(), 3);
+        assert_eq!(payload["mesh_models"][0]["node_id"], "studio-m3");
+        assert_eq!(payload["mesh_models"][0]["locality"], "mesh");
+
+        let model_ids: Vec<&str> = payload["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["model_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(model_ids, vec!["llama3.2:3b", "qwen2.5-coder:32b"]);
     }
 }
