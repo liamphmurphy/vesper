@@ -672,14 +672,14 @@ impl Service {
             next_caps = downgraded;
         }
 
-        let next_mounts = if let Some(ref m_in) = input.mounts {
-            if author_type == "user" {
-                normalize_mounts(m_in)?
-            } else {
-                snap.summary.mounts.clone()
-            }
-        } else {
-            snap.summary.mounts.clone()
+        // Mounts are host folders only the person grants. New code from a
+        // non-user author hasn't been reviewed against them, so, like the
+        // capabilities above, the grant doesn't carry over: the person
+        // re-adds the folders after looking at the change.
+        let next_mounts = match input.mounts {
+            Some(ref m_in) if author_type == "user" => normalize_mounts(m_in)?,
+            _ if create_version && author_type != "user" => Mounts::new(),
+            _ => snap.summary.mounts.clone(),
         };
 
         let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
@@ -1414,6 +1414,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved_caps["app.http:outbound"], Mode::Allowed);
+        let granted = svc
+            .update(
+                ws,
+                uid,
+                "notes-app",
+                UpdateInput {
+                    mounts: Some(Mounts::from([(
+                        "docs".to_string(),
+                        "~/Documents".to_string(),
+                    )])),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(granted.summary.mounts["docs"], "~/Documents");
 
         let edited = svc
             .update(
@@ -1438,6 +1454,12 @@ mod tests {
         assert_eq!(
             edited.summary.capabilities["app.http:outbound"],
             Mode::RequiresApproval
+        );
+        // The person's folder grant doesn't carry over to code they haven't seen.
+        assert!(
+            edited.summary.mounts.is_empty(),
+            "{:?}",
+            edited.summary.mounts
         );
 
         // 4. Enable home_feed and evaluate it
