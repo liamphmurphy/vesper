@@ -118,20 +118,12 @@ public struct ChatStatusInfo: Sendable, Equatable, Hashable {
     }
 }
 
-public struct ChatTurnStep: Sendable, Equatable {
-    public var key: String
-    public var title: String
-    public var state: ChatStepState
-    public var kind: ActivitySceneKind?
-    public var added: Bool
-    public var detail: String?
-    public var intent: String?
-    public var tag: ChatIntentTag?
-    public var reasoning: Bool
-    public var startedAt: TimeInterval?
-    public var endedAt: TimeInterval?
-    /// The `ChatScriptRun` a `run_script` step ran.
-    public var scriptId: String?
+public typealias ChatTurnStep = TaTurnStep
+
+extension TaTurnStep {
+    public var sceneKind: ActivitySceneKind? {
+        kind.flatMap(ActivitySceneKind.init(rawValue:))
+    }
 
     public init(
         key: String, title: String, state: ChatStepState, kind: ActivitySceneKind? = nil,
@@ -139,10 +131,12 @@ public struct ChatTurnStep: Sendable, Equatable {
         reasoning: Bool = false, startedAt: TimeInterval? = nil, endedAt: TimeInterval? = nil,
         scriptId: String? = nil
     ) {
-        self.key = key; self.title = title; self.state = state; self.kind = kind
-        self.added = added; self.detail = detail; self.intent = intent; self.tag = tag
-        self.reasoning = reasoning; self.startedAt = startedAt; self.endedAt = endedAt
-        self.scriptId = scriptId
+        self.init(
+            key: key, title: title, state: state, kind: kind?.rawValue,
+            added: added, detail: detail, intent: intent, tag: tag,
+            reasoning: reasoning, startedAt: startedAt, endedAt: endedAt,
+            scriptId: scriptId
+        )
     }
 }
 
@@ -164,19 +158,17 @@ extension TaThinkingBlock: Identifiable {
 }
 
 /// Summary of a turn's plan checklist (any harness's, see `planSnapshot`) for the pinned composer bar.
-public struct ChatPlanProgress: Sendable, Equatable {
-    public var steps: [ChatTurnStep]
-    public var completed: Int
-    public var failed: Int
-    public var total: Int
-    public var activeStep: ChatTurnStep?
+public typealias ChatPlanProgress = TaPlanProgress
 
+extension TaPlanProgress {
     public init(steps: [ChatTurnStep], completed: Int, failed: Int, total: Int, activeStep: ChatTurnStep?) {
-        self.steps = steps
-        self.completed = completed
-        self.failed = failed
-        self.total = total
-        self.activeStep = activeStep
+        self.init(
+            steps: steps,
+            completed: Int64(completed),
+            failed: Int64(failed),
+            total: Int64(total),
+            activeStep: activeStep
+        )
     }
 
     public var progressLabel: String {
@@ -949,7 +941,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
     /// Extracts plan progress from a `planned` turn for the pinned checklist bar above the composer.
     public static func planProgress(steps: [ChatTurnStep], planned: Bool) -> ChatPlanProgress? {
-        taPlanProgress(steps: steps.map(\.ta), planned: planned).map(ChatPlanProgress.init)
+        taPlanProgress(steps: steps, planned: planned)
     }
 
     /// Delay (ms) before the first mid-turn usage/quota refresh should fire for a running turn.
@@ -972,14 +964,14 @@ public struct ChatTurnActivity: Sendable, Equatable {
     }
 
     public static func foldSteps(_ steps: [ChatTurnStep]) -> (earlier: Int, shown: [ChatTurnStep], later: Int) {
-        let folded = taFoldSteps(steps: steps.map(\.ta))
-        return (Int(folded.earlier), folded.shown.map(ChatTurnStep.init), Int(folded.later))
+        let folded = taFoldSteps(steps: steps)
+        return (Int(folded.earlier), folded.shown, Int(folded.later))
     }
 
     /// A failed turn opens on where it failed: steps before the first failure fold into a count.
     public static func foldStepsFromFailure(_ steps: [ChatTurnStep]) -> (earlier: Int, shown: [ChatTurnStep]) {
-        let folded = taFoldStepsFromFailure(steps: steps.map(\.ta))
-        return (Int(folded.earlier), folded.shown.map(ChatTurnStep.init))
+        let folded = taFoldStepsFromFailure(steps: steps)
+        return (Int(folded.earlier), folded.shown)
     }
 
     /// Summary line for a finished working card ("Worked for 2m 14s · Thought for 32s · 7 steps").
@@ -1052,42 +1044,6 @@ private extension API.ChatMessage {
     }
 }
 
-private extension ChatTurnStep {
-    init(_ s: TaTurnStep) {
-        self.init(
-            key: s.key,
-            title: s.title,
-            state: s.state,
-            kind: s.kind.flatMap(ActivitySceneKind.init(rawValue:)),
-            added: s.added,
-            detail: s.detail,
-            intent: s.intent,
-            tag: s.tag,
-            reasoning: s.reasoning,
-            startedAt: s.startedAt,
-            endedAt: s.endedAt,
-            scriptId: s.scriptId
-        )
-    }
-
-    var ta: TaTurnStep {
-        TaTurnStep(
-            key: key,
-            title: title,
-            state: state,
-            kind: kind?.rawValue,
-            added: added,
-            detail: detail,
-            intent: intent,
-            tag: tag,
-            reasoning: reasoning,
-            startedAt: startedAt,
-            endedAt: endedAt,
-            scriptId: scriptId
-        )
-    }
-}
-
 private extension ChatSubagentLane {
     init(_ l: TaSubagentLane) {
         self.init(
@@ -1110,18 +1066,6 @@ private extension ChatSubagentLane {
             linesAdded: Int(l.linesAdded),
             linesRemoved: Int(l.linesRemoved),
             conflictFiles: l.conflictFiles
-        )
-    }
-}
-
-private extension ChatPlanProgress {
-    init(_ p: TaPlanProgress) {
-        self.init(
-            steps: p.steps.map(ChatTurnStep.init),
-            completed: Int(p.completed),
-            failed: Int(p.failed),
-            total: Int(p.total),
-            activeStep: p.activeStep.map(ChatTurnStep.init)
         )
     }
 }
@@ -1232,7 +1176,7 @@ private extension ChatTurnActivity {
             activeTarget: a.activeTarget,
             openingLine: a.openingLine,
             latestNarration: a.latestNarration,
-            steps: a.steps.map(ChatTurnStep.init),
+            steps: a.steps,
             subagents: a.subagents.map(ChatSubagentLane.init),
             toolCallCount: Int(a.toolCallCount),
             planned: a.planned,
@@ -1258,7 +1202,7 @@ private extension ChatTurnActivity {
 private extension ChatFinishedTurn {
     init(_ f: TaFinishedTurn) {
         self.init(
-            steps: f.steps.map(ChatTurnStep.init),
+            steps: f.steps,
             durationMs: f.durationMs.map(Int.init),
             thinkingDurationMs: f.thinkingDurationMs.map(Int.init),
             thinkingBlocks: f.thinkingBlocks,

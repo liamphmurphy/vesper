@@ -193,17 +193,6 @@ public enum ChatTranscriptLogic {
         ChatListedSource(title: raw.title, url: raw.url, number: raw.number.map(Int.init), ref: raw.refName)
     }
 
-    private static func mapEmbeddedKind(_ kind: EmBlockKind) -> EmbeddedBlockKind {
-        switch kind {
-        case .math: .math
-        case .mermaid: .mermaid
-        case .svgImage: .svgImage
-        case .svgSteps: .svgSteps
-        case .app: .app
-        case .mockup: .mockup
-        }
-    }
-
     private static func mapSegments(_ rawSegments: [CsSegment]) -> [ChatMessageSegment] {
         var out: [ChatMessageSegment] = []
         out.reserveCapacity(rawSegments.count)
@@ -214,7 +203,7 @@ public enum ChatTranscriptLogic {
             case .markdown(let text):
                 out.append(.markdown(text))
             case .embedded(let kind, let source, let info, let index):
-                out.append(.embedded(mapEmbeddedKind(kind), source: source, info: info, index: Int(index)))
+                out.append(.embedded(kind, source: source, info: info, index: Int(index)))
             case .richBlockFence(let kind, let source):
                 if let richKind = ChatRichBlockKind(rawValue: kind) {
                     switch ChatRichBlock.parse(kind: richKind, source: source) {

@@ -836,7 +836,7 @@ struct ChatFinishedTurnCardView: View {
                         }
                         Spacer(minLength: 12)
                         if let rollback = onRollback ?? envRollbackAction, turn.steps.contains(where: {
-                            switch $0.kind {
+                            switch $0.sceneKind {
                             case .writingCode, .terminal, .wiki, .commit, .install: true
                             default: false
                             }

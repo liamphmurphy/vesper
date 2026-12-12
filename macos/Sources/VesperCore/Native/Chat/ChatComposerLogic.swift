@@ -151,7 +151,6 @@ public enum ChatAttachmentRules {
     public static let allowedExtensions: [String] = [
         "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "md", "csv", "json", "zip",
     ]
-    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
 
     public static func fileExtension(for filename: String) -> String {
         ccChatComposerFileExtension(filename: filename)
