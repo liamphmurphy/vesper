@@ -5,7 +5,7 @@
   overhead".
 - **Evidence:**
   - Probe: `TestAgyProbe/explorer` in
-    `server/internal/harness/antigravity_probe_test.go` (real agy, stub Gemini
+    `server/internal/harness/antigravity_probe_test.go` (Go era, since ported to Rust; real agy, stub Gemini
     API, as in [ADR-antigravity.md](ADR-antigravity.md)).
   - agy's own docs, shipped in the binary's builtin skills
     (`migrate-agent-settings`, `agy-customizations`), and `agy changelog`.
@@ -93,7 +93,7 @@ for agy. That wasn't done here, so the Codex adapter is unchanged.
 - **Status:** Accepted for Claude Code 2.1.325 and agy 1.5.9.
 - **Evidence:** `TestClaudeProbe/helper` (real claude, stub Messages API) and
   `TestAgyProbe/helper` (real agy, stub Gemini API), both in
-  `server/internal/harness`.
+  `rust/crates/vesper-harness`.
 
 The explorer is no longer lead-only, and it has a sibling. Every run with tools
 on Claude Code or agy, chats and delegated runs included, gets

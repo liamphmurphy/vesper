@@ -401,6 +401,44 @@ fn local_at(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
+/// The zone calendar tools read dates in: an IANA name, or the calendar
+/// default (UTC) when blank.
+pub fn parse_timezone(name: &str) -> Result<Tz, AppError> {
+    let name = name.trim();
+    let name = if name.is_empty() {
+        DEFAULT_TIMEZONE
+    } else {
+        name
+    };
+    name.parse()
+        .map_err(|_| AppError::invalid("timezone", format!("invalid IANA timezone {name:?}")))
+}
+
+/// Reads an RFC3339 instant as written, or a bare `YYYY-MM-DD` as the
+/// midnight that starts that day in `tz` (not UTC midnight, which is the
+/// previous afternoon west of Greenwich). The flag says it was a bare date,
+/// so an end bound can widen to cover the whole day. `None` when `raw` is
+/// neither.
+pub fn parse_date_or_time(raw: &str, tz: Tz) -> Option<(DateTime<Utc>, bool)> {
+    let raw = raw.trim();
+    if let Ok(ts) = DateTime::parse_from_rfc3339(raw) {
+        return Some((ts.with_timezone(&Utc), false));
+    }
+    let day = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+    local_at(tz, day, 0).map(|t| (t, true))
+}
+
+/// The midnight that ends the day `t` falls on in `tz`: the exclusive end of
+/// a range given as that bare date.
+pub fn end_of_local_day(t: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
+    local_at(tz, t.with_timezone(&tz).date_naive(), 24)
+}
+
+/// The midnight that starts today in `tz`.
+pub fn start_of_local_day(now: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
+    local_at(tz, now.with_timezone(&tz).date_naive(), 0)
+}
+
 impl Service {
     /// Computes conflict-free availability windows within working hours,
     /// skipping confirmed and tentative events (with optional buffer padding).
@@ -438,13 +476,7 @@ impl Service {
         if input.buffer_mins < 0 {
             return Err(AppError::invalid("buffer_mins", "must be non-negative"));
         }
-        let tz_name = {
-            let t = input.timezone.trim();
-            if t.is_empty() { DEFAULT_TIMEZONE } else { t }
-        };
-        let tz: Tz = tz_name.parse().map_err(|_| {
-            AppError::invalid("timezone", format!("invalid IANA timezone {tz_name:?}"))
-        })?;
+        let tz = parse_timezone(&input.timezone)?;
         let max_slots = if input.max_slots == 0 {
             DEFAULT_MAX_FREE_SLOTS
         } else {

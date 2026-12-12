@@ -601,9 +601,16 @@ const CUSTOM_APP_ALLOWED_API_PREFIXES: &[&str] = &[
     "/api/v1/health",
 ];
 
+/// Carve-outs under allowed prefixes: bulk export and import move the whole
+/// wiki or memory store at once, which no app needs and an exfiltrating or
+/// overwriting app would want.
 const CUSTOM_APP_DENIED_API_PREFIXES: &[&str] = &[
     "/api/v1/knowledge/folder-syncs",
     "/api/v1/knowledge/imports",
+    "/api/v1/wiki/export",
+    "/api/v1/wiki/import",
+    "/api/v1/memories/export",
+    "/api/v1/memories/import",
 ];
 
 fn clean_posix_path(raw: &str) -> String {
@@ -2455,5 +2462,42 @@ mod tests {
             );
         }
         assert_eq!(OPENAPI_ROUTES.len(), 15);
+    }
+
+    #[test]
+    fn custom_app_api_denies_bulk_wiki_and_memory_transfer() {
+        for path in [
+            "/api/v1/wiki/export",
+            "/api/v1/wiki/import",
+            "/api/v1/memories/export",
+            "/api/v1/memories/import",
+            "/api/v1/Wiki/Export?format=zip",
+            "/api/v1/wiki/pages/../export",
+            "/api/v1/memories/export/",
+        ] {
+            assert!(
+                validate_custom_app_api_request("GET", path).is_err(),
+                "{path} should be denied"
+            );
+            assert!(
+                validate_custom_app_api_request("POST", path).is_err(),
+                "{path} should be denied"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_app_api_still_allows_ordinary_wiki_and_memory_calls() {
+        for (method, path) in [
+            ("GET", "/api/v1/wiki/pages"),
+            ("GET", "/api/v1/memories?q=export"),
+            ("POST", "/api/v1/memories"),
+            ("GET", "/api/v1/wiki/exports-guide"),
+        ] {
+            assert!(
+                validate_custom_app_api_request(method, path).is_ok(),
+                "{method} {path} should be allowed"
+            );
+        }
     }
 }

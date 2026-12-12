@@ -89,6 +89,22 @@ async fn exec_pipes() {
     assert_eq!(err.await.unwrap(), "err\n");
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn exec_sets_no_new_privs() {
+    let c = new_client();
+    let mut proc = c
+        .start_exec(&ExecReq {
+            argv: vec!["/bin/cat".into(), "/proc/self/status".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let out = tokio::spawn(read_all(proc.take_stdout().unwrap()));
+    assert_eq!(proc.wait().await.unwrap().code, 0);
+    assert!(out.await.unwrap().contains("NoNewPrivs:\t1"));
+}
+
 #[tokio::test]
 async fn exec_pipes_do_not_hang_on_background_descendants() {
     let c = new_client();

@@ -234,14 +234,17 @@ async fn search_knowledge_artifacts(
 ) -> Result<Vec<SearchRow>, AppError> {
     let v = pageview::from();
     sqlx::query_as::<_, SearchRow>(
-        "SELECT id, type, title, path, number, updated_at, snippet, score, total::int AS total FROM (
-  SELECT m.id, m.type, m.title, m.path, m.number, m.summary, m.updated_at, m.snippet, m.score,
+        "SELECT top.id, top.type, top.title, top.path, top.number, top.updated_at,
+  ts_headline('english', a.search_text, websearch_to_tsquery('english', $1),
+    'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
+  top.score, top.total::int AS total
+FROM (
+SELECT id, type, title, path, number, updated_at, score, total FROM (
+  SELECT m.id, m.type, m.title, m.path, m.number, m.summary, m.updated_at, m.score,
     row_number() OVER (PARTITION BY m.type = 'note' ORDER BY m.score DESC, m.updated_at DESC) AS n,
     count(*) OVER (PARTITION BY m.type = 'note') AS total
   FROM (
     SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.summary, ar.updated_at,
-      ts_headline('english', ar.search_text, websearch_to_tsquery('english', $1),
-        'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
       (ts_rank(ar.search, websearch_to_tsquery('english', $1)) *
         (1 + ln(1 + (SELECT count(DISTINCT (l.source_kind, l.source_id)) FROM knowledge_links l LEFT JOIN artifacts src ON l.source_kind = 'artifact' AND src.id = l.source_id
                      WHERE (l.source_kind <> 'artifact' OR (artifact_visible(src.audience, src.owner_user_id, $2::uuid) AND ($3::boolean OR src.audience <> 'agent'))) AND l.target_id = ar.id AND l.target_kind IN ('artifact', 'section'))))
@@ -257,7 +260,12 @@ async fn search_knowledge_artifacts(
 ) ranked
 WHERE n <= $7::int
 ORDER BY score DESC, updated_at DESC
-LIMIT $8",
+LIMIT $8
+) top
+-- The snippet is the costliest part of a row, so only the rows that survive
+-- the per-group cut and the limit get one, not every page that matched.
+JOIN artifacts a ON a.id = top.id
+ORDER BY top.score DESC, top.updated_at DESC",
     )
     .bind(q)
     .bind(v.user_id)

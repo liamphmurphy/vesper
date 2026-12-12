@@ -1,5 +1,7 @@
 # Handoff log (historical)
 
+> **Historical.** These entries predate the Rust backend and the native Swift macOS app, and describe a Go API, a Next.js web app and docker-compose. For the current state see [native-mac-app.md](native-mac-app.md) and the repository's `AGENTS.md`.
+
 > Kept for reference. This is the log agents passed between sessions while building phases 0–8, under the project's earlier name, LazyAgents. Paths, phase status and instructions below may be out of date; the code and [plan.md](plan.md) are the current sources.
 
 Read `docs/dev/plan.md` first for architecture and phases, then `docs/design-system/DESIGN.md`, which is the visual source of truth.

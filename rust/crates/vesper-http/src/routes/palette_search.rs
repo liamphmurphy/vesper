@@ -11,7 +11,7 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::PgConnection;
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 use vesper_knowledge::links::Target;
 use vesper_knowledge::memory::{Owner, Scope};
@@ -99,40 +99,46 @@ pub(super) async fn search(
         Some(_) => return Err(invalid("kind", "unknown type")),
     };
     let include_agent = q.get("include_agent").is_some_and(|v| v == "true");
-    let mut conn = state
-        .pool
-        .acquire()
-        .await
-        .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let mut out = vesper_core::pageview::include_agents(
-        include_agent,
-        lexical(&mut conn, user.workspace_id, user.id, text, kind),
-    )
-    .await?;
-    // Go returns before the semantic pass when a type other than chats is
-    // asked for, or the query is too short for message search.
-    if text.len() >= 3
-        && matches!(kind, None | Some("chat"))
-        && let Some(semantic) = state.semantic.as_deref()
-    {
-        fuse_semantic(
-            semantic,
-            user.workspace_id,
-            user.id,
-            text,
-            kind,
+    // The semantic pass doesn't depend on the lexical hits until they are
+    // fused, so both run at once and a keystroke waits for the slower one
+    // rather than the sum. Go skips the semantic pass when a type other than
+    // chats is asked for, or the query is too short for message search.
+    let semantic = state
+        .semantic
+        .as_deref()
+        .filter(|_| text.len() >= 3 && matches!(kind, None | Some("chat")));
+    let (lexical, semantic) = tokio::join!(
+        vesper_core::pageview::include_agents(
             include_agent,
-            &mut out,
-        )
-        .await;
-    }
+            lexical(&state.pool, user.workspace_id, user.id, text, kind),
+        ),
+        async {
+            match semantic {
+                Some(semantic) => {
+                    semantic_matches(
+                        semantic,
+                        user.workspace_id,
+                        user.id,
+                        text,
+                        kind,
+                        include_agent,
+                    )
+                    .await
+                }
+                None => Vec::new(),
+            }
+        },
+    );
+    let mut out = lexical?;
+    fuse_semantic(semantic, kind, &mut out);
     Ok(json_response(StatusCode::OK, &out))
 }
 
 /// Pages and artifacts, then the person's other things by title, then chat
-/// messages: everything but the semantic pass.
+/// messages: everything but the semantic pass. The three searches are
+/// independent, so each runs on its own pooled connection at the same time.
 async fn lexical(
-    conn: &mut PgConnection,
+    pool: &PgPool,
     ws: Uuid,
     user: Uuid,
     text: &str,
@@ -143,14 +149,39 @@ async fn lexical(
     } else {
         PER_KIND
     };
-    let mut out = SearchResponse::default();
-
-    if matches!(kind, None | Some("page" | "artifact")) {
+    let pages = async {
+        if !matches!(kind, None | Some("page" | "artifact")) {
+            return Ok(None);
+        }
         let groups: Vec<String> = kind.map(|k| vec![k.to_owned()]).unwrap_or_default();
-        let (hits, counts) =
-            vesper_knowledge::wiki::graph::search_palette(conn, ws, text, &groups, per_kind)
-                .await
-                .map_err(|e| ApiError::internal("search palette pages", e))?;
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| ApiError::internal("acquire conn", e))?;
+        vesper_knowledge::wiki::graph::search_palette(&mut conn, ws, text, &groups, per_kind)
+            .await
+            .map(Some)
+            .map_err(|e| ApiError::internal("search palette pages", e))
+    };
+    let targets = async {
+        if matches!(kind, Some("ticket" | "page" | "artifact")) {
+            return Ok(Vec::new());
+        }
+        search_attention_targets(pool, ws, user, text, kind, per_kind).await
+    };
+    // Message text is the costliest search, so it waits for a real word.
+    let messages = async {
+        if text.len() < 3 || kind.is_some_and(|k| k != "chat") {
+            return Ok(Vec::new());
+        }
+        vesper_runner::store::chat::search_chat_messages(pool, text, ws, user, per_kind)
+            .await
+            .map_err(|e| ApiError::internal("search chat messages", e))
+    };
+    let (pages, targets, messages) = tokio::try_join!(pages, targets, messages)?;
+
+    let mut out = SearchResponse::default();
+    if let Some((hits, counts)) = pages {
         out.hits.extend(hits.into_iter().map(|h| SearchHit {
             target: h.hit.target,
             snippet: h.hit.snippet,
@@ -163,38 +194,27 @@ async fn lexical(
 
     // Chats matched by title, so a chat whose messages also match is counted once.
     let mut titled: HashSet<Uuid> = HashSet::new();
-    if !matches!(kind, Some("ticket" | "page" | "artifact")) {
-        let rows = search_attention_targets(&mut *conn, ws, user, text, kind, per_kind).await?;
-        for t in rows {
-            if t.kind == "chat" {
-                titled.insert(t.id);
-            }
-            out.counts.insert(t.kind.clone(), i64::from(t.total));
-            out.hits.push(SearchHit {
-                target: Target {
-                    kind: t.kind,
-                    id: Some(t.id),
-                    title: t.title,
-                    href: t.href,
-                    status: t.status,
-                    ..Target::default()
-                },
-                snippet: String::new(),
-                score: t.score,
-                detail: non_empty(t.detail),
-                updated_at: Some(t.at),
-            });
+    for t in targets {
+        if t.kind == "chat" {
+            titled.insert(t.id);
         }
+        out.counts.insert(t.kind.clone(), i64::from(t.total));
+        out.hits.push(SearchHit {
+            target: Target {
+                kind: t.kind,
+                id: Some(t.id),
+                title: t.title,
+                href: t.href,
+                status: t.status,
+                ..Target::default()
+            },
+            snippet: String::new(),
+            score: t.score,
+            detail: non_empty(t.detail),
+            updated_at: Some(t.at),
+        });
     }
 
-    // Message text is the costliest search, so it waits for a real word.
-    if text.len() < 3 || kind.is_some_and(|k| k != "chat") {
-        return Ok(out);
-    }
-    let messages =
-        vesper_runner::store::chat::search_chat_messages(&mut *conn, text, ws, user, per_kind)
-            .await
-            .map_err(|e| ApiError::internal("search chat messages", e))?;
     for m in messages {
         if m.archived {
             continue;
@@ -246,8 +266,8 @@ struct AttentionTarget {
 /// typos match through trigrams. `detail` is the hit's context line (a chat's
 /// persona, a canvas's chat) and `at` when it last changed. Everything but
 /// agents is private to the person.
-async fn search_attention_targets(
-    conn: &mut PgConnection,
+async fn search_attention_targets<'e>(
+    db: impl PgExecutor<'e>,
     ws: Uuid,
     user: Uuid,
     text: &str,
@@ -306,7 +326,7 @@ AND (lower(c.haystack) LIKE '%'||needle.q||'%' OR word_similarity(needle.q,lower
     .bind(only_kind)
     .bind(per_kind)
     .bind(5 * per_kind)
-    .fetch_all(conn)
+    .fetch_all(db)
     .await
     .map_err(|e| ApiError::internal("search attention targets", e))
 }
@@ -320,26 +340,143 @@ fn fuse_kind(t: &Target) -> &str {
     }
 }
 
-/// Blends on-device semantic matches into the lexical hits with Reciprocal
-/// Rank Fusion (Go `fuseSemanticPaletteHits`): a hit both searches found is
-/// boosted, and conceptual matches lexical search missed are added, at most
-/// `per_kind` of each kind. A failing semantic search leaves the lexical
-/// results as they are.
-async fn fuse_semantic(
+/// One semantic source's matches, fused under `kind`.
+struct SemanticMatches {
+    kind: &'static str,
+    source: SemanticSource,
+    matches: Vec<Match>,
+}
+
+/// How a semantic match becomes a palette hit.
+#[derive(Clone, Copy)]
+enum SemanticSource {
+    Page,
+    Memory,
+    Chat,
+    Library,
+    Fabric {
+        prefix: &'static str,
+        label: &'static str,
+    },
+}
+
+/// Runs every on-device semantic search the palette wants at once. They all
+/// embed the same text, which the semantic service embeds once and shares,
+/// so the cost is one embed plus parallel vector scans instead of nine
+/// embeds in a row. A failing source is left out, as Go did.
+async fn semantic_matches(
     semantic: &SemanticService,
     ws: Uuid,
     user: Uuid,
     query: &str,
     kind: Option<&str>,
     include_agent: bool,
-    out: &mut SearchResponse,
-) {
+) -> Vec<SemanticMatches> {
+    use futures_util::future::{BoxFuture, FutureExt, join_all};
+    use vesper_knowledge::semantic::fabric::{
+        KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SHEET,
+    };
+    type Search<'a> = BoxFuture<'a, Option<SemanticMatches>>;
+
     let per_kind = if kind.is_some() {
         PER_KIND_ONE_TYPE
     } else {
         PER_KIND
     } as usize;
     let want = |k: &str| kind.is_none_or(|only| only == k);
+    let found = |kind: &'static str, source: SemanticSource| {
+        move |r: Result<Vec<Match>, _>| {
+            r.ok().map(|matches| SemanticMatches {
+                kind,
+                source,
+                matches,
+            })
+        }
+    };
+
+    let mut searches: Vec<Search<'_>> = Vec::new();
+    if want("page") {
+        searches.push(
+            semantic
+                .search_pages(ws, Some(user), include_agent, None, query, per_kind)
+                .map(found("page", SemanticSource::Page))
+                .boxed(),
+        );
+    }
+    if want("memory") {
+        let owner = Owner {
+            workspace_id: ws,
+            user_id: user,
+            scope: Scope::All,
+            ..Owner::default()
+        };
+        searches.push(
+            async move {
+                found("memory", SemanticSource::Memory)(
+                    semantic
+                        .search_memories(&owner, "", None, query, per_kind)
+                        .await,
+                )
+            }
+            .boxed(),
+        );
+    }
+    if want("chat") {
+        searches.push(
+            semantic
+                .search_chats(ws, user, None, query, per_kind)
+                .map(found("chat", SemanticSource::Chat))
+                .boxed(),
+        );
+    }
+    if want("library") {
+        searches.push(
+            semantic
+                .search_library(ws, user, query, per_kind)
+                .map(found("library", SemanticSource::Library))
+                .boxed(),
+        );
+    }
+    for (fk, prefix, label) in [
+        (KIND_RECORDING, "/recorder?id=", "Recording"),
+        (KIND_MAIL, "/mail?log=", "Mail"),
+        (KIND_CALENDAR, "/calendar?event=", "Calendar"),
+        (KIND_ANNOTATION, "/library?annotation=", "Highlight"),
+        (KIND_SHEET, "/sheets/", "Sheet"),
+    ] {
+        if !want(fk) {
+            continue;
+        }
+        searches.push(
+            semantic
+                .search_workspace(WorkspaceSearchQuery {
+                    workspace_id: ws,
+                    user_id: user,
+                    query: query.to_owned(),
+                    kinds: vec![fk.to_owned()],
+                    include_agent,
+                    limit: per_kind,
+                    ..WorkspaceSearchQuery::default()
+                })
+                .map(found(fk, SemanticSource::Fabric { prefix, label }))
+                .boxed(),
+        );
+    }
+    // `join_all` keeps input order, so fusion order (and with it the order of
+    // equally scored hits) matches the old sequential pass.
+    join_all(searches).await.into_iter().flatten().collect()
+}
+
+/// Blends on-device semantic matches into the lexical hits with Reciprocal
+/// Rank Fusion (Go `fuseSemanticPaletteHits`): a hit both searches found is
+/// boosted, and conceptual matches lexical search missed are added, at most
+/// `per_kind` of each kind.
+fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut SearchResponse) {
+    let per_kind = if kind.is_some() {
+        PER_KIND_ONE_TYPE
+    } else {
+        PER_KIND
+    } as usize;
 
     // Message hits (with an anchor) are left out so a chat matched by title
     // is the one boosted.
@@ -360,9 +497,14 @@ async fn fuse_semantic(
                 .push(RankedId { id, score: h.score });
         }
     }
-    let mut merge = |k: &str, matches: Vec<Match>, build: &dyn Fn(Match, f64) -> SearchHit| {
+    for SemanticMatches {
+        kind: k,
+        source,
+        matches,
+    } in semantic
+    {
         if matches.is_empty() {
-            return;
+            continue;
         }
         let ranked: Vec<RankedId> = matches
             .iter()
@@ -391,13 +533,17 @@ async fn fuse_semantic(
             let Some(m) = by_id.remove(&f.id) else {
                 continue;
             };
-            out.hits.push(build(m, boost));
+            out.hits.push(semantic_hit(k, source, m, boost));
             hit_idx.insert(key, out.hits.len() - 1);
             *out.counts.entry(k.to_owned()).or_default() += 1;
             added += 1;
         }
-    };
-    let hit = |kind: &str, m: Match, href: String, detail: String, score: f64| SearchHit {
+    }
+}
+
+/// The palette hit for a semantic match lexical search didn't find.
+fn semantic_hit(kind: &str, source: SemanticSource, m: Match, score: f64) -> SearchHit {
+    let hit = |kind: &str, m: Match, href: String, detail: String| SearchHit {
         target: Target {
             kind: kind.to_owned(),
             id: Some(m.id),
@@ -410,13 +556,8 @@ async fn fuse_semantic(
         detail: non_empty(detail),
         updated_at: Some(m.source_updated),
     };
-
-    if want("page")
-        && let Ok(matches) = semantic
-            .search_pages(ws, Some(user), include_agent, None, query, per_kind)
-            .await
-    {
-        merge("page", matches, &|m, score| {
+    match source {
+        SemanticSource::Page => {
             let detail = m
                 .path
                 .rfind('/')
@@ -424,79 +565,30 @@ async fn fuse_semantic(
                 .map(|i| m.path[..i].to_owned())
                 .unwrap_or_default();
             let path = m.path.clone();
-            let mut h = hit("artifact", m, String::new(), detail, score);
+            let mut h = hit("artifact", m, String::new(), detail);
             h.target.href = format!("/knowledge/{}", h.target.id.unwrap_or_default());
             h.target.artifact_type = "note".to_owned();
             h.target.path = path;
             h
-        });
-    }
-    if want("memory") {
-        let owner = Owner {
-            workspace_id: ws,
-            user_id: user,
-            scope: Scope::All,
-            ..Owner::default()
-        };
-        if let Ok(matches) = semantic
-            .search_memories(&owner, "", None, query, per_kind)
-            .await
-        {
-            merge("memory", matches, &|m, score| {
-                let href = format!("/settings/memory?focus={}", m.id);
-                let detail = m.memory_type.clone();
-                hit("memory", m, href, detail, score)
-            });
         }
-    }
-    if want("chat")
-        && let Ok(matches) = semantic.search_chats(ws, user, None, query, per_kind).await
-    {
-        merge("chat", matches, &|m, score| {
+        SemanticSource::Memory => {
+            let href = format!("/settings/memory?focus={}", m.id);
+            let detail = m.memory_type.clone();
+            hit("memory", m, href, detail)
+        }
+        SemanticSource::Chat => {
             let href = format!("/chat/{}", m.id);
-            hit("chat", m, href, "Related chat".to_owned(), score)
-        });
-    }
-    if want("library")
-        && let Ok(matches) = semantic.search_library(ws, user, query, per_kind).await
-    {
-        merge("library", matches, &|m, score| {
+            hit("chat", m, href, "Related chat".to_owned())
+        }
+        SemanticSource::Library => {
             let href = format!("/library?item={}", m.id);
             let detail = non_empty(m.path.clone()).unwrap_or_else(|| "Library".to_owned());
-            hit("library", m, href, detail, score)
-        });
-    }
-    use vesper_knowledge::semantic::fabric::{
-        KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SHEET,
-    };
-    for (fk, prefix, label) in [
-        (KIND_RECORDING, "/recorder?id=", "Recording"),
-        (KIND_MAIL, "/mail?log=", "Mail"),
-        (KIND_CALENDAR, "/calendar?event=", "Calendar"),
-        (KIND_ANNOTATION, "/library?annotation=", "Highlight"),
-        (KIND_SHEET, "/sheets/", "Sheet"),
-    ] {
-        if !want(fk) {
-            continue;
+            hit("library", m, href, detail)
         }
-        let Ok(matches) = semantic
-            .search_workspace(WorkspaceSearchQuery {
-                workspace_id: ws,
-                user_id: user,
-                query: query.to_owned(),
-                kinds: vec![fk.to_owned()],
-                include_agent,
-                limit: per_kind,
-                ..WorkspaceSearchQuery::default()
-            })
-            .await
-        else {
-            continue;
-        };
-        merge(fk, matches, &|m, score| {
+        SemanticSource::Fabric { prefix, label } => {
             let href = format!("{prefix}{}", m.id);
             let detail = non_empty(m.path.clone()).unwrap_or_else(|| label.to_owned());
-            hit(fk, m, href, detail, score)
-        });
+            hit(kind, m, href, detail)
+        }
     }
 }

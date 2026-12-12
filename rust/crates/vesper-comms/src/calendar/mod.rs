@@ -28,6 +28,7 @@ pub use caldav::{
     Attendee, CalDavClient, CalDavError, ParsedCalendar, ParsedEvent, ParsedTodo, format_vevent,
     parse_icalendar, validate_caldav_url,
 };
+pub use events::{end_of_local_day, parse_date_or_time, parse_timezone, start_of_local_day};
 pub use places::UpsertSavedPlaceInput;
 pub use proposals::{BatchApproveProposalsResult, BatchProposalError};
 pub use service::{
