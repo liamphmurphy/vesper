@@ -2,6 +2,25 @@ import Foundation
 import VesperAPIRuntime
 import VesperClient
 
+/// Errors raised by `DesktopPluginSupervisor` and `ManagedPluginProcessRunner`.
+enum DesktopPluginError: Error, LocalizedError, Equatable, Sendable {
+    case invalidBundlePath(String)
+    case bundleChecksumMismatch(expected: String, actual: String)
+    case processFailed(String)
+    case protocolError(String)
+    case timeout(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidBundlePath(let path): return "Invalid bundle relative path: \(path)"
+        case let .bundleChecksumMismatch(expected, actual): return "Bundle SHA-256 mismatch: expected \(expected), got \(actual)"
+        case .processFailed(let msg): return "Plugin process error: \(msg)"
+        case .protocolError(let msg): return "Plugin MCP protocol error: \(msg)"
+        case .timeout(let msg): return "Plugin request timed out: \(msg)"
+        }
+    }
+}
+
 /// Launch configuration decoded from `/api/v1/desktop-plugins/ws` RPC payloads.
 struct DesktopPluginLaunchSpec: Codable, Equatable, Hashable, Sendable {
     var command: String
