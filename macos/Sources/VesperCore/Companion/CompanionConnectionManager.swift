@@ -3,7 +3,7 @@ import Observation
 import VesperClient
 
 /// Coordinates pairing, TLS pinning, automatic LAN ↔ Tailscale failover, and live SSE updates
-/// for the iPhone companion app.
+/// for the iPhone companion app, backed by the unified Rust `CrClientRuntime` (`VesperStore`).
 @MainActor
 @Observable
 public final class CompanionConnectionManager {
@@ -13,13 +13,14 @@ public final class CompanionConnectionManager {
     public private(set) var eventStream: EventStream?
     public private(set) var lastError: String?
     /// Monotonically incremented on every SSE event from the Mac (and on foreground resume).
-    /// Views observe this directly via `@Observable` so pushed `NavigationStack` views always update.
     public private(set) var eventVersion: Int = 0
     public private(set) var lastEvent: ServerEvent?
-    /// Local SQLite-backed read cache so recent chats, Spaces, and notes remain readable offline (e.g. flights).
-    public let queryStore: QueryStore
-    /// Durable queue of offline Quick Captures and chat drafts that replay automatically on reconnect.
-    public let offlineQueue: OfflineActionQueue
+    /// Unified Rust-backed client store owning Server Profiles, SQLite cache, and offline queue.
+    public let vesperStore: VesperStore
+    /// Local SQLite-backed read cache shared with `vesperStore`.
+    public var queryStore: QueryStore { vesperStore.queryStore }
+    /// Durable queue of offline Quick Captures and chat drafts shared with `vesperStore`.
+    public var offlineQueue: OfflineActionQueue { vesperStore.offlineQueue }
 
     private let store: CompanionCredentialStore
     private let bonjour = CompanionBonjourBrowser()
@@ -49,38 +50,39 @@ public final class CompanionConnectionManager {
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("vesper-companion", isDirectory: true)
         let loadedHost = store.loadHost()
         let ns = loadedHost?.deviceId ?? "companion"
-        let snapshotCache = QuerySnapshotCache(
-            databaseURL: baseCacheDir.appendingPathComponent("query-snapshots.sqlite"),
-            namespace: ns
+        self.vesperStore = VesperStore(
+            storageDirectory: baseCacheDir,
+            namespace: ns,
+            legacyOfflineQueueURL: baseCacheDir.appendingPathComponent("offline-queue.json")
         )
-        self.queryStore = QueryStore(snapshotCache: snapshotCache)
-        self.offlineQueue = OfflineActionQueue(fileURL: baseCacheDir.appendingPathComponent("offline-queue.json"))
         let initialPhase = ccCompInitialConnectionPhase(hasHost: loadedHost != nil, hasToken: store.loadToken() != nil)
         if let host = loadedHost, initialPhase == .connecting {
             self.pairedHost = host
             self.state = .connecting
+            syncProfile(for: host)
+            vesperStore.markConnecting()
         } else {
             self.state = .unpaired
+            vesperStore.markUnpaired()
         }
     }
 
-    /// Starts Bonjour discovery and attempts to connect to the paired Mac if one is saved.
     public func start() async {
         guard let host = store.loadHost(), store.loadToken() != nil else {
             state = .unpaired
             return
         }
         pairedHost = host
+        syncProfile(for: host)
         bonjour.start(serviceType: host.bonjourService)
         await reconnect()
     }
 
-    /// Redeems a scanned `vesper-pair://v1?data=...` URI, persists the device token in Keychain,
-    /// and establishes a pinned-TLS connection.
     public func pair(uri: String, deviceName: String) async throws {
         lastError = nil
         let payload = try CompanionPairingPayload.decode(uri: uri)
         state = .connecting
+        vesperStore.markConnecting()
 
         let probe = probeOverride ?? CompanionEndpointResolver.makeHealthProbe(fingerprintSHA256: payload.certSHA256)
         guard let endpoint = await CompanionEndpointResolver.resolve(
@@ -93,6 +95,7 @@ public final class CompanionConnectionManager {
             let msg = ccCompPairUnreachableMessage(hostName: payload.name)
             state = .unpaired
             lastError = msg
+            vesperStore.markUnpaired()
             throw CompanionPairingError.pairingFailed(msg)
         }
 
@@ -117,6 +120,7 @@ public final class CompanionConnectionManager {
             let msg = APIClient.errorMessage(status: http.statusCode, body: data)
             state = .unpaired
             lastError = msg
+            vesperStore.markUnpaired()
             throw CompanionPairingError.pairingFailed(msg)
         }
 
@@ -134,12 +138,11 @@ public final class CompanionConnectionManager {
         try store.saveToken(pairResp.deviceToken)
         try store.saveHost(host)
         pairedHost = host
+        syncProfile(for: host)
         bonjour.start(serviceType: host.bonjourService)
         activateConnection(host: host, token: pairResp.deviceToken, endpoint: endpoint)
     }
 
-    /// Re-resolves the best reachable transport (LAN first, then Tailscale) and rebuilds the
-    /// pinned-TLS `APIClient` and SSE `EventStream`.
     public func reconnect() async {
         guard !isReconnecting else { return }
         isReconnecting = true
@@ -152,8 +155,11 @@ public final class CompanionConnectionManager {
             return
         }
         pairedHost = host
+        syncProfile(for: host)
         state = .connecting
         lastError = nil
+        vesperStore.markConnecting()
+        vesperStore.setBonjourLANHosts(bonjour.currentHosts)
 
         let probe = makeHealthProbe(for: host)
         guard let endpoint = await CompanionEndpointResolver.resolve(
@@ -171,6 +177,7 @@ public final class CompanionConnectionManager {
             let msg = ccCompReconnectUnreachableMessage(hostName: host.hostName)
             lastError = msg
             state = .unreachable(msg)
+            vesperStore.markUnreachable(msg)
             return
         }
 
@@ -178,9 +185,6 @@ public final class CompanionConnectionManager {
         activateConnection(host: host, token: token, endpoint: endpoint)
     }
 
-    /// Triggers a refresh across active views when the app returns to the foreground,
-    /// verifies the active endpoint is still reachable (failing over LAN ↔ Tailscale if not),
-    /// and retries any queued offline changes if connected.
     public func notifyForeground() {
         guard case .connected(_, let currentURL) = state, let host = pairedHost else { return }
         eventVersion += 1
@@ -190,9 +194,8 @@ public final class CompanionConnectionManager {
             defer { self.foregroundProbeTask = nil }
             let healthy = await self.makeHealthProbe(for: host)(currentURL)
             guard !Task.isCancelled else { return }
-            switch ccCompForegroundProbeDecision(
+            switch self.vesperStore.runtime.foregroundDecision(
                 healthy: healthy,
-                pendingOfflineCount: Int64(self.offlineQueue.pendingCount),
                 isFlushing: self.offlineQueue.isFlushing
             ) {
             case .reconnect:
@@ -205,21 +208,18 @@ public final class CompanionConnectionManager {
         }
     }
 
-    /// Replays all queued offline edits against the connected Mac and invalidates affected cached queries.
     @discardableResult
     public func syncOfflineQueueNow() async -> Int {
         guard let client = apiClient else { return 0 }
         let flushed = await offlineQueue.flush(using: client)
         if flushed > 0 {
-            queryStore.invalidate(
-                QueryInvalidation(prefixes: ccCompOfflineSyncInvalidationPrefixes())
-            )
+            queryStore.invalidate(QueryInvalidation(prefixes: ccCompOfflineSyncInvalidationPrefixes()))
             eventVersion += 1
+            vesperStore.refreshState()
         }
         return flushed
     }
 
-    /// Clears saved credentials and returns to `.unpaired`.
     public func unpair() {
         failoverTask?.cancel()
         failoverTask = nil
@@ -230,15 +230,30 @@ public final class CompanionConnectionManager {
         invalidateActiveSessions()
         apiClient = nil
         bonjour.stop()
+        if let host = pairedHost {
+            _ = try? vesperStore.removeProfile(id: "companion-\(host.deviceId)")
+        }
         try? store.deleteToken()
         try? store.deleteHost()
         pairedHost = nil
         lastError = nil
         lastEvent = nil
-        queryStore.setClient(nil)
-        queryStore.clearSnapshotCache()
-        offlineQueue.clearAll()
+        vesperStore.markUnpaired()
         state = .unpaired
+    }
+
+    private func syncProfile(for host: CompanionPairedHost) {
+        let profile = crProfilePairedCompanion(
+            deviceId: host.deviceId,
+            deviceName: host.deviceName,
+            hostName: host.hostName,
+            port: UInt16(clamping: host.port),
+            tlsPinSha256: host.certSHA256,
+            lanHosts: host.lanHosts,
+            tailscaleHosts: host.tailscaleHosts,
+            bonjourService: host.bonjourService
+        )
+        _ = try? vesperStore.upsertProfile(profile, setActive: true)
     }
 
     private func makeHealthProbe(for host: CompanionPairedHost) -> CompanionEndpointResolver.HealthProbe {
@@ -246,9 +261,7 @@ public final class CompanionConnectionManager {
     }
 
     private func invalidateActiveSessions() {
-        for session in activeSessions {
-            session.invalidateAndCancel()
-        }
+        for session in activeSessions { session.invalidateAndCancel() }
         activeSessions.removeAll()
     }
 
@@ -270,9 +283,7 @@ public final class CompanionConnectionManager {
             else { return }
             let healthy = await self.makeHealthProbe(for: host)(currentURL)
             guard !Task.isCancelled else { return }
-            if !healthy {
-                await self.reconnect()
-            }
+            if !healthy { await self.reconnect() }
         }
     }
 
@@ -302,19 +313,12 @@ public final class CompanionConnectionManager {
             sessions.append(sseSession)
             connector = SSE.urlSessionConnector(session: sseSession)
         }
-        let client = APIClient(
-            baseURL: endpoint.url,
-            auth: .bearer(token),
-            transport: APIClient.transport(session: apiSession)
-        )
-        let stream = EventStream(
-            reconnectDelay: .seconds(timeouts.sseReconnectDelaySecs),
-            connector: connector
-        )
+        let client = APIClient(baseURL: endpoint.url, auth: .bearer(token), transport: APIClient.transport(session: apiSession))
+        let stream = EventStream(reconnectDelay: .seconds(timeouts.sseReconnectDelaySecs), connector: connector)
         stream.onServerEvent = { [weak self] event in
             guard let self else { return }
             self.lastEvent = event
-            self.queryStore.handle(event)
+            self.vesperStore.handleServerEvent(event)
             self.eventVersion += 1
         }
         stream.onReconnect = { [weak self] in
@@ -323,23 +327,18 @@ public final class CompanionConnectionManager {
             self.failoverTask = nil
             self.queryStore.invalidate(QueryInvalidation(prefixes: [[]]))
             self.eventVersion += 1
-            Task { @MainActor [weak self] in
-                _ = await self?.syncOfflineQueueNow()
-            }
+            Task { @MainActor [weak self] in _ = await self?.syncOfflineQueueNow() }
         }
-        stream.onDisconnect = { [weak self] _ in
-            self?.scheduleDisconnectFailover()
-        }
+        stream.onDisconnect = { [weak self] _ in self?.scheduleDisconnectFailover() }
         eventStream?.stop()
         invalidateActiveSessions()
         activeSessions = sessions
         apiClient = client
-        queryStore.setClient(client, namespace: host.deviceId)
+        let transport: ServerTransportKind = endpoint.transport == .lan ? .lan : .tailscale
+        vesperStore.activateConnection(client: client, endpointURL: endpoint.url, transport: transport, namespace: host.deviceId)
         eventStream = stream
         stream.start(client: client)
         state = .connected(endpoint.transport, endpoint.url)
-        Task { @MainActor [weak self] in
-            _ = await self?.syncOfflineQueueNow()
-        }
+        Task { @MainActor [weak self] in _ = await self?.syncOfflineQueueNow() }
     }
 }

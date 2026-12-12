@@ -66,9 +66,7 @@ private final class FakeManagedVM: ManagedVM, @unchecked Sendable {
     }
 
     func setMemoryTarget(bytes: UInt64) async throws {
-        lock.lock()
-        lastMemoryTarget = bytes
-        lock.unlock()
+        lock.withLock { lastMemoryTarget = bytes }
     }
 
     func consoleOutput() async -> String {
@@ -76,23 +74,20 @@ private final class FakeManagedVM: ManagedVM, @unchecked Sendable {
     }
 
     func pause() async throws {
-        lock.lock()
-        paused = true
-        lock.unlock()
+        lock.withLock { paused = true }
     }
 
     func resume() async throws {
-        lock.lock()
-        paused = false
-        lock.unlock()
+        lock.withLock { paused = false }
     }
 
     func stop() async throws {
-        lock.lock()
-        stopped = true
-        let fds = peerFDs
-        peerFDs.removeAll()
-        lock.unlock()
+        let fds: [Int32] = lock.withLock {
+            stopped = true
+            let existing = peerFDs
+            peerFDs.removeAll()
+            return existing
+        }
         for fd in fds {
             _ = Darwin.close(fd)
         }
@@ -105,23 +100,19 @@ private final class FakeVMFactory: VMFactory, @unchecked Sendable {
     private var lastParams: StartParams?
 
     func latestVM() -> FakeManagedVM? {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastVM
+        lock.withLock { lastVM }
     }
 
     func latestParams() -> StartParams? {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastParams
+        lock.withLock { lastParams }
     }
 
     func startVM(params: StartParams, onAccept: @escaping AcceptedVsockHandler) async throws -> any ManagedVM {
         let vm = FakeManagedVM(vmId: "vm-fake-1", onAccept: onAccept)
-        lock.lock()
-        lastVM = vm
-        lastParams = params
-        lock.unlock()
+        lock.withLock {
+            lastVM = vm
+            lastParams = params
+        }
         return vm
     }
 }

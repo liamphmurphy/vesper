@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_client_store::query_offline::{
-    OqActionKind, OqActionRecord, OqFlushDecision, OqOfflineQueue, oq_classify_http_flush_error,
-    oq_should_queue_http_status,
+    OqActionRecord, OqFlushDecision, OqOfflineQueue, oq_build_replay_request,
+    oq_classify_http_flush_error, oq_extract_created_id, oq_should_queue_http_status,
 };
 use vesper_transport::{Method, TransportError, VesperHttpClient};
 
@@ -169,136 +169,21 @@ impl OfflineQueueWorker {
     }
 
     async fn dispatch_record(&self, rec: &OqActionRecord) -> Result<Option<String>> {
-        match rec.kind {
-            OqActionKind::QuickCapture => {
-                let text = rec.text.as_deref().unwrap_or_default();
-                let payload = json!({ "content": text });
-                let val: Value = self
-                    .http
-                    .request_json(
-                        Method::POST,
-                        "/api/v1/knowledge/capture",
-                        Some(&payload),
-                        &[],
-                    )
-                    .await?;
-                Ok(extract_server_id(&val))
-            }
-            OqActionKind::ChatDraft => {
-                let chat_id = rec
-                    .target_id
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| AppCoreError::InvalidPayload("missing chat target_id".into()))?;
-                let text = rec.text.as_deref().unwrap_or_default();
-                let path = format!("/api/v1/chats/{chat_id}/messages");
-                let payload = json!({ "body_md": text });
-                let val: Value = self
-                    .http
-                    .request_json(Method::POST, &path, Some(&payload), &[])
-                    .await?;
-                Ok(extract_server_id(&val))
-            }
-            OqActionKind::CreateCalendarEvent => {
-                let payload = parse_payload(rec)?;
-                let val: Value = self
-                    .http
-                    .request_json(Method::POST, "/api/v1/calendar/events", Some(&payload), &[])
-                    .await?;
-                Ok(extract_server_id(&val))
-            }
-            OqActionKind::UpdateCalendarEvent => {
-                let target_id = require_target_id(rec, "calendar event")?;
-                let payload = parse_payload(rec)?;
-                let path = format!("/api/v1/calendar/events/{target_id}");
-                let _: Value = self
-                    .http
-                    .request_json(Method::PATCH, &path, Some(&payload), &[])
-                    .await?;
-                Ok(None)
-            }
-            OqActionKind::DeleteCalendarEvent => {
-                let target_id = require_target_id(rec, "calendar event")?;
-                let path = format!("/api/v1/calendar/events/{target_id}");
-                let _ = self
-                    .http
-                    .request_bytes(Method::DELETE, &path, Option::<&()>::None, &[])
-                    .await?;
-                Ok(None)
-            }
-            OqActionKind::CreateCalendarReminder => {
-                let payload = parse_payload(rec)?;
-                let val: Value = self
-                    .http
-                    .request_json(
-                        Method::POST,
-                        "/api/v1/calendar/reminders",
-                        Some(&payload),
-                        &[],
-                    )
-                    .await?;
-                Ok(extract_server_id(&val))
-            }
-            OqActionKind::UpdateCalendarReminder => {
-                let target_id = require_target_id(rec, "calendar reminder")?;
-                let payload = parse_payload(rec)?;
-                let path = format!("/api/v1/calendar/reminders/{target_id}");
-                let _: Value = self
-                    .http
-                    .request_json(Method::PATCH, &path, Some(&payload), &[])
-                    .await?;
-                Ok(None)
-            }
-            OqActionKind::DeleteCalendarReminder => {
-                let target_id = require_target_id(rec, "calendar reminder")?;
-                let path = format!("/api/v1/calendar/reminders/{target_id}");
-                let _ = self
-                    .http
-                    .request_bytes(Method::DELETE, &path, Option::<&()>::None, &[])
-                    .await?;
-                Ok(None)
-            }
-            OqActionKind::UpsertSavedPlace => {
-                let payload = parse_payload(rec)?;
-                let val: Value = self
-                    .http
-                    .request_json(Method::POST, "/api/v1/saved-places", Some(&payload), &[])
-                    .await?;
-                Ok(extract_server_id(&val))
-            }
-            OqActionKind::DeleteSavedPlace => {
-                let target_id = require_target_id(rec, "saved place")?;
-                let path = format!("/api/v1/saved-places/{target_id}");
-                let _ = self
-                    .http
-                    .request_bytes(Method::DELETE, &path, Option::<&()>::None, &[])
-                    .await?;
-                Ok(None)
-            }
+        let planned = oq_build_replay_request(rec.clone());
+        if planned.skip {
+            return Ok(None);
         }
+        let method = Method::from_bytes(planned.method.as_bytes()).unwrap_or(Method::POST);
+        let body: Option<Value> = match planned.body_json {
+            Some(raw) => Some(serde_json::from_str(&raw)?),
+            None => None,
+        };
+        let bytes = self
+            .http
+            .request_bytes(method, &planned.path, body.as_ref(), &[])
+            .await?;
+        Ok(oq_extract_created_id(bytes))
     }
-}
-
-fn require_target_id<'a>(rec: &'a OqActionRecord, label: &str) -> Result<&'a str> {
-    rec.target_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppCoreError::InvalidPayload(format!("missing {label} target_id")))
-}
-
-fn parse_payload(rec: &OqActionRecord) -> Result<Value> {
-    let raw = rec.payload_json.as_deref().unwrap_or("{}");
-    Ok(serde_json::from_str(raw)?)
-}
-
-fn extract_server_id(val: &Value) -> Option<String> {
-    val.get("id")
-        .or_else(|| val.get("event").and_then(|o| o.get("id")))
-        .or_else(|| val.get("reminder").and_then(|o| o.get("id")))
-        .or_else(|| val.get("place").and_then(|o| o.get("id")))
-        .or_else(|| val.get("message").and_then(|o| o.get("id")))
-        .and_then(Value::as_str)
-        .map(str::to_string)
 }
 
 fn should_queue_transport_error(err: &TransportError) -> bool {

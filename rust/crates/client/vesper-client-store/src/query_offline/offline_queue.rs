@@ -1093,6 +1093,268 @@ impl OqOfflineQueue {
     }
 }
 
+/// Wire HTTP request planned by Rust for replaying one queued [`OqActionRecord`].
+///
+/// Shared by `VesperCore` (`OfflineActionQueue.flush`) and `vesper-app-core`
+/// (`OfflineQueueWorker`) so all platforms hit the exact same REST endpoints
+/// and JSON payload schemas with zero duplicated dispatch tables.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OqReplayRequest {
+    pub action_id: String,
+    pub method: String,
+    pub path: String,
+    pub body_json: Option<String>,
+    /// Offline-generated `local-*` ID to rewrite to the server-assigned UUID on success.
+    pub local_id: Option<String>,
+    /// True when the action is a safe no-op and should be popped without issuing HTTP
+    /// (for example, an update/delete whose target still holds an unresolved `local-*` ID
+    /// or a blank quick capture).
+    pub skip: bool,
+}
+
+fn percent_encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+/// Plans the wire HTTP request required to replay `record` against the Vesper API.
+#[uniffi::export]
+pub fn oq_build_replay_request(record: OqActionRecord) -> OqReplayRequest {
+    build_replay_request_ref(&record)
+}
+
+pub fn build_replay_request_ref(rec: &OqActionRecord) -> OqReplayRequest {
+    const NOTE_TITLE_MAX: usize = 120;
+    let skip_req = |id: &str| OqReplayRequest {
+        action_id: id.to_string(),
+        method: String::new(),
+        path: String::new(),
+        body_json: None,
+        local_id: None,
+        skip: true,
+    };
+
+    match rec.kind {
+        OqActionKind::QuickCapture => {
+            let normalized = rec.text.as_deref().unwrap_or("").replace("\r\n", "\n");
+            let trimmed = normalized.trim();
+            if trimmed.is_empty() {
+                return skip_req(&rec.id);
+            }
+            let (first, rest) = match trimmed.split_once('\n') {
+                Some((f, r)) => (f, Some(r.trim())),
+                None => (trimmed, None),
+            };
+            let body = match rest {
+                Some(r) => r.to_string(),
+                None => {
+                    if first.chars().count() > NOTE_TITLE_MAX {
+                        trimmed.to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+            };
+            let title: String = first.chars().take(NOTE_TITLE_MAX).collect();
+            let payload = serde_json::json!({ "title": title, "body_md": body }).to_string();
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "POST".to_string(),
+                path: "/api/v1/knowledge/capture".to_string(),
+                body_json: Some(payload),
+                local_id: None,
+                skip: false,
+            }
+        }
+        OqActionKind::ChatDraft => {
+            let Some(chat_id) = rec.target_id.as_deref().filter(|s| !s.is_empty()) else {
+                return skip_req(&rec.id);
+            };
+            let text = rec.text.as_deref().unwrap_or("");
+            let payload = serde_json::json!({ "body": text }).to_string();
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "POST".to_string(),
+                path: format!(
+                    "/api/v1/chats/{}/messages",
+                    percent_encode_path_segment(chat_id)
+                ),
+                body_json: Some(payload),
+                local_id: None,
+                skip: false,
+            }
+        }
+        OqActionKind::CreateCalendarEvent => OqReplayRequest {
+            action_id: rec.id.clone(),
+            method: "POST".to_string(),
+            path: "/api/v1/calendar/events".to_string(),
+            body_json: Some(rec.payload_json.clone().unwrap_or_else(|| "{}".to_string())),
+            local_id: rec.local_id.clone(),
+            skip: false,
+        },
+        OqActionKind::UpdateCalendarEvent => {
+            let Some(target) = rec
+                .target_id
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.starts_with(OQ_LOCAL_ID_PREFIX))
+            else {
+                return skip_req(&rec.id);
+            };
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "PATCH".to_string(),
+                path: format!(
+                    "/api/v1/calendar/events/{}",
+                    percent_encode_path_segment(target)
+                ),
+                body_json: Some(rec.payload_json.clone().unwrap_or_else(|| "{}".to_string())),
+                local_id: None,
+                skip: false,
+            }
+        }
+        OqActionKind::DeleteCalendarEvent => {
+            let Some(target) = rec
+                .target_id
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.starts_with(OQ_LOCAL_ID_PREFIX))
+            else {
+                return skip_req(&rec.id);
+            };
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "DELETE".to_string(),
+                path: format!(
+                    "/api/v1/calendar/events/{}",
+                    percent_encode_path_segment(target)
+                ),
+                body_json: None,
+                local_id: None,
+                skip: false,
+            }
+        }
+        OqActionKind::CreateCalendarReminder => OqReplayRequest {
+            action_id: rec.id.clone(),
+            method: "POST".to_string(),
+            path: "/api/v1/calendar/reminders".to_string(),
+            body_json: Some(rec.payload_json.clone().unwrap_or_else(|| "{}".to_string())),
+            local_id: rec.local_id.clone(),
+            skip: false,
+        },
+        OqActionKind::UpdateCalendarReminder => {
+            let Some(target) = rec
+                .target_id
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.starts_with(OQ_LOCAL_ID_PREFIX))
+            else {
+                return skip_req(&rec.id);
+            };
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "PATCH".to_string(),
+                path: format!(
+                    "/api/v1/calendar/reminders/{}",
+                    percent_encode_path_segment(target)
+                ),
+                body_json: Some(rec.payload_json.clone().unwrap_or_else(|| "{}".to_string())),
+                local_id: None,
+                skip: false,
+            }
+        }
+        OqActionKind::DeleteCalendarReminder => {
+            let Some(target) = rec
+                .target_id
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.starts_with(OQ_LOCAL_ID_PREFIX))
+            else {
+                return skip_req(&rec.id);
+            };
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "DELETE".to_string(),
+                path: format!(
+                    "/api/v1/calendar/reminders/{}",
+                    percent_encode_path_segment(target)
+                ),
+                body_json: None,
+                local_id: None,
+                skip: false,
+            }
+        }
+        OqActionKind::UpsertSavedPlace => {
+            // Strip any unresolved `local-*` id from the payload JSON before POSTing.
+            let raw = rec.payload_json.as_deref().unwrap_or("{}");
+            let sanitized = match serde_json::from_str::<Value>(raw) {
+                Ok(Value::Object(mut obj)) => {
+                    if obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.starts_with(OQ_LOCAL_ID_PREFIX))
+                    {
+                        obj.remove("id");
+                    }
+                    serde_json::to_string(&obj).unwrap_or_else(|_| raw.to_string())
+                }
+                _ => raw.to_string(),
+            };
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "POST".to_string(),
+                path: "/api/v1/calendar/places".to_string(),
+                body_json: Some(sanitized),
+                local_id: rec.local_id.clone(),
+                skip: false,
+            }
+        }
+        OqActionKind::DeleteSavedPlace => {
+            let Some(target) = rec
+                .target_id
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.starts_with(OQ_LOCAL_ID_PREFIX))
+            else {
+                return skip_req(&rec.id);
+            };
+            OqReplayRequest {
+                action_id: rec.id.clone(),
+                method: "DELETE".to_string(),
+                path: format!(
+                    "/api/v1/calendar/places/{}",
+                    percent_encode_path_segment(target)
+                ),
+                body_json: None,
+                local_id: None,
+                skip: false,
+            }
+        }
+    }
+}
+
+/// Extracts a server-assigned resource `id` from a JSON response body (checking
+/// top-level `id`, `event.id`, `reminder.id`, `place.id`, `message.id`).
+#[uniffi::export]
+pub fn oq_extract_created_id(response_body: Vec<u8>) -> Option<String> {
+    extract_created_id_ref(&response_body)
+}
+
+pub fn extract_created_id_ref(response_body: &[u8]) -> Option<String> {
+    let val: Value = serde_json::from_slice(response_body).ok()?;
+    val.get("id")
+        .or_else(|| val.get("event").and_then(|o| o.get("id")))
+        .or_else(|| val.get("reminder").and_then(|o| o.get("id")))
+        .or_else(|| val.get("place").and_then(|o| o.get("id")))
+        .or_else(|| val.get("message").and_then(|o| o.get("id")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 // MARK: - Internal SQLite & Merge Helpers
 
 fn resolve_db_path(raw: &str) -> PathBuf {
@@ -1574,5 +1836,137 @@ mod tests {
             oq_classify_http_flush_error(404),
             OqFlushDecision::DropPermanent
         );
+    }
+
+    #[test]
+    fn replay_planner_covers_all_action_kinds_and_extracts_ids() {
+        let base = |id: &str, kind: OqActionKind| OqActionRecord {
+            id: id.into(),
+            kind,
+            category: kind.category(),
+            target_id: None,
+            local_id: None,
+            label: None,
+            text: None,
+            payload_json: None,
+            created_at_ms: 1_000,
+            retry_count: 0,
+            status: OqActionStatus::Pending,
+            last_error: None,
+        };
+
+        // QuickCapture splits first line -> title, remainder -> body_md; blank skips.
+        let mut qc = base("a1", OqActionKind::QuickCapture);
+        qc.text = Some("Standup notes\n- Ship Wave 3".into());
+        let r = oq_build_replay_request(qc);
+        assert!(!r.skip);
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.path, "/api/v1/knowledge/capture");
+        let body = parse_object(r.body_json.as_deref().unwrap()).unwrap();
+        assert_eq!(body["title"], "Standup notes");
+        assert_eq!(body["body_md"], "- Ship Wave 3");
+
+        let mut blank_qc = base("a1b", OqActionKind::QuickCapture);
+        blank_qc.text = Some("   \n\t ".into());
+        assert!(oq_build_replay_request(blank_qc).skip);
+
+        // ChatDraft percent-encodes chat_id and sends {"body": ...}.
+        let mut cd = base("a2", OqActionKind::ChatDraft);
+        cd.target_id = Some("chat/1 2".into());
+        cd.text = Some("Ping!".into());
+        let r = oq_build_replay_request(cd);
+        assert!(!r.skip);
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.path, "/api/v1/chats/chat%2F1%202/messages");
+        let body = parse_object(r.body_json.as_deref().unwrap()).unwrap();
+        assert_eq!(body["body"], "Ping!");
+
+        // CreateCalendarEvent preserves local_id for post-POST rewriting.
+        let mut ce = base("a3", OqActionKind::CreateCalendarEvent);
+        ce.local_id = Some("local-ev-1".into());
+        ce.payload_json = Some(r#"{"title":"Sync"}"#.into());
+        let r = oq_build_replay_request(ce);
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.path, "/api/v1/calendar/events");
+        assert_eq!(r.local_id.as_deref(), Some("local-ev-1"));
+
+        // Update/Delete CalendarEvent skip unresolved local-* IDs and route resolved IDs.
+        let mut ue_local = base("a4", OqActionKind::UpdateCalendarEvent);
+        ue_local.target_id = Some("local-ev-1".into());
+        assert!(oq_build_replay_request(ue_local).skip);
+
+        let mut ue = base("a4b", OqActionKind::UpdateCalendarEvent);
+        ue.target_id = Some("srv-ev-9".into());
+        ue.payload_json = Some(r#"{"title":"Updated"}"#.into());
+        let r = oq_build_replay_request(ue);
+        assert_eq!(r.method, "PATCH");
+        assert_eq!(r.path, "/api/v1/calendar/events/srv-ev-9");
+
+        let mut de = base("a5", OqActionKind::DeleteCalendarEvent);
+        de.target_id = Some("srv-ev-9".into());
+        let r = oq_build_replay_request(de);
+        assert_eq!(r.method, "DELETE");
+        assert_eq!(r.path, "/api/v1/calendar/events/srv-ev-9");
+        assert!(r.body_json.is_none());
+
+        // Reminders (create/update/delete).
+        let mut cr = base("a6", OqActionKind::CreateCalendarReminder);
+        cr.local_id = Some("local-rem-1".into());
+        cr.payload_json = Some(r#"{"title":"Milk"}"#.into());
+        assert_eq!(
+            oq_build_replay_request(cr).path,
+            "/api/v1/calendar/reminders"
+        );
+
+        let mut ur = base("a7", OqActionKind::UpdateCalendarReminder);
+        ur.target_id = Some("srv-rem-1".into());
+        ur.payload_json = Some(r#"{"completed":true}"#.into());
+        let r = oq_build_replay_request(ur);
+        assert_eq!(r.method, "PATCH");
+        assert_eq!(r.path, "/api/v1/calendar/reminders/srv-rem-1");
+
+        let mut dr = base("a8", OqActionKind::DeleteCalendarReminder);
+        dr.target_id = Some("srv-rem-1".into());
+        assert_eq!(oq_build_replay_request(dr).method, "DELETE");
+
+        // UpsertSavedPlace strips unresolved local-* id from payload before POSTing to /api/v1/calendar/places.
+        let mut up = base("a9", OqActionKind::UpsertSavedPlace);
+        up.local_id = Some("local-place-1".into());
+        up.payload_json = Some(r#"{"id":"local-place-1","label":"Cafe"}"#.into());
+        let r = oq_build_replay_request(up);
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.path, "/api/v1/calendar/places");
+        let obj = parse_object(r.body_json.as_deref().unwrap()).unwrap();
+        assert!(obj.get("id").is_none());
+        assert_eq!(obj["label"], "Cafe");
+
+        let mut dp = base("a10", OqActionKind::DeleteSavedPlace);
+        dp.target_id = Some("srv-place-1".into());
+        let r = oq_build_replay_request(dp);
+        assert_eq!(r.method, "DELETE");
+        assert_eq!(r.path, "/api/v1/calendar/places/srv-place-1");
+
+        // ID extraction across all supported response shapes.
+        assert_eq!(
+            oq_extract_created_id(br#"{"id":"top-1"}"#.to_vec()).as_deref(),
+            Some("top-1")
+        );
+        assert_eq!(
+            oq_extract_created_id(br#"{"event":{"id":"ev-1"}}"#.to_vec()).as_deref(),
+            Some("ev-1")
+        );
+        assert_eq!(
+            oq_extract_created_id(br#"{"reminder":{"id":"rem-1"}}"#.to_vec()).as_deref(),
+            Some("rem-1")
+        );
+        assert_eq!(
+            oq_extract_created_id(br#"{"place":{"id":"pl-1"}}"#.to_vec()).as_deref(),
+            Some("pl-1")
+        );
+        assert_eq!(
+            oq_extract_created_id(br#"{"message":{"id":"msg-1"}}"#.to_vec()).as_deref(),
+            Some("msg-1")
+        );
+        assert_eq!(oq_extract_created_id(b"not-json".to_vec()), None);
     }
 }

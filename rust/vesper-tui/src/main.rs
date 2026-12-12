@@ -136,6 +136,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tls_pin: None,
                     device_id: None,
                     device_name: Some(dev_name),
+                    ..Profile::default()
                 };
                 p.validate()?;
                 p
@@ -149,6 +150,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tls_pin: None,
                     device_id: None,
                     device_name: Some(dev_name),
+                    ..Profile::default()
                 }
             } else if let Some(pair_code) = code {
                 companion_pair(&server_url, &pair_code, &dev_name, "tui", None).await?
@@ -191,6 +193,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tls_pin: None,
                     device_id: None,
                     device_name: None,
+                    ..Profile::default()
                 };
                 p.validate()?;
                 ("ephemeral".to_string(), p)

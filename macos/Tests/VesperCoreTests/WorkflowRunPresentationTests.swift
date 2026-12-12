@@ -134,7 +134,7 @@ final class WorkflowRunPresentationTests: XCTestCase {
         XCTAssertEqual(artifactsSection?.items.count, 1)
         XCTAssertEqual(nav.selectedId, "\(WorkflowsLogic.runArtifactPrefix)\(img.id)")
 
-        let cmd = NativeCommand.navActivate(navId: WorkflowsLogic.workflowRunNavId, itemId: "\(WorkflowsLogic.runArtifactPrefix)\(img.id)", href: nil)
+        let cmd = NativeCommand.navActivate(navigatorId: WorkflowsLogic.workflowRunNavId, itemId: "\(WorkflowsLogic.runArtifactPrefix)\(img.id)")
         XCTAssertEqual(WorkflowsLogic.workflowRunNavAction(for: cmd), .selectArtifact(img.id))
     }
 

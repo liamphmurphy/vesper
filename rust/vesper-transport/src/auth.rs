@@ -122,6 +122,7 @@ where
                     tls_pin: None,
                     device_id: polled.device_id,
                     device_name: polled.device_name.or_else(|| Some(device_name.to_string())),
+                    ..Profile::default()
                 });
             }
             CliAuthStatus::Denied => return Err(TransportError::AuthDenied),
@@ -155,5 +156,6 @@ pub async fn companion_pair(
         tls_pin,
         device_id: Some(resp.device_id),
         device_name: Some(resp.device_name),
+        ..Profile::default()
     })
 }

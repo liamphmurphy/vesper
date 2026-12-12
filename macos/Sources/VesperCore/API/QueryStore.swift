@@ -116,11 +116,12 @@ final class QueryStoreBacking {
         client: APIClient?,
         staleAfter: TimeInterval,
         now: @escaping () -> Date,
-        snapshotCache: QuerySnapshotCache?
+        snapshotCache: QuerySnapshotCache?,
+        coordinator: QsQueryCoordinator? = nil
     ) {
         self.client = client
         self.staleAfter = staleAfter
-        self.coordinator = QsQueryCoordinator(staleAfterMs: Int64((staleAfter * 1000.0).rounded()))
+        self.coordinator = coordinator ?? QsQueryCoordinator(staleAfterMs: Int64((staleAfter * 1000.0).rounded()))
         self.now = now
         self.snapshotCache = snapshotCache
         self.hasConnectedOnce = client != nil
@@ -165,6 +166,23 @@ public final class QueryStore {
         snapshotCache: QuerySnapshotCache? = nil
     ) {
         self.backing = QueryStoreBacking(client: client, staleAfter: staleAfter, now: now, snapshotCache: snapshotCache)
+        self.isScoped = false
+        self.scopeActive = true
+    }
+
+    init(
+        coordinator: QsQueryCoordinator,
+        snapshotCache: QuerySnapshotCache?,
+        staleAfter: TimeInterval = 30,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.backing = QueryStoreBacking(
+            client: nil,
+            staleAfter: staleAfter,
+            now: now,
+            snapshotCache: snapshotCache,
+            coordinator: coordinator
+        )
         self.isScoped = false
         self.scopeActive = true
     }
@@ -563,6 +581,10 @@ public final class QueryStore {
             nowMs: backing.nowMs(),
             gcIdleMs: 300_000
         )
+        applyInvalidationEffect(effect)
+    }
+
+    func applyInvalidationEffect(_ effect: QsInvalidationEffect) {
         for canonical in effect.invalidatedKeys {
             backing.entriesByCanonical[canonical]?.markInvalidated()
         }
