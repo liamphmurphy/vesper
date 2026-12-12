@@ -830,6 +830,27 @@ async fn sweep_chat_and_blobs_once(
             tracing::warn!(key = %key, err = %err, "delete link preview object");
         }
     }
+
+    // 5. Slides and design images no deck uses any more. Deleting a deck (or
+    // its chat) queues its blob keys in `deck_blob_sweep`; this reaps the ones
+    // released over an hour ago that no copy still references.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let cutoff = Utc::now()
+        - chrono::Duration::from_std(vesper_knowledge::slides::BLOB_SWEEP_DELAY)
+            .unwrap_or_else(|_| chrono::Duration::hours(1));
+    tokio::select! {
+        () = cancel.cancelled() => {}
+        res = vesper_knowledge::slides::sweep_blobs(pool, blobs, artifact_bucket, cutoff, 100, &stop) => {
+            match res {
+                Ok(out) => {
+                    for err in out.errors {
+                        tracing::warn!(err = %err, "delete deck image object");
+                    }
+                }
+                Err(err) => tracing::warn!(err = %err, "sweep deck images"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1012,6 +1033,64 @@ mod tests {
             ),
             (false, false)
         );
+    }
+
+    /// A deck image released over an hour ago that no deck uses is deleted
+    /// by the server's blob GC, along with its sweep row; one a deck still
+    /// uses is dequeued and kept. Go ran this as the runner's
+    /// `sweepDeckBlobs`, which the Rust port had left out.
+    #[tokio::test]
+    async fn blob_gc_reaps_released_deck_images() {
+        use vesper_core::config::BlobConfig;
+        use vesper_db::testdb;
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bucket = "artifacts".to_owned();
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec![bucket.clone()],
+            artifact_bucket: bucket.clone(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+        let runs = vesper_http::runs_service(pool.clone(), Arc::clone(&blobs), |_| {});
+
+        let (released, recent) = ("deck-assets/released.png", "deck-assets/recent.png");
+        for key in [released, recent] {
+            blobs
+                .put(&bucket, key, b"png".as_slice(), 3, "image/png")
+                .await
+                .expect("put deck image");
+        }
+        sqlx::query(
+            "INSERT INTO deck_blob_sweep (blob_key, queued_at)
+             VALUES ($1, now() - interval '2 hours'), ($2, now())",
+        )
+        .bind(released)
+        .bind(recent)
+        .execute(&pool)
+        .await
+        .expect("queue deck images");
+
+        sweep_chat_and_blobs_once(&pool, &runs, &blobs, &bucket, &CancellationToken::new()).await;
+
+        assert!(matches!(
+            blobs.get(&bucket, released).await,
+            Err(blob::BlobError::NotFound)
+        ));
+        // Released within the last hour: an undo or a copy may still want it.
+        assert!(blobs.get(&bucket, recent).await.is_ok());
+        let queued: Vec<String> =
+            sqlx::query_scalar("SELECT blob_key FROM deck_blob_sweep ORDER BY blob_key")
+                .fetch_all(&pool)
+                .await
+                .expect("read sweep queue");
+        assert_eq!(queued, vec![recent.to_owned()]);
     }
 
     #[tokio::test]

@@ -1,8 +1,8 @@
 //! Periodic sweeps: idle chat segments, workspaces of ended runs, and
 //! garbage collection. Port of `server/internal/runner/runner_sweep.go`.
 //!
-//! Partial port: Go's `sweepDeckBlobs` needs the unported `slides` package
-//! and is left out.
+//! Go's `sweepDeckBlobs` runs in the server's `AppWorkers` blob GC instead
+//! (`bins/vesper/src/workers.rs`), next to `vesper-knowledge`'s slides store.
 
 use std::collections::HashMap;
 use std::sync::Arc;
