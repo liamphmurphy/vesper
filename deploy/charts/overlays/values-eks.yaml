@@ -1,0 +1,149 @@
+# Vesper AWS EKS Production Overlay (`deploy/charts/overlays/values-eks.yaml`)
+#
+# Targets separated Two-Plane Vesper deployments on Amazon EKS:
+#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#     Amazon RDS for PostgreSQL 17, `gp3` EBS ReadWriteOnce blob storage, AWS
+#     IAM Roles for Service Accounts (IRSA), and AWS Load Balancer Controller
+#     ALB HTTPS Ingress with `idle_timeout.timeout_seconds=3600` for SSE/WebSockets.
+#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled onto
+#     Karpenter bare-metal (`c7g.metal` / `m7i.metal`) KVM nodes (with an optional
+#     secondary EC2 Spot `bwrap` pool profile below).
+#
+# Usage (Umbrella chart `deploy/charts/vesper`):
+#   helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
+#     --namespace vesper --create-namespace \
+#     -f deploy/charts/overlays/values-eks.yaml
+#
+# Usage (Standalone split-plane installs):
+#   yq '.vesperControlPlane' deploy/charts/overlays/values-eks.yaml | \
+#     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
+#   yq '.vesperRunner' deploy/charts/overlays/values-eks.yaml | \
+#     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
+
+vesperControlPlane:
+  # Single-writer invariant: in-process realtime Hub, background workers, and RWO blob store.
+  replicaCount: 1
+
+  publicUrl: "https://vesper.eks.example.com"
+
+  # Pre-created Kubernetes Secret holding the 32-byte base64 `SECRETS_KEY`
+  # (e.g., synced from AWS Secrets Manager via External Secrets Operator).
+  auth:
+    existingSecret: "vesper-control-plane-auth"
+    secretsKeyKey: "SECRETS_KEY"
+    requireSecretsKey: true
+
+  # External Amazon RDS for PostgreSQL 17 connection URI (`?sslmode=verify-full`)
+  # stored in a pre-created Kubernetes Secret (`DATABASE_URL` key).
+  database:
+    existingSecret: "vesper-rds-postgresql"
+    secretKey: "DATABASE_URL"
+
+  postgresql:
+    enabled: false
+
+  # Amazon EBS CSI `gp3` ReadWriteOnce volume backing `/var/lib/vesper/blobs`.
+  persistence:
+    enabled: true
+    mountPath: "/var/lib/vesper/blobs"
+    accessModes:
+      - ReadWriteOnce
+    size: "100Gi"
+    storageClassName: "gp3"
+    keepOnUninstall: true
+
+  migrations:
+    enabled: true
+    mode: "auto"
+    backoffLimit: 3
+    activeDeadlineSeconds: 300
+
+  # AWS IAM Roles for Service Accounts (IRSA) annotation (`eks.amazonaws.com/role-arn`).
+  serviceAccount:
+    create: true
+    automountServiceAccountToken: true
+    workloadIdentity:
+      eksRoleArn: "arn:aws:iam::111122223333:role/vesper-control-plane-irsa"
+
+  # AWS Load Balancer Controller (ALB) HTTPS Ingress with ACM TLS termination
+  # and >= 3600s idle timeout for `/events` SSE and `/api/v1/runner-nodes/*` WebSockets.
+  ingress:
+    enabled: true
+    className: "alb"
+    provider: "alb"
+    host: "vesper.eks.example.com"
+    streamTimeoutSeconds: 3600
+    annotations:
+      alb.ingress.kubernetes.io/scheme: "internet-facing"
+      alb.ingress.kubernetes.io/target-type: "ip"
+      alb.ingress.kubernetes.io/healthcheck-path: "/api/v1/health"
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
+      alb.ingress.kubernetes.io/ssl-policy: "ELBSecurityPolicy-TLS13-1-2-2021-06"
+      alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:us-east-1:111122223333:certificate/00000000-0000-0000-0000-000000000000"
+      alb.ingress.kubernetes.io/load-balancer-attributes: "idle_timeout.timeout_seconds=3600"
+
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      memory: "4Gi"
+
+# Plane 2: Zero-DB, Zero-Secret Compute Runner Pool on EKS
+# Supply the one-time `vre_...` enrollment token via a pre-created Kubernetes Secret
+# (e.g., `vesper-runner-enrollment` synced from AWS Secrets Manager). Never pass
+# control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
+vesperRunner:
+  replicaCount: 2
+
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/vesper-runner-irsa"
+
+  # Local workspace, git cache, and microVM scratch storage on EBS `gp3` (or NVMe instance store).
+  persistence:
+    enabled: true
+    accessModes:
+      - ReadWriteOnce
+    size: "200Gi"
+    storageClassName: "gp3"
+
+  # Request `/dev/kvm` from the Kubernetes KVM device plugin (`devices.kubevirt.io/kvm`)
+  # rather than running a privileged container.
+  resources:
+    requests:
+      cpu: "4000m"
+      memory: "16Gi"
+      devices.kubevirt.io/kvm: "1"
+    limits:
+      memory: "32Gi"
+      devices.kubevirt.io/kvm: "1"
+
+  # Schedule KVM microVM runners onto a Karpenter NodePool backed by AWS bare-metal
+  # instances (`c7g.metal` for Graviton3 arm64 or `m7i.metal` for Xeon amd64).
+  # In your Karpenter NodePool `spec.template.spec.requirements`, restrict
+  # `node.kubernetes.io/instance-type` to `["c7g.metal", "m7i.metal"]` and taint
+  # nodes with `vesper.dev/runner-kvm=true:NoSchedule`.
+  nodeSelector:
+    vesper.dev/kvm: "true"
+    karpenter.sh/capacity-type: "on-demand"
+
+  tolerations:
+    - key: "vesper.dev/runner-kvm"
+      operator: "Equal"
+      value: "true"
+      effect: "NoSchedule"
+
+  # Optional secondary EC2 Spot `bwrap` runner pool (install a second `vesper-runner`
+  # release on standard virtualized `c7g.2xlarge` / `m7i.2xlarge` Spot nodes without `/dev/kvm`):
+  #   RUNNER_BACKEND=bwrap
+  #   nodeSelector:
+  #     karpenter.sh/capacity-type: "spot"
+  #   tolerations:
+  #     - key: "vesper.dev/runner-spot"
+  #       operator: "Equal"
+  #       value: "true"
+  #       effect: "NoSchedule"
+  #   (remove `devices.kubevirt.io/kvm` from `resources.requests` and `resources.limits`)

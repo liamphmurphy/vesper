@@ -1,0 +1,132 @@
+# Vesper Generic / Bare-Metal / Homelab Kubernetes Overlay (`deploy/charts/overlays/values-generic.yaml`)
+#
+# Targets self-hosted bare-metal, homelab, k3s, Talos Linux, and NixOS Kubernetes clusters:
+#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#     CloudNativePG (`existingSecret: vesper-cnpg-app`, or optional in-chart
+#     PostgreSQL 17 StatefulSet), `local-path` (or Rook Ceph RBD `ceph-rbd`)
+#     ReadWriteOnce blob storage, and Tailscale Kubernetes Operator HTTPS Ingress
+#     (`ingressClassName: tailscale`) with an optional NGINX Ingress preset.
+#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled directly
+#     onto bare-metal `/dev/kvm` Linux hosts.
+#
+# Usage (Umbrella chart `deploy/charts/vesper`):
+#   helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
+#     --namespace vesper --create-namespace \
+#     -f deploy/charts/overlays/values-generic.yaml
+#
+# Usage (Standalone split-plane installs):
+#   yq '.vesperControlPlane' deploy/charts/overlays/values-generic.yaml | \
+#     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
+#   yq '.vesperRunner' deploy/charts/overlays/values-generic.yaml | \
+#     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
+
+vesperControlPlane:
+  replicaCount: 1
+
+  # MagicDNS HTTPS origin provisioned by the Tailscale Kubernetes Operator
+  # (replace `example-tailnet.ts.net` with your tailnet domain or public NGINX domain).
+  publicUrl: "https://vesper.example-tailnet.ts.net"
+
+  auth:
+    existingSecret: "vesper-control-plane-auth"
+    secretsKeyKey: "SECRETS_KEY"
+    requireSecretsKey: true
+
+  # Default: CloudNativePG (CNPG) `Cluster` app secret (`uri` or `DATABASE_URL` key).
+  # For single-node k3s/homelab clusters without CNPG, set `postgresql.enabled: true`
+  # below and clear `database.existingSecret: ""` — `migrations.mode: "auto"` will
+  # automatically switch from a Helm pre-install hook Job to Deployment initContainers.
+  database:
+    existingSecret: "vesper-cnpg-app"
+    secretKey: "uri"
+
+  postgresql:
+    enabled: false
+    persistence:
+      size: "20Gi"
+      storageClassName: "local-path"
+      accessModes:
+        - ReadWriteOnce
+      keepOnUninstall: true
+
+  # k3s `local-path` (or Rook Ceph RBD `ceph-rbd` / Longhorn `longhorn`) RWO volume.
+  persistence:
+    enabled: true
+    mountPath: "/var/lib/vesper/blobs"
+    accessModes:
+      - ReadWriteOnce
+    size: "100Gi"
+    storageClassName: "local-path"
+    keepOnUninstall: true
+
+  migrations:
+    enabled: true
+    mode: "auto"
+    backoffLimit: 3
+    activeDeadlineSeconds: 300
+
+  # Tailscale Kubernetes Operator Ingress (`ingressClassName: tailscale`) for
+  # automatic TLS certificates, `X-Forwarded-Proto: https`, and unbuffered SSE/WS.
+  tailscale:
+    enabled: true
+    ingressClassName: "tailscale"
+    hostname: "vesper"
+    tags:
+      - "tag:k8s"
+      - "tag:vesper"
+    funnel: false
+
+  # Optional public NGINX Ingress (set `ingress.enabled: true` when exposing via
+  # ingress-nginx instead of or alongside Tailscale).
+  ingress:
+    enabled: false
+    className: "nginx"
+    provider: "nginx"
+    host: "vesper.homelab.example.com"
+    nginxEnableSnippets: false
+    splitRouteIngresses: true
+    streamTimeoutSeconds: 3600
+    tls:
+      - secretName: "vesper-homelab-tls"
+        hosts:
+          - "vesper.homelab.example.com"
+
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      memory: "4Gi"
+
+# Plane 2: Zero-DB, Zero-Secret Bare-Metal `/dev/kvm` Compute Runner Pool
+# Never pass control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
+vesperRunner:
+  replicaCount: 2
+
+  persistence:
+    enabled: true
+    accessModes:
+      - ReadWriteOnce
+    size: "200Gi"
+    storageClassName: "local-path"
+
+  # Request `/dev/kvm` via the KubeVirt / Smarter Device Manager KVM device plugin
+  # on bare-metal k3s / Talos / NixOS worker nodes.
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "8Gi"
+      devices.kubevirt.io/kvm: "1"
+    limits:
+      memory: "16Gi"
+      devices.kubevirt.io/kvm: "1"
+
+  # Schedule onto bare-metal Linux hosts exposing `/dev/kvm` (`vesper.dev/kvm=true`).
+  nodeSelector:
+    vesper.dev/kvm: "true"
+
+  tolerations:
+    - key: "vesper.dev/runner-kvm"
+      operator: "Equal"
+      value: "true"
+      effect: "NoSchedule"

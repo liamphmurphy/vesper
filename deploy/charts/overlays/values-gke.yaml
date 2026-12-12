@@ -1,0 +1,143 @@
+# Vesper Google Cloud GKE Production Overlay (`deploy/charts/overlays/values-gke.yaml`)
+#
+# Targets separated Two-Plane Vesper deployments on Google Kubernetes Engine (GKE):
+#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#     Cloud SQL for PostgreSQL 17 or AlloyDB (`existingSecret`), `premium-rwo`
+#     PD-SSD blob storage, GKE Workload Identity (`gkeServiceAccount`), and
+#     Kubernetes Gateway API `HTTPRoute` + `GCPBackendPolicy` (`timeoutSec: 3600`,
+#     overriding GKE's default 30s backend timeout for SSE and WebSockets).
+#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled onto
+#     GKE Standard node pools created with `--enable-nested-virtualization` (N2 / C3).
+#
+# GKE Autopilot vs. GKE Standard architecture note:
+#   - GKE Autopilot runs `vesper-control-plane` and rootless `RUNNER_BACKEND=bwrap`
+#     runner pools seamlessly, because neither requires host `/dev/kvm` devices.
+#   - Hardware-isolated KVM microVM runners (`RUNNER_BACKEND=microvm`) require
+#     `/dev/kvm`, so run them either on a GKE Standard node pool with
+#     `enableNestedVirtualization: true` (configured below) or on external bare-metal /
+#     macOS compute nodes enrolled outbound over HTTPS / Tailscale.
+#
+# Usage (Umbrella chart `deploy/charts/vesper`):
+#   helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
+#     --namespace vesper --create-namespace \
+#     -f deploy/charts/overlays/values-gke.yaml
+#
+# Usage (Standalone split-plane installs):
+#   yq '.vesperControlPlane' deploy/charts/overlays/values-gke.yaml | \
+#     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
+#   yq '.vesperRunner' deploy/charts/overlays/values-gke.yaml | \
+#     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
+
+vesperControlPlane:
+  replicaCount: 1
+
+  publicUrl: "https://vesper.gke.example.com"
+
+  # Pre-created Kubernetes Secret holding `SECRETS_KEY` (e.g., synced from
+  # Google Secret Manager via External Secrets Operator or Secret Manager CSI).
+  auth:
+    existingSecret: "vesper-control-plane-auth"
+    secretsKeyKey: "SECRETS_KEY"
+    requireSecretsKey: true
+
+  # External Cloud SQL for PostgreSQL 17 or AlloyDB connection URI stored in a
+  # pre-created Kubernetes Secret (`DATABASE_URL` key).
+  database:
+    existingSecret: "vesper-cloudsql-postgresql"
+    secretKey: "DATABASE_URL"
+
+  postgresql:
+    enabled: false
+
+  # GKE Compute Engine Persistent Disk CSI `premium-rwo` SSD volume for control-plane blobs.
+  persistence:
+    enabled: true
+    mountPath: "/var/lib/vesper/blobs"
+    accessModes:
+      - ReadWriteOnce
+    size: "100Gi"
+    storageClassName: "premium-rwo"
+    keepOnUninstall: true
+
+  migrations:
+    enabled: true
+    mode: "auto"
+    backoffLimit: 3
+    activeDeadlineSeconds: 300
+
+  # GKE Workload Identity Federation (`iam.gke.io/gcp-service-account`).
+  serviceAccount:
+    create: true
+    automountServiceAccountToken: true
+    workloadIdentity:
+      gkeServiceAccount: "vesper-control-plane@my-gcp-project.iam.gserviceaccount.com"
+
+  # Disable classic Ingress in favor of GKE Gateway API (`gke-l7-global-external-managed`).
+  ingress:
+    enabled: false
+    provider: "nginx"
+    host: "vesper.gke.example.com"
+    streamTimeoutSeconds: 3600
+
+  # GKE Gateway API `HTTPRoute` + `GCPBackendPolicy` (`timeoutSec: 3600`).
+  # Overrides Google Cloud Load Balancing's 30-second default backend timeout so
+  # `/events` SSE and `/api/v1/runner-nodes/*` WebSockets stay connected.
+  gateway:
+    enabled: true
+    parentRefs:
+      - name: "vesper-external-https"
+        namespace: "vesper"
+        sectionName: "https"
+    hostnames:
+      - "vesper.gke.example.com"
+    timeoutSeconds: 3600
+    forceHttpsHeader: true
+    gkeBackendPolicy:
+      enabled: true
+      timeoutSec: 3600
+
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      memory: "4Gi"
+
+# Plane 2: Zero-DB, Zero-Secret Compute Runner Pool on GKE Standard (Nested Virt)
+# Never pass control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
+vesperRunner:
+  replicaCount: 2
+
+  serviceAccount:
+    create: true
+    annotations:
+      iam.gke.io/gcp-service-account: "vesper-runner@my-gcp-project.iam.gserviceaccount.com"
+
+  persistence:
+    enabled: true
+    accessModes:
+      - ReadWriteOnce
+    size: "200Gi"
+    storageClassName: "premium-rwo"
+
+  resources:
+    requests:
+      cpu: "4000m"
+      memory: "16Gi"
+      devices.kubevirt.io/kvm: "1"
+    limits:
+      memory: "32Gi"
+      devices.kubevirt.io/kvm: "1"
+
+  # Schedule onto a GKE Standard node pool created with `enableNestedVirtualization`
+  # (`gcloud container node-pools create kvm-runners --enable-nested-virtualization`
+  # on N2/C3 machine families labeled `vesper.dev/enableNestedVirtualization=true`).
+  nodeSelector:
+    vesper.dev/enableNestedVirtualization: "true"
+    cloud.google.com/gke-nodepool: "kvm-runners"
+
+  tolerations:
+    - key: "vesper.dev/runner-kvm"
+      operator: "Equal"
+      value: "true"
+      effect: "NoSchedule"
