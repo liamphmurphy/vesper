@@ -256,6 +256,16 @@ pub struct PreparedTurnSpec {
     pub policy_mode: LocalPolicyMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Bare nixpkgs attributes to have in the run VM's profile before the
+    /// turn: ordered and deduplicated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nix_packages: Vec<String>,
+    /// Flake reference the packages are installed from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nix_flake_ref: Option<String>,
+    /// Whether unfree packages may be installed and built.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_unfree: bool,
 }
 
 impl PreparedTurnSpec {
@@ -1042,6 +1052,9 @@ mod tests {
             },
             policy_mode: LocalPolicyMode::VmAuto,
             timeout_secs: Some(1800),
+            nix_packages: vec!["cargo".into(), "rustc".into()],
+            nix_flake_ref: Some("github:NixOS/nixpkgs/nixos-unstable".into()),
+            allow_unfree: true,
         };
 
         let mut wl_env = BTreeMap::new();
@@ -1207,5 +1220,22 @@ mod tests {
             }
             other => panic!("unexpected converted frame: {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod nix_fields_tests {
+    use super::*;
+
+    #[test]
+    fn nix_fields_default_and_stay_off_the_wire_when_empty() {
+        let spec: PreparedTurnSpec =
+            serde_json::from_str(r#"{"turn_id":"t","run_id":"r","backend":"b","prompt":"p"}"#)
+                .unwrap();
+        assert!(spec.nix_packages.is_empty());
+        assert!(spec.nix_flake_ref.is_none());
+        assert!(!spec.allow_unfree);
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(!json.contains("nix_packages") && !json.contains("allow_unfree"));
     }
 }

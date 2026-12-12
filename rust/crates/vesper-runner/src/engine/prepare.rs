@@ -27,7 +27,7 @@ use vesper_harness::skills::merge_skills;
 
 use super::backend::shell_quote;
 use super::chat_repositories::chat_repository_note;
-use super::dependencies::dependency_setup_script;
+use super::dependencies::{chat_dependency_setup_script, dependency_setup_script};
 use super::execution::{Ctx, db, one};
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
@@ -333,7 +333,11 @@ pub fn chat_repo_setup_script(
     b.push_str("chmod +x .git/hooks/pre-push\n");
     b.push_str(KEEP_OUR_FILES_OUT_OF_GIT);
     b.push_str("mkdir -p .vesper-run/outbox\n");
-    b.push_str(&dependency_setup_script());
+    // A failed dependency check (a missing required tool) must not stop the
+    // chat: the agent can still read and edit the repository. The
+    // `VESPER_ENVIRONMENT=` report line is printed before the failure exit.
+    b.push_str(chat_dependency_setup_script().trim_end());
+    b.push_str(" || echo '→ dependency setup failed; continuing' >&2\n");
     b.push_str("echo \"→ workspace ready on branch $(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo '(none)')\"\n");
     b
 }

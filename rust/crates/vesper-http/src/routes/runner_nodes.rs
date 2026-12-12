@@ -1473,6 +1473,14 @@ async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
             .as_deref()
             .unwrap_or("runner node turn failed");
         let _ = qruns::set_run_state(pool, rid, "failed", None, Some(outcome)).await;
+        // Like the legacy runner's `end`, leave a visible trace of the failure.
+        let _ = qruns::add_run_event(
+            pool,
+            rid,
+            "lifecycle",
+            &json!({"state": "failed", "reason": outcome}),
+        )
+        .await;
         if let Some(chat_row) = &chat {
             let _ = qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "idle").await;
         }
@@ -1984,6 +1992,81 @@ mod tests {
         assert!(!env.state.node_leases.is_node_connected("node-studio-1"));
 
         server_task.abort();
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_turn_completion_records_a_lifecycle_event() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let agent = create_agent(
+            &env.db.pool,
+            &CreateAgentParams {
+                workspace_id: env.user.workspace_id,
+                name: "FailWorker".into(),
+                handle: "fail-worker".into(),
+                color_index: 1,
+                role: "Worker".into(),
+                specialty: "Mesh".into(),
+                model: "claude-sonnet-4-6".into(),
+                status: "idle".into(),
+                kind: None,
+            },
+        )
+        .await
+        .unwrap();
+        let run = qruns::create_run(
+            &env.db.pool,
+            &qruns::CreateRunParams {
+                workspace_id: env.user.workspace_id,
+                agent_id: agent.id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: json!({}),
+                definition_version_id: None,
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4-6".into(),
+                purpose: "workflow".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        persist_turn_completion(
+            &env.db.pool,
+            &CompletedNodeTurn {
+                node_id: "node-1".into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: Uuid::new_v4().to_string(),
+                run_id: run.id.to_string(),
+                chat_id: None,
+                lease_id: "lease-1".into(),
+                session_id: None,
+                exit_code: Some(1),
+                usage: LocalTurnUsage::default(),
+                final_text: String::new(),
+                checkpoint_branch: None,
+                error: Some("repository setup exited 1".into()),
+            },
+        )
+        .await;
+        let updated = qruns::get_run(&env.db.pool, run.id, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.state, "failed");
+        let payload: serde_json::Value = sqlx::query_scalar(
+            "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'lifecycle'",
+        )
+        .bind(run.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            payload,
+            json!({"state": "failed", "reason": "repository setup exited 1"})
+        );
         env.db.close().await;
     }
 

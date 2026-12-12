@@ -394,3 +394,16 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
 
     db.close().await;
 }
+
+#[test]
+fn repository_dedupe_key_treats_github_spellings_as_one() {
+    let a = repo_dedupe_key("https://github.com/liamphmurphy/vesper.git");
+    let b = repo_dedupe_key(" https://github.com/liamphmurphy/Vesper ");
+    assert_eq!(a, b);
+    assert_eq!(a, repo_dedupe_key("git@github.com:LiamPHMurphy/vesper.git"));
+    assert_ne!(a, repo_dedupe_key("https://github.com/liamphmurphy/other"));
+    assert_eq!(
+        repo_dedupe_key("https://gitlab.com/Org/Repo.git/"),
+        repo_dedupe_key("https://gitlab.com/org/repo")
+    );
+}

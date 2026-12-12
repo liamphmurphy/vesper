@@ -162,75 +162,66 @@ fn to_json<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or_else(|_| json!({}))
 }
 
+/// Loads a run's VM dependency settings straight from the database: the
+/// workspace's, and for a chat run its persona's, space's and grants. Query
+/// failures leave the defaults in place.
+pub async fn load_chat_vm_deps(pool: &sqlx::PgPool, run: &Run) -> ResolvedChatVmDeps {
+    let mut out = ResolvedChatVmDeps {
+        workspace: vmdeps::default_workspace_config(),
+        persona: vmdeps::default_persona_config(true),
+        space: vmdeps::default_space_config(),
+        has_chat: false,
+        chat_id: Uuid::nil(),
+        grants: HashSet::new(),
+    };
+    if let Ok(Some(cfg)) = qv::get_workspace_vm_deps_config(pool, run.workspace_id).await {
+        out.workspace = vmdeps::parse_workspace_config(&raw(&cfg));
+    }
+    if run.purpose != PURPOSE_CHAT {
+        return out;
+    }
+    let Ok(Some(chat)) = qc::chat_session_for_run(pool, Some(run.id)).await else {
+        return out;
+    };
+    out.has_chat = true;
+    out.chat_id = chat.id;
+    if let Some(speaker) = chat_speaker_id(&chat)
+        && let Ok(Some(p)) = get_persona(pool, speaker, chat.workspace_id, chat.created_by).await
+    {
+        out.persona = vmdeps::parse_persona_config(&raw(&p.vm_deps), p.can_code);
+    }
+    if let Some(space_id) = chat.space_id
+        && let Ok(Some(sp)) = get_chat_space_by_id(pool, space_id).await
+    {
+        out.space = vmdeps::parse_space_config(&raw(&sp.vm_deps));
+    }
+    if let Ok(rows) = qv::list_chat_vm_grants(pool, chat.id).await {
+        out.grants = rows
+            .into_iter()
+            .map(|g| format!("{}:{}", g.kind, g.value))
+            .collect();
+    }
+    out
+}
+
 impl Runner {
     /// Loads a run's VM dependency settings (Go `resolveChatVMDeps`, which
     /// takes the run context but reads only its run). Like Go's, it pushes
     /// the workspace's nixpkgs pin to the backend as a side effect.
     pub async fn resolve_chat_vm_deps(&self, ctx: &Ctx, run: &Run) -> ResolvedChatVmDeps {
-        let mut out = ResolvedChatVmDeps {
-            workspace: vmdeps::default_workspace_config(),
-            persona: vmdeps::default_persona_config(true),
-            space: vmdeps::default_space_config(),
-            has_chat: false,
-            chat_id: Uuid::nil(),
-            grants: HashSet::new(),
+        let out = tokio::select! {
+            out = load_chat_vm_deps(&self.pool, run) => out,
+            () = ctx.cancel.cancelled() => ResolvedChatVmDeps {
+                workspace: vmdeps::default_workspace_config(),
+                persona: vmdeps::default_persona_config(true),
+                space: vmdeps::default_space_config(),
+                has_chat: false,
+                chat_id: Uuid::nil(),
+                grants: HashSet::new(),
+            },
         };
-        let q = |fut| cancellable(ctx, fut);
-        if let Ok(Some(cfg)) = q(async {
-            qv::get_workspace_vm_deps_config(&self.pool, run.workspace_id)
-                .await
-                .map_err(db)
-        })
-        .await
-        {
-            out.workspace = vmdeps::parse_workspace_config(&raw(&cfg));
-        }
         if let Some(d) = &self.caps.run_deps {
             d.set_nixpkgs_rev(&out.workspace.nixpkgs_rev);
-        }
-        if run.purpose != PURPOSE_CHAT {
-            return out;
-        }
-        let Ok(Some(chat)) = cancellable(ctx, async {
-            qc::chat_session_for_run(&self.pool, Some(run.id))
-                .await
-                .map_err(db)
-        })
-        .await
-        else {
-            return out;
-        };
-        out.has_chat = true;
-        out.chat_id = chat.id;
-        if let Some(speaker) = chat_speaker_id(&chat)
-            && let Ok(Some(p)) = cancellable(ctx, async {
-                get_persona(&self.pool, speaker, chat.workspace_id, chat.created_by)
-                    .await
-                    .map_err(db)
-            })
-            .await
-        {
-            out.persona = vmdeps::parse_persona_config(&raw(&p.vm_deps), p.can_code);
-        }
-        if let Some(space_id) = chat.space_id
-            && let Ok(Some(sp)) = cancellable(ctx, async {
-                get_chat_space_by_id(&self.pool, space_id).await.map_err(db)
-            })
-            .await
-        {
-            out.space = vmdeps::parse_space_config(&raw(&sp.vm_deps));
-        }
-        if let Ok(rows) = cancellable(ctx, async {
-            qv::list_chat_vm_grants(&self.pool, chat.id)
-                .await
-                .map_err(db)
-        })
-        .await
-        {
-            out.grants = rows
-                .into_iter()
-                .map(|g| format!("{}:{}", g.kind, g.value))
-                .collect();
         }
         out
     }
