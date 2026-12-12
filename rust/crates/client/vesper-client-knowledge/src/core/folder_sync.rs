@@ -85,6 +85,8 @@ struct EngineState {
     pending_generation: HashMap<String, u64>,
     in_flight: HashSet<String>,
     last_completed_ms: HashMap<String, u64>,
+    suppressed_hashes: HashMap<(String, String), String>,
+    cached_bases: HashMap<(String, String), String>,
 }
 
 /// Stateful coordinator for live folder sync watchers.
@@ -137,6 +139,8 @@ impl KnFolderSyncEngine {
         for id in &stop_ids {
             st.watched.remove(id);
             st.pending_generation.remove(id);
+            st.suppressed_hashes.retain(|(sid, _), _| sid != id);
+            st.cached_bases.retain(|(sid, _), _| sid != id);
         }
 
         let mut start_bindings: Vec<KnFolderSyncBinding> = desired_by_id
@@ -162,6 +166,8 @@ impl KnFolderSyncEngine {
         let mut st = self.lock_state();
         st.watched.remove(&sync_id);
         st.pending_generation.remove(&sync_id);
+        st.suppressed_hashes.retain(|(sid, _), _| sid != &sync_id);
+        st.cached_bases.retain(|(sid, _), _| sid != &sync_id);
     }
 
     /// Clears all watched streams, pending debounces, and in-flight state.
@@ -170,6 +176,8 @@ impl KnFolderSyncEngine {
         st.watched.clear();
         st.pending_generation.clear();
         st.in_flight.clear();
+        st.suppressed_hashes.clear();
+        st.cached_bases.clear();
     }
 
     /// Number of currently active watched folders.
@@ -227,6 +235,45 @@ impl KnFolderSyncEngine {
         let mut st = self.lock_state();
         st.in_flight.remove(&sync_id);
         st.last_completed_ms.insert(sync_id, now_ms);
+    }
+
+    /// Records the SHA-256 hash of a file written to local disk by Vesper so
+    /// delayed FSEvents deliveries for that exact write can be suppressed.
+    pub fn record_echo_hash(&self, sync_id: String, rel_path: String, sha256: String) {
+        let mut st = self.lock_state();
+        st.suppressed_hashes.insert((sync_id, rel_path), sha256);
+    }
+
+    /// Consumes and returns `true` when `(sync_id, rel_path)` currently matches
+    /// a Vesper-written echo hash.
+    pub fn consume_echo_hash(&self, sync_id: String, rel_path: String, sha256: String) -> bool {
+        let mut st = self.lock_state();
+        let key = (sync_id, rel_path);
+        if st.suppressed_hashes.get(&key).is_some_and(|h| h == &sha256) {
+            st.suppressed_hashes.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Caches the latest converged Markdown base snapshot for `(sync_id, rel_path)`
+    /// to power sub-second client-side 3-way merges on subsequent edits.
+    pub fn record_base_snapshot(&self, sync_id: String, rel_path: String, content: String) {
+        let mut st = self.lock_state();
+        st.cached_bases.insert((sync_id, rel_path), content);
+    }
+
+    /// Removes any cached base snapshot for `(sync_id, rel_path)` after deletion.
+    pub fn remove_base_snapshot(&self, sync_id: String, rel_path: String) {
+        let mut st = self.lock_state();
+        st.cached_bases.remove(&(sync_id, rel_path));
+    }
+
+    /// Looks up the cached converged Markdown base snapshot for `(sync_id, rel_path)`.
+    pub fn cached_base_snapshot(&self, sync_id: String, rel_path: String) -> Option<String> {
+        let st = self.lock_state();
+        st.cached_bases.get(&(sync_id, rel_path)).cloned()
     }
 }
 
