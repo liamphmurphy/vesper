@@ -44,20 +44,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         if let stack {
             stack.apply(app.settings.settings.stack)
-            companionBonjour.update(
-                enabled: app.settings.settings.stack.companionEnabled,
-                port: app.settings.settings.stack.companionPort
-            )
-            Task { await stack.start() }
-        }
-        launched = true
-        if let dev {
+            if let remoteBoot = app.resolveRemoteBootTarget() {
+                vlog("boot: activating saved remote profile \(remoteBoot.profile.id) (\(remoteBoot.endpointURL.absoluteString)); skipping local stack")
+                companionBonjour.update(
+                    enabled: false,
+                    port: app.settings.settings.stack.companionPort
+                )
+                launched = true
+                Task { @MainActor in
+                    await app.activateRemoteProfile(
+                        remoteBoot.profile,
+                        endpointURL: remoteBoot.endpointURL,
+                        token: remoteBoot.token,
+                        stopEmbeddedStack: false
+                    )
+                    app.restoreOrOpenFirstWindow()
+                    drainPendingLinks()
+                }
+            } else {
+                companionBonjour.update(
+                    enabled: app.settings.settings.stack.companionEnabled,
+                    port: app.settings.settings.stack.companionPort
+                )
+                Task { await stack.start() }
+                launched = true
+                app.restoreOrOpenFirstWindow()
+                drainPendingLinks()
+            }
+        } else if let dev {
+            launched = true
             Task {
                 await app.installCookieIfNeeded(dev)
                 app.restoreOrOpenFirstWindow()
                 drainPendingLinks()
             }
         } else {
+            launched = true
             app.restoreOrOpenFirstWindow()
             drainPendingLinks()
         }
@@ -99,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         app.saveSessionNow()
         app.aux.cleanupQuickLook()
         AppleFoundationBridge.shared.stop()
+        await app.system.contributedRunnerSupervisor.stop()
         vlog("quit: stopping the stack")
         if let stack = app.stack { await stack.stop() }
         return true

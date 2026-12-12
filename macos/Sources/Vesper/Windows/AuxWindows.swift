@@ -98,7 +98,7 @@ final class AuxWindows {
 
     /// An API client for the signed-in connection, or nil while the stack is starting.
     func client() -> APIClient? {
-        app?.connection.map { APIClient(baseURL: $0.baseURL, sessionToken: $0.sessionToken) }
+        app?.connection.map { APIClient(baseURL: $0.baseURL, auth: $0.auth) }
     }
 
     /// Waits (up to a minute) for the stack to be ready and signed in.

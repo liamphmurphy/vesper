@@ -26,9 +26,12 @@ final class SystemServices {
     let folderSyncWatcher = FolderSyncWatcher()
     /// Supervises local desktop-hosted MCP plugin processes over `/api/v1/desktop-plugins/ws`.
     let desktopPluginSupervisor = DesktopPluginSupervisor()
+    /// Supervises an optional outbound local microVM runner contributed to an active remote server profile.
+    var contributedRunnerSupervisor = ContributedRunnerSupervisor()
     /// Passive macOS active-call + Calendar detector prompting bot-free local recording.
     let callDetectorWatcher = CallDetectorWatcher()
-    private var client: APIClient?
+    private(set) var client: APIClient?
+    private(set) var activeQueryNamespace = "local"
     private var monitoredConnection: Connection?
 
     private(set) var items: [InboxItem] = []
@@ -52,7 +55,8 @@ final class SystemServices {
         resume: { [weak self] in await self?.resumeRuns() },
         refreshRuns: { [weak self] in await self?.runMonitor.refreshNow() },
         notice: { [weak self] title, body in self?.notifications.notice(title: title, body: body, target: .href("/chat"), silent: true) },
-        noticeChanged: { [weak self] in self?.refreshTray() }))
+        noticeChanged: { [weak self] in self?.refreshTray() },
+        batteryStateChanged: { [weak self] onBattery in self?.handleBatteryStateChanged(onBattery) }))
     private var logsWindow: LogsWindowController?
     private var started = false
     private var keyObserver: NSObjectProtocol?
@@ -164,6 +168,78 @@ final class SystemServices {
 
     // MARK: Monitors
 
+    static func resolvedQueryNamespace(for connection: Connection) -> String {
+        if let profileId = connection.profileId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !profileId.isEmpty,
+           profileId != "local"
+        {
+            return profileId
+        }
+        let host = connection.baseURL.host?.lowercased() ?? "local"
+        if host.isEmpty || host == "127.0.0.1" || host == "localhost" || host == "::1" {
+            return "local"
+        }
+        return host
+    }
+
+    static func desktopPluginCredentials(for auth: APIAuth) -> (sessionCookie: String?, bearerToken: String?) {
+        switch auth {
+        case .cookie(let token):
+            return (token, nil)
+        case .bearer(let token):
+            return (nil, token)
+        }
+    }
+
+    func handleBatteryStateChanged(_ onBattery: Bool) {
+        Task { @MainActor [weak self] in
+            await self?.contributedRunnerSupervisor.handleBatteryStateChanged(onBattery: onBattery)
+        }
+    }
+
+    func reconcileContributedRunner(profile: ServerProfile? = nil, onBattery: Bool? = nil) async {
+        let targetProfile = profile ?? app?.activeRemoteProfile
+        let effectiveBattery = onBattery ?? (started ? power.onBattery : nil)
+        if let app, let targetProfile, targetProfile.kind == .remoteServer, let client {
+            await contributedRunnerSupervisor.reconcile(
+                profile: targetProfile,
+                client: client,
+                dataDirectory: app.dataDirectory,
+                onBattery: effectiveBattery
+            )
+        } else {
+            await contributedRunnerSupervisor.stop()
+        }
+    }
+
+    func updateContributedRunnerSettings(profile: ServerProfile) async {
+        guard let app else { return }
+        let effectiveBattery: Bool? = started ? power.onBattery : nil
+        await contributedRunnerSupervisor.updateContributionSettings(
+            profile: profile,
+            client: client,
+            dataDirectory: app.dataDirectory,
+            onBattery: effectiveBattery
+        )
+    }
+
+    func syncConnection(_ connection: Connection?) {
+        connectionChanged(connection)
+    }
+
+    private func makeClient(for connection: Connection) -> APIClient {
+        if let app,
+           let profileId = connection.profileId,
+           profileId != "local",
+           let profile = app.profilesController.store(dataDirectory: app.dataDirectory).profiles.first(where: { $0.id == profileId }),
+           let pin = profile.tlsPinSha256,
+           !pin.isEmpty
+        {
+            return makeRemoteAPIClient(baseURL: connection.baseURL, auth: connection.auth, tlsPin: pin)
+        }
+        return APIClient(baseURL: connection.baseURL, auth: connection.auth)
+    }
+
     private func connectionChanged(_ connection: Connection?) {
         guard connection != monitoredConnection else { return }
         monitoredConnection = connection
@@ -183,27 +259,43 @@ final class SystemServices {
         liveRuns = []
         badgeCount = 0
         dockBadge = ""
-        dock.setBadge("")
+        if started {
+            dock.setBadge("")
+        }
         guard let connection else {
             client = nil
+            activeQueryNamespace = "local"
             store.setClient(nil)
-            power.update()
-            refreshTray()
+            Task { @MainActor [weak self] in
+                await self?.contributedRunnerSupervisor.stop()
+            }
+            if started {
+                power.update()
+                refreshTray()
+            }
             return
         }
-        let client = APIClient(baseURL: connection.baseURL, sessionToken: connection.sessionToken)
+        let client = makeClient(for: connection)
         self.client = client
-        let ns = connection.baseURL.host ?? "local"
-        store.setClient(client, namespace: ns == "127.0.0.1" || ns == "localhost" ? "local" : ns)
+        let namespace = Self.resolvedQueryNamespace(for: connection)
+        self.activeQueryNamespace = namespace
+        store.setClient(client, namespace: namespace)
+        if namespace == "local" || app?.isUsingRemoteProfile != true {
+            Task { @MainActor [weak self] in
+                await self?.contributedRunnerSupervisor.stop()
+            }
+        }
+        guard started else { return }
         eventStream.start(client: client)
         folderSyncWatcher.onWatchedPathsChanged = { [weak self] paths in
             self?.desktopPluginSupervisor.updateWorktreePaths(paths)
         }
         folderSyncWatcher.start(client: client, store: store)
+        let pluginAuth = Self.desktopPluginCredentials(for: connection.auth)
         desktopPluginSupervisor.start(
             baseURL: connection.baseURL,
-            sessionCookie: connection.sessionToken,
-            bearerToken: nil,
+            sessionCookie: pluginAuth.sessionCookie,
+            bearerToken: pluginAuth.bearerToken,
             worktreePathsProvider: { [:] }
         )
         EventKitBridge.shared.startBackgroundSync(using: client)
@@ -250,7 +342,10 @@ final class SystemServices {
     // MARK: Health, tray, Dock
 
     private var health: StackHealth {
-        app?.stack?.health ?? StackHealth(phase: .running, title: "Vesper is running")
+        if app?.isUsingRemoteProfile == true {
+            return StackHealth(phase: .running, title: "Vesper is running")
+        }
+        return app?.stack?.health ?? StackHealth(phase: .running, title: "Vesper is running")
     }
 
     private func refreshTray() {
@@ -258,7 +353,9 @@ final class SystemServices {
         let s = settings
         menuBar.render(
             TrayMenuInput(
-                health: health, localStack: app?.stack != nil, items: items, runs: liveRuns,
+                health: health,
+                localStack: app?.stack != nil && !(app?.isUsingRemoteProfile ?? false),
+                items: items, runs: liveRuns,
                 pausedByVesper: pausedByVesper.count,
                 quickCapture: ShortcutSetting(enabled: s.quickCapture.enabled, shortcut: s.quickCapture.shortcut),
                 screenshot: ShortcutSetting(enabled: s.screenshot.enabled, shortcut: s.screenshot.shortcut),

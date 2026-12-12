@@ -22,6 +22,7 @@ final class PowerController {
         var notice: (_ title: String, _ body: String) -> Void
         /// The easing-off line changed (the menu bar shows it).
         var noticeChanged: () -> Void
+        var batteryStateChanged: (_ onBattery: Bool) -> Void = { _ in }
         var beginSleepBlocker: (_ options: ProcessInfo.ActivityOptions, _ reason: String) -> NSObjectProtocol = { options, reason in
             ProcessInfo.processInfo.beginActivity(options: options, reason: reason)
         }
@@ -37,7 +38,7 @@ final class PowerController {
     private var thermalTimer: Timer?
     private var started = false
     private var hadLiveRuns = false
-    private var onBattery = false
+    private(set) var onBattery = false
     private var batteryWarned = false
     private var applying = false
     /// The runner's slot cap as the server last reported it, nil for none.
@@ -133,6 +134,7 @@ final class PowerController {
 
     private func startPowerSourceWatch() {
         onBattery = Self.isOnBattery()
+        hooks.batteryStateChanged(onBattery)
         let context = Unmanaged.passUnretained(self).toOpaque()
         guard let source = IOPSNotificationCreateRunLoopSource({ ctx in
             guard let ctx else { return }
@@ -150,10 +152,14 @@ final class PowerController {
     }
 
     private func powerSourceChanged() {
-        let now = Self.isOnBattery()
+        applyBatteryState(Self.isOnBattery())
+    }
+
+    func applyBatteryState(_ now: Bool) {
         guard now != onBattery else { return }
         onBattery = now
         if !now { batteryWarned = false }
+        hooks.batteryStateChanged(now)
         evaluateBattery()
         applyThermal()
     }

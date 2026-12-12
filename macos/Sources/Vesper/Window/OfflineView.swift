@@ -25,7 +25,7 @@ struct OfflineView: View {
     }
 
     @ViewBuilder private func content(p: NativePalette) -> some View {
-        if kind == .vesper, app.connection == nil, let health = app.stack?.health {
+        if kind == .vesper, !app.isUsingRemoteProfile, app.connection == nil, let health = app.stack?.health {
             stackStatus(health, p: p)
         } else if let error = state.loadError {
             VStack(spacing: 14) {
@@ -34,7 +34,7 @@ struct OfflineView: View {
                 Text(error).vesperText(.body, theme).foregroundStyle(p.secondaryText).multilineTextAlignment(.center)
                 HStack {
                     Button("Retry", action: retry).keyboardShortcut(.defaultAction)
-                    if kind == .vesper, app.stack != nil {
+                    if kind == .vesper, !app.isUsingRemoteProfile, app.stack != nil {
                         Button("Restart Stack", action: restartStack)
                         Button("Show Logs…", action: showLogs)
                     }

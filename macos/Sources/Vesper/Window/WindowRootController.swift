@@ -170,7 +170,8 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         track({ [weak app, weak model] () -> (Bool, SandboxPrepState?, Bool) in
             guard let app, let model else { return (false, nil, false) }
             let connecting = app.connection == nil && app.system.store.hasSnapshotData
-            return (connecting, app.stack?.sandboxPrep, model.justFinished)
+            let prep = app.isUsingRemoteProfile ? nil : app.stack?.sandboxPrep
+            return (connecting, prep, model.justFinished)
         }) { [weak self, weak host] connecting, prep, justFinished in
             guard let self else { return }
             let model = self.pillModel
@@ -286,7 +287,7 @@ private struct ConnectingPillView: View {
     var body: some View {
         let theme = model.theme ?? app.effectiveTheme()
         let p = theme.palette
-        let prep = app.stack?.sandboxPrep
+        let prep = app.isUsingRemoteProfile ? nil : app.stack?.sandboxPrep
         Group {
             if model.justFinished && prep == nil {
                 let doneColor = theme.swiftUIColor("state-done", fallback: .green)
@@ -307,7 +308,7 @@ private struct ConnectingPillView: View {
             } else if let prep, prep.stage != .warming || model.sawDownload {
                 sandboxPill(prep, theme: theme)
             } else {
-                let subtitle = app.stack?.health.title ?? "Connecting…"
+                let subtitle = app.isUsingRemoteProfile ? "Connecting…" : (app.stack?.health.title ?? "Connecting…")
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.mini)
                     Text(subtitle.isEmpty ? "Connecting…" : subtitle)
