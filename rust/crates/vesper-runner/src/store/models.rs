@@ -556,6 +556,15 @@ pub struct Connector {
     pub revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub kind: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub custom_app_id: Option<Uuid>,
+    pub bundle_version: i32,
+    pub bundle_sha256: String,
+    pub host_device_id: String,
+    pub host_name: String,
 }
 
 /// A `learning_attempts` row (Go `store.LearningAttempt`).

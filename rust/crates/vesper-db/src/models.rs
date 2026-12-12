@@ -996,6 +996,16 @@ pub struct ConnectorProposal {
     pub connector_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub decided_at: Option<DateTime<Utc>>,
+    pub kind: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub proposal_kind: String,
+    pub target_connector_id: Option<Uuid>,
+    pub bundle_files: serde_json::Value,
+    pub bundle_sha256: String,
+    pub requested_capabilities: serde_json::Value,
+    pub diff_summary: String,
 }
 
 /// A `connectors` row (Go `store.Connector`).
@@ -1019,6 +1029,30 @@ pub struct Connector {
     pub revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub kind: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub custom_app_id: Option<Uuid>,
+    pub bundle_version: i32,
+    pub bundle_sha256: String,
+    pub host_device_id: String,
+    pub host_name: String,
+}
+
+/// A `connector_bundles` row storing a versioned, content-hash-pinned source bundle.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ConnectorBundle {
+    pub id: Uuid,
+    pub connector_id: Uuid,
+    pub version: i32,
+    pub sha256: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub files: serde_json::Value,
+    pub requested_capabilities: serde_json::Value,
+    pub approved_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// A `custom_app_databases` row (Go `store.CustomAppDatabase`).

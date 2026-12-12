@@ -456,9 +456,7 @@ async fn resolve_connector_for(
         .ok()??;
     let speaker = chat_speaker_id(&chat)?;
     let rows: Vec<Connector> = sqlx::query_as(
-        "SELECT c.id, c.workspace_id, c.user_id, c.name, c.slug, c.url, c.auth_kind, c.status, \
-                c.last_error, c.last_checked_at, c.tools, c.cred_nonce, c.cred_ciphertext, \
-                c.oauth, c.oauth_state, c.revision, c.created_at, c.updated_at \
+        "SELECT c.* \
          FROM connectors c \
          JOIN connector_personas cp ON cp.connector_id = c.id \
          WHERE c.workspace_id = $1 AND c.user_id = $2 AND cp.persona_id = $3 \

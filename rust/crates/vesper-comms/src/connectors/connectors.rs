@@ -1388,6 +1388,15 @@ mod tests {
             revision: 1,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            kind: "remote_http".to_string(),
+            source_type: String::new(),
+            launch_spec: serde_json::json!({}),
+            space_ids: None,
+            custom_app_id: None,
+            bundle_version: 0,
+            bundle_sha256: String::new(),
+            host_device_id: String::new(),
+            host_name: String::new(),
         };
 
         let res = svc

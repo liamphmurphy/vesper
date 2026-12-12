@@ -9,7 +9,7 @@ pub async fn get_connector<'e>(
     user_id: uuid::Uuid,
 ) -> sqlx::Result<Option<super::models::Connector>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, slug, url, auth_kind, status, last_error, last_checked_at, tools, cred_nonce, cred_ciphertext, oauth, oauth_state, revision, created_at, updated_at FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        "SELECT * FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
     )
     .bind(id)
     .bind(workspace_id)
