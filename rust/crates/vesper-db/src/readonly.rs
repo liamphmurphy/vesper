@@ -66,6 +66,7 @@ const READ_ONLY_ALLOWED_TABLES: &[&str] = &[
     "codegraph_queries",
     "codegraph_watched_repos",
     "connector_approvals",
+    "connector_bundles",
     "connector_personas",
     "connector_proposals",
     "custom_app_databases",
