@@ -284,7 +284,7 @@ struct QuickTalkTriageView: View {
             pendingNeedsYou = resp.items.filter { $0.needsYou && !$0.resolved }
         }
         let triageEntries: [ShVoiceTriageEntry]
-        if code != nil, let triage = try? await client.listMessagingBridgeTriage() {
+        if code != nil, let triage = try? await apiMessagingBridgeListTriage(config: client.rustSessionConfig, transport: client.asRustTransport()) {
             triageEntries = triage.map { ShVoiceTriageEntry(code: $0.code, itemKind: $0.itemKind, itemId: $0.itemId) }
         } else {
             triageEntries = []

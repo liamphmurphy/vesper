@@ -46,9 +46,9 @@ struct ChatRollbackSheet: View {
     let chatId: String
     let initialTurnArg: String?
 
-    @State private var checkpoints: [TurnCheckpoint] = []
+    @State private var checkpoints: [ApiTurnCheckpoint] = []
     @State private var selectedId: String?
-    @State private var preview: RollbackPreview?
+    @State private var preview: ApiRollbackPreview?
     @State private var selectedPaths: Set<String> = []
     @State private var loading = false
     @State private var rollingBack = false
@@ -97,7 +97,7 @@ struct ChatRollbackSheet: View {
                         Task { await loadPreview(for: next) }
                     }
                 )) {
-                    ForEach(checkpoints) { cp in
+                    ForEach(checkpoints, id: \.id) { cp in
                         Text("Turn \(cp.turnIndex) · \(kindLabel(cp.kind))\(cp.rolledBackAt != nil ? " (rolled back)" : "")")
                             .tag(cp.id)
                     }
@@ -143,7 +143,7 @@ struct ChatRollbackSheet: View {
                                 .foregroundStyle(.secondary)
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    ForEach(preview.files) { file in
+                                    ForEach(preview.files, id: \.path) { file in
                                         HStack(spacing: 8) {
                                             Toggle("", isOn: Binding(
                                                 get: { selectedPaths.contains(file.path) },
@@ -223,8 +223,8 @@ struct ChatRollbackSheet: View {
         defer { loading = false }
         errorMessage = nil
         do {
-            checkpoints = try await client.listTurnCheckpoints(chatId: chatId)
-            if let arg = initialTurnArg, let turnNum = Int(arg),
+            checkpoints = try await apiTurnCheckpointsList(config: client.rustSessionConfig, transport: client.asRustTransport(), chatId: chatId)
+            if let arg = initialTurnArg, let turnNum = Int64(arg),
                let match = checkpoints.first(where: { $0.turnIndex == turnNum }) {
                 selectedId = match.id
             } else {
@@ -243,7 +243,7 @@ struct ChatRollbackSheet: View {
         errorMessage = nil
         patchCopied = false
         do {
-            let loaded = try await client.previewTurnCheckpoint(id: id)
+            let loaded = try await apiTurnCheckpointsPreview(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id)
             preview = loaded
             selectedPaths = Set(loaded.files.filter(\.defaultSelected).map(\.path))
         } catch {
@@ -257,7 +257,7 @@ struct ChatRollbackSheet: View {
         defer { rollingBack = false }
         errorMessage = nil
         do {
-            _ = try await client.executeTurnRollback(id: id, selectedFiles: Array(selectedPaths).sorted())
+            _ = try await apiTurnCheckpointsExecuteRollback(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id, selectedFiles: Array(selectedPaths).sorted())
             context.showToast(ToastItemModel(id: "chat.rollback.done", title: "Rolled back to pre-turn checkpoint"))
             dismiss()
         } catch {

@@ -17,7 +17,7 @@ struct KnowledgeFolderSyncSheet: View {
     @State private var syncingIds: Set<String> = []
     @State private var resolvingConflictIds: Set<String> = []
     @State private var expandedConflictSyncIds: Set<String> = []
-    @State private var conflictsBySyncId: [String: [FolderSyncConflict]] = [:]
+    @State private var conflictsBySyncId: [String: [ApiFolderSyncConflict]] = [:]
     @State private var loadingConflictsSyncIds: Set<String> = []
     @State private var confirmUnlinkSync: KnowledgeFolderSync?
     @State private var bannerMessage: String?
@@ -555,7 +555,7 @@ struct KnowledgeFolderSyncSheet: View {
                                 .foregroundStyle(p.secondaryText)
                         } else {
                             VStack(spacing: 6) {
-                                ForEach(openConflicts) { conflict in
+                                ForEach(openConflicts, id: \.id) { conflict in
                                     conflictRow(conflict, sync: sync, p: p)
                                 }
                             }
@@ -572,7 +572,7 @@ struct KnowledgeFolderSyncSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border))
     }
 
-    private func conflictRow(_ conflict: FolderSyncConflict, sync: KnowledgeFolderSync, p: NativePalette) -> some View {
+    private func conflictRow(_ conflict: ApiFolderSyncConflict, sync: KnowledgeFolderSync, p: NativePalette) -> some View {
         let busy = resolvingConflictIds.contains(conflict.id)
         return HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
@@ -717,31 +717,35 @@ struct KnowledgeFolderSyncSheet: View {
     private func mountFolder() {
         let cleanPath = localPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPath.isEmpty, !creating else { return }
+        guard let client = context.store.client else { return }
         let cleanPrefix = knowledgePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         creating = true
         bannerMessage = nil
         Task {
             defer { creating = false }
             do {
-                let res = try await context.store.mutate(
-                    FolderSyncAPI.create(CreateFolderSyncBody(
+                let res = try await apiFolderSyncCreate(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    body: ApiCreateFolderSyncBody(
                         localPath: cleanPath,
                         knowledgePrefix: cleanPrefix,
                         direction: direction,
                         conflictPolicy: conflictPolicy,
                         enabled: true
-                    )),
-                    invalidating: KnowledgeAPI.invalidation
+                    )
                 )
+                context.store.invalidate(KnowledgeAPI.invalidation)
                 localPath = ""
                 knowledgePrefix = ""
                 showMountForm = false
+                let folderName = peSyncFolderName(localPath: res.sync.localPath)
                 if let report = res.report {
                     bannerIsError = false
-                    bannerMessage = "Mounted \(res.sync.folderName) — pulled \(report.pulled), pushed \(report.pushed), \(report.conflicts) conflicts."
+                    bannerMessage = "Mounted \(folderName) — pulled \(report.pulled), pushed \(report.pushed), \(report.conflicts) conflicts."
                 } else {
                     bannerIsError = false
-                    bannerMessage = "Mounted \(res.sync.folderName)."
+                    bannerMessage = "Mounted \(folderName)."
                 }
                 await reloadSyncs()
             } catch {
@@ -752,16 +756,18 @@ struct KnowledgeFolderSyncSheet: View {
     }
 
     private func syncNow(_ sync: KnowledgeFolderSync) {
-        guard !syncingIds.contains(sync.id) else { return }
+        guard let client = context.store.client, !syncingIds.contains(sync.id) else { return }
         syncingIds.insert(sync.id)
         bannerMessage = nil
         Task {
             defer { syncingIds.remove(sync.id) }
             do {
-                let res = try await context.store.mutate(
-                    FolderSyncAPI.syncNow(id: sync.id),
-                    invalidating: KnowledgeAPI.invalidation
+                let res = try await apiFolderSyncNow(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: sync.id
                 )
+                context.store.invalidate(KnowledgeAPI.invalidation)
                 if let report = res.report {
                     bannerIsError = false
                     bannerMessage = "\(sync.folderName): pulled \(report.pulled), pushed \(report.pushed), \(report.unchanged) unchanged\(report.conflicts > 0 ? ", \(report.conflicts) conflicts" : "")."
@@ -780,17 +786,19 @@ struct KnowledgeFolderSyncSheet: View {
         conflictPolicy: String? = nil,
         enabled: Bool? = nil
     ) {
+        guard let client = context.store.client else { return }
         bannerMessage = nil
         Task {
             do {
-                _ = try await context.store.mutate(
-                    FolderSyncAPI.update(
-                        id: sync.id,
-                        body: UpdateFolderSyncBody(
-                            direction: direction,
-                            conflictPolicy: conflictPolicy,
-                            enabled: enabled
-                        )
+                _ = try await apiFolderSyncUpdate(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: sync.id,
+                    body: ApiUpdateFolderSyncBody(
+                        knowledgePrefix: nil,
+                        direction: direction,
+                        conflictPolicy: conflictPolicy,
+                        enabled: enabled
                     )
                 )
                 await reloadSyncs()
@@ -802,10 +810,15 @@ struct KnowledgeFolderSyncSheet: View {
     }
 
     private func unlinkSync(_ sync: KnowledgeFolderSync) {
+        guard let client = context.store.client else { return }
         bannerMessage = nil
         Task {
             do {
-                _ = try await context.store.mutate(FolderSyncAPI.delete(id: sync.id))
+                try await apiFolderSyncDelete(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: sync.id
+                )
                 conflictsBySyncId.removeValue(forKey: sync.id)
                 expandedConflictSyncIds.remove(sync.id)
                 bannerIsError = false
@@ -832,7 +845,12 @@ struct KnowledgeFolderSyncSheet: View {
         loadingConflictsSyncIds.insert(syncId)
         defer { loadingConflictsSyncIds.remove(syncId) }
         do {
-            let res = try await client.send(FolderSyncAPI.conflicts(syncId: syncId, status: "open"))
+            let res = try await apiFolderSyncConflicts(
+                config: client.rustSessionConfig,
+                transport: client.asRustTransport(),
+                syncId: syncId,
+                status: "open"
+            )
             conflictsBySyncId[syncId] = res.conflicts
         } catch {
             bannerIsError = true
@@ -840,16 +858,20 @@ struct KnowledgeFolderSyncSheet: View {
         }
     }
 
-    private func resolveConflict(_ conflict: FolderSyncConflict, syncId: String, resolution: String) {
+    private func resolveConflict(_ conflict: ApiFolderSyncConflict, syncId: String, resolution: String) {
+        guard let client = context.store.client else { return }
         resolvingConflictIds.insert(conflict.id)
         bannerMessage = nil
         Task {
             defer { resolvingConflictIds.remove(conflict.id) }
             do {
-                _ = try await context.store.mutate(
-                    FolderSyncAPI.resolveConflict(conflictId: conflict.id, resolution: resolution),
-                    invalidating: KnowledgeAPI.invalidation
+                _ = try await apiFolderSyncResolveConflict(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    conflictId: conflict.id,
+                    resolution: resolution
                 )
+                context.store.invalidate(KnowledgeAPI.invalidation)
                 conflictsBySyncId[syncId]?.removeAll { $0.id == conflict.id }
                 bannerIsError = false
                 let verb = resolution == "use_local" ? "Kept local version" : (resolution == "use_vesper" ? "Kept Vesper version" : "Dismissed conflict")

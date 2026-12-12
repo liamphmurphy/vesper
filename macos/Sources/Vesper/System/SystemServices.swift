@@ -482,24 +482,24 @@ final class SystemServices {
         }
     }
 
-    func listMessagingBridgeTriage() async -> [MessagingBridgeTriageItem] {
+    func listMessagingBridgeTriage() async -> [ApiMessagingBridgeTriageItem] {
         guard let client else { return [] }
-        return (try? await client.listMessagingBridgeTriage()) ?? []
+        return (try? await apiMessagingBridgeListTriage(config: client.rustSessionConfig, transport: client.asRustTransport())) ?? []
     }
 
-    func fetchDoctorReport() async -> DoctorReport? {
+    func fetchDoctorReport() async -> ApiDoctorReport? {
         guard let client else { return nil }
-        return try? await client.send(DoctorAPI.report())
+        return try? await apiDoctorReport(config: client.rustSessionConfig, transport: client.asRustTransport())
     }
 
-    func runDoctorRepair(action: String) async -> DoctorRepairResponse? {
+    func runDoctorRepair(action: String) async -> ApiDoctorRepairResponse? {
         guard let client else { return nil }
-        return try? await client.send(DoctorAPI.repair(action: action))
+        return try? await apiDoctorRepair(config: client.rustSessionConfig, transport: client.asRustTransport(), action: action)
     }
 
-    func runHeartbeatCheck() async -> HeartbeatDigest? {
+    func runHeartbeatCheck() async -> ApiHeartbeatDigest? {
         guard let client else { return nil }
-        return try? await client.send(HeartbeatAPI.runCheck())
+        return try? await apiHeartbeatRunCheck(config: client.rustSessionConfig, transport: client.asRustTransport())
     }
 
     // MARK: Logs

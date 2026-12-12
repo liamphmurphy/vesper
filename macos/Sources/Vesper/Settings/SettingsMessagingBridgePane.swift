@@ -4,9 +4,21 @@ import VesperCore
 struct SettingsMessagingBridgePane: View {
     let aux: AuxWindows
 
-    @State private var config = MessagingBridgeConfig()
-    @State private var transports: [MessagingBridgeTransportHealth] = []
-    @State private var pendingTriage: [MessagingBridgeTriageItem] = []
+    @State private var config = ApiMessagingBridgeConfig(
+        workspaceId: nil,
+        enabled: false,
+        transport: "imessage",
+        allowlistedSenders: [],
+        defaultSpaceId: nil,
+        quietHoursEnabled: true,
+        quietHoursStart: "22:00",
+        quietHoursEnd: "07:00",
+        coalesceWindowSec: 45,
+        highRiskConfirm: true,
+        updatedAt: nil
+    )
+    @State private var transports: [ApiMessagingBridgeTransportHealth] = []
+    @State private var pendingTriage: [ApiMessagingBridgeTriageItem] = []
     @State private var spaces: [API.ChatSpace] = []
 
     @State private var newSender = ""
@@ -60,7 +72,7 @@ struct SettingsMessagingBridgePane: View {
 
                 if !transports.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(transports) { tr in
+                        ForEach(transports, id: \.name) { tr in
                             HStack(spacing: 8) {
                                 Circle()
                                     .fill(tr.available ? Color.green : Color.secondary.opacity(0.5))
@@ -201,7 +213,7 @@ struct SettingsMessagingBridgePane: View {
                         .foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(pendingTriage) { item in
+                        ForEach(pendingTriage, id: \.id) { item in
                             HStack(spacing: 10) {
                                 Text(item.code)
                                     .font(.caption.weight(.bold).monospaced())
@@ -250,8 +262,8 @@ struct SettingsMessagingBridgePane: View {
         errorMessage = nil
         guard let client = aux.client() else { return }
         do {
-            async let cfgResp = client.getMessagingBridgeConfig()
-            async let triageResp = client.listMessagingBridgeTriage()
+            async let cfgResp = apiMessagingBridgeGetConfig(config: client.rustSessionConfig, transport: client.asRustTransport())
+            async let triageResp = apiMessagingBridgeListTriage(config: client.rustSessionConfig, transport: client.asRustTransport())
             let (loadedCfg, loadedTriage) = try await (cfgResp, triageResp)
             config = loadedCfg.config
             transports = loadedCfg.transports
@@ -271,7 +283,7 @@ struct SettingsMessagingBridgePane: View {
         errorMessage = nil
         statusMessage = nil
         do {
-            let resp = try await client.updateMessagingBridgeConfig(config)
+            let resp = try await apiMessagingBridgeUpdateConfig(config: client.rustSessionConfig, transport: client.asRustTransport(), body: config)
             config = resp.config
             transports = resp.transports
             statusMessage = "Messaging Bridge settings saved."
@@ -287,7 +299,7 @@ struct SettingsMessagingBridgePane: View {
         errorMessage = nil
         statusMessage = nil
         do {
-            let resp = try await client.sendMessagingBridgeTestAlert()
+            let resp = try await apiMessagingBridgeSendTestAlert(config: client.rustSessionConfig, transport: client.asRustTransport())
             statusMessage = resp.sent ? "Test alert dispatched (\(resp.externalId ?? "ok"))." : "Test alert did not send."
         } catch {
             errorMessage = error.localizedDescription
