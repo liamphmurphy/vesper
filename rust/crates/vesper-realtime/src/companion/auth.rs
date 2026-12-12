@@ -107,6 +107,22 @@ pub async fn new_pairing_code(pool: &PgPool) -> Result<(String, DateTime<Utc>), 
     Ok((code, expires_at))
 }
 
+/// Reports whether `platform` grants full desktop owner scope to a paired `vcd_` token.
+pub fn is_owner_device_platform(platform: &str) -> bool {
+    let trimmed = platform.trim();
+    trimmed.eq_ignore_ascii_case("macos-owner") || trimmed.eq_ignore_ascii_case("desktop-owner")
+}
+
+/// Clamps unauthenticated mobile QR pairing platforms so `POST /api/v1/companion/pair`
+/// can never escalate into `"macos-owner"`, `"desktop-owner"`, `"cli"`, or `"tui"`.
+pub fn sanitize_companion_qr_platform(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ipados" => "ipados",
+        "watchos" => "watchos",
+        _ => "ios",
+    }
+}
+
 /// Consumes a pairing code and issues a revocable device token.
 pub async fn redeem_pairing_code(
     pool: &PgPool,
@@ -129,7 +145,13 @@ pub async fn redeem_pairing_code(
     if redeemed.is_none() {
         return Err(CompanionError::BadPairingCode);
     }
-    mint_device_token(pool, user_id, device_name, platform).await
+    mint_device_token(
+        pool,
+        user_id,
+        device_name,
+        sanitize_companion_qr_platform(platform),
+    )
+    .await
 }
 
 /// Creates a revocable companion/CLI device row and returns its plaintext `vcd_` token.
@@ -241,6 +263,33 @@ mod tests {
         assert_eq!(hash_secret("abc")[..4], [0xba, 0x78, 0x16, 0xbf]);
     }
 
+    #[test]
+    fn owner_platform_and_qr_platform_clamping() {
+        assert!(is_owner_device_platform("macos-owner"));
+        assert!(is_owner_device_platform("  MACOS-OWNER "));
+        assert!(is_owner_device_platform("desktop-owner"));
+        assert!(is_owner_device_platform("Desktop-Owner"));
+        for non_owner in ["", "macos", "ios", "ipados", "watchos", "cli", "tui"] {
+            assert!(!is_owner_device_platform(non_owner), "{non_owner}");
+        }
+
+        assert_eq!(sanitize_companion_qr_platform("ipados"), "ipados");
+        assert_eq!(sanitize_companion_qr_platform("  iPadOS "), "ipados");
+        assert_eq!(sanitize_companion_qr_platform("watchos"), "watchos");
+        assert_eq!(sanitize_companion_qr_platform("WATCHOS"), "watchos");
+        for clamped in [
+            "",
+            "ios",
+            "macos",
+            "macos-owner",
+            "desktop-owner",
+            "cli",
+            "tui",
+        ] {
+            assert_eq!(sanitize_companion_qr_platform(clamped), "ios", "{clamped}");
+        }
+    }
+
     #[tokio::test]
     async fn pairing_lifecycle_and_revocation() {
         let Some(db) = crate::testdb::new().await else {
@@ -263,6 +312,14 @@ mod tests {
         assert_eq!(dev.name, "Liam's iPhone");
         assert_eq!(dev.platform, "ios");
         assert!(token.starts_with(DEVICE_TOKEN_PREFIX));
+
+        // QR pairing must clamp privilege-escalation platform strings to "ios".
+        let (code_clamp, _) = new_pairing_code(&db.pool).await.unwrap();
+        let (clamped_dev, _) =
+            redeem_pairing_code(&db.pool, user_id, &code_clamp, "Spoofed", "macos-owner")
+                .await
+                .unwrap();
+        assert_eq!(clamped_dev.platform, "ios");
 
         // Reusing the same code must fail.
         assert!(matches!(

@@ -726,3 +726,173 @@ async fn profile_avatar_onboarding_bootstrap_and_sign_ins() {
     .await;
     assert_eq!(after_cancel["status"], "cancelled");
 }
+
+#[tokio::test]
+async fn companion_qr_pair_clamps_owner_platform_to_ios() {
+    let Some(mut f) = fixture().await else {
+        return;
+    };
+    f.state.companion_enabled = true;
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+
+    let pc = body_json(
+        send_json(
+            &app,
+            Method::POST,
+            "/api/v1/companion/pairing-code",
+            None,
+            &[("Cookie", &cookie)],
+        )
+        .await,
+    )
+    .await;
+    let code = pc["code"].as_str().unwrap();
+
+    // Attempt privilege escalation by passing "macos-owner" to unauthenticated QR redeem.
+    let pair_resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/companion/pair",
+        Some(&json!({
+            "code": code,
+            "device_name": "Spoofed Owner Mac",
+            "platform": "macos-owner"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(pair_resp.status(), StatusCode::CREATED);
+    let paired = body_json(pair_resp).await;
+    let device_id = paired["device_id"].as_str().unwrap();
+    let token = paired["device_token"].as_str().unwrap();
+    let bearer = format!("Bearer {token}");
+
+    // Stored platform must be clamped to "ios".
+    let list_resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/companion/devices",
+        None,
+        &[("Cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let devices = body_json(list_resp).await;
+    let entry = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"].as_str() == Some(device_id))
+        .expect("paired device row");
+    assert_eq!(entry["platform"], "ios");
+
+    // Token must remain blocked (403) on owner-only /api/v1/companion/devices.
+    let blocked = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/companion/devices",
+        None,
+        &[("Authorization", &bearer)],
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn cli_auth_browser_approval_mints_macos_owner_token() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    // Keep companion_enabled == false to verify remote headless server behavior.
+    assert!(!f.state.companion_enabled);
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+
+    let start_resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/cli-auth/start",
+        Some(&json!({
+            "device_name": "Studio Mac",
+            "platform": "macos-owner"
+        })),
+        &[("Host", "vesper.local:8000")],
+    )
+    .await;
+    assert_eq!(start_resp.status(), StatusCode::CREATED);
+    let started = body_json(start_resp).await;
+    let session_id = started["session_id"].as_str().unwrap();
+    let poll_token = started["poll_token"].as_str().unwrap();
+    let code = started["code"].as_str().unwrap();
+
+    // Verify page must explicitly warn about full desktop owner access.
+    let page_resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/auth/cli/{code}"),
+        None,
+        &[("Cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(page_resp.status(), StatusCode::OK);
+    let html = body_text(page_resp).await;
+    assert!(html.contains("Studio Mac"));
+    assert!(html.contains("macos-owner"));
+    assert!(
+        html.contains("Approve full desktop owner access"),
+        "expected owner-access notice in HTML, got: {html}"
+    );
+    let csrf = extract_csrf(&html);
+
+    let approve_resp = send(
+        &app,
+        build_req(
+            Method::POST,
+            &format!("/auth/cli/{code}/approve"),
+            Some(format!("csrf={csrf}").into_bytes()),
+            Some("application/x-www-form-urlencoded"),
+            &[("Cookie", &cookie)],
+        ),
+    )
+    .await;
+    assert_eq!(approve_resp.status(), StatusCode::OK);
+    let approved_html = body_text(approve_resp).await;
+    assert!(approved_html.contains("full desktop owner access"));
+
+    let poll_resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/cli-auth/poll/{session_id}"),
+        None,
+        &[("X-Vesper-Poll-Token", poll_token)],
+    )
+    .await;
+    assert_eq!(poll_resp.status(), StatusCode::OK);
+    let polled = body_json(poll_resp).await;
+    assert_eq!(polled["status"], "approved");
+    let device_id = polled["device_id"].as_str().unwrap();
+    let device_token = polled["device_token"].as_str().unwrap();
+    assert!(device_token.starts_with("vcd_"));
+
+    // Owner-scoped token works on /api/v1/companion/devices even when companion_enabled == false.
+    let bearer = format!("Bearer {device_token}");
+    let devices_resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/companion/devices",
+        None,
+        &[("Authorization", &bearer)],
+    )
+    .await;
+    assert_eq!(devices_resp.status(), StatusCode::OK);
+    let devices = body_json(devices_resp).await;
+    let entry = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"].as_str() == Some(device_id))
+        .expect("minted owner device row");
+    assert_eq!(entry["name"], "Studio Mac");
+    assert_eq!(entry["platform"], "macos-owner");
+}

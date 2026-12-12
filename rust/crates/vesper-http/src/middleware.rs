@@ -9,10 +9,14 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
-use vesper_proto::auth::{AUTH_LOGIN_PATH, AUTH_SETUP_PATH, AUTH_STATUS_PATH};
+use vesper_proto::auth::{
+    AUTH_DEVICE_TOKEN_PATH, AUTH_LOGIN_PATH, AUTH_SETUP_PATH, AUTH_STATUS_PATH,
+};
 use vesper_proto::error::ErrorCode;
 use vesper_proto::health::HEALTH_PATH;
-use vesper_realtime::companion::{DEVICE_TOKEN_PREFIX, authenticate_device_token};
+use vesper_realtime::companion::{
+    DEVICE_TOKEN_PREFIX, authenticate_device_token, is_owner_device_platform,
+};
 
 use crate::AppState;
 use crate::error::ApiError;
@@ -41,6 +45,7 @@ pub(crate) struct DecodedPath(pub String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompanionAuth {
     pub device_id: Uuid,
+    pub owner_scope: bool,
 }
 
 fn path_of(req: &Request) -> String {
@@ -123,7 +128,10 @@ async fn companion(
     let cli_device = dev
         .as_ref()
         .is_some_and(|d| d.platform == "cli" || d.platform == "tui");
-    if !cli_device && !s.companion_enabled {
+    let owner_device = dev
+        .as_ref()
+        .is_some_and(|d| is_owner_device_platform(&d.platform));
+    if !cli_device && !owner_device && !s.companion_enabled {
         return forbidden("companion access is disabled").into_response();
     }
     let Some(dev) = dev else {
@@ -134,12 +142,21 @@ async fn companion(
         )
         .into_response();
     };
-    if companion_route_blocked(&path) {
+    if owner_device {
+        if owner_device_route_blocked(&path) {
+            return forbidden(
+                "owner device tokens cannot change the owner password or redeem browser sign-in codes",
+            )
+            .into_response();
+        }
+    } else if companion_route_blocked(&path) {
         return forbidden("companion devices are not permitted to access this endpoint")
             .into_response();
     }
-    req.extensions_mut()
-        .insert(CompanionAuth { device_id: dev.id });
+    req.extensions_mut().insert(CompanionAuth {
+        device_id: dev.id,
+        owner_scope: owner_device,
+    });
     next.run(req).await
 }
 
@@ -193,6 +210,7 @@ pub(crate) fn person_facing(path: &str) -> bool {
         AUTH_STATUS_PATH,
         AUTH_SETUP_PATH,
         AUTH_LOGIN_PATH,
+        AUTH_DEVICE_TOKEN_PATH,
         COMPANION_PAIR_PATH,
         CLI_AUTH_START_PATH,
         CONNECTOR_CALLBACK_PATH,
@@ -234,7 +252,7 @@ fn forbidden(message: &str) -> ApiError {
 }
 
 /// A `Bearer vcd_…` device token from the Authorization header.
-fn companion_bearer_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn companion_bearer_token(headers: &HeaderMap) -> Option<String> {
     let h = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
     let scheme = h.get(..7)?;
     if h.len() <= 7 || !scheme.eq_ignore_ascii_case("Bearer ") {
@@ -289,6 +307,13 @@ fn has_path_prefix(clean: &str, prefix: &str) -> bool {
     clean
         .strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Browser-session-exclusive credential rotation and sign-in redemption routes
+/// that even owner-scoped desktop `vcd_` tokens must never reach.
+fn owner_device_route_blocked(raw_path: &str) -> bool {
+    let p = clean_path(&format!("/{raw_path}")).to_lowercase();
+    has_path_prefix(&p, "/api/v1/auth/password") || has_path_prefix(&p, "/api/v1/sign-in")
 }
 
 /// Go's `companionRouteBlocked`.
@@ -388,6 +413,7 @@ mod tests {
             "/api/v1/auth/status",
             "/api/v1/auth/setup",
             "/api/v1/auth/login",
+            "/api/v1/auth/device-token",
             "/api/v1/companion/pair",
             "/api/v1/cli-auth/start",
             "/api/v1/cli-auth/poll/x",
@@ -430,6 +456,29 @@ mod tests {
         }
         for p in ["/api/v1/chats/1", "/api/v1/authx", "/events"] {
             assert!(!companion_route_blocked(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn owner_device_blocks_only_password_and_sign_in() {
+        for p in [
+            "/api/v1/auth/password",
+            "/api/v1/AUTH/PASSWORD",
+            "/api/v1/chats/../auth/password",
+            "/api/v1/sign-in",
+        ] {
+            assert!(owner_device_route_blocked(p), "{p}");
+        }
+        for p in [
+            "/api/v1/secrets",
+            "/api/v1/api-secrets",
+            "/api/v1/companion/devices",
+            "/api/v1/companion/pairing-code",
+            "/api/v1/runner/test-environments",
+            "/api/v1/sign-ins",
+            "/events",
+        ] {
+            assert!(!owner_device_route_blocked(p), "{p}");
         }
     }
 

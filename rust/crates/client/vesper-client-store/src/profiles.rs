@@ -271,6 +271,39 @@ pub fn cr_profile_remote(
     }
 }
 
+/// Builds an authenticated remote standalone server profile (`vesper serve` over
+/// HTTPS / Tailscale) paired with a revocable `vcd_` device token.
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn cr_profile_remote_authenticated(
+    id: String,
+    name: String,
+    url: String,
+    device_id: String,
+    device_name: String,
+    tailscale_hosts: Vec<String>,
+    contribute_local_runner: bool,
+    runner_ac_only: bool,
+) -> CrServerProfile {
+    CrServerProfile {
+        id,
+        name,
+        kind: CrProfileKind::RemoteServer,
+        auth_mode: CrProfileAuthMode::Bearer,
+        url,
+        lan_hosts: Vec::new(),
+        tailscale_hosts,
+        port: 0,
+        bonjour_service: None,
+        tls_pin_sha256: None,
+        device_id: Some(device_id),
+        device_name: Some(device_name),
+        contribute_local_runner,
+        runner_ac_only,
+        updated_at_ms: 0,
+    }
+}
+
 /// Builds a paired-companion server profile (pinned TLS + LAN/Bonjour/Tailscale failover).
 #[allow(clippy::too_many_arguments)]
 #[uniffi::export]
@@ -303,7 +336,11 @@ pub fn cr_profile_paired_companion(
     }
 }
 
-fn format_https_host_url(raw_host: &str, port: u16) -> Option<String> {
+fn format_https_host_url(
+    raw_host: &str,
+    port: u16,
+    allow_default_https_port: bool,
+) -> Option<String> {
     let trimmed = raw_host.trim();
     if trimmed.is_empty() {
         return None;
@@ -312,7 +349,19 @@ fn format_https_host_url(raw_host: &str, port: u16) -> Option<String> {
         return Some(trimmed.trim_end_matches('/').to_string());
     }
     if port == 0 {
-        return None;
+        if !allow_default_https_port {
+            return None;
+        }
+        let host = trimmed.trim_end_matches('/');
+        if host.is_empty() {
+            return None;
+        }
+        // Raw IPv6 literals contain two or more colons (unlike host:port).
+        return if host.matches(':').count() > 1 && !host.starts_with('[') {
+            Some(format!("https://[{host}]"))
+        } else {
+            Some(format!("https://{host}"))
+        };
     }
     // Wrap raw IPv6 addresses in brackets.
     if trimmed.contains(':') && !trimmed.starts_with('[') {
@@ -364,13 +413,14 @@ pub fn candidate_endpoints_ref(
             }
         }
         CrProfileKind::PairedCompanion | CrProfileKind::RemoteServer => {
+            let default_https = profile.kind == CrProfileKind::RemoteServer;
             for h in bonjour_lan_hosts {
-                if let Some(url) = format_https_host_url(h, profile.port) {
+                if let Some(url) = format_https_host_url(h, profile.port, default_https) {
                     push_unique(url, CrTransportKind::Lan);
                 }
             }
             for h in &profile.lan_hosts {
-                if let Some(url) = format_https_host_url(h, profile.port) {
+                if let Some(url) = format_https_host_url(h, profile.port, default_https) {
                     push_unique(url, CrTransportKind::Lan);
                 }
             }
@@ -383,7 +433,7 @@ pub fn candidate_endpoints_ref(
                 push_unique(profile.url.clone(), transport);
             }
             for h in &profile.tailscale_hosts {
-                if let Some(url) = format_https_host_url(h, profile.port) {
+                if let Some(url) = format_https_host_url(h, profile.port, default_https) {
                     push_unique(url, CrTransportKind::Tailscale);
                 }
             }
@@ -785,5 +835,49 @@ mod tests {
         assert!(store.remove("companion-dev-1".into()).expect("remove"));
         assert_eq!(store.active_profile_id().as_deref(), Some("embedded-local"));
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn remote_authenticated_profile_validates_and_resolves_tailscale_fallbacks() {
+        let profile = cr_profile_remote_authenticated(
+            "remote-studio".into(),
+            "Studio Server".into(),
+            "https://vesper.example.com/".into(),
+            "dev-owner-1".into(),
+            "Studio Mac".into(),
+            vec![
+                "vesper.tail123.ts.net".into(),
+                "https://100.64.0.10:8443/".into(),
+            ],
+            true,
+            false,
+        );
+        assert_eq!(profile.kind, CrProfileKind::RemoteServer);
+        assert_eq!(profile.auth_mode, CrProfileAuthMode::Bearer);
+        assert_eq!(profile.device_id.as_deref(), Some("dev-owner-1"));
+        assert_eq!(profile.device_name.as_deref(), Some("Studio Mac"));
+        assert!(profile.contribute_local_runner);
+        assert!(!profile.runner_ac_only);
+
+        cr_validate_profile(profile.clone()).expect("remote authenticated profile is valid");
+
+        let candidates = cr_candidate_endpoints_for_profile(profile, Vec::new());
+        assert_eq!(
+            candidates,
+            vec![
+                CrEndpointCandidate {
+                    url: "https://vesper.example.com".into(),
+                    transport: CrTransportKind::Remote,
+                },
+                CrEndpointCandidate {
+                    url: "https://vesper.tail123.ts.net".into(),
+                    transport: CrTransportKind::Tailscale,
+                },
+                CrEndpointCandidate {
+                    url: "https://100.64.0.10:8443".into(),
+                    transport: CrTransportKind::Tailscale,
+                },
+            ]
+        );
     }
 }

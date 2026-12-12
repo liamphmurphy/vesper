@@ -38,7 +38,9 @@ use sqlx::PgPool;
 use vesper_core::blob;
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity::User;
-use vesper_proto::auth::{AUTH_LOGIN_PATH, AUTH_PASSWORD_PATH, AUTH_SETUP_PATH, AUTH_STATUS_PATH};
+use vesper_proto::auth::{
+    AUTH_DEVICE_TOKEN_PATH, AUTH_LOGIN_PATH, AUTH_PASSWORD_PATH, AUTH_SETUP_PATH, AUTH_STATUS_PATH,
+};
 use vesper_proto::error::ErrorCode;
 use vesper_proto::events::EVENTS_PATH;
 use vesper_proto::health::HEALTH_PATH;
@@ -691,6 +693,7 @@ pub fn router_with_domains(state: AppState, extra_domains: Vec<Router>) -> Route
         .route(AUTH_SETUP_PATH, post(owner::setup))
         .route(AUTH_LOGIN_PATH, post(owner::login))
         .route(AUTH_PASSWORD_PATH, post(owner::change_password))
+        .route(AUTH_DEVICE_TOKEN_PATH, post(owner::device_token))
         .route(EVENTS_PATH, get(events::events))
         .merge(routes::router())
         .with_state(state.clone())
@@ -723,6 +726,7 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
         ("POST", "/auth/setup"),
         ("POST", "/auth/login"),
         ("POST", "/auth/password"),
+        ("POST", "/auth/device-token"),
     ];
     out.extend(routes::registered_openapi_routes());
     out

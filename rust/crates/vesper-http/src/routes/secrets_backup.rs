@@ -187,7 +187,7 @@ fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
 }
 
 fn is_companion_auth(ext: &Extensions) -> bool {
-    ext.get::<CompanionAuth>().is_some()
+    ext.get::<CompanionAuth>().is_some_and(|c| !c.owner_scope)
 }
 
 fn oauth_redirect_uri(state: &AppState) -> String {

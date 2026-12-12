@@ -5,5 +5,6 @@ pub mod knowledge;
 pub mod knowledge_bases_sheets;
 pub mod misc;
 pub mod pr_recordings;
+pub mod remote_auth;
 pub mod search_mail_misc;
 pub mod workbenches_small;
