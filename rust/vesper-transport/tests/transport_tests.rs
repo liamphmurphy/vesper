@@ -25,6 +25,7 @@ fn config_roundtrip_and_loopback_guard() {
             tls_pin: None,
             device_id: None,
             device_name: None,
+            ..Profile::default()
         },
         true,
     );
@@ -38,6 +39,7 @@ fn config_roundtrip_and_loopback_guard() {
             tls_pin: Some("a".repeat(64)),
             device_id: Some("dev-1".to_string()),
             device_name: Some("liam-nixos".to_string()),
+            ..Profile::default()
         },
         false,
     );
@@ -56,11 +58,53 @@ fn config_roundtrip_and_loopback_guard() {
         tls_pin: None,
         device_id: None,
         device_name: None,
+        ..Profile::default()
     };
     assert!(matches!(
         remote_no_auth.validate(),
         Err(TransportError::NonLoopbackNoAuth { .. })
     ));
+}
+
+#[tokio::test]
+async fn connect_with_failover_falls_back_to_reachable_endpoint() {
+    // Bind and immediately drop a dead port to simulate an unreachable LAN host.
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+
+    let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live_addr = live.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = live.accept().await.unwrap();
+        let mut buf = vec![0u8; 2048];
+        let _ = sock.read(&mut buf).await;
+        let body = r#"{"ok":true}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+    });
+
+    let profile = Profile {
+        url: format!("http://{dead_addr}"),
+        auth: AuthConfig::Bearer {
+            token: "tok".to_string(),
+        },
+        tailscale_hosts: vec![format!("http://{live_addr}")],
+        ..Profile::default()
+    };
+    let (client, candidate) =
+        VesperHttpClient::connect_with_failover(&profile, &[], Duration::from_secs(2))
+            .await
+            .expect("failover should reach live endpoint");
+    assert_eq!(client.base_url(), format!("http://{live_addr}"));
+    assert_eq!(
+        candidate.transport,
+        vesper_client_store::profiles::CrTransportKind::Tailscale
+    );
+    server.await.unwrap();
 }
 
 #[tokio::test]

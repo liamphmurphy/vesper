@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use vesper_client_api::client::ApiAuthMethod;
+use vesper_client_store::profiles::{
+    CrEndpointCandidate, CrProfileAuthMode, CrProfileKind, CrServerProfile, candidate_endpoints_ref,
+};
 
 use crate::error::{Result, TransportError};
 
@@ -56,6 +59,44 @@ pub struct Profile {
     pub device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tailscale_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonjour_service: Option<String>,
+    #[serde(default)]
+    pub contribute_local_runner: bool,
+    #[serde(default = "default_true")]
+    pub runner_ac_only: bool,
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            auth: AuthConfig::NoAuth,
+            tls_pin: None,
+            device_id: None,
+            device_name: None,
+            lan_hosts: Vec::new(),
+            tailscale_hosts: Vec::new(),
+            port: 0,
+            bonjour_service: None,
+            contribute_local_runner: false,
+            runner_ac_only: true,
+        }
+    }
 }
 
 impl Profile {
@@ -68,6 +109,49 @@ impl Profile {
             });
         }
         Ok(())
+    }
+
+    /// Converts this transport profile into a portable [`CrServerProfile`].
+    pub fn to_server_profile(&self, id: &str) -> CrServerProfile {
+        let auth_mode = match self.auth {
+            AuthConfig::Bearer { .. } => CrProfileAuthMode::Bearer,
+            AuthConfig::Cookie { .. } => CrProfileAuthMode::Cookie,
+            AuthConfig::NoAuth => CrProfileAuthMode::NoAuth,
+        };
+        let has_failover_hosts = !self.lan_hosts.is_empty() || !self.tailscale_hosts.is_empty();
+        let kind = if self.tls_pin.is_some() && has_failover_hosts {
+            CrProfileKind::PairedCompanion
+        } else if !has_failover_hosts
+            && Url::parse(&self.url)
+                .ok()
+                .is_some_and(|u| is_loopback_url(&u))
+        {
+            CrProfileKind::EmbeddedMac
+        } else {
+            CrProfileKind::RemoteServer
+        };
+        CrServerProfile {
+            id: id.to_string(),
+            name: id.to_string(),
+            kind,
+            auth_mode,
+            url: self.url.clone(),
+            lan_hosts: self.lan_hosts.clone(),
+            tailscale_hosts: self.tailscale_hosts.clone(),
+            port: self.port,
+            bonjour_service: self.bonjour_service.clone(),
+            tls_pin_sha256: self.tls_pin.clone(),
+            device_id: self.device_id.clone(),
+            device_name: self.device_name.clone(),
+            contribute_local_runner: self.contribute_local_runner,
+            runner_ac_only: self.runner_ac_only,
+            updated_at_ms: 0,
+        }
+    }
+
+    /// Returns priority-ordered candidate endpoints (Bonjour LAN -> saved LAN -> primary URL -> Tailscale).
+    pub fn candidate_endpoints(&self, bonjour_lan_hosts: &[String]) -> Vec<CrEndpointCandidate> {
+        candidate_endpoints_ref(&self.to_server_profile("profile"), bonjour_lan_hosts)
     }
 }
 

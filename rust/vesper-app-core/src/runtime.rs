@@ -4,13 +4,15 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
+use vesper_client_store::profiles::CrEndpointCandidate;
 use vesper_client_store::query_offline::{OqOfflineQueue, QsSnapshotCache};
-use vesper_transport::{SseConfig, SseEvent, VesperHttpClient, spawn_sse_stream};
+use vesper_transport::{Profile, SseConfig, SseEvent, VesperHttpClient, spawn_sse_stream};
 
 use crate::api::VesperApi;
 use crate::chat::{LiveChatController, LiveChatSnapshot, RuntimeConnectionState};
@@ -86,6 +88,26 @@ impl VesperAppRuntime {
         )?;
         let queue = OqOfflineQueue::open(queue_path.to_string_lossy().into_owned())?;
         Ok(Self::from_parts(http, cfg, Some(cache), queue))
+    }
+
+    /// Probes candidate endpoints for `profile` (Bonjour LAN -> saved LAN ->
+    /// primary URL -> Tailscale) and constructs a persistent runtime against
+    /// the first healthy endpoint.
+    pub async fn connect_profile_with_failover(
+        profile: &Profile,
+        storage_dir: Option<&Path>,
+        cfg: AppRuntimeConfig,
+        bonjour_lan_hosts: &[String],
+        probe_timeout: Duration,
+    ) -> Result<(Self, CrEndpointCandidate)> {
+        let (http, endpoint) =
+            VesperHttpClient::connect_with_failover(profile, bonjour_lan_hosts, probe_timeout)
+                .await?;
+        let rt = match storage_dir {
+            Some(dir) => Self::with_storage_dir(http, dir, cfg)?,
+            None => Self::with_in_memory_stores(http, cfg)?,
+        };
+        Ok((rt, endpoint))
     }
 
     fn from_parts(
