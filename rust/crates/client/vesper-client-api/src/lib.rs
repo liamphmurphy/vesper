@@ -10,7 +10,9 @@
 pub mod client;
 pub mod endpoint;
 pub mod generated;
+pub mod services;
 pub mod tls_pin;
+pub mod transport;
 
 pub use client::{
     ApiAuthMethod, ApiClientError, ApiHeaderPair, ApiHttpClassification, api_auth_header,
@@ -19,5 +21,9 @@ pub use client::{
 pub use endpoint::{ApiCompanionEndpoint, ApiCompanionTransport, api_companion_candidates};
 pub use generated::{ApiOpenApiSummary, api_openapi_summary};
 pub use tls_pin::{api_sha256_fingerprint_hex, api_tls_pin_matches};
+pub use transport::{
+    ApiHttpRequest, ApiHttpResponse, ApiHttpTransport, ApiSessionConfig, ApiTransportClient,
+    ApiTransportError,
+};
 
 uniffi::setup_scaffolding!();

@@ -474,7 +474,7 @@ struct WarRoomLauncherForm: View {
                 count: panelCount,
                 preset: panelPreset == "auto" ? nil : panelPreset
             )
-            let resp = try await client.send(WarRoomAPI.suggestPanel(req))
+            let resp = try await WarRoomAPI.suggestPanel(req, using: client)
             // Replace temporary panel and trim saved selections if needed so total <= maxPersonas.
             ephemeralPersonas = resp.personas.map { WarRoomEphemeralPersonaInput(from: $0) }
             let remainingSlots = max(0, WarRoomLogic.maxPersonas - ephemeralPersonas.count)
@@ -510,7 +510,7 @@ struct WarRoomLauncherForm: View {
                 ephemeralPersonas: ephemeralPersonas.isEmpty ? nil : ephemeralPersonas,
                 autoRun: true
             )
-            let detail = try await client.send(WarRoomAPI.createSession(req))
+            let detail = try await WarRoomAPI.createSession(req, using: client)
             onCreated(detail)
         } catch {
             errorMessage = "Could not launch War Room: \(error.localizedDescription)"

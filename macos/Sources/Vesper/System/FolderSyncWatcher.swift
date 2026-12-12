@@ -81,7 +81,10 @@ final class FolderSyncWatcher {
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let res = try await client.send(FolderSyncAPI.list())
+                let res = try await apiFolderSyncList(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport()
+                )
                 guard !Task.isCancelled else { return }
                 self.reconcile(syncs: res.syncs)
             } catch {
@@ -91,10 +94,19 @@ final class FolderSyncWatcher {
     }
 
     /// Reconciles active FSEvent streams against the latest folder sync bindings.
-    func reconcile(syncs: [KnowledgeFolderSync]) {
-        let desired = syncs.map {
+    func reconcile(syncs: [ApiKnowledgeFolderSync]) {
+        reconcile(bindings: syncs.map {
             KnFolderSyncBinding(id: $0.id, localPath: $0.localPath, enabled: $0.enabled)
-        }
+        })
+    }
+
+    func reconcile(syncs: [KnowledgeFolderSync]) {
+        reconcile(bindings: syncs.map {
+            KnFolderSyncBinding(id: $0.id, localPath: $0.localPath, enabled: $0.enabled)
+        })
+    }
+
+    private func reconcile(bindings desired: [KnFolderSyncBinding]) {
         let plan = engine.reconcile(desired: desired)
 
         for id in plan.stopIds {
@@ -207,7 +219,11 @@ final class FolderSyncWatcher {
             engine.finishSync(syncId: syncId, nowMs: Self.nowMs())
         }
         do {
-            let res = try await client.send(FolderSyncAPI.syncNow(id: syncId))
+            let res = try await apiFolderSyncNow(
+                config: client.rustSessionConfig,
+                transport: client.asRustTransport(),
+                id: syncId
+            )
             if let report = res.report,
                knFolderSyncShouldInvalidate(
                    pulled: UInt64(max(0, report.pulled)),
