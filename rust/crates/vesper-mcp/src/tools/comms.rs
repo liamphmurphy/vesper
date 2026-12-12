@@ -17,12 +17,13 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, Utc};
+use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use vesper_comms::calendar::{
-    CreateEventInput, CreateProposalInput, CreateReminderInput, EventFilter, FreeSlotsInput,
+    self, CreateEventInput, CreateProposalInput, CreateReminderInput, EventFilter, FreeSlotsInput,
     ReminderFilter, Service as CalendarService, UpdateEventInput, UpsertSavedPlaceInput,
 };
 use vesper_comms::connectors as comms_connectors;
@@ -1807,40 +1808,33 @@ fn require_calendar(deps: &Deps) -> Result<Arc<CalendarService>, McpError> {
     Ok(Arc::clone(&deps.services.calendar))
 }
 
-fn parse_flexible(field: &str, raw: &str) -> Result<Option<(DateTime<Utc>, bool)>, McpError> {
-    let raw = raw.trim();
-    if raw.is_empty() {
+/// Reads an RFC3339 instant, or a bare `YYYY-MM-DD` as midnight in `tz` (the
+/// tool's `timezone`, so a date means the person's day, not UTC's).
+fn parse_flexible(
+    field: &str,
+    raw: &str,
+    tz: Tz,
+) -> Result<Option<(DateTime<Utc>, bool)>, McpError> {
+    if raw.trim().is_empty() {
         return Ok(None);
     }
-    if let Ok(ts) = DateTime::parse_from_rfc3339(raw) {
-        return Ok(Some((ts.with_timezone(&Utc), false)));
-    }
-    if let Ok(day) = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-        && let Some(naive) = day.and_hms_opt(0, 0, 0)
-    {
-        return Ok(Some((Utc.from_utc_datetime(&naive), true)));
-    }
-    Err(McpError::invalid(format!(
-        "{field}: must be RFC3339 or YYYY-MM-DD"
-    )))
+    calendar::parse_date_or_time(raw, tz)
+        .map(Some)
+        .ok_or_else(|| McpError::invalid(format!("{field}: must be RFC3339 or YYYY-MM-DD")))
 }
 
-fn parse_flexible_time(field: &str, raw: &str) -> Result<Option<DateTime<Utc>>, McpError> {
-    Ok(parse_flexible(field, raw)?.map(|(t, _)| t))
+fn parse_flexible_time(field: &str, raw: &str, tz: Tz) -> Result<Option<DateTime<Utc>>, McpError> {
+    Ok(parse_flexible(field, raw, tz)?.map(|(t, _)| t))
 }
 
-fn parse_flexible_end(field: &str, raw: &str) -> Result<Option<DateTime<Utc>>, McpError> {
-    Ok(parse_flexible(field, raw)?.map(
-        |(t, date_only)| {
-            if date_only { t + Duration::days(1) } else { t }
-        },
-    ))
-}
-
-fn start_of_today_utc(now: DateTime<Utc>) -> DateTime<Utc> {
-    let d = now.date_naive();
-    let naive = d.and_hms_opt(0, 0, 0).unwrap_or_else(|| now.naive_utc());
-    Utc.from_utc_datetime(&naive)
+/// Like [`parse_flexible_time`], but a bare date covers that whole day, so it
+/// ends at the next midnight in `tz`.
+fn parse_flexible_end(field: &str, raw: &str, tz: Tz) -> Result<Option<DateTime<Utc>>, McpError> {
+    Ok(match parse_flexible(field, raw, tz)? {
+        Some((t, true)) => Some(calendar::end_of_local_day(t, tz).unwrap_or(t + Duration::days(1))),
+        Some((t, false)) => Some(t),
+        None => None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -1850,7 +1844,6 @@ struct ListCalendarEventsIn {
     #[serde(default)]
     end: String,
     #[serde(default)]
-    #[allow(dead_code)]
     timezone: String,
     #[serde(default)]
     calendar_name: String,
@@ -1864,10 +1857,12 @@ async fn list_calendar_events(ctx: ToolContext, args: Value) -> Result<Value, Mc
     let input: ListCalendarEventsIn = parse_args(args)?;
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "list_calendar_events").await?;
     let svc = require_calendar(&ctx.deps)?;
-    let mut start = parse_flexible_time("start", &input.start)?;
-    let mut end = parse_flexible_end("end", &input.end)?;
+    let tz = calendar::parse_timezone(&input.timezone)?;
+    let mut start = parse_flexible_time("start", &input.start, tz)?;
+    let mut end = parse_flexible_end("end", &input.end, tz)?;
     if start.is_none() && end.is_none() {
-        let today = start_of_today_utc(Utc::now());
+        let now = Utc::now();
+        let today = calendar::start_of_local_day(now, tz).unwrap_or(now);
         start = Some(today);
         end = Some(today + Duration::days(7));
     }
@@ -1986,8 +1981,10 @@ async fn find_free_slots(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let input: FindFreeSlotsIn = parse_args(args)?;
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "find_free_slots").await?;
     let svc = require_calendar(&ctx.deps)?;
-    let start = parse_flexible_time("start", &input.start)?.unwrap_or_else(Utc::now);
-    let end = parse_flexible_end("end", &input.end)?.unwrap_or_else(|| start + Duration::days(7));
+    let tz = calendar::parse_timezone(&input.timezone)?;
+    let start = parse_flexible_time("start", &input.start, tz)?.unwrap_or_else(Utc::now);
+    let end =
+        parse_flexible_end("end", &input.end, tz)?.unwrap_or_else(|| start + Duration::days(7));
     let max_slots = if input.max_slots == 0 {
         20
     } else {
@@ -2048,6 +2045,7 @@ async fn propose_calendar_event(ctx: ToolContext, args: Value) -> Result<Value, 
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "propose_calendar_event").await?;
     let svc = require_calendar(&ctx.deps)?;
 
+    let tz = calendar::parse_timezone(&input.timezone)?;
     let (kind, payload) = if !input.event_id.trim().is_empty() {
         let ev_id = parse_uuid("event_id", &input.event_id)?;
         let mut obj = Map::new();
@@ -2058,13 +2056,13 @@ async fn propose_calendar_event(ctx: ToolContext, args: Value) -> Result<Value, 
             obj.insert("title".into(), json!(upd.title));
         }
         if !input.start_at.is_empty()
-            && let Some(t) = parse_flexible_time("start_at", &input.start_at)?
+            && let Some(t) = parse_flexible_time("start_at", &input.start_at, tz)?
         {
             upd.start_at = Some(t);
             obj.insert("start_at".into(), json!(t));
         }
         if !input.end_at.is_empty()
-            && let Some(t) = parse_flexible_end("end_at", &input.end_at)?
+            && let Some(t) = parse_flexible_end("end_at", &input.end_at, tz)?
         {
             upd.end_at = Some(t);
             obj.insert("end_at".into(), json!(t));
@@ -2092,10 +2090,10 @@ async fn propose_calendar_event(ctx: ToolContext, args: Value) -> Result<Value, 
         }
         ("update_event", Value::Object(obj))
     } else {
-        let start_at = parse_flexible_time("start_at", &input.start_at)?.ok_or_else(|| {
+        let start_at = parse_flexible_time("start_at", &input.start_at, tz)?.ok_or_else(|| {
             McpError::invalid("start_at: valid RFC3339 or YYYY-MM-DD start_at is required")
         })?;
-        let end_at = parse_flexible_end("end_at", &input.end_at)?.ok_or_else(|| {
+        let end_at = parse_flexible_end("end_at", &input.end_at, tz)?.ok_or_else(|| {
             McpError::invalid("end_at: valid RFC3339 or YYYY-MM-DD end_at is required")
         })?;
         let create = CreateEventInput {
@@ -2288,7 +2286,6 @@ struct CreateReminderIn {
     #[serde(default)]
     due_at: String,
     #[serde(default)]
-    #[allow(dead_code)]
     timezone: String,
     #[serde(default)]
     priority: i32,
@@ -2298,7 +2295,8 @@ async fn create_reminder(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let input: CreateReminderIn = parse_args(args)?;
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "create_reminder").await?;
     let svc = require_calendar(&ctx.deps)?;
-    let due_at = parse_flexible_time("due_at", &input.due_at)?;
+    let tz = calendar::parse_timezone(&input.timezone)?;
+    let due_at = parse_flexible_time("due_at", &input.due_at, tz)?;
     let rem = svc
         .create_reminder(
             ctx.caller.agent.workspace_id,
@@ -4760,16 +4758,48 @@ mod tests {
         assert_eq!(format_pdf_detail(3, "A4"), "3 pages · A4");
         assert_eq!(format_pdf_detail(2, ""), "2 pages");
 
-        let d = parse_flexible_time("start", "2026-12-10").unwrap().unwrap();
+        let d = parse_flexible_time("start", "2026-12-10", Tz::UTC)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             d.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             "2026-12-10T00:00:00Z"
         );
-        let end = parse_flexible_end("end", "2026-12-10").unwrap().unwrap();
+        let end = parse_flexible_end("end", "2026-12-10", Tz::UTC)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             end.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             "2026-12-11T00:00:00Z"
         );
-        assert!(parse_flexible_time("start", "not-a-date").is_err());
+        assert!(parse_flexible_time("start", "not-a-date", Tz::UTC).is_err());
+    }
+
+    /// A bare date is the person's day, not UTC's: in Los Angeles,
+    /// 2026-12-07 starts at 08:00Z, not at 16:00 the day before.
+    #[test]
+    fn bare_dates_are_read_in_the_tool_timezone() {
+        let la: Tz = "America/Los_Angeles".parse().unwrap();
+        let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let start = parse_flexible_time("start", "2026-12-07", la)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fmt(start), "2026-12-07T08:00:00Z");
+        let end = parse_flexible_end("end", "2026-12-12", la)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fmt(end), "2026-12-13T08:00:00Z");
+        // DST: 2026-03-08 is 23 hours long in Los Angeles.
+        let end = parse_flexible_end("end", "2026-03-08", la)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fmt(end), "2026-03-09T07:00:00Z");
+        // An explicit instant is taken as written.
+        let at = parse_flexible_time("start", "2026-12-07T09:30:00-05:00", la)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fmt(at), "2026-12-07T14:30:00Z");
+        assert!(calendar::parse_timezone("Mars/Olympus").is_err());
+        assert_eq!(calendar::parse_timezone("  ").unwrap(), Tz::UTC);
     }
 }
