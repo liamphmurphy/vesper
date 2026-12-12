@@ -1055,10 +1055,16 @@ impl Runner {
         if !self.cfg.disable_direct_turn_claims {
             while self.slot() {
                 let token = Uuid::new_v4();
-                let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
+                let expires =
+                    Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
                 let claimed = control(
                     ctx,
-                    qr::claim_queued_run(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
+                    qr::claim_queued_run(
+                        &self.pool,
+                        Some(&self.cfg.id),
+                        Some(token),
+                        Some(expires),
+                    ),
                 )
                 .await;
                 let run = match claimed {
@@ -1079,7 +1085,8 @@ impl Runner {
                 let r = Arc::clone(self);
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
-                    let (id, token, expires) = (run.id, run.execution_token, run.execution_expires_at);
+                    let (id, token, expires) =
+                        (run.id, run.execution_token, run.execution_expires_at);
                     let w = Arc::clone(&r);
                     Box::pin(r.execute(&ctx, id, false, token, expires, |ctx| {
                         Box::pin(async move {
@@ -1092,10 +1099,16 @@ impl Runner {
             }
             while self.slot() {
                 let token = Uuid::new_v4();
-                let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
+                let expires =
+                    Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
                 let claimed = control(
                     ctx,
-                    qr::claim_pending_turn(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
+                    qr::claim_pending_turn(
+                        &self.pool,
+                        Some(&self.cfg.id),
+                        Some(token),
+                        Some(expires),
+                    ),
                 )
                 .await;
                 let turn = match claimed {
