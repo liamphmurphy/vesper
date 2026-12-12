@@ -1286,9 +1286,18 @@ struct ChatSkillProposalCardView: View {
         defer { busy = false }
         do {
             if approve {
-                _ = try await client.approveSkillProposal(id: proposal.id)
+                _ = try await apiSkillProposalsApprove(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: proposal.id
+                )
             } else {
-                _ = try await client.rejectSkillProposal(id: proposal.id)
+                _ = try await apiSkillProposalsReject(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: proposal.id,
+                    reason: nil
+                )
             }
             context.store.invalidate(QueryInvalidation(resources: ["skill-proposals", "active-skills", "inbox", "bootstrap"]))
             onResolved?()
@@ -1502,7 +1511,12 @@ struct ChatSkillLearningHeaderPill: View {
         triggerError = nil
         defer { triggering = false }
         do {
-            _ = try await client.triggerSkillMining(chatId: chatId)
+            _ = try await apiSkillMiningTrigger(
+                config: client.rustSessionConfig,
+                transport: client.asRustTransport(),
+                chatId: chatId,
+                note: ""
+            )
             context.store.invalidate(QueryInvalidation(resources: ["skill-mining-jobs", "skill-proposals"]))
         } catch {
             triggerError = (error as? APIError)?.userMessage ?? error.localizedDescription

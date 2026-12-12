@@ -883,7 +883,7 @@ struct ChatTurnInspectorView: View {
 
     private func loadCheckpointCount() async {
         guard let client = context.store.client else { return }
-        if let list = try? await client.listTurnCheckpoints(chatId: chatId) {
+        if let list = try? await apiTurnCheckpointsList(config: client.rustSessionConfig, transport: client.asRustTransport(), chatId: chatId) {
             checkpointCount = list.count
         }
     }

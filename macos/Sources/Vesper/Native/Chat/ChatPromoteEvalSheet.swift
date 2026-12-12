@@ -165,7 +165,7 @@ struct ChatPromoteEvalSheet: View {
             return
         }
         do {
-            let res = try await client.send(EvalsAPI.listSuites())
+            let res = try await EvalsAPI.listSuites(using: client)
             suites = res.suites
             if let first = suites.first {
                 selectedSuiteId = first.id
@@ -191,10 +191,11 @@ struct ChatPromoteEvalSheet: View {
             var targetSuiteName = suites.first(where: { $0.id == selectedSuiteId })?.name ?? "Eval Suite"
             if createNewSuite || suites.isEmpty {
                 let trimmed = newSuiteName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let created = try await client.send(EvalsAPI.createSuite(
+                let created = try await EvalsAPI.createSuite(
                     name: trimmed.isEmpty ? "Chat Regressions" : trimmed,
-                    description: "Promoted from Chat turns"
-                ))
+                    description: "Promoted from Chat turns",
+                    using: client
+                )
                 targetSuiteId = created.id
                 targetSuiteName = created.name
             }
@@ -210,13 +211,14 @@ struct ChatPromoteEvalSheet: View {
             }
 
             let trimmedName = caseName.trimmingCharacters(in: .whitespacesAndNewlines)
-            _ = try await client.send(EvalsAPI.captureFromChat(
+            _ = try await EvalsAPI.captureFromChat(
                 suiteId: targetSuiteId,
                 chatId: chatId,
                 messageSeq: messageSeq,
                 name: trimmedName.isEmpty ? defaultCaseName : trimmedName,
-                assertions: assertions
-            ))
+                assertions: assertions,
+                using: client
+            )
             savedSuiteName = targetSuiteName
         } catch {
             errorMessage = "Failed to save eval case: \(error.localizedDescription)"

@@ -193,4 +193,50 @@ public final class APIClient: Sendable {
     public func send<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> Response {
         try await sendWithRawData(request, timeout: timeout).0
     }
+
+    // MARK: Rust ApiHttpTransport Bridge (Wave 4b)
+
+    /// Session config matching this `APIClient` for Rust `vesper-client-api` domain services.
+    public var rustSessionConfig: ApiSessionConfig {
+        let rustAuth: ApiAuthMethod = switch auth {
+        case .cookie(let token): .cookie(cookieName: StackSession.cookieName, token: token)
+        case .bearer(let token): .bearer(token: token)
+        }
+        return ApiSessionConfig(baseUrl: baseURL.absoluteString, auth: rustAuth)
+    }
+
+    /// Wraps this `APIClient`'s byte transport (`URLSession`, `CompanionTLSPinning`, or test stub)
+    /// as a foreign Rust `ApiHttpTransport`.
+    public func asRustTransport() -> ApiHttpTransport {
+        APIClientRustTransport(client: self)
+    }
+}
+
+private final class APIClientRustTransport: ApiHttpTransport, @unchecked Sendable {
+    private let client: APIClient
+
+    init(client: APIClient) {
+        self.client = client
+    }
+
+    func execute(request: ApiHttpRequest) async throws -> ApiHttpResponse {
+        guard let url = URL(string: request.url) else {
+            throw ApiTransportError.InvalidPath(path: request.url)
+        }
+        var req = URLRequest(url: url, timeoutInterval: request.timeoutSecs)
+        req.httpMethod = request.method
+        for h in request.headers {
+            req.setValue(h.value, forHTTPHeaderField: h.name)
+        }
+        req.httpBody = request.body
+        do {
+            let (data, response) = try await client.rawRequest(req)
+            let code = UInt16(clamping: max(0, response.statusCode))
+            return ApiHttpResponse(statusCode: code, body: data)
+        } catch let error as URLError where error.code == .timedOut {
+            throw ApiTransportError.Timeout
+        } catch {
+            throw ApiTransportError.Unreachable(message: error.localizedDescription)
+        }
+    }
 }

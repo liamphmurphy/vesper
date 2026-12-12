@@ -129,39 +129,9 @@ final class GeneratedAPITests: XCTestCase {
     }
 
     func testMigratedLegacyAPIsAndHeartbeatQueryEncoding() throws {
-        let listCheckpoints = TurnCheckpointsAPI.list(chatId: "chat/1 2")
-        XCTAssertEqual(listCheckpoints.method, "GET")
-        XCTAssertEqual(listCheckpoints.path, "/api/v1/chats/chat%2F1%202/checkpoints")
-        XCTAssertEqual(listCheckpoints.template, "/chats/{chatId}/checkpoints")
-
-        let previewCheckpoint = TurnCheckpointsAPI.preview(id: "cp/1")
-        XCTAssertEqual(previewCheckpoint.path, "/api/v1/checkpoints/cp%2F1/preview")
-        XCTAssertEqual(previewCheckpoint.template, "/checkpoints/{id}/preview")
-
-        let rollback = TurnCheckpointsAPI.executeRollback(id: "cp/1", selectedFiles: ["a.swift"])
-        XCTAssertEqual(rollback.method, "POST")
-        XCTAssertEqual(rollback.path, "/api/v1/checkpoints/cp%2F1/rollback")
-        XCTAssertEqual(rollback.template, "/checkpoints/{id}/rollback")
-        let (rollbackBody, rollbackType) = try XCTUnwrap(rollback.body).encode()
-        XCTAssertEqual(rollbackType, "application/json")
-        XCTAssertEqual(String(decoding: rollbackBody, as: UTF8.self), #"{"selected_files":["a.swift"]}"#)
-
-        XCTAssertEqual(MessagingBridgeAPI.getConfig().path, "/api/v1/messaging-bridge/config")
-        XCTAssertEqual(MessagingBridgeAPI.updateConfig(MessagingBridgeConfig()).method, "PUT")
-        XCTAssertEqual(MessagingBridgeAPI.sendTestAlert().path, "/api/v1/messaging-bridge/test")
-        XCTAssertEqual(MessagingBridgeAPI.listTriage().path, "/api/v1/messaging-bridge/triage")
-
         let proposals = SkillProposalsAPI.list(status: "pending+review&all")
         XCTAssertEqual(proposals.path, "/api/v1/skill-proposals")
         XCTAssertEqual(proposals.pathAndQuery, "/api/v1/skill-proposals?status=pending%2Breview%26all")
-        XCTAssertEqual(SkillProposalsAPI.approve(id: "sp/1").path, "/api/v1/skill-proposals/sp%2F1/approve")
-        XCTAssertEqual(SkillProposalsAPI.reject(id: "sp/2").path, "/api/v1/skill-proposals/sp%2F2/reject")
-
-        let digests = HeartbeatAPI.listDigests(limit: 25)
-        XCTAssertEqual(digests.path, "/api/v1/heartbeat/digests")
-        XCTAssertEqual(digests.template, "/heartbeat/digests")
-        XCTAssertEqual(digests.query, [URLQueryItem(name: "limit", value: "25")])
-        XCTAssertEqual(digests.pathAndQuery, "/api/v1/heartbeat/digests?limit=25")
     }
 }
 

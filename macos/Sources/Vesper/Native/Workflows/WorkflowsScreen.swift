@@ -1138,13 +1138,25 @@ struct WorkflowsScreen: View {
     }
 
     private func toggleTriggerEnabled(_ trigger: WorkflowTrigger, enabled: Bool) {
+        guard let client = context.store.client else { return }
         actionError = nil
         Task {
             do {
-                _ = try await context.store.mutate(
-                    AutomationsAPI.updateTrigger(id: trigger.id, body: UpdateTriggerBody(enabled: enabled)),
-                    invalidating: AutomationsAPI.invalidation
+                _ = try await apiAutomationsUpdateTrigger(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: trigger.id,
+                    body: ApiUpdateTriggerRequest(
+                        name: nil,
+                        spaceId: nil,
+                        clearSpace: nil,
+                        filter: nil,
+                        enabled: enabled,
+                        cooldownSeconds: nil,
+                        maxRunsPerHour: nil
+                    )
                 )
+                context.store.invalidate(AutomationsAPI.invalidation)
                 _ = await context.store.refetch(Self.triggersRequest)
             } catch {
                 actionError = (error as? APIError)?.userMessage ?? error.localizedDescription
@@ -1153,13 +1165,16 @@ struct WorkflowsScreen: View {
     }
 
     private func deleteTrigger(_ trigger: WorkflowTrigger) async {
+        guard let client = context.store.client else { return }
         actionError = nil
         defer { pendingDeleteTrigger = nil }
         do {
-            _ = try await context.store.mutate(
-                AutomationsAPI.deleteTrigger(id: trigger.id),
-                invalidating: AutomationsAPI.invalidation
+            try await apiAutomationsDeleteTrigger(
+                config: client.rustSessionConfig,
+                transport: client.asRustTransport(),
+                id: trigger.id
             )
+            context.store.invalidate(AutomationsAPI.invalidation)
             _ = await context.store.refetch(Self.triggersRequest)
             _ = await context.store.refetch(Self.eventsRequest)
         } catch {
@@ -1168,10 +1183,15 @@ struct WorkflowsScreen: View {
     }
 
     private func rotateWebhookSecret(_ trigger: WorkflowTrigger) {
+        guard let client = context.store.client else { return }
         actionError = nil
         Task {
             do {
-                let res = try await context.store.mutate(AutomationsAPI.rotateSecret(id: trigger.id))
+                let res = try await apiAutomationsRotateSecret(
+                    config: client.rustSessionConfig,
+                    transport: client.asRustTransport(),
+                    id: trigger.id
+                )
                 if let secret = res.webhookSecret, !secret.isEmpty {
                     rotatedSecretBanner = (triggerName: trigger.name, secret: secret)
                 }

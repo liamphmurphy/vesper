@@ -74,14 +74,6 @@ public enum AutomationsAPI {
         .patch(routePath("trigger", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))"), template: "/automations/triggers/{id}", body: .json(body))
     }
 
-    public static func deleteTrigger(id: String) -> APIRequest<APIEmpty> {
-        .delete(routePath("trigger", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))"), template: "/automations/triggers/{id}", decode: .empty)
-    }
-
-    public static func rotateSecret(id: String) -> APIRequest<TriggerMutationResponse> {
-        .post(routePath("rotate_secret", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))/rotate-secret"), template: "/automations/triggers/{id}/rotate-secret")
-    }
-
     public static func testTrigger(
         id: String,
         payload: [String: JSONValue]? = nil,

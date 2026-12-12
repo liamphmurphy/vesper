@@ -7,8 +7,8 @@ struct RuntimeHealthContent: View {
     let services: SystemServices
     @Environment(\.vesperTheme) private var theme
 
-    @State private var report: DoctorReport?
-    @State private var lastDigest: HeartbeatDigest?
+    @State private var report: ApiDoctorReport?
+    @State private var lastDigest: ApiHeartbeatDigest?
     @State private var loading = true
     @State private var repairingAction: String?
     @State private var statusBanner: String?
@@ -32,7 +32,7 @@ struct RuntimeHealthContent: View {
                         Text("Runtime Health: \(report.overall.uppercased())")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(p.text)
-                        Text("\(report.hostOS) · \(report.goVersion)")
+                        Text("\(report.hostOs) · \(report.goVersion)")
                             .font(.caption2)
                             .foregroundStyle(p.secondaryText)
                     }
@@ -62,7 +62,7 @@ struct RuntimeHealthContent: View {
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(report.checks) { check in
+                        ForEach(report.checks, id: \.id) { check in
                             checkRow(check)
                         }
 
@@ -108,7 +108,7 @@ struct RuntimeHealthContent: View {
         }
     }
 
-    private func checkRow(_ check: DoctorCheck) -> some View {
+    private func checkRow(_ check: ApiDoctorCheck) -> some View {
         let p = theme.palette
         return HStack(alignment: .top, spacing: 8) {
             statusDot(check.status)

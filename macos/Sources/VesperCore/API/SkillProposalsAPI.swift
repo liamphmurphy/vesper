@@ -131,18 +131,8 @@ public struct SkillProposalListResponse: Codable, Sendable, Equatable {
     public let proposals: [SkillProposal]
 }
 
-public struct SkillProposalResolveResponse: Codable, Sendable, Equatable {
-    public let proposal: SkillProposal
-}
-
-
 public struct SkillMiningJobListResponse: Codable, Sendable, Equatable {
     public let jobs: [SkillMiningJob]
-}
-
-public struct SkillMiningTriggerResponse: Codable, Sendable, Equatable {
-    public let job: SkillMiningJob
-    public let created: Bool
 }
 
 
@@ -202,84 +192,7 @@ public enum SkillProposalsAPI {
         .get(routePath("proposals", fallback: "/skill-proposals"), query: APIQuery.items(("status", status)))
     }
 
-    public static func approve(id: String) -> APIRequest<SkillProposalResolveResponse> {
-        .post(routePath("approve", id: id, fallback: "/skill-proposals/\(APIPath.escape(id))/approve"), template: "/skill-proposals/{id}/approve")
-    }
-
-    public static func reject(id: String, reason: String? = nil) -> APIRequest<SkillProposalResolveResponse> {
-        struct Body: Encodable, Sendable {
-            let reason: String
-        }
-        let path = routePath("reject", id: id, fallback: "/skill-proposals/\(APIPath.escape(id))/reject")
-        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .post(path, template: "/skill-proposals/{id}/reject", body: .json(Body(reason: reason)))
-        }
-        return .post(path, template: "/skill-proposals/{id}/reject")
-    }
-
-    public static func runCuratorPass(scope: String, targetId: String, skills: [SkillCuratorSkillInput]) -> APIRequest<SkillProposalListResponse> {
-        struct Body: Encodable, Sendable {
-            let scope: String
-            let target_id: String
-            let skills: [SkillCuratorSkillInput]
-        }
-        return .post(
-            routePath("curator_pass", fallback: "/skill-proposals/curator-pass"),
-            body: .json(Body(scope: scope, target_id: targetId, skills: skills))
-        )
-    }
-
-    public static func listActiveSkills(scope: String? = nil, targetId: String? = nil) -> APIRequest<ActiveSkillListResponse> {
-        .get(routePath("active_skills", fallback: "/active-skills"), query: APIQuery.items(("scope", scope), ("target_id", targetId)))
-    }
-
-    public static func deleteActiveSkill(id: String) -> APIRequest<ActiveSkillDisableResponse> {
-        .delete(routePath("active_skill", id: id, fallback: "/active-skills/\(APIPath.escape(id))"), template: "/active-skills/{id}")
-    }
-
     public static func listMiningJobs(chatId: String? = nil, limit: Int = 10) -> APIRequest<SkillMiningJobListResponse> {
         .get(routePath("mining_jobs", fallback: "/skill-mining-jobs"), query: APIQuery.items(("chat_id", chatId), ("limit", String(limit))))
-    }
-
-    public static func triggerMining(chatId: String, note: String = "") -> APIRequest<SkillMiningTriggerResponse> {
-        struct Body: Encodable, Sendable {
-            let chat_id: String
-            let note: String
-        }
-        return .post(routePath("trigger_mining", fallback: "/skill-mining-jobs/trigger"), body: .json(Body(chat_id: chatId, note: note)))
-    }
-}
-
-extension APIClient {
-    public func listSkillProposals(status: String = "pending") async throws -> [SkillProposal] {
-        try await send(SkillProposalsAPI.list(status: status)).proposals
-    }
-
-    public func approveSkillProposal(id: String) async throws -> SkillProposal {
-        try await send(SkillProposalsAPI.approve(id: id)).proposal
-    }
-
-    public func rejectSkillProposal(id: String, reason: String? = nil) async throws -> SkillProposal {
-        try await send(SkillProposalsAPI.reject(id: id, reason: reason)).proposal
-    }
-
-    public func runSkillCuratorPass(scope: String, targetId: String, skills: [SkillCuratorSkillInput]) async throws -> [SkillProposal] {
-        try await send(SkillProposalsAPI.runCuratorPass(scope: scope, targetId: targetId, skills: skills)).proposals
-    }
-
-    public func listActiveSkills(scope: String? = nil, targetId: String? = nil) async throws -> [ActiveSkill] {
-        try await send(SkillProposalsAPI.listActiveSkills(scope: scope, targetId: targetId)).skills
-    }
-
-    public func deleteActiveSkill(id: String) async throws -> ActiveSkillDisableResponse {
-        try await send(SkillProposalsAPI.deleteActiveSkill(id: id))
-    }
-
-    public func listSkillMiningJobs(chatId: String? = nil, limit: Int = 10) async throws -> [SkillMiningJob] {
-        try await send(SkillProposalsAPI.listMiningJobs(chatId: chatId, limit: limit)).jobs
-    }
-
-    public func triggerSkillMining(chatId: String, note: String = "") async throws -> SkillMiningTriggerResponse {
-        try await send(SkillProposalsAPI.triggerMining(chatId: chatId, note: note))
     }
 }

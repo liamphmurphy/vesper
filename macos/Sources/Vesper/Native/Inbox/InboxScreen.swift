@@ -81,7 +81,7 @@ struct InboxScreen: View {
             }
             .frame(minWidth: 480, maxWidth: .infinity)
             .task {
-                if let client = context.store.client, let triage = try? await client.listMessagingBridgeTriage() {
+                if let client = context.store.client, let triage = try? await apiMessagingBridgeListTriage(config: client.rustSessionConfig, transport: client.asRustTransport()) {
                     var map: [String: String] = [:]
                     for t in triage { map[t.itemId] = t.code }
                     triageCodesByItemId = map
