@@ -290,54 +290,9 @@ extension KlGraphViewport: Codable {
     }
 }
 
-public struct KnowledgeGraphRenderNode: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var title: String
-    public var path: String
-    public var group: String
-    public var audience: KnowledgeAudience
-    public var isUnresolved: Bool
-    public var x: Double
-    public var y: Double
-    public var degree: Int
-    public var radius: Double
-    public var colorHex: String?
-    public var isDimmed: Bool
-    public var isHighlighted: Bool
-    public var showLabel: Bool
+public typealias KnowledgeGraphRenderNode = KlGraphRenderNode
 
-    public init(
-        id: String,
-        title: String,
-        path: String,
-        group: String,
-        audience: KnowledgeAudience,
-        isUnresolved: Bool,
-        x: Double,
-        y: Double,
-        degree: Int,
-        radius: Double,
-        colorHex: String?,
-        isDimmed: Bool,
-        isHighlighted: Bool,
-        showLabel: Bool
-    ) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.group = group
-        self.audience = audience
-        self.isUnresolved = isUnresolved
-        self.x = x
-        self.y = y
-        self.degree = degree
-        self.radius = radius
-        self.colorHex = colorHex
-        self.isDimmed = isDimmed
-        self.isHighlighted = isHighlighted
-        self.showLabel = showLabel
-    }
-}
+extension KlGraphRenderNode: Identifiable {}
 
 public typealias KnowledgeGraphRenderEdge = KlGraphRenderEdge
 
@@ -367,15 +322,9 @@ extension KlGraphRenderEdge: Codable {
     }
 }
 
-public struct KnowledgeGraphSnapshot: Sendable, Equatable {
-    public var placed: [KnowledgeGraphPlacedNode]
-    public var nodes: [KnowledgeGraphRenderNode]
-    public var edges: [KnowledgeGraphRenderEdge]
-    public var groups: [KnowledgeGraphGroup]
-    public var bounds: KnowledgeGraphBounds
-    public var unresolvedCount: Int
-    public var totalLinkCount: Int
+public typealias KnowledgeGraphSnapshot = KlGraphSnapshot
 
+extension KlGraphSnapshot {
     public init(
         placed: [KnowledgeGraphPlacedNode] = [],
         nodes: [KnowledgeGraphRenderNode] = [],
@@ -385,13 +334,15 @@ public struct KnowledgeGraphSnapshot: Sendable, Equatable {
         unresolvedCount: Int = 0,
         totalLinkCount: Int = 0
     ) {
-        self.placed = placed
-        self.nodes = nodes
-        self.edges = edges
-        self.groups = groups
-        self.bounds = bounds
-        self.unresolvedCount = unresolvedCount
-        self.totalLinkCount = totalLinkCount
+        self.init(
+            placed: placed,
+            nodes: nodes,
+            edges: edges,
+            groups: groups,
+            bounds: bounds,
+            unresolvedCount: Int64(unresolvedCount),
+            totalLinkCount: Int64(totalLinkCount)
+        )
     }
 }
 
@@ -440,7 +391,7 @@ public enum KnowledgeGraphLogic: Sendable {
         viewport: KnowledgeGraphViewport = KnowledgeGraphViewport(),
         iterations: Int = 220
     ) -> KnowledgeGraphSnapshot {
-        let snap = klGraphBuildSnapshot(
+        klGraphBuildSnapshot(
             nodes: network.nodes.map { KlGraphNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
             links: network.links.map { KlGraphNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) },
             filter: KlGraphFilterInput(
@@ -458,33 +409,6 @@ public enum KnowledgeGraphLogic: Sendable {
             viewport: viewport,
             iterations: UInt32(max(0, iterations))
         )
-        let renderNodes = snap.nodes.map { n in
-            KnowledgeGraphRenderNode(
-                id: n.id,
-                title: n.title,
-                path: n.path,
-                group: n.group,
-                audience: KnowledgeAudience(rawValue: n.audience) ?? .private,
-                isUnresolved: n.isUnresolved,
-                x: n.x,
-                y: n.y,
-                degree: Int(n.degree),
-                radius: n.radius,
-                colorHex: n.colorHex,
-                isDimmed: n.isDimmed,
-                isHighlighted: n.isHighlighted,
-                showLabel: n.showLabel
-            )
-        }
-        return KnowledgeGraphSnapshot(
-            placed: snap.placed,
-            nodes: renderNodes,
-            edges: snap.edges,
-            groups: snap.groups,
-            bounds: snap.bounds,
-            unresolvedCount: Int(snap.unresolvedCount),
-            totalLinkCount: Int(snap.totalLinkCount)
-        )
     }
 
     /// Returns a compact, degree-scaled world radius so dense clusters stay readable.
@@ -493,10 +417,10 @@ public enum KnowledgeGraphLogic: Sendable {
     }
 
     /// Returns a smooth 0...1 label opacity based on zoom scale, graph size, and node importance.
-    public static func labelOpacity(
+    public static func labelOpacity<D: BinaryInteger>(
         scale: Double,
         nodeCount: Int,
-        degree: Int,
+        degree: D,
         isFocused: Bool,
         matchesSearch: Bool,
         hasSearch: Bool
@@ -543,7 +467,7 @@ public enum KnowledgeGraphLogic: Sendable {
         guard let id = klGraphHitTest(
             worldX: worldPoint.x,
             worldY: worldPoint.y,
-            nodes: nodes.map { KlGraphHitTestNode(id: $0.id, x: $0.x, y: $0.y, radius: $0.radius, degree: Int64($0.degree)) },
+            nodes: nodes.map { KlGraphHitTestNode(id: $0.id, x: $0.x, y: $0.y, radius: $0.radius, degree: $0.degree) },
             minHitRadius: minHitRadius
         ) else { return nil }
         return nodes.first { $0.id == id }

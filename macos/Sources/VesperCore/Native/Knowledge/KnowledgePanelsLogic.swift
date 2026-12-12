@@ -3,17 +3,11 @@ import VesperClient
 
 // MARK: - Backlinks & Unlinked Mentions
 
-public struct KnowledgeBacklinkItem: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var title: String
-    public var path: String
-    public var audience: KnowledgeAudience
+public typealias KnowledgeBacklinkItem = KlBacklinkItem
 
+extension KlBacklinkItem: Identifiable {
     public init(id: String, title: String, path: String, audience: KnowledgeAudience = .private) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.audience = audience
+        self.init(id: id, title: title, path: path, audience: audience.rawValue)
     }
 }
 
@@ -219,15 +213,6 @@ public enum KnowledgePanelsLogic: Sendable {
         return value
     }
 
-    private static func mapBacklink(_ item: KlBacklinkItem) -> KnowledgeBacklinkItem {
-        KnowledgeBacklinkItem(
-            id: item.id,
-            title: item.title,
-            path: item.path,
-            audience: KnowledgeAudience(rawValue: item.audience) ?? .private
-        )
-    }
-
     private static func toRustReviews(_ reviews: [KnowledgeReview]) -> [KlReviewInput] {
         reviews.map { r in
             KlReviewInput(
@@ -248,7 +233,7 @@ public enum KnowledgePanelsLogic: Sendable {
             pageId: pageId,
             nodes: network.nodes.map { KlNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
             links: network.links.map { KlNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
-        ).map(mapBacklink)
+        )
     }
 
     public static func outgoingLinks(
@@ -260,7 +245,7 @@ public enum KnowledgePanelsLogic: Sendable {
             nodes: network.nodes.map { KlNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
             links: network.links.map { KlNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
         )
-        return (res.resolved.map(mapBacklink), res.unresolved)
+        return (res.resolved, res.unresolved)
     }
 
     public static func mentionTerms(for page: KnowledgePage) -> [String] {
