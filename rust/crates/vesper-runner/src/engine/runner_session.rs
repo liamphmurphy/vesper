@@ -39,7 +39,7 @@ use crate::store::{runner as qr, runs as qs};
 /// Matches the CLIs' errors for a session id they can't resume.
 #[allow(clippy::expect_used)] // a constant pattern
 static SESSION_GONE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)no conversation found|no rollout found|session[^\n]{0,40}(not found|expired|invalid|unknown)|(cannot|could not|couldn't|unable to) (resume|find)[^\n]{0,40}(session|thread|conversation)|thread[^\n]{0,20}not found")
+    Regex::new(r"(?i)no conversation found|no rollout found|(session|conversation)[^\n]{0,60}(not found|expired|invalid|unknown)|(cannot|could not|couldn't|unable to) (resume|find)[^\n]{0,40}(session|thread|conversation)|thread[^\n]{0,20}not found")
         .expect("valid session-gone pattern")
 });
 
@@ -607,6 +607,7 @@ mod tests {
             "No conversation found with session ID: abc",
             "Error: no rollout found for thread",
             "session abc not found",
+            "conversation \"a0b1b104-c2d3-4eb3-99e0-12c1bf624872\" not found",
             "could not resume the session",
             "unable to find conversation",
             "thread abc not found",

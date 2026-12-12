@@ -1460,12 +1460,17 @@ pub async fn resolve_and_push_branch(
     repo_dir: &Path,
     remote: &str,
     branch: &str,
+    staging_ref: Option<&str>,
     force: bool,
     cred_env: &BTreeMap<String, String>,
     cancel: &CancellationToken,
 ) -> Result<String, NodeError> {
     validate_git_ref_arg("remote", remote)?;
     validate_git_ref_arg("branch", branch)?;
+    let target_ref = staging_ref.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(sr) = target_ref {
+        validate_git_ref_arg("staging_ref", sr)?;
+    }
 
     let rev = run_git(
         repo_dir,
@@ -1487,12 +1492,16 @@ pub async fn resolve_and_push_branch(
         )));
     }
 
+    let refspec = match target_ref {
+        Some(sr) => format!("{branch}:{sr}"),
+        None => branch.to_string(),
+    };
     let push_out = if force {
         run_git(
             repo_dir,
             cred_env,
             &[],
-            &["push", "--force-with-lease", remote, branch],
+            &["push", "--force-with-lease", remote, &refspec],
             Some(cancel),
         )
         .await?
@@ -1501,7 +1510,7 @@ pub async fn resolve_and_push_branch(
             repo_dir,
             cred_env,
             &[],
-            &["push", remote, branch],
+            &["push", remote, &refspec],
             Some(cancel),
         )
         .await?
@@ -1509,7 +1518,7 @@ pub async fn resolve_and_push_branch(
 
     if !push_out.success {
         return Err(NodeError::Protocol(
-            push_out.error_detail(&format!("git push {remote} {branch} failed")),
+            push_out.error_detail(&format!("git push {remote} {refspec} failed")),
         ));
     }
 

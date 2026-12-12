@@ -661,3 +661,34 @@ async fn auto_ships_unless_gates_block() {
     assert_eq!(*gh.cleaned.lock().unwrap(), vec![id]);
     e.finish().await;
 }
+
+#[tokio::test]
+async fn stage_push_request_for_node_stages_and_settles_single_request() {
+    let Some(mut e) = setup().await else { return };
+    with(&mut e, |r| r.secrets = Some(Arc::new(Token)));
+    let (c, checkout, _bare) = coding_chat(&e).await;
+    let id = request(&e, &c, URL, "feat/x").await;
+    // Simulate workers.rs claiming the row with staging_ref before sending PushStage.
+    sqlx::query("UPDATE push_requests SET staging_ref = $2 WHERE id = $1")
+        .bind(id)
+        .bind(staging_branch(id))
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    let outcome = e
+        .runner
+        .stage_push_request_for_node(&e.ctx.cancel, c.run.id, id, None)
+        .await
+        .expect("stage_push_request_for_node");
+    assert!(outcome.already_settled);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    assert_eq!(outcome.state, "pending");
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    assert_eq!(outcome.head_sha.as_deref(), Some(head.as_str()));
+    let r = push_request(&e, id).await;
+    assert_eq!(r.state, "pending");
+    assert_eq!(r.base_branch.as_deref(), Some("main"));
+    assert_eq!(r.head_sha.as_deref(), Some(head.as_str()));
+    e.finish().await;
+}

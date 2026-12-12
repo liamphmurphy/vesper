@@ -723,6 +723,20 @@ impl NodeLeaseCoordinator {
         guard.leases.contains_key(turn_id)
     }
 
+    /// Returns the ids of every turn currently leased to a connected node.
+    #[must_use]
+    pub fn leased_turn_ids(&self) -> Vec<String> {
+        let guard = self.lock();
+        guard.leases.keys().cloned().collect()
+    }
+
+    /// Returns the run ids of every turn currently leased to a connected node.
+    #[must_use]
+    pub fn leased_run_ids(&self) -> Vec<String> {
+        let guard = self.lock();
+        guard.leases.values().map(|l| l.run_id.clone()).collect()
+    }
+
     /// Assigns a compiled [`PreparedTurnSpec`] to `node_id`, recording the lease
     /// and pushing [`ServerFrame::AssignTurn`] without holding any lock across `.await`.
     pub async fn assign_turn(
@@ -1657,5 +1671,20 @@ mod tests {
         );
         assert!(coord.is_node_connected("node-r"));
         assert!(coord.is_turn_assigned("turn-keep"));
+    }
+
+    #[tokio::test]
+    async fn leased_turn_ids_lists_assigned_turns() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let _h = coord.register_node(sample_reg("node-l", ws_id)).unwrap();
+        assert!(coord.leased_turn_ids().is_empty());
+        coord
+            .assign_turn("node-l", sample_spec("turn-a", "run-1", ws_id, chat_id), 45)
+            .await
+            .unwrap();
+        assert_eq!(coord.leased_turn_ids(), vec!["turn-a".to_owned()]);
+        assert_eq!(coord.leased_run_ids(), vec!["run-1".to_owned()]);
     }
 }

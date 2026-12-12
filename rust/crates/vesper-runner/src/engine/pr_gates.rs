@@ -658,12 +658,34 @@ impl Runner {
                 tracing::warn!(job = %job.id, err = %ferr, "fail pr gate job");
             }
         };
-        let out = match job.op.as_str() {
+        let raw = match self
+            .eval_pr_gate_job(ctx, c, &job.op, &job.params, default_dir)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => return fail(err).await,
+        };
+        let fresh = Ctx::new(CancellationToken::new());
+        if let Err(err) = control(&fresh, complete_pr_gate_job(&self.pool, &raw, job.id)).await {
+            tracing::warn!(job = %job.id, %err, "complete pr gate job");
+        }
+    }
+
+    /// Evaluates one in-turn `pr_gate_jobs` request (`infer` or `run`) and
+    /// returns the serialized JSON payload (`InferenceResult` or `Report`).
+    /// Shared by the legacy in-turn worker and Node Link's `TurnJobKind::PrGate`.
+    pub async fn eval_pr_gate_job(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        op: &str,
+        params: &Value,
+        default_dir: &str,
+    ) -> Result<Value, String> {
+        let out = match op {
             "infer" => {
-                let params: PrGateInferJobParams = match decode_job_params(&job.params) {
-                    Ok(p) => p,
-                    Err(err) => return fail(format!("invalid infer params: {err}")).await,
-                };
+                let params: PrGateInferJobParams = decode_job_params(params)
+                    .map_err(|err| format!("invalid infer params: {err}"))?;
                 let target = if params.directory.is_empty() {
                     default_dir
                 } else {
@@ -693,10 +715,8 @@ impl Runner {
                 serde_json::to_value(inf)
             }
             "run" => {
-                let params: PrGateRunJobParams = match decode_job_params(&job.params) {
-                    Ok(p) => p,
-                    Err(err) => return fail(format!("invalid run params: {err}")).await,
-                };
+                let params: PrGateRunJobParams = decode_job_params(params)
+                    .map_err(|err| format!("invalid run params: {err}"))?;
                 let target = if params.directory.is_empty() {
                     default_dir.to_string()
                 } else {
@@ -708,16 +728,42 @@ impl Runner {
                     .await;
                 serde_json::to_value(report)
             }
-            op => return fail(format!("unknown pr gate op {}", go_quote(op))).await,
+            op => return Err(format!("unknown pr gate op {}", go_quote(op))),
         };
-        let raw = match out {
-            Ok(v) => v,
-            Err(err) => return fail(format!("marshal pr gate result: {err}")).await,
+        out.map_err(|err| format!("marshal pr gate result: {err}"))
+    }
+
+    /// Runs one `pr_gate_jobs` request (`infer` or `run`) for a Node Link
+    /// `TurnJobKind::PrGate` executor, sharing `pr_gate_cache` so subsequent
+    /// push staging in the same turn can reuse passing clean-worktree Tier 2 results.
+    pub async fn execute_pr_gate_job_for_node(
+        &self,
+        cancel: &CancellationToken,
+        run_id: Uuid,
+        op: &str,
+        params: &Value,
+        pr_gate_cache: Option<Arc<PrGateTier2Cache>>,
+    ) -> Result<Value, String> {
+        let ctx = Ctx::new(cancel.clone());
+        let mut c = self.load(run_id).await.map_err(|e| e.to_string())?;
+        c.pr_gate_cache = pr_gate_cache;
+        let default_dir = if !c.chat_id.is_nil() {
+            let repos = crate::store::repositories::chat_repositories(&self.pool, c.chat_id)
+                .await
+                .unwrap_or_default();
+            let active = c.chat_repo_at_start.as_deref().unwrap_or("");
+            repos
+                .iter()
+                .find(|r| !active.is_empty() && r.repo_url == active)
+                .or_else(|| repos.first())
+                .map(|r| r.directory.clone())
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| ".".to_string())
+        } else {
+            ".".to_string()
         };
-        let fresh = Ctx::new(CancellationToken::new());
-        if let Err(err) = control(&fresh, complete_pr_gate_job(&self.pool, &raw, job.id)).await {
-            tracing::warn!(job = %job.id, %err, "complete pr gate job");
-        }
+        self.eval_pr_gate_job(&ctx, &c, op, params, &default_dir)
+            .await
     }
 
     /// `git <args>` in `dir`'s first output line, or "" (Go `gitLine`).

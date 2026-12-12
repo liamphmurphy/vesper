@@ -36,7 +36,8 @@ use vesper_realtime::node_lease::{
     CompleteNodeTurnInput, CompletedNodeTurn, ConnectedNodeSnapshot, NodeConnectionHandle,
     NodeHeartbeatInput, NodeRegistration, OrphanedNodeTurn,
 };
-use vesper_runner::store::{chat as qchat, runner as qrunner, runs as qruns};
+use vesper_runner::engine::runner_session::session_gone;
+use vesper_runner::store::{chat as qchat, code_review as qcr, runner as qrunner, runs as qruns};
 
 use crate::error::{ApiError, json_response};
 use crate::middleware::{
@@ -1143,7 +1144,7 @@ async fn handle_node_text_frame(
                 },
             ) {
                 Ok(settled) => {
-                    persist_turn_completion(&state.pool, &settled).await;
+                    persist_turn_completion(&state.pool, &state.runs, &settled).await;
                 }
                 Err(err) => {
                     tracing::warn!(node_id = %authed_node_id, %err, "turn_complete ignored");
@@ -1284,6 +1285,14 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
             }
         }
         TurnJobKind::PushStage => {
+            if res
+                .result
+                .get("already_settled")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                return;
+            }
             if res.ok {
                 let head_sha = res
                     .result
@@ -1382,14 +1391,102 @@ async fn persist_lease_rejection(
         let _ = qrunner::finish_turn(pool, tid, Some(1), None, &json!({})).await;
     }
     if let Some(rid) = run_uuid {
-        let _ = qruns::set_run_state(pool, rid, "failed", None, Some(&rejected.reason)).await;
         if let Ok(Some(chat)) = qruns::chat_session_of_run(pool, rid).await {
-            let _ = qchat::set_chat_run_state(pool, chat.id, Some(rid), "idle").await;
+            let _ = qruns::set_run_state(pool, rid, "waiting", Some("human_reply"), None).await;
+            let _ = qchat::set_chat_run_state(pool, chat.id, Some(rid), "failed").await;
+            let _ =
+                append_chat_system_message(pool, chat.id, rid, turn_uuid, &rejected.reason).await;
+            let _ = qruns::add_run_event(
+                pool,
+                rid,
+                "lifecycle",
+                &json!({"state": "failed", "reason": rejected.reason}),
+            )
+            .await;
+        } else {
+            let _ = qruns::set_run_state(pool, rid, "failed", None, Some(&rejected.reason)).await;
         }
     }
 }
 
-async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
+async fn append_chat_system_message(
+    pool: &PgPool,
+    chat_id: Uuid,
+    run_id: Uuid,
+    turn_id: Option<Uuid>,
+    body: &str,
+) -> Option<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id, run_turn_id) \
+         SELECT $1, (SELECT coalesce(max(seq), 0) + 1 FROM chat_messages WHERE session_id = $1), \
+                'system', $2, $3, $4 \
+         RETURNING id",
+    )
+    .bind(chat_id)
+    .bind(body)
+    .bind(run_id)
+    .bind(turn_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn try_restart_gone_chat_session(
+    pool: &PgPool,
+    runs: &vesper_runner::runs::Service,
+    workspace_id: Uuid,
+    run_id: Uuid,
+    turn_id: Uuid,
+    exit_code: Option<i32>,
+    usage_json: &serde_json::Value,
+) -> bool {
+    let Ok(mut tx) = pool.begin().await else {
+        return false;
+    };
+    let Ok(Some(chat_row)) = qchat::chat_session_for_run(&mut *tx, Some(run_id)).await else {
+        return false;
+    };
+    let Ok(Some(locked_chat)) = qchat::lock_chat_session(&mut *tx, chat_row.id, workspace_id).await
+    else {
+        return false;
+    };
+    let Ok(Some(locked_run)) = qruns::lock_run(&mut *tx, run_id).await else {
+        return false;
+    };
+    if locked_run.state != "running" {
+        return false;
+    }
+    let Ok(Some(turn_row)) = qrunner::get_turn(&mut *tx, turn_id).await else {
+        return false;
+    };
+    let restarted = match runs
+        .restart_chat_segment(&mut tx, locked_chat, &locked_run, &turn_row)
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(run = %run_id, %err, "restart chat segment on session_gone");
+            return false;
+        }
+    };
+    if !restarted {
+        return false;
+    }
+    if qrunner::finish_turn(&mut *tx, turn_id, exit_code, None, usage_json)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    tx.commit().await.is_ok()
+}
+
+async fn persist_turn_completion(
+    pool: &PgPool,
+    runs: &vesper_runner::runs::Service,
+    settled: &CompletedNodeTurn,
+) {
     let turn_uuid = Uuid::parse_str(&settled.turn_id).ok();
     let mut run_uuid = Uuid::parse_str(&settled.run_id).ok();
     if run_uuid.is_none()
@@ -1400,16 +1497,60 @@ async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
     }
 
     let usage_json = serde_json::to_value(&settled.usage).unwrap_or_else(|_| json!({}));
-    if let Some(tid) = turn_uuid {
-        let exit_code = settled
-            .exit_code
-            .or_else(|| Some(if settled.error.is_some() { 1 } else { 0 }));
-        let _ = qrunner::finish_turn(pool, tid, exit_code, None, &usage_json).await;
-    }
+    let exit_code = settled
+        .exit_code
+        .or_else(|| Some(if settled.error.is_some() { 1 } else { 0 }));
+    let failed = settled
+        .error
+        .as_deref()
+        .is_some_and(|e| !e.trim().is_empty())
+        || settled.exit_code.is_some_and(|code| code != 0);
 
     let Some(rid) = run_uuid else {
+        if let Some(tid) = turn_uuid {
+            let _ = qrunner::finish_turn(pool, tid, exit_code, None, &usage_json).await;
+        }
         return;
     };
+
+    let run = qruns::get_run(pool, rid, settled.workspace_id)
+        .await
+        .ok()
+        .flatten();
+    let chat = qruns::chat_session_of_run(pool, rid).await.ok().flatten();
+
+    // If a resumed chat turn failed because the harness CLI lost the session
+    // (e.g. `conversation "<id>" not found`), transparently restart the chat
+    // segment on a fresh run carrying conversation history, just like the
+    // legacy runner.
+    let had_prior_session = run
+        .as_ref()
+        .and_then(|r| r.harness_session_id.as_deref())
+        .is_some_and(|s| !s.trim().is_empty());
+    let is_session_gone = failed
+        && had_prior_session
+        && (settled.error.as_deref().is_some_and(session_gone)
+            || session_gone(&settled.final_text));
+    if is_session_gone
+        && chat.is_some()
+        && let Some(tid) = turn_uuid
+        && try_restart_gone_chat_session(
+            pool,
+            runs,
+            settled.workspace_id,
+            rid,
+            tid,
+            exit_code,
+            &usage_json,
+        )
+        .await
+    {
+        return;
+    }
+
+    if let Some(tid) = turn_uuid {
+        let _ = qrunner::finish_turn(pool, tid, exit_code, None, &usage_json).await;
+    }
 
     if let Some(sid) = settled.session_id.as_deref().filter(|s| !s.is_empty()) {
         let _ = qrunner::set_run_session(pool, rid, Some(sid)).await;
@@ -1436,18 +1577,14 @@ async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
     )
     .await;
 
-    let chat = qruns::chat_session_of_run(pool, rid).await.ok().flatten();
-    let failed = settled
-        .error
-        .as_deref()
-        .is_some_and(|e| !e.trim().is_empty())
-        || settled.exit_code.is_some_and(|code| code != 0);
-
-    if !failed
-        && !settled.final_text.trim().is_empty()
+    let mut saved_msg_id: Option<Uuid> = None;
+    if !settled.final_text.trim().is_empty()
         && let Some(chat_row) = &chat
     {
-        let _ = sqlx::query(
+        // Always persist non-empty assistant output even if the harness exited
+        // non-zero (e.g. exit 1 after emitting its final reply), so the reply
+        // is never silently dropped.
+        saved_msg_id = sqlx::query_scalar(
             "INSERT INTO chat_messages (session_id, seq, role, body_md, harness, model, run_id, run_turn_id) \
              SELECT $1, (SELECT coalesce(max(seq), 0) + 1 FROM chat_messages WHERE session_id = $1), \
                     'assistant', $2, $3, $4, $5, $6 \
@@ -1455,7 +1592,8 @@ async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
                  SELECT 1 FROM chat_messages \
                  WHERE session_id = $1 AND role = 'assistant' AND run_turn_id IS NOT DISTINCT FROM $6 \
                    AND $6 IS NOT NULL \
-             )",
+             ) \
+             RETURNING id",
         )
         .bind(chat_row.id)
         .bind(&settled.final_text)
@@ -1463,16 +1601,29 @@ async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
         .bind(&chat_row.model)
         .bind(rid)
         .bind(turn_uuid)
-        .execute(pool)
-        .await;
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        if saved_msg_id.is_some() {
+            let _ =
+                qcr::link_push_requests_to_message(pool, saved_msg_id, Some(rid), turn_uuid).await;
+        }
     }
 
     if failed {
         let outcome = settled
             .error
             .as_deref()
-            .unwrap_or("runner node turn failed");
-        let _ = qruns::set_run_state(pool, rid, "failed", None, Some(outcome)).await;
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                format!(
+                    "The chat turn stopped (exit {}). Send another message to retry.",
+                    settled.exit_code.unwrap_or(1)
+                )
+            });
         // Like the legacy runner's `end`, leave a visible trace of the failure.
         let _ = qruns::add_run_event(
             pool,
@@ -1482,7 +1633,25 @@ async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
         )
         .await;
         if let Some(chat_row) = &chat {
-            let _ = qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "idle").await;
+            let sys_id =
+                append_chat_system_message(pool, chat_row.id, rid, turn_uuid, &outcome).await;
+            if saved_msg_id.is_none() && sys_id.is_some() {
+                let _ =
+                    qcr::link_push_requests_to_message(pool, sys_id, Some(rid), turn_uuid).await;
+            }
+            // Leave the chat run in `waiting` (matching legacy `idle_chat`) so
+            // the next message can continue the chat instead of hitting 409
+            // "the chat run is not ready for a message".
+            let _ = qruns::set_run_state(pool, rid, "waiting", Some("human_reply"), None).await;
+            let _ = qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "failed").await;
+            if let Some(run_row) = &run
+                && let Ok(mut conn) = pool.acquire().await
+            {
+                let _ =
+                    vesper_runner::runs::recompute_agent_status(&mut conn, run_row.agent_id).await;
+            }
+        } else {
+            let _ = qruns::set_run_state(pool, rid, "failed", None, Some(&outcome)).await;
         }
         return;
     }
@@ -2035,6 +2204,7 @@ mod tests {
         .unwrap();
         persist_turn_completion(
             &env.db.pool,
+            &env.state.runs,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -2469,6 +2639,243 @@ mod tests {
         .unwrap();
 
         server_task.abort();
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_chat_turn_preserves_reply_and_keeps_chat_ready_for_followup() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg_in.body = "Please run cleanup".into();
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Node Fail Test".into(),
+                    message: Some(msg_in),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+            .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &CompletedNodeTurn {
+                node_id: "node-1".into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                chat_id: Some(chat.id.to_string()),
+                lease_id: "lease-fail-1".into(),
+                session_id: Some("sess-1".into()),
+                exit_code: Some(1),
+                usage: LocalTurnUsage::default(),
+                final_text: "Cleanup finished on branch refactor/three-plane-cleanup.".into(),
+                checkpoint_branch: Some("refs/vesper/checkpoints/chat/abc".into()),
+                error: Some("microVM harness exited with code 1".into()),
+            },
+        )
+        .await;
+
+        let run_after = qruns::get_run(&env.db.pool, run_id, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            run_after.state, "waiting",
+            "failed chat turn must leave run waiting so follow-ups do not 409"
+        );
+        assert_eq!(
+            run_after.checkpoint_branch.as_deref(),
+            Some("refs/vesper/checkpoints/chat/abc")
+        );
+
+        let msgs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT role, body_md FROM chat_messages WHERE session_id = $1 ORDER BY seq",
+        )
+        .bind(chat.id)
+        .fetch_all(&env.db.pool)
+        .await
+        .unwrap();
+        assert!(
+            msgs.iter()
+                .any(|(r, b)| r == "assistant" && b.contains("Cleanup finished")),
+            "assistant reply must not be dropped on exit_code != 0: {msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|(r, b)| r == "system" && b.contains("exited with code 1")),
+            "system error notice must be visible in chat: {msgs:?}"
+        );
+
+        // Sending a follow-up message must succeed (not 409 "not ready for a message").
+        let mut followup_in = vesper_runner::runs::chat::ChatMessageInput::default();
+        followup_in.body = "Try pushing again".into();
+        let followup_msg = env
+            .state
+            .runs
+            .post_chat_message(env.user.workspace_id, env.user.id, chat.id, followup_in)
+            .await
+            .expect("follow-up after failed chat turn must succeed");
+        assert_eq!(followup_msg.run_id, Some(run_id));
+
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn session_gone_chat_turn_auto_restarts_segment() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let mut resume_msg = vesper_runner::runs::chat::ChatMessageInput::default();
+        resume_msg.body = "Follow up on the bug".into();
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Resume Gone Test".into(),
+                    message: Some(resume_msg),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let old_run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(old_run_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE runs SET state = 'running', harness_session_id = 'a0b1b104-c2d3-4eb3-99e0-12c1bf624872' WHERE id = $1",
+        )
+        .bind(old_run_id)
+        .execute(&env.db.pool)
+        .await
+        .unwrap();
+
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &CompletedNodeTurn {
+                node_id: "node-1".into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: turn_id.to_string(),
+                run_id: old_run_id.to_string(),
+                chat_id: Some(chat.id.to_string()),
+                lease_id: "lease-resume-1".into(),
+                session_id: None,
+                exit_code: Some(1),
+                usage: LocalTurnUsage::default(),
+                final_text: String::new(),
+                checkpoint_branch: None,
+                error: Some(
+                    r#"microVM harness exited with code 1: conversation "a0b1b104-c2d3-4eb3-99e0-12c1bf624872" not found"#
+                        .into(),
+                ),
+            },
+        )
+        .await;
+
+        let chat_after = qchat::get_chat_session(&env.db.pool, chat.id, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            chat_after.current_run_id,
+            Some(old_run_id),
+            "chat must transparently restart onto a fresh run segment when session is gone"
+        );
+        assert!(chat_after.current_run_id.is_some());
+        let old_run = qruns::get_run(&env.db.pool, old_run_id, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(old_run.state, "completed");
+
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn already_settled_push_stage_result_preserves_db_state() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Push Settle Test".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let pr_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO push_requests (id, workspace_id, user_id, chat_id, agent_id, \
+             repo_url, branch, base_branch, head_sha, staging_ref, title, body, draft, state, pr_url) \
+             VALUES ($1, $2, $3, $4, $5, 'https://github.com/acme/repo.git', 'feat/x', \
+                     'main', 'abc123', 'refs/vesper/staging/1', 'PR', '', false, 'pushed', 'https://github.com/acme/repo/pull/9')",
+        )
+        .bind(pr_id)
+        .bind(env.user.workspace_id)
+        .bind(env.user.id)
+        .bind(chat.id)
+        .bind(chat.agent_id)
+        .execute(&env.db.pool)
+        .await
+        .unwrap();
+
+        settle_turn_job_result(
+            &env.db.pool,
+            &TurnJobResult {
+                job_id: pr_id.to_string(),
+                run_id: Uuid::new_v4().to_string(),
+                kind: TurnJobKind::PushStage,
+                ok: true,
+                result: json!({"head_sha": "abc123", "already_settled": true}),
+                error: None,
+            },
+        )
+        .await;
+
+        let (state, pr_url): (String, Option<String>) =
+            sqlx::query_as("SELECT state, pr_url FROM push_requests WHERE id = $1")
+                .bind(pr_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "pushed");
+        assert_eq!(
+            pr_url.as_deref(),
+            Some("https://github.com/acme/repo/pull/9")
+        );
+
         env.db.close().await;
     }
 }

@@ -566,6 +566,17 @@ pub fn redact_and_budget_code_changes(
     (display, all)
 }
 
+/// Result of staging a single push request through [`Runner::stage_push_request_for_node`].
+#[derive(Debug, Clone)]
+pub struct NodePushStageOutcome {
+    pub branch: String,
+    pub head_sha: Option<String>,
+    pub state: String,
+    pub pr_url: Option<String>,
+    pub error: Option<String>,
+    pub already_settled: bool,
+}
+
 impl Runner {
     /// Whether this runner's scripts must ignore global git config.
     pub fn isolates_git(&self) -> bool {
@@ -577,6 +588,145 @@ impl Runner {
     /// the microVM backend implements, as true).
     pub fn uses_host_git_auth(&self) -> bool {
         self.backend.name() == "microvm"
+    }
+
+    /// Stages a single `push_requests` row for a Node Link `TurnJobKind::PushStage`
+    /// job, performing host-side git staging on microVM backends, evaluating PR
+    /// quality gates (reusing `pr_gate_cache` when provided), and auto-shipping
+    /// when enabled and gates pass.
+    pub async fn stage_push_request_for_node(
+        &self,
+        cancel: &tokio_util::sync::CancellationToken,
+        run_id: Uuid,
+        push_request_id: Uuid,
+        pr_gate_cache: Option<std::sync::Arc<super::pr_gates::PrGateTier2Cache>>,
+    ) -> Result<NodePushStageOutcome, String> {
+        let ctx = Ctx::new(cancel.clone());
+        let mut c = self.load(run_id).await.map_err(|e| e.to_string())?;
+        c.pr_gate_cache = pr_gate_cache;
+        let chat = cancellable(&ctx, async {
+            qc::chat_session_for_run(&self.pool, Some(c.run.id))
+                .await
+                .map_err(db)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "chat session not found for run".to_string())?;
+
+        let reqs = cancellable(&ctx, async {
+            staging_push_requests(&self.pool, chat.id).await.map_err(db)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(req) = reqs.into_iter().find(|r| r.id == push_request_id) else {
+            return Ok(NodePushStageOutcome {
+                branch: String::new(),
+                head_sha: None,
+                state: "already_settled".to_string(),
+                pr_url: None,
+                error: None,
+                already_settled: true,
+            });
+        };
+        let repos = cancellable(&ctx, async {
+            qrepo::chat_repositories(&self.pool, chat.id)
+                .await
+                .map_err(db)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let token_res = self.git_token(&c).await;
+        let token = match &token_res {
+            Err(err) => {
+                let msg = format!("Couldn't read the GitHub token: {err}");
+                self.fail_push_request(&ctx, &req, &msg).await;
+                return Ok(NodePushStageOutcome {
+                    branch: req.branch,
+                    head_sha: None,
+                    state: "failed".to_string(),
+                    pr_url: None,
+                    error: Some(msg),
+                    already_settled: true,
+                });
+            }
+            Ok(t) if t.is_empty() => {
+                let msg = "No GitHub token: add git:pat in Settings → Connections & secrets, then ask again.".to_string();
+                self.fail_push_request(&ctx, &req, &msg).await;
+                return Ok(NodePushStageOutcome {
+                    branch: req.branch,
+                    head_sha: None,
+                    state: "failed".to_string(),
+                    pr_url: None,
+                    error: Some(msg),
+                    already_settled: true,
+                });
+            }
+            Ok(t) => t.as_str(),
+        };
+        let dir = repos
+            .iter()
+            .rfind(|r| r.repo_url == req.repo_url)
+            .map(|r| r.directory.clone())
+            .unwrap_or_default();
+        let url = https_url(&req.repo_url);
+        let Some(url) = url.filter(|_| !dir.is_empty()) else {
+            let msg =
+                "Vesper only pushes github.com repositories attached to this chat.".to_string();
+            self.fail_push_request(&ctx, &req, &msg).await;
+            return Ok(NodePushStageOutcome {
+                branch: req.branch,
+                head_sha: None,
+                state: "failed".to_string(),
+                pr_url: None,
+                error: Some(msg),
+                already_settled: true,
+            });
+        };
+        let staged = match self.stage(&ctx, &c, &req, &dir, &url, token).await {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::warn!(id = %req.id, branch = %req.branch, %err, "stage push request");
+                self.fail_push_request(&ctx, &req, &err).await;
+                return Ok(NodePushStageOutcome {
+                    branch: req.branch,
+                    head_sha: None,
+                    state: "failed".to_string(),
+                    pr_url: None,
+                    error: Some(err),
+                    already_settled: true,
+                });
+            }
+        };
+        self.event(
+            &ctx,
+            c.run.id,
+            "lifecycle",
+            json!({"state": "push_staged", "request": req.id, "branch": req.branch}),
+        )
+        .await;
+        let auto_shipped = self.auto_ship(&ctx, &staged, token).await;
+        let latest = crate::store::code_review::get_push_request(
+            &self.pool,
+            staged.id,
+            staged.workspace_id,
+            staged.user_id,
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(staged);
+        Ok(NodePushStageOutcome {
+            branch: latest.branch,
+            head_sha: latest.head_sha,
+            state: if auto_shipped {
+                latest.state
+            } else {
+                "pending".to_string()
+            },
+            pr_url: latest.pr_url,
+            error: latest.error,
+            already_settled: true,
+        })
     }
 
     /// Stages what the chat asked to push, at the end of a turn. A request
