@@ -29,7 +29,7 @@ use vesper_proto::runner_node::{
     NodePowerState, RepoCheckoutSpec, ServerFrame, TurnJobKind, TurnJobRequest,
 };
 use vesper_realtime::local_lease::{LeaseError, LocalLeaseCoordinator};
-use vesper_realtime::node_lease::{ConnectedNodeSnapshot, NodeLeaseCoordinator};
+use vesper_realtime::node_lease::{ConnectedNodeSnapshot, NodeLeaseCoordinator, NodeLeaseError};
 use vesper_runner::agents::store::{
     CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
 };
@@ -1145,6 +1145,10 @@ async fn dispatch_node_work_once(
         sync_connected_node_to_db(pool, snap).await;
     }
 
+    // Claims are otherwise renewed only by node heartbeats, which stop while the
+    // host sleeps. Renew every turn the coordinator still holds so
+    // `requeue_interrupted` does not flip a live turn back to pending.
+    renew_leased_turn_claims(pool, leases).await;
     let _ = qr::requeue_interrupted(pool, None).await;
     let _ = qr::requeue_starting(pool, None).await;
 
@@ -3023,6 +3027,33 @@ async fn promote_queued_runs_via_scheduler(
     }
 }
 
+async fn renew_leased_turn_claims(pool: &PgPool, leases: &NodeLeaseCoordinator) {
+    let uuids: Vec<Uuid> = leases
+        .leased_turn_ids()
+        .iter()
+        .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+        .collect();
+    if uuids.is_empty() {
+        return;
+    }
+    let expires_at = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
+    // A leased turn already flipped back to pending is still running on the
+    // node: restore it. It needs a token, or `requeue_interrupted` treats it
+    // as an unowned row and requeues it again.
+    let _ = sqlx::query(
+        "UPDATE run_turns \
+         SET status = 'running', \
+             process_started_at = coalesce(process_started_at, now()), \
+             execution_token = coalesce(execution_token, uuid_v7()), \
+             execution_expires_at = $2 \
+         WHERE id = ANY($1::uuid[]) AND status IN ('running', 'pending')",
+    )
+    .bind(&uuids)
+    .bind(expires_at)
+    .execute(pool)
+    .await;
+}
+
 async fn dispatch_turns_via_scheduler(
     pool: &PgPool,
     compiler: &TurnCompiler,
@@ -3032,6 +3063,13 @@ async fn dispatch_turns_via_scheduler(
     cancel: &CancellationToken,
 ) {
     let mut local_exclusions = excluded_run_ids.to_vec();
+    // Runs whose turn a node already holds are busy; never re-claim them.
+    local_exclusions.extend(
+        leases
+            .leased_run_ids()
+            .iter()
+            .filter_map(|raw| Uuid::parse_str(raw.trim()).ok()),
+    );
 
     while !cancel.is_cancelled() {
         let exec_token = Uuid::now_v7();
@@ -3097,7 +3135,8 @@ async fn dispatch_turns_via_scheduler(
                 );
                 requeue_claimed_turn(pool, claimed.turn.id).await;
                 let _ = release_node_turn_slot(pool, &node_id).await;
-                return;
+                local_exclusions.push(run.id);
+                continue;
             }
         };
 
@@ -3105,16 +3144,50 @@ async fn dispatch_turns_via_scheduler(
             .assign_turn(&node_id, compiled, leases.lease_ttl_secs())
             .await
         {
-            tracing::warn!(
-                node_id = %node_id,
-                run_id = %run.id,
-                turn_id = %claimed.turn.id,
-                %err,
-                "failed to assign compiled turn to runner node; requeuing"
-            );
-            requeue_claimed_turn(pool, claimed.turn.id).await;
-            let _ = release_node_turn_slot(pool, &node_id).await;
-            return;
+            match err {
+                NodeLeaseError::TurnAlreadyAssigned(_) => {
+                    // The node is already running this turn: keep the claim and
+                    // give back the slot this claim reserved.
+                    tracing::debug!(
+                        node_id = %node_id,
+                        run_id = %run.id,
+                        turn_id = %claimed.turn.id,
+                        "turn already leased to runner node; skipping"
+                    );
+                    let _ = release_node_turn_slot(pool, &node_id).await;
+                    local_exclusions.push(run.id);
+                    continue;
+                }
+                NodeLeaseError::NodeNotConnected(_)
+                | NodeLeaseError::ChannelClosed(_)
+                | NodeLeaseError::NodeDraining(_)
+                | NodeLeaseError::NodeOnBattery(_)
+                | NodeLeaseError::NoCapacity(_) => {
+                    tracing::warn!(
+                        node_id = %node_id,
+                        run_id = %run.id,
+                        turn_id = %claimed.turn.id,
+                        %err,
+                        "failed to assign compiled turn to runner node; requeuing"
+                    );
+                    requeue_claimed_turn(pool, claimed.turn.id).await;
+                    let _ = release_node_turn_slot(pool, &node_id).await;
+                    return;
+                }
+                _ => {
+                    tracing::warn!(
+                        node_id = %node_id,
+                        run_id = %run.id,
+                        turn_id = %claimed.turn.id,
+                        %err,
+                        "failed to assign compiled turn to runner node; requeuing"
+                    );
+                    requeue_claimed_turn(pool, claimed.turn.id).await;
+                    let _ = release_node_turn_slot(pool, &node_id).await;
+                    local_exclusions.push(run.id);
+                    continue;
+                }
+            }
         }
     }
 }
@@ -3909,6 +3982,176 @@ mod tests {
 
         bg_cancel.cancel();
         workers.stop().await;
+        db.close().await;
+    }
+
+    /// Sleep/wake regression: a turn the coordinator still holds must not be
+    /// requeued and re-claimed in a loop that starves other pending turns.
+    #[tokio::test]
+    async fn dispatch_tick_keeps_leased_turn_running_and_dispatches_others() {
+        use vesper_core::auth::hash_password;
+        use vesper_core::config::BlobConfig;
+        use vesper_db::testdb;
+        use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats};
+        use vesper_realtime::node_lease::NodeRegistration;
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+            .await
+            .expect("seed database");
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact_bucket = "artifacts".to_owned();
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec![artifact_bucket.clone(), "run-logs".to_owned()],
+            artifact_bucket: artifact_bucket.clone(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+        let runs = Arc::new(vesper_http::runs_service(
+            pool.clone(),
+            Arc::clone(&blobs),
+            |_| {},
+        ));
+
+        let leases = NodeLeaseCoordinator::new();
+        let mut node_handle = leases
+            .register_node(NodeRegistration {
+                node_id: "node-sleep-test".into(),
+                workspace_id: me.workspace_id,
+                name: "Sleep Test Node".into(),
+                hostname: "sleep.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: Vec::new(),
+                slot_limit: 4,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: "0.2.0".into(),
+                running_turn_ids: Vec::new(),
+            })
+            .expect("register node");
+
+        let compiler =
+            TurnCompiler::with_secret_box(pool.clone(), None, "http://localhost:8000".to_owned())
+                .with_blobs(Arc::clone(&blobs), artifact_bucket);
+        let local_slot: SharedLocalLeases = Arc::new(StdRwLock::new(None));
+        let cancel = CancellationToken::new();
+
+        async fn post(
+            runs: &vesper_runner::runs::Service,
+            me: &vesper_db::identity::User,
+            t: &str,
+        ) {
+            let chat = runs
+                .start_chat(
+                    me.workspace_id,
+                    me.id,
+                    vesper_runner::runs::chat::ChatInput {
+                        title: t.into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("start chat");
+            let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+            msg_in.body = t.into();
+            runs.post_chat_message(me.workspace_id, me.id, chat.id, msg_in)
+                .await
+                .expect("send chat message");
+        }
+        async fn status(pool: &PgPool, id: Uuid) -> (String, bool) {
+            sqlx::query_as(
+                "SELECT status, coalesce(execution_expires_at > now(), false) \
+                 FROM run_turns WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("turn status")
+        }
+
+        // Turn A is dispatched and leased to the node.
+        post(&runs, &me, "turn a").await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        let a_id = match node_handle.rx.try_recv().expect("AssignTurn for A") {
+            ServerFrame::AssignTurn { spec, .. } => spec.turn_id,
+            other => panic!("expected AssignTurn, got {other:?}"),
+        };
+        let a: Uuid = a_id.parse().expect("turn uuid");
+        assert!(leases.is_turn_assigned(&a_id));
+
+        // Turn B arrives later.
+        post(&runs, &me, "turn b").await;
+
+        // Case 1: post-sleep state, requeued to pending while still leased.
+        sqlx::query(
+            "UPDATE run_turns SET status = 'pending', execution_token = NULL, \
+             execution_expires_at = NULL WHERE id = $1",
+        )
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("flip A to pending");
+        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        assert_eq!(status(&pool, a).await.0, "running");
+        let b_id = match node_handle.rx.try_recv().expect("AssignTurn for B") {
+            ServerFrame::AssignTurn { spec, .. } => spec.turn_id,
+            other => panic!("expected AssignTurn, got {other:?}"),
+        };
+        assert_ne!(b_id, a_id, "A must not be assigned twice");
+        let b: Uuid = b_id.parse().expect("turn uuid");
+        assert_eq!(status(&pool, b).await.0, "running");
+
+        // A further tick leaves both alone and sends nothing.
+        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        assert_eq!(status(&pool, a).await.0, "running");
+        assert!(node_handle.rx.try_recv().is_err());
+
+        // Case 2: claim expired but not yet requeued; a tick renews it in place
+        // (same token and start time) rather than requeuing and re-claiming it.
+        let before: (Option<Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+            "SELECT execution_token, process_started_at FROM run_turns WHERE id = $1",
+        )
+        .bind(a)
+        .fetch_one(&pool)
+        .await
+        .expect("A claim before");
+        assert!(before.0.is_some(), "restored turn must carry a token");
+        sqlx::query(
+            "UPDATE run_turns SET execution_expires_at = now() - interval '5 minutes' \
+             WHERE id = $1",
+        )
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("expire A claim");
+        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        assert_eq!(status(&pool, a).await, ("running".to_owned(), true));
+        let after: (Option<Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+            "SELECT execution_token, process_started_at FROM run_turns WHERE id = $1",
+        )
+        .bind(a)
+        .fetch_one(&pool)
+        .await
+        .expect("A claim after");
+        assert_eq!(after, before, "renewal must not re-claim the turn");
+        assert!(node_handle.rx.try_recv().is_err());
+
         db.close().await;
     }
 
