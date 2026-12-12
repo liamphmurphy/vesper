@@ -1,0 +1,24 @@
+# VCS & local developer / worktree state
+.git
+.env
+.env.*
+.dev
+.vesper-run
+.claude
+.DS_Store
+
+# Build outputs & staged caches
+rust/target
+macos/staged
+macos/build
+macos/.build
+node_modules
+**/node_modules
+__pycache__
+**/__pycache__
+*.py[cod]
+**/*.rs.bk
+
+# Large local blobs & disk images
+*.blob
+**/*.blob
