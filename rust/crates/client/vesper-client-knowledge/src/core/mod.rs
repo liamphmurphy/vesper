@@ -6,6 +6,7 @@
 pub mod api_helpers;
 pub mod bases;
 pub mod folder_sync;
+pub mod folder_sync_three_way;
 pub mod inbox;
 pub mod print;
 pub mod shell;
