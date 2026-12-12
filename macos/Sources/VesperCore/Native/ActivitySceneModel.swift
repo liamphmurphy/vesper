@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import VesperClient
 
 /// Every activity scene a chat turn can show: the 59 `ChatStatusKind` values ported from the web's
 /// `chat-ui.ts`, `script`, the ten feature scenes in `rust/vesper-client/src/scenes/catalog/features.rs`, and `machine`.
@@ -96,32 +97,12 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
 }
 
 /// CSS token color names referenced by scene elements (`tokens.css` & `globals.css`).
-public enum SceneColorToken: String, Sendable, Equatable, Hashable {
-    case accent
-    case stateDone = "state-done"
-    case stateProgress = "state-progress"
-    case text
-    case textTertiary = "text-tertiary"
-    case surface
-    case surfaceRaised = "surface-raised"
-    case surfaceSunken = "surface-sunken"
-    case borderSubtle = "border-subtle"
-    case borderStrong = "border-strong"
-}
+public typealias SceneColorToken = ScColorToken
 
 /// Resolved sRGB color palette for scene rendering, seeded from `ThemeTokens` with `tokens.css` defaults.
-public struct ActivityScenePalette: Sendable, Equatable {
-    public var accent: RGBA
-    public var stateDone: RGBA
-    public var stateProgress: RGBA
-    public var text: RGBA
-    public var textTertiary: RGBA
-    public var surface: RGBA
-    public var surfaceRaised: RGBA
-    public var surfaceSunken: RGBA
-    public var borderSubtle: RGBA
-    public var borderStrong: RGBA
+public typealias ActivityScenePalette = ScScenePalette
 
+extension ScScenePalette {
     public static let dark = ActivityScenePalette(
         accent: RGBA(hex: "#9B8CFF")!,
         stateDone: RGBA(hex: "#4CB782")!,
@@ -148,42 +129,20 @@ public struct ActivityScenePalette: Sendable, Equatable {
         borderStrong: RGBA(hex: "#DEDAEA")!
     )
 
-    public init(
-        accent: RGBA,
-        stateDone: RGBA,
-        stateProgress: RGBA,
-        text: RGBA,
-        textTertiary: RGBA,
-        surface: RGBA,
-        surfaceRaised: RGBA,
-        surfaceSunken: RGBA,
-        borderSubtle: RGBA,
-        borderStrong: RGBA
-    ) {
-        self.accent = accent
-        self.stateDone = stateDone
-        self.stateProgress = stateProgress
-        self.text = text
-        self.textTertiary = textTertiary
-        self.surface = surface
-        self.surfaceRaised = surfaceRaised
-        self.surfaceSunken = surfaceSunken
-        self.borderSubtle = borderSubtle
-        self.borderStrong = borderStrong
-    }
-
     public init(theme: ThemeTokens) {
         let fallback = theme.mode == .dark ? Self.dark : Self.light
-        self.accent = theme.color("accent") ?? fallback.accent
-        self.stateDone = theme.color("state-done") ?? fallback.stateDone
-        self.stateProgress = theme.color("state-progress") ?? fallback.stateProgress
-        self.text = theme.color("text") ?? fallback.text
-        self.textTertiary = theme.color("text-tertiary") ?? fallback.textTertiary
-        self.surface = theme.color("surface") ?? fallback.surface
-        self.surfaceRaised = theme.color("surface-raised") ?? fallback.surfaceRaised
-        self.surfaceSunken = theme.color("surface-sunken") ?? fallback.surfaceSunken
-        self.borderSubtle = theme.color("border-subtle") ?? fallback.borderSubtle
-        self.borderStrong = theme.color("border-strong") ?? fallback.borderStrong
+        self.init(
+            accent: theme.color("accent") ?? fallback.accent,
+            stateDone: theme.color("state-done") ?? fallback.stateDone,
+            stateProgress: theme.color("state-progress") ?? fallback.stateProgress,
+            text: theme.color("text") ?? fallback.text,
+            textTertiary: theme.color("text-tertiary") ?? fallback.textTertiary,
+            surface: theme.color("surface") ?? fallback.surface,
+            surfaceRaised: theme.color("surface-raised") ?? fallback.surfaceRaised,
+            surfaceSunken: theme.color("surface-sunken") ?? fallback.surfaceSunken,
+            borderSubtle: theme.color("border-subtle") ?? fallback.borderSubtle,
+            borderStrong: theme.color("border-strong") ?? fallback.borderStrong
+        )
     }
 
     public func resolve(_ token: SceneColorToken) -> RGBA {
@@ -202,40 +161,15 @@ public struct ActivityScenePalette: Sendable, Equatable {
     }
 }
 
-public enum SceneTransformOrigin: Sendable, Equatable {
-    case zero
-    case center
-    case leftCenter
-    case centerBottom
-    case leftBottom
-    case point(x: Double, y: Double)
-}
+public typealias SceneTransformOrigin = ScTransformOrigin
+public typealias SceneLineCap = ScLineCap
+public typealias SceneLineJoin = ScLineJoin
+public typealias SceneTextAnchor = ScTextAnchor
+public typealias ScenePoint = ScPoint
 
-public enum SceneLineCap: Sendable, Equatable {
-    case butt
-    case round
-    case square
-}
-
-public enum SceneLineJoin: Sendable, Equatable {
-    case miter
-    case round
-    case bevel
-}
-
-public enum SceneTextAnchor: Sendable, Equatable {
-    case start
-    case middle
-    case end
-}
-
-public struct ScenePoint: Sendable, Equatable {
-    public var x: Double
-    public var y: Double
-
+extension ScPoint {
     public init(_ x: Double, _ y: Double) {
-        self.x = x
-        self.y = y
+        self.init(x: x, y: y)
     }
 }
 
