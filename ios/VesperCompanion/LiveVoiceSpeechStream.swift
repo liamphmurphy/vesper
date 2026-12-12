@@ -23,7 +23,7 @@ enum LiveVoiceSpeechStream {
     /// The server's PCM sample rate when it doesn't say.
     static let defaultSampleRate = 24_000
     /// Bytes per batch handed to the player: 50 ms at 24 kHz, well under the jitter buffer.
-    private static let batchBytes = 2_400
+    private static let batchBytes = Int(lvPcmBatchBytes(sampleRate: UInt32(defaultSampleRate), frameMs: 50))
     private static let maxErrorBytes = 16 * 1024
 
     static func request(client: APIClient, chatId: String, messageId: String) throws -> URLRequest {
@@ -57,32 +57,61 @@ enum LiveVoiceSpeechStream {
             return
         }
 
-        guard http.statusCode == 200 else {
+        let decision = lvSpeechStreamClassifyResponse(
+            statusCode: UInt16(clamping: http.statusCode),
+            sampleRateHeader: http.value(forHTTPHeaderField: "X-Speech-Sample-Rate")
+        )
+        switch decision.kind {
+        case .audio:
+            await onStart(.audio(sampleRate: Int(decision.sampleRate)))
+        case .limited:
             let body = await collect(bytes, limit: maxErrorBytes)
-            switch http.statusCode {
-            case 429: await onStart(.limited(SpeechLimitMessage.from(body)))
-            case 409: await onStart(.refused(APIClient.errorMessage(status: 409, body: body)))
-            default: await onStart(.failed)
-            }
+            await onStart(.limited(SpeechLimitMessage.from(body)))
+            return
+        case .refused:
+            let body = await collect(bytes, limit: maxErrorBytes)
+            await onStart(.refused(APIClient.errorMessage(status: 409, body: body)))
+            return
+        case .failed:
+            await onStart(.failed)
             return
         }
-        let rate = Int(http.value(forHTTPHeaderField: "X-Speech-Sample-Rate") ?? "") ?? defaultSampleRate
-        await onStart(.audio(sampleRate: rate))
 
-        var batch = Data()
-        batch.reserveCapacity(batchBytes)
+        let targetBatchBytes = lvPcmBatchBytes(sampleRate: decision.sampleRate, frameMs: 50)
+        var pending = Data()
+        var incoming = Data()
+        incoming.reserveCapacity(Int(targetBatchBytes))
         do {
             for try await byte in bytes {
-                batch.append(byte)
-                if batch.count >= batchBytes {
-                    guard await onChunk(batch) else { return }
-                    batch.removeAll(keepingCapacity: true)
+                incoming.append(byte)
+                if incoming.count >= Int(targetBatchBytes) {
+                    let framed = lvPcmChunkBytes(
+                        pending: pending,
+                        incoming: incoming,
+                        batchBytes: targetBatchBytes,
+                        flush: false
+                    )
+                    pending = framed.remainder
+                    incoming.removeAll(keepingCapacity: true)
+                    for chunk in framed.chunks {
+                        guard await onChunk(chunk) else { return }
+                    }
                 }
             }
         } catch {
             // Cancelled or cut off: play what arrived, the player ends the clip there.
         }
-        if !batch.isEmpty, !Task.isCancelled { _ = await onChunk(batch) }
+        if !Task.isCancelled, (!pending.isEmpty || !incoming.isEmpty) {
+            let flushed = lvPcmChunkBytes(
+                pending: pending,
+                incoming: incoming,
+                batchBytes: targetBatchBytes,
+                flush: true
+            )
+            for chunk in flushed.chunks {
+                _ = await onChunk(chunk)
+            }
+        }
     }
 
     private static func collect(_ bytes: URLSession.AsyncBytes, limit: Int) async -> Data {

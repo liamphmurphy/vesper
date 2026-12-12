@@ -85,27 +85,25 @@ struct CustomAppRuntimeView: View {
     }
 
     private var currentNav: String? {
-        let items = navItems
-        if let activeNav, items.contains(where: { $0.id == activeNav }) {
-            return activeNav
-        }
-        return items.first?.id
+        wbCustomAppResolveActiveNav(navIds: navItems.map(\.id), activeNav: activeNav)
     }
 
     private var runtimeError: String? {
         guard let app, let err = runtimeErrorState,
-              err.seq == app.currentSeq, err.reload == reloadKey else { return nil }
+              wbCustomAppIsStateCurrent(stateSeq: Int64(err.seq), stateReload: Int64(err.reload), appSeq: Int64(app.currentSeq), reloadKey: Int64(reloadKey)) else { return nil }
         return err.message
     }
 
     private var headApproval: PendingApproval? {
         guard let app else { return nil }
-        return pendingApprovals.first { $0.seq == app.currentSeq && $0.reload == reloadKey }
+        let items = pendingApprovals.map { WbCustomAppApprovalItem(id: $0.id, seq: Int64($0.seq), reload: Int64($0.reload)) }
+        guard let headId = wbCustomAppHeadApprovalId(items: items, currentSeq: Int64(app.currentSeq), reloadKey: Int64(reloadKey)) else { return nil }
+        return pendingApprovals.first { $0.id == headId }
     }
 
     private var activeDockPrompt: PendingDockPrompt? {
         guard let app, let pending = pendingDockPrompt,
-              pending.seq == app.currentSeq, pending.reload == reloadKey else { return nil }
+              wbCustomAppIsStateCurrent(stateSeq: Int64(pending.seq), stateReload: Int64(pending.reload), appSeq: Int64(app.currentSeq), reloadKey: Int64(reloadKey)) else { return nil }
         return pending
     }
 
@@ -580,23 +578,22 @@ struct CustomAppRuntimeView: View {
             hostController.closeProxyWS(connId: connId, code: code, reason: reason)
 
         case .wsOpen(let connId, let url, let protocols):
-            let mode = app.capabilities["app.ws:outbound"] ?? .denied
-            if mode == .allowed {
+            switch wbCustomAppEvaluateCapability(mode: Self.wbCapabilityMode(app.capabilities["app.ws:outbound"]), slug: app.slug, capability: "app.ws:outbound") {
+            case .allow:
                 hostController.openProxyWS(connId: connId, slug: app.slug, url: url, protocols: protocols, approved: false)
-            } else if mode == .denied {
-                let err = "capability app.ws:outbound is denied for custom app \"\(app.slug)\""
+            case .deny(let err):
                 hostController.postWSFailure(connId: connId, code: 1008, message: err)
-            } else {
+            case .requireApproval:
                 enqueueApproval(.ws(seq: app.currentSeq, reload: reloadKey, connId: connId, url: url, protocols: protocols))
             }
 
         case .image(let reqId, let url):
-            let mode = app.capabilities["app.http:outbound"] ?? .denied
-            if mode == .allowed {
+            switch wbCustomAppEvaluateCapability(mode: Self.wbCapabilityMode(app.capabilities["app.http:outbound"]), slug: app.slug, capability: "app.http:outbound") {
+            case .allow:
                 hostController.fetchProxyImage(reqId: reqId, slug: app.slug, url: url, approved: false)
-            } else if mode == .denied {
-                hostController.postResponse(id: reqId, ok: false, error: "capability app.http:outbound is denied for custom app \"\(app.slug)\"")
-            } else {
+            case .deny(let err):
+                hostController.postResponse(id: reqId, ok: false, error: err)
+            case .requireApproval:
                 enqueueApproval(.image(seq: app.currentSeq, reload: reloadKey, reqId: reqId, url: url))
             }
 
@@ -605,12 +602,12 @@ struct CustomAppRuntimeView: View {
              .osClipboardWrite(let reqId, _),
              .osFilePick(let reqId, _, _, _):
             guard let cap = msg.osCapability else { return }
-            let mode = app.capabilities[cap.rawValue] ?? .denied
-            if mode == .denied {
-                hostController.postResponse(id: reqId, ok: false, error: "capability \(cap.rawValue) is denied for custom app \"\(app.slug)\"")
-            } else if mode == .requiresApproval {
+            switch wbCustomAppEvaluateCapability(mode: Self.wbCapabilityMode(app.capabilities[cap.rawValue]), slug: app.slug, capability: cap.rawValue) {
+            case .deny(let err):
+                hostController.postResponse(id: reqId, ok: false, error: err)
+            case .requireApproval:
                 enqueueApproval(.os(seq: app.currentSeq, reload: reloadKey, reqId: reqId, msg: msg, capability: cap.rawValue, summary: msg.osApprovalSummary ?? "Allow \(cap.rawValue)"))
-            } else {
+            case .allow:
                 Task { await executeOSAction(msg, app: app) }
             }
 
@@ -660,13 +657,21 @@ struct CustomAppRuntimeView: View {
         }
     }
 
+    private static func wbCapabilityMode(_ mode: API.CustomAppCapabilityMode?) -> WbCustomAppCapabilityMode {
+        switch mode ?? .denied {
+        case .allowed: .allowed
+        case .requiresApproval: .requiresApproval
+        case .denied: .denied
+        default: .denied
+        }
+    }
+
     private func shouldRefetchSchema(for body: API.CustomAppInvokeRequest) -> Bool {
-        let ddlPattern = #"\b(create|alter|drop)\b"#
         if body.kind == .sql, let q = body.query {
-            return q.range(of: ddlPattern, options: [.regularExpression, .caseInsensitive]) != nil
+            return wbCustomAppContainsSqlDdl(queries: [q])
         }
         if body.kind == .sqlBatch, let stmts = body.statements {
-            return stmts.contains { $0.query.range(of: ddlPattern, options: [.regularExpression, .caseInsensitive]) != nil }
+            return wbCustomAppContainsSqlDdl(queries: stmts.map(\.query))
         }
         return false
     }
@@ -839,7 +844,7 @@ struct CustomAppRuntimeView: View {
                         return
                     }
                     activeHlsStreamId = stream.id
-                    let url = stream.lanUrl.isEmpty ? stream.loopbackUrl : stream.lanUrl
+                    let url = wbCustomAppSelectRelayUrl(lanUrl: stream.lanUrl, loopbackUrl: stream.loopbackUrl)
                     hostController.playVideo(
                         provider: .hls,
                         embedURL: url,
@@ -863,7 +868,7 @@ struct CustomAppRuntimeView: View {
                         return
                     }
                     activeLocalRelayId = relay.id
-                    let url = relay.lanUrl.isEmpty ? relay.loopbackUrl : relay.lanUrl
+                    let url = wbCustomAppSelectRelayUrl(lanUrl: relay.lanUrl, loopbackUrl: relay.loopbackUrl)
                     hostController.playVideo(
                         provider: .local,
                         embedURL: url,
@@ -981,20 +986,7 @@ struct CustomAppRuntimeView: View {
     }
 
     private func sfSymbolForAppIcon(_ icon: String) -> String {
-        switch icon {
-        case "dollar": "dollarsign.circle"
-        case "board": "rectangle.3.group"
-        case "graph": "point.3.connected.trianglepath.dotted"
-        case "bolt": "bolt"
-        case "compass": "compass.drawing"
-        case "briefcase": "briefcase"
-        case "server": "server.rack"
-        case "clock": "clock"
-        case "tickets": "ticket"
-        case "gamepad": "gamecontroller"
-        case "dice": "dice"
-        default: "square.grid.2x2"
-        }
+        wbCustomAppSfSymbolForIcon(icon: icon)
     }
 }
 
@@ -1313,35 +1305,35 @@ private struct CustomAppPermissionsInspectorView: View {
     }
 
     private func addNixPackages(app: API.CustomAppDetail) {
-        let names = nixInput.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init).filter { !$0.isEmpty }
-        guard !names.isEmpty else { return }
-        for pkg in names where !CustomAppBridgeLogic.isValidNixPackage(pkg) {
-            errorText = "Invalid Nix package name: \"\(pkg)\""
+        switch wbCustomAppParseNixPackages(input: nixInput) {
+        case .empty:
             return
+        case .invalid(let error):
+            errorText = error
+            return
+        case .ok(_, let capabilityKeys):
+            var next = app.capabilities
+            for key in capabilityKeys { next[key] = .allowed }
+            nixInput = ""
+            errorText = nil
+            mutate(API.UpdateCustomApp(capabilities: next))
         }
-        var next = app.capabilities
-        for pkg in names { next["nix:\(pkg)"] = .allowed }
-        nixInput = ""
-        errorText = nil
-        mutate(API.UpdateCustomApp(capabilities: next))
     }
 
     private func addMount(app: API.CustomAppDetail) {
-        let parts = mountInput.split(separator: "=", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
-        guard parts.count == 2, CustomAppBridgeLogic.isValidMountName(parts[0]),
-              !parts[1].isEmpty, CustomAppBridgeLogic.isValidHostMountPath(parts[1]) else {
-            errorText = "Enter name=/absolute/path or name=~/path"
+        switch wbCustomAppParseMountInput(input: mountInput) {
+        case .invalid(let error):
+            errorText = error
             return
+        case .ok(let name, let path):
+            mountInput = ""
+            errorText = nil
+            setMount(name: name, path: path, app: app)
         }
-        mountInput = ""
-        errorText = nil
-        setMount(name: parts[0], path: parts[1], app: app)
     }
 
     private func setMount(name: String, path: String, app: API.CustomAppDetail) {
-        var next = app.mounts ?? [:]
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { next.removeValue(forKey: name) } else { next[name] = trimmed }
+        let next = wbCustomAppApplyMount(mounts: app.mounts ?? [:], name: name, path: path)
         mutate(API.UpdateCustomApp(mounts: next))
     }
 
@@ -1358,13 +1350,12 @@ private struct CustomAppPermissionsInspectorView: View {
             defer { syncingNix = false }
             do {
                 let status = try await context.store.mutate(API.syncCustomAppNixProfile(slug: slug))
-                if status.materialized {
-                    nixSyncMessage = "Materialized \(status.packages.count) package(s)"
-                } else if !status.pendingApproval.isEmpty {
-                    nixSyncMessage = "\(status.pendingApproval.count) package(s) awaiting approval"
-                } else {
-                    nixSyncMessage = status.message ?? "Profile up to date"
-                }
+                nixSyncMessage = wbCustomAppFormatNixSyncStatus(
+                    materialized: status.materialized,
+                    packageCount: UInt32(status.packages.count),
+                    pendingApprovalCount: UInt32(status.pendingApproval.count),
+                    message: status.message
+                )
             } catch {
                 errorText = (error as? APIError)?.userMessage ?? error.localizedDescription
             }

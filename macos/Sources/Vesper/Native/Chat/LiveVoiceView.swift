@@ -181,8 +181,19 @@ final class LiveVoiceSession {
     }
 
     private func checkForPause() {
-        guard LiveVoiceTurn.utteranceEnded(transcript: speech.transcript, lastChange: speech.lastChange, now: Date(), settled: speech.settled) else { return }
-        endUtterance()
+        let decision = lvTickDecision(
+            phase: turn.phase,
+            transcript: speech.transcript,
+            lastChangeEpochSecs: speech.lastChange.timeIntervalSince1970,
+            nowEpochSecs: Date().timeIntervalSince1970,
+            settled: speech.settled,
+            micLevel: speech.level,
+            peakLevel: 0,
+            allowBargeIn: false
+        )
+        if decision.action == .endUtterance {
+            endUtterance()
+        }
     }
 
     /// Closes the microphone, waits for the transcriber's final text and sends it.
@@ -224,28 +235,47 @@ final class LiveVoiceSession {
     }
 
     private func scheduleReopenIfNeeded(from prevPhase: LiveVoiceTurn.Phase) {
-        if turn.phase != .listening || chat.speaking || chat.revealing {
+        let decision = lvReopenDecision(
+            prevPhase: prevPhase,
+            currentPhase: turn.phase,
+            resumeCooldown: turn.resumeCooldown,
+            speaking: chat.speaking,
+            revealing: chat.revealing
+        )
+        switch decision.action {
+        case .cancel:
             reopenTask?.cancel()
             reopenTask = nil
             coolingDown = false
-            return
-        }
-        guard prevPhase != .listening, turn.resumeCooldown > 0 else { return }
-        reopenTask?.cancel()
-        coolingDown = true
-        let delay = turn.resumeCooldown
-        reopenTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, !self.ended else { return }
-            self.coolingDown = false
-            self.reopenTask = nil
-            self.syncMicrophone()
+        case .schedule:
+            reopenTask?.cancel()
+            coolingDown = true
+            let delay = decision.delaySecs
+            reopenTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, !self.ended else { return }
+                self.coolingDown = false
+                self.reopenTask = nil
+                self.syncMicrophone()
+            }
+        case .keep:
+            break
         }
     }
 
     /// The microphone is open exactly while it's the person's turn and the persona isn't speaking.
     private func syncMicrophone() {
-        let open = ready && !micPaused && turn.phase == .listening && !coolingDown && !chat.speaking && !chat.revealing && speech.problem == nil
+        let open = lvShouldMicBeOpen(input: LvMicInput(
+            ready: ready,
+            muted: micPaused,
+            suspended: false,
+            hasProblem: speech.problem != nil,
+            phase: turn.phase,
+            coolingDown: coolingDown,
+            speaking: chat.speaking,
+            revealing: chat.revealing,
+            allowBargeIn: false
+        ))
         if open && !speech.listening {
             speech.start()
         } else if !open && speech.listening {

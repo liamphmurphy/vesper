@@ -323,8 +323,7 @@ final class NeedsYouStore {
     }
 
     func recordOutcome(_ decision: WarRoomDecisionEntry, outcome: WarRoomOutcome, notes: String) async -> Bool {
-        let trimmed = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = RecordWarRoomOutcomeRequest(outcome: outcome.rawValue, outcomeNotes: trimmed.isEmpty ? nil : trimmed)
+        let body = RecordWarRoomOutcomeRequest(outcome: outcome.rawValue, outcomeNotes: shNeedsYouNormalizeNotes(notes: notes))
         return await perform(decision.id) { _ = try await $0.send(WarRoomAPI.recordOutcome(decisionId: decision.id, body: body)) }
     }
 }

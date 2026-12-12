@@ -120,9 +120,45 @@ final class ImportModel {
     }
 
     /// Whether the person has to say what to do with the archive's secrets.
-    var needsKeyChoice: Bool { (inspection?.hasEncryptedSecrets ?? false) && !(inspection?.matchesCurrentKey ?? false) }
+    var needsKeyChoice: Bool {
+        shImportNeedsKeyChoice(
+            hasEncryptedSecrets: inspection?.hasEncryptedSecrets ?? false,
+            matchesCurrentKey: inspection?.matchesCurrentKey ?? false
+        )
+    }
+
+    var importPlan: ShImportPlan {
+        shImportPlan(
+            hasEncryptedSecrets: inspection?.hasEncryptedSecrets ?? false,
+            matchesCurrentKey: inspection?.matchesCurrentKey ?? false,
+            choice: choice == .useKey ? .useKey : .drop,
+            keyText: keyText,
+            isScratch: scratch
+        )
+    }
 
     private var scratch: Bool { AuxWindows.isScratchRun }
+
+    private func apply(_ transition: ShImportTransition) {
+        passwordError = transition.passwordError
+        keyError = transition.keyError
+        switch transition.phase {
+        case .inspecting: phase = .inspecting
+        case .password: phase = .password
+        case .review: phase = .review
+        case .working(let message): phase = .working(message)
+        case .failed(let message): phase = .failed(message)
+        case .done: phase = .done
+        }
+    }
+
+    private func summary(for insp: BackupInspection) -> ShImportInspectionSummary {
+        ShImportInspectionSummary(
+            needsPassword: insp.needsPassword,
+            hasEncryptedSecrets: insp.hasEncryptedSecrets,
+            matchesCurrentKey: insp.matchesCurrentKey
+        )
+    }
 
     /// The key this Mac's stack uses (what `matchesCurrentKey` is measured against).
     private func currentKey() -> String? {
@@ -137,39 +173,25 @@ final class ImportModel {
             let insp = try await BackupImport.inspect(
                 vesperBin: resources.vesperBin, archive: archive.path, currentKey: currentKey(), backupPassword: pw
             )
-            if insp.needsPassword {
-                passwordError = nil
-                phase = .password
-            } else {
-                inspection = insp
-                phase = .review
-            }
+            if !insp.needsPassword { inspection = insp }
+            apply(shImportTransition(event: .inspectSucceeded(summary: summary(for: insp))))
         } catch {
-            phase = .failed(error.localizedDescription)
+            apply(shImportTransition(event: .inspectFailed(error: error.localizedDescription)))
         }
     }
 
     func unlock() async {
-        guard !backupPassword.isEmpty else {
-            passwordError = "Enter the backup password."
-            return
-        }
-        passwordError = nil
-        phase = .working("Unlocking the backup…")
+        let start = shImportTransition(event: .unlockRequested(password: backupPassword))
+        apply(start)
+        guard start.shouldRunUnlock else { return }
         do {
             let insp = try await BackupImport.inspect(
                 vesperBin: resources.vesperBin, archive: archive.path, currentKey: currentKey(), backupPassword: backupPassword
             )
-            if insp.needsPassword {
-                phase = .password
-                passwordError = "Enter the backup password."
-                return
-            }
-            inspection = insp
-            phase = .review
+            if !insp.needsPassword { inspection = insp }
+            apply(shImportTransition(event: .unlockSucceeded(summary: summary(for: insp))))
         } catch {
-            phase = .password
-            passwordError = error.localizedDescription
+            apply(shImportTransition(event: .unlockFailed(error: error.localizedDescription)))
         }
     }
 
@@ -177,54 +199,52 @@ final class ImportModel {
         guard let app, inspection != nil else { return }
         keyError = nil
         let pw = backupPassword.isEmpty ? nil : backupPassword
+        let plan = importPlan
         var key: String?
-        var drop = false
-        if needsKeyChoice {
-            if choice == .drop {
-                drop = true
-            } else {
-                do { key = try SecretsKeyStore.validate(keyText) } catch { keyError = "That isn't a secrets key. It's 32 bytes, base64 encoded."; return }
-                phase = .working("Checking the key…")
-                let check = try? await BackupImport.inspect(
-                    vesperBin: resources.vesperBin, archive: archive.path, currentKey: key, backupPassword: pw
-                )
-                guard check?.matchesCurrentKey == true else {
-                    phase = .review
-                    keyError = "That key doesn't match this backup."
-                    return
-                }
+        if plan.needsKeyValidation {
+            do { key = try SecretsKeyStore.validate(keyText) } catch {
+                apply(shImportTransition(event: .keyValidationFailed))
+                return
             }
-        } else if inspection?.hasEncryptedSecrets == true {
+            apply(shImportTransition(event: .keyCheckStarted))
+            let check = try? await BackupImport.inspect(
+                vesperBin: resources.vesperBin, archive: archive.path, currentKey: key, backupPassword: pw
+            )
+            guard check?.matchesCurrentKey == true else {
+                apply(shImportTransition(event: .keyMismatch))
+                return
+            }
+        } else if plan.useCurrentKey {
             key = currentKey()
         }
         if await aux?.hasActiveRuns() == true, !confirmActiveRuns() { phase = .review; return }
 
-        phase = .working("Stopping Vesper…")
+        apply(shImportTransition(event: .stepStopping))
         await stack.stop()
-        phase = .working("Importing the backup… this can take a few minutes.")
+        apply(shImportTransition(event: .stepImporting))
         do {
             try await BackupImport.run(
                 vesperBin: resources.vesperBin, postgresBinDir: resources.postgresBinDir,
-                dataDirectory: stack.dataDirectory.path, archive: archive.path, secretsKey: key, dropSecrets: drop,
+                dataDirectory: stack.dataDirectory.path, archive: archive.path, secretsKey: key, dropSecrets: plan.dropSecrets,
                 backupPassword: pw
             )
         } catch {
-            phase = .working("Restarting Vesper…")
+            apply(shImportTransition(event: .stepRestarting))
             await stack.start()
-            phase = .failed(error.localizedDescription)
+            apply(shImportTransition(event: .importFailed(error: error.localizedDescription)))
             return
         }
-        if let key, needsKeyChoice, !scratch {
+        if let key, plan.saveKeyToKeychain {
             // The imported data is sealed with this key; the stack reads it from the Keychain on start.
             do { _ = try SecretsKeyStore(dataDirectory: stack.dataDirectory).save(key) } catch {
-                phase = .failed("The backup was imported, but its secrets key couldn't be saved to the Keychain: \(error.localizedDescription)")
+                apply(shImportTransition(event: .keychainSaveFailed(error: error.localizedDescription)))
                 return
             }
         }
-        phase = .working("Starting Vesper…")
+        apply(shImportTransition(event: .stepStarting))
         app.settings.reload()
         await stack.start()
-        phase = .done
+        apply(shImportTransition(event: .importCompleted))
     }
 
     private func confirmActiveRuns() -> Bool {
@@ -345,7 +365,7 @@ struct ImportBackupView: View {
                 Button("Cancel") { model.finish() }.keyboardShortcut(.cancelAction)
                 Button("Import") { Task { await model.runImport() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.needsKeyChoice && model.choice == .useKey && model.keyText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!model.importPlan.canStartImport)
             }
         }
     }

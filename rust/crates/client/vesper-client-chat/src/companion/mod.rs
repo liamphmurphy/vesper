@@ -6,6 +6,7 @@ pub mod connection;
 pub mod knowledge;
 pub mod live_activity;
 pub mod live_voice;
+pub mod live_voice_engine;
 pub mod models;
 pub mod navigation;
 pub mod needs_you;

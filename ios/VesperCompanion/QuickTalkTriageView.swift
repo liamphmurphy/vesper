@@ -283,22 +283,29 @@ struct QuickTalkTriageView: View {
             let resp = try await client.send(API.listInbox())
             pendingNeedsYou = resp.items.filter { $0.needsYou && !$0.resolved }
         }
-        var target: API.InboxItem?
-        if let code, let triage = try? await client.listMessagingBridgeTriage(),
-           let match = triage.first(where: { $0.code.caseInsensitiveCompare(code) == .orderedSame }) {
-            target = pendingNeedsYou.first(where: { $0.id == "\(match.itemKind):\(match.itemId)" })
+        let triageEntries: [ShVoiceTriageEntry]
+        if code != nil, let triage = try? await client.listMessagingBridgeTriage() {
+            triageEntries = triage.map { ShVoiceTriageEntry(code: $0.code, itemKind: $0.itemKind, itemId: $0.itemId) }
+        } else {
+            triageEntries = []
         }
-        if target == nil {
-            target = pendingNeedsYou.first(where: { $0.id.hasPrefix("approval:") })
+        let pending = pendingNeedsYou.map {
+            ShVoicePendingItem(id: $0.id, title: $0.title, needsYou: $0.needsYou, resolved: $0.resolved)
         }
-        guard let item = target, item.id.hasPrefix("approval:") else {
-            return "There are no pending approvals to \(approve ? "approve" : "decline")."
+        switch shVoiceTriageResolveApproval(
+            pendingItems: pending,
+            triageEntries: triageEntries,
+            spokenCode: code,
+            approve: approve
+        ) {
+        case .nonePending(let spokenMessage):
+            return spokenMessage
+        case .resolved(let itemId, let approvalId, _, let spokenMessage):
+            let decision: API.DecideApprovalDecision = approve ? .approve : .deny
+            _ = try await client.send(API.decideApproval(id: approvalId, decision: decision))
+            pendingNeedsYou.removeAll { $0.id == itemId }
+            return spokenMessage
         }
-        let approvalId = String(item.id.dropFirst("approval:".count))
-        let decision: API.DecideApprovalDecision = approve ? .approve : .deny
-        _ = try await client.send(API.decideApproval(id: approvalId, decision: decision))
-        pendingNeedsYou.removeAll { $0.id == item.id }
-        return "\(approve ? "Approved" : "Declined") \(item.title)."
     }
 
     private func speakAndRelisten(_ text: String) {
