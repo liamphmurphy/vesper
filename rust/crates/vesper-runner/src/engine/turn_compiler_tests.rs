@@ -7,7 +7,7 @@ struct MapSecretReader {
 }
 
 impl MapSecretReader {
-    fn new(items: impl IntoIterator<Item = (&'static str, &'static str)>) -> Arc<dyn SecretReader> {
+    fn arc(items: impl IntoIterator<Item = (&'static str, &'static str)>) -> Arc<dyn SecretReader> {
         Arc::new(Self {
             entries: items
                 .into_iter()
@@ -60,7 +60,7 @@ fn mcp_url_formats_trailing_slashes_cleanly() {
 #[tokio::test]
 async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
     let ws = Uuid::now_v7();
-    let reader = MapSecretReader::new([
+    let reader = MapSecretReader::arc([
         ("SECRETS_KEY", "master-encryption-key-must-never-leak"),
         ("harness:anthropic", "sk-ant-api03-secret"),
         ("harness:openai", "sk-proj-openai-secret"),
@@ -161,7 +161,7 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
 async fn claude_oauth_token_maps_to_claude_code_oauth_env() {
     let ws = Uuid::now_v7();
     let oauth_tok = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123456789";
-    let reader = MapSecretReader::new([("harness:anthropic", oauth_tok)]);
+    let reader = MapSecretReader::arc([("harness:anthropic", oauth_tok)]);
     let broker = JitSecretBroker::new(Some(reader));
 
     let bundle = broker
@@ -334,7 +334,7 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
     .unwrap();
 
     let turn_id = Uuid::now_v7();
-    let reader = MapSecretReader::new([
+    let reader = MapSecretReader::arc([
         ("SECRETS_KEY", "never-expose-this"),
         ("harness:anthropic", "sk-ant-compiled"),
         ("harness:openai", "sk-openai-excluded"),

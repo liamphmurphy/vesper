@@ -293,13 +293,10 @@ async fn authenticate_owner_request(
     }
 }
 
-async fn read_json_body<T: serde::de::DeserializeOwned>(
+async fn read_json_body<T: serde::de::DeserializeOwned + Default>(
     body: Body,
     allow_empty_default: bool,
-) -> Result<T, ApiError>
-where
-    T: Default,
-{
+) -> Result<T, ApiError> {
     let bytes = to_bytes(body, MAX_JSON_BODY_BYTES).await.map_err(|_| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -1634,7 +1631,7 @@ mod tests {
         .unwrap();
         let turn_id: Uuid = sqlx::query_scalar(
             "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
-             VALUES ($1, 1, 'dispatch', 'Solve ticket', 'running') RETURNING id",
+             VALUES ($1, 1, 'start', 'Solve ticket', 'running') RETURNING id",
         )
         .bind(run.id)
         .fetch_one(&env.db.pool)

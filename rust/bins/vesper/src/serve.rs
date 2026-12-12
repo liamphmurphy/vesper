@@ -139,7 +139,8 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
         cancel: bg_cancel.clone(),
     })
-    .await;
+    .await
+    .with_node_leases(Arc::clone(&state.node_leases), cfg.public_url.clone());
     state.anonymous_api = cfg.no_sign_in;
     let exe_dir = std::env::current_exe()
         .ok()

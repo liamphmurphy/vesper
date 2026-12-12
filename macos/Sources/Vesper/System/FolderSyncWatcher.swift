@@ -174,8 +174,8 @@ final class FolderSyncWatcher {
         }
     }
 
-    private static let maxMarkdownBytes = 2 * 1024 * 1024
-    private static let maxScannedFiles = 2_000
+    nonisolated private static let maxMarkdownBytes = 2 * 1024 * 1024
+    nonisolated private static let maxScannedFiles = 2_000
 
     private let engine = KnFolderSyncEngine.withDefaults()
     private var client: APIClient?

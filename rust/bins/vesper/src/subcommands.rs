@@ -1353,7 +1353,8 @@ async fn run_app_with_db(
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
         cancel: bg_cancel.clone(),
     })
-    .await;
+    .await
+    .with_node_leases(Arc::clone(&state.node_leases), cfg.public_url.clone());
 
     if let Some(sb) = &secret_box {
         state = state.with_secret_box(Arc::clone(sb));

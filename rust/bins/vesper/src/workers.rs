@@ -1102,7 +1102,7 @@ async fn enqueue_control_plane_job_run(
 
     let inserted = sqlx::query(
         "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
-         VALUES ($1, 1, 'dispatch', $2, 'pending')",
+         VALUES ($1, 1, 'start', $2, 'pending')",
     )
     .bind(run.id)
     .bind(prompt)
@@ -1605,7 +1605,7 @@ async fn promote_queued_run_for_node(
 
     let _ = sqlx::query(
         "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
-         SELECT $1, 1, 'dispatch', coalesce(resolved_spec->>'prompt', ''), 'pending' \
+         SELECT $1, 1, 'start', coalesce(resolved_spec->>'prompt', ''), 'pending' \
          FROM runs \
          WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM run_turns WHERE run_id = $1)",
     )
@@ -2371,17 +2371,11 @@ mod tests {
             )
             .await
             .expect("start chat");
-        runs.send_chat_message(
-            me.workspace_id,
-            me.id,
-            chat.id,
-            vesper_runner::runs::chat::ChatSendInput {
-                body: "Hello compute node!".into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("send chat message");
+        let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg_in.body = "Hello compute node!".into();
+        runs.post_chat_message(me.workspace_id, me.id, chat.id, msg_in)
+            .await
+            .expect("send chat message");
 
         let assigned = tokio::time::timeout(Duration::from_secs(5), node_handle.rx.recv())
             .await

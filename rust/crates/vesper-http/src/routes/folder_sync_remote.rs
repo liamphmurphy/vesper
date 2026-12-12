@@ -132,8 +132,8 @@ struct BatchConflictSuggestionOp {
     page_id: Option<Uuid>,
     #[serde(default)]
     local_content: String,
-    #[serde(default)]
-    remote_version_id: Option<Uuid>,
+    #[serde(default, rename = "remote_version_id")]
+    _remote_version_id: Option<Uuid>,
     #[serde(default)]
     disk_sha256: Option<String>,
     #[serde(default)]
@@ -437,7 +437,7 @@ async fn apply_folder_sync_batch(
                     });
                     report.pulled += 1;
                 }
-                Err(AppError::Conflict(_)) => {
+                Err(AppError::Conflict { .. }) => {
                     // Concurrent remote edit raced after manifest fetch -> automatically convert to review suggestion!
                     let latest =
                         find_visible_note_by_path(&state.pool, ws, uid, &page_path).await?;
@@ -879,7 +879,7 @@ async fn find_visible_note_by_id(
            AND artifact_visible(audience, owner_user_id, $3::uuid)",
         links::resolve::ARTIFACT_COLUMNS
     );
-    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(&sql))
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(page_id)
         .bind(ws)
         .bind(viewer)
@@ -1013,7 +1013,7 @@ async fn find_locked_note_tx(
         links::resolve::ARTIFACT_COLUMNS
     );
     if let Some(pid) = hint_page_id
-        && let Some(found) = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(&lock_sql))
+        && let Some(found) = sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(lock_sql.as_str()))
             .bind(pid)
             .bind(ws)
             .bind(viewer)
@@ -1031,7 +1031,7 @@ async fn find_locked_note_tx(
     let Some(found) = by_path else {
         return Ok(None);
     };
-    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(&lock_sql))
+    sqlx::query_as::<_, Artifact>(sqlx::AssertSqlSafe(lock_sql.as_str()))
         .bind(found.id)
         .bind(ws)
         .bind(viewer)
