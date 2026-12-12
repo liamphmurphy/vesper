@@ -2,7 +2,6 @@ import Foundation
 import VesperClient
 
 /// Governs which API responses may be persisted to the local-first SQLite read cache.
-/// Secrets, credentials, auth flows, transient streams, and temporary chats are NEVER written to disk.
 public enum QueryCachePolicy {
     public static let maxEntryBytes = Int(qsMaxEntryBytes())
 
@@ -10,123 +9,77 @@ public enum QueryCachePolicy {
         qsIsCacheable(method: method, segments: key.segments)
     }
 
-    /// Sanitizes JSON payloads before persisting and discovers temporary chat IDs that must never hit disk.
-    /// Returns `nil` when the response must be excluded from disk cache.
     public static func sanitize(
         key: QueryKey,
         data: Data,
         excludedChatIDs: inout Set<String>,
         newlyExcludedChatIDs: inout [String]
     ) -> Data? {
-        let result = qsSanitizePayload(
-            segments: key.segments,
-            data: data,
-            excludedChatIds: Array(excludedChatIDs)
-        )
-        for chatID in result.newlyExcludedChatIds {
-            if excludedChatIDs.insert(chatID).inserted {
-                newlyExcludedChatIDs.append(chatID)
-            }
+        let result = qsSanitizePayload(segments: key.segments, data: data, excludedChatIds: Array(excludedChatIDs))
+        for chatID in result.newlyExcludedChatIds where excludedChatIDs.insert(chatID).inserted {
+            newlyExcludedChatIDs.append(chatID)
         }
         return result.payload
     }
 }
 
-/// Compact local SQLite snapshot cache backing `QueryStore` for sub-150ms cold starts and offline reads.
-/// Backed by Rust `QsSnapshotCache` (`rusqlite` in WAL mode with `0600` permissions, namespace isolation,
-/// temporary-chat purging, and automatic LRU size capping).
+/// Thin Sendable wrapper around Rust `QsSnapshotCache` (`rusqlite` WAL mode, `0600` permissions).
 public final class QuerySnapshotCache: @unchecked Sendable {
     private let cache: QsSnapshotCache
 
-    public init?(databaseURL: URL, namespace: String = "local", maxBytes: Int = 64 * 1024 * 1024) {
-        let clamped = UInt64(max(1024 * 1024, maxBytes))
+    init(cache: QsSnapshotCache) {
+        self.cache = cache
+    }
+
+    public convenience init?(databaseURL: URL, namespace: String = "local", maxBytes: Int = 64 * 1024 * 1024) {
         guard let opened = try? QsSnapshotCache.open(
             path: databaseURL.path,
             namespace: namespace,
-            maxBytes: clamped
-        ) else {
-            return nil
-        }
-        self.cache = opened
+            maxBytes: UInt64(max(1024 * 1024, maxBytes))
+        ) else { return nil }
+        self.init(cache: opened)
     }
 
-    /// Creates an in-memory SQLite snapshot cache (useful for tests and ephemeral sessions).
-    public init?(inMemoryNamespace namespace: String = "local", maxBytes: Int = 64 * 1024 * 1024) {
-        let clamped = UInt64(max(1024 * 1024, maxBytes))
+    public convenience init?(inMemoryNamespace namespace: String = "local", maxBytes: Int = 64 * 1024 * 1024) {
         guard let opened = try? QsSnapshotCache.openInMemory(
             namespace: namespace,
-            maxBytes: clamped
-        ) else {
-            return nil
-        }
-        self.cache = opened
+            maxBytes: UInt64(max(1024 * 1024, maxBytes))
+        ) else { return nil }
+        self.init(cache: opened)
     }
 
-    public var currentNamespace: String {
-        cache.currentNamespace()
-    }
+    public var currentNamespace: String { cache.currentNamespace() }
+    public var hasAnyEntries: Bool { cache.hasAnyEntries() }
+    public var entryCount: Int { Int(cache.count()) }
+    public var totalBytes: Int { Int(cache.totalBytes()) }
 
-    public func switchNamespace(_ next: String) {
-        cache.switchNamespace(next: next)
-    }
-
-    /// True when at least one cached snapshot exists in the active namespace.
-    public var hasAnyEntries: Bool {
-        cache.hasAnyEntries()
-    }
-
-    public var entryCount: Int {
-        Int(cache.count())
-    }
-
-    public var totalBytes: Int {
-        Int(cache.totalBytes())
-    }
+    public func switchNamespace(_ next: String) { cache.switchNamespace(next: next) }
 
     public func load(key: QueryKey) -> (data: Data, updatedAt: Date)? {
-        guard let snap = cache.loadForKey(key: key.description, segments: key.segments) else {
-            return nil
+        cache.loadForKey(key: key.description, segments: key.segments).map {
+            ($0.data, Date(timeIntervalSince1970: Double($0.updatedAtMs) / 1000.0))
         }
-        return (snap.data, Date(timeIntervalSince1970: Double(snap.updatedAtMs) / 1000.0))
     }
 
     public func save(key: QueryKey, method: String = "GET", data: Data, updatedAt: Date = Date()) {
-        let updatedAtMs = Int64((updatedAt.timeIntervalSince1970 * 1000.0).rounded())
         _ = try? cache.saveWithPolicy(
-            key: key.description,
-            method: method,
-            segments: key.segments,
-            bytes: data,
-            updatedAtMs: updatedAtMs
+            key: key.description, method: method, segments: key.segments, bytes: data,
+            updatedAtMs: Int64((updatedAt.timeIntervalSince1970 * 1000.0).rounded())
         )
     }
 
-    public func remove(key: QueryKey) {
-        _ = try? cache.remove(key: key.description)
-    }
-
-    public func removePrefix(_ prefix: String) {
-        _ = try? cache.removePrefix(prefix: prefix)
-    }
-
-    public func purgeChat(id: String) {
-        _ = try? cache.removeChatEntries(chatId: id)
-    }
+    public func remove(key: QueryKey) { _ = try? cache.remove(key: key.description) }
+    public func removePrefix(_ prefix: String) { _ = try? cache.removePrefix(prefix: prefix) }
+    public func purgeChat(id: String) { _ = try? cache.removeChatEntries(chatId: id) }
 
     public func purgeOlderThan(_ cutoff: Date) {
-        let cutoffMs = Int64((cutoff.timeIntervalSince1970 * 1000.0).rounded())
-        _ = try? cache.purgeOlderThan(cutoffMs: cutoffMs)
+        _ = try? cache.purgeOlderThan(cutoffMs: Int64((cutoff.timeIntervalSince1970 * 1000.0).rounded()))
     }
 
     public func pruneToBudget(maxBytes: Int, targetRatio: Double = 0.85) {
         _ = try? cache.pruneToBudget(maxBytes: UInt64(max(0, maxBytes)), targetRatio: targetRatio)
     }
 
-    public func clearNamespace(_ target: String? = nil) {
-        _ = try? cache.clearNamespace(target: target)
-    }
-
-    public func clearAll() {
-        _ = try? cache.clear()
-    }
+    public func clearNamespace(_ target: String? = nil) { _ = try? cache.clearNamespace(target: target) }
+    public func clearAll() { _ = try? cache.clear() }
 }

@@ -284,7 +284,7 @@ public final class ChatStreamStore {
     public private(set) var streams: [String: ChatStreamingTurn] = [:]
     public private(set) var ephemeralRunEvents: [String: [ChatRunEvent]] = [:]
 
-    @ObservationIgnored private let core = CsStreamStore()
+    @ObservationIgnored private let core: CsStreamStore
     @ObservationIgnored private let throttleInterval: Duration
     @ObservationIgnored private let now: () -> Date
     static let maxTrackedStreams = 64
@@ -293,10 +293,19 @@ public final class ChatStreamStore {
 
     var lastStreamedReplyCount: Int { Int(core.lastStreamedReplyCount()) }
 
-    public init(
+    public convenience init(
         throttleInterval: Duration = .milliseconds(33),
         now: @escaping () -> Date = Date.init
     ) {
+        self.init(core: CsStreamStore(), throttleInterval: throttleInterval, now: now)
+    }
+
+    init(
+        core: CsStreamStore,
+        throttleInterval: Duration = .milliseconds(33),
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.core = core
         self.throttleInterval = throttleInterval
         self.now = now
     }
@@ -360,26 +369,7 @@ public final class ChatStreamStore {
                 nowEpoch: now().timeIntervalSince1970,
                 forceFlush: throttleInterval == .zero
             )
-            for evictedChatId in result.evictedChatIds {
-                if let evictedTurn = streams.removeValue(forKey: evictedChatId) {
-                    evictedTurn.cancel()
-                }
-            }
-            guard result.applied, let meta = result.turn else { return }
-            let turn: ChatStreamingTurn
-            if let existing = streams[delta.chatId] {
-                turn = existing
-            } else {
-                turn = ChatStreamingTurn(
-                    chatId: delta.chatId,
-                    runId: meta.runId,
-                    turnId: meta.turnId,
-                    throttleInterval: throttleInterval,
-                    storeCore: core
-                )
-                streams[delta.chatId] = turn
-            }
-            turn.apply(meta: meta, appendedDelta: delta.delta, shouldFlushNow: result.shouldFlushNow)
+            applyDeltaResult(result, delta: delta)
             return
         }
         if let push = event.runEvent {
@@ -392,32 +382,76 @@ public final class ChatStreamStore {
                     payloadJson: Self.encodePayload(push.payload)
                 )
             )
-            switch result.action {
-            case .pruned:
-                ephemeralRunEvents.removeValue(forKey: push.runId)
-            case .appended(let syntheticSeq, let coalescedPrGateProgress, let trimmedPrefixCount):
-                var list = ephemeralRunEvents[push.runId] ?? []
-                if coalescedPrGateProgress {
-                    list.removeAll { ev in
-                        ev.type == "lifecycle"
-                            && ev.payload["state"]?.stringValue == "pr_gates"
-                            && ev.payload["phase"]?.stringValue == "progress"
-                    }
-                }
-                list.append(ChatRunEvent(
-                    seq: Int(syntheticSeq),
-                    type: push.eventType,
-                    at: push.at,
-                    payload: push.payload
-                ))
-                if trimmedPrefixCount > 0 {
-                    list.removeFirst(min(Int(trimmedPrefixCount), list.count))
-                }
-                ephemeralRunEvents[push.runId] = list
+            applyRunEventResult(result, push: push)
+        }
+    }
+
+    /// Reconciles Swift `@Observable` stream state from a `CrClientRuntime.applyServerEvent` outcome
+    /// without re-applying the event to the shared Rust `CsStreamStore`.
+    func applyRuntimeOutcome(_ outcome: CrSseLineOutcome, event: ServerEvent) {
+        if outcome.isReset {
+            for turn in streams.values { turn.cancel() }
+            streams.removeAll()
+            ephemeralRunEvents.removeAll()
+            return
+        }
+        if let delta = event.chatDelta, let result = outcome.chatDeltaResult {
+            applyDeltaResult(result, delta: delta)
+        }
+        if let push = event.runEvent, let result = outcome.runEventResult {
+            applyRunEventResult(result, push: push)
+        }
+    }
+
+    private func applyDeltaResult(_ result: CsIncrementalDeltaResult, delta: ChatDeltaPayload) {
+        for evictedChatId in result.evictedChatIds {
+            if let evictedTurn = streams.removeValue(forKey: evictedChatId) {
+                evictedTurn.cancel()
             }
-            for evictedRunId in result.evictedRunIds {
-                ephemeralRunEvents.removeValue(forKey: evictedRunId)
+        }
+        guard result.applied, let meta = result.turn else { return }
+        let turn: ChatStreamingTurn
+        if let existing = streams[delta.chatId] {
+            turn = existing
+        } else {
+            turn = ChatStreamingTurn(
+                chatId: delta.chatId,
+                runId: meta.runId,
+                turnId: meta.turnId,
+                throttleInterval: throttleInterval,
+                storeCore: core
+            )
+            streams[delta.chatId] = turn
+        }
+        turn.apply(meta: meta, appendedDelta: delta.delta, shouldFlushNow: result.shouldFlushNow)
+    }
+
+    private func applyRunEventResult(_ result: CsApplyRunEventResult, push: RunEventPushPayload) {
+        switch result.action {
+        case .pruned:
+            ephemeralRunEvents.removeValue(forKey: push.runId)
+        case .appended(let syntheticSeq, let coalescedPrGateProgress, let trimmedPrefixCount):
+            var list = ephemeralRunEvents[push.runId] ?? []
+            if coalescedPrGateProgress {
+                list.removeAll { ev in
+                    ev.type == "lifecycle"
+                        && ev.payload["state"]?.stringValue == "pr_gates"
+                        && ev.payload["phase"]?.stringValue == "progress"
+                }
             }
+            list.append(ChatRunEvent(
+                seq: Int(syntheticSeq),
+                type: push.eventType,
+                at: push.at,
+                payload: push.payload
+            ))
+            if trimmedPrefixCount > 0 {
+                list.removeFirst(min(Int(trimmedPrefixCount), list.count))
+            }
+            ephemeralRunEvents[push.runId] = list
+        }
+        for evictedRunId in result.evictedRunIds {
+            ephemeralRunEvents.removeValue(forKey: evictedRunId)
         }
     }
 
