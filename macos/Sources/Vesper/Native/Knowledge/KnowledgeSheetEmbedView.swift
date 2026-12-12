@@ -179,12 +179,11 @@ struct InlineSheetRangeBlockView: View {
         defer { isLoading = false }
 
         do {
-            result = try await client.send(
-                SheetsDataAPI.queryRange(
-                    workbookId: spec.workbookId,
-                    sheet: spec.sheet,
-                    range: spec.range
-                )
+            result = try await SheetsDataAPI.queryRange(
+                workbookId: spec.workbookId,
+                sheet: spec.sheet,
+                range: spec.range,
+                using: client
             )
         } catch is CancellationError {
             return
@@ -225,7 +224,7 @@ struct InlineSheetChartBlockView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: evaluated?.chart.chartType.sfSymbol ?? "chart.bar")
+                Image(systemName: evaluated?.chart.resolvedChartType.sfSymbol ?? "chart.bar")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(p.accent)
 
@@ -322,8 +321,10 @@ struct InlineSheetChartBlockView: View {
         defer { isLoading = false }
 
         do {
-            evaluated = try await client.send(
-                SheetsDataAPI.evaluateChart(workbookId: spec.workbookId, chartId: chartId)
+            evaluated = try await SheetsDataAPI.evaluateChart(
+                workbookId: spec.workbookId,
+                chartId: chartId,
+                using: client
             )
         } catch is CancellationError {
             return
@@ -351,11 +352,11 @@ struct SheetNativeChartView: View {
             if isEmptyData {
                 emptyState
             } else {
-                if showLegend && evaluated.chart.chartType != .pie && evaluated.chart.chartType != .waterfall && evaluated.series.count > 1 {
+                if showLegend && evaluated.chart.resolvedChartType != .pie && evaluated.chart.resolvedChartType != .waterfall && evaluated.series.count > 1 {
                     seriesLegend
                 }
 
-                switch evaluated.chart.chartType {
+                switch evaluated.chart.resolvedChartType {
                 case .line:
                     axisDecorated(lineChart)
                 case .bar:
@@ -374,7 +375,7 @@ struct SheetNativeChartView: View {
     }
 
     private var isEmptyData: Bool {
-        switch evaluated.chart.chartType {
+        switch evaluated.chart.resolvedChartType {
         case .waterfall:
             return evaluated.waterfall.isEmpty && evaluated.categories.isEmpty
         case .pie:
@@ -386,7 +387,7 @@ struct SheetNativeChartView: View {
 
     private var emptyState: some View {
         VStack(spacing: 6) {
-            Image(systemName: evaluated.chart.chartType.sfSymbol)
+            Image(systemName: evaluated.chart.resolvedChartType.sfSymbol)
                 .font(.system(size: 20, weight: .light))
                 .foregroundStyle(theme.palette.tertiaryText)
             Text("No numeric data in range")
@@ -397,14 +398,14 @@ struct SheetNativeChartView: View {
         .frame(height: max(120, height * 0.7))
     }
 
-    private func seriesColor(for series: SheetChartSeries, index: Int) -> Color {
+    private func seriesColor(for series: ApiSheetChartSeries, index: Int) -> Color {
         if let hint = Color(cssHex: series.colorHint) {
             return hint
         }
         return viz.seriesColor(at: index)
     }
 
-    private func sliceColor(for slice: SheetPieSlice, index: Int) -> Color {
+    private func sliceColor(for slice: ApiSheetPieSlice, index: Int) -> Color {
         if let hint = Color(cssHex: slice.colorHint) {
             return hint
         }

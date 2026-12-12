@@ -70,11 +70,15 @@ pub(crate) fn install_mcp_extensions(state: &AppState, deps: Deps) -> Deps {
     services.db_studio = customapps::db_studio_service(state);
     services.github_pr = github_prs::github_service();
 
+    let shared_services = Arc::new(services);
     deps = deps
-        .with_services(Arc::new(services))
+        .with_services(Arc::clone(&shared_services))
         .with_codegraph_provider(Arc::new(crate::ExplorerMcpAdapter {
             explorer: state.codegraph_explorer(),
         }));
+    if let Some(caller) = crate::build_connector_caller(&shared_services) {
+        deps = deps.with_connector_caller(caller);
+    }
 
     if deps.local_models.is_none() {
         let mut svc = LocalModelService::new(pool.clone());
