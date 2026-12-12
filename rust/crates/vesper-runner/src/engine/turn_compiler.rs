@@ -27,11 +27,19 @@ use super::prepare::{chat_commit_author, populate_harness_credentials_into};
 use super::runner_lifecycle::short_id;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
+use crate::localmodel::locality::{
+    is_private_tailnet_url, validate_local_only_privacy_target, validate_local_only_provider,
+};
+use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
+use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::is_chat_purpose;
 use crate::store::chat_spaces::list_chat_space_repositories;
 use crate::store::models::{ChatSession, Run, RunTurn};
 use crate::store::{chat as qc, repositories as qrepo, runs as qs};
+
+/// Error returned by [`TurnCompiler::compile`].
+pub type TurnCompileError = AppError;
 
 /// Default workspace rule path materialized for every compiled turn.
 pub const PRIMARY_RULES_FILE_PATH: &str = ".agents/rules/vesper-01.md";
@@ -189,9 +197,35 @@ pub struct CompileTurnInput {
     pub system_append: Option<String>,
     pub resume_session_id: Option<String>,
     pub checkpoint_branch: Option<String>,
+    pub hydrate_from_checkpoint_override: Option<bool>,
     pub scopes: Vec<String>,
     pub policy_mode: LocalPolicyMode,
     pub timeout_secs: Option<u64>,
+}
+
+impl Default for CompileTurnInput {
+    fn default() -> Self {
+        Self {
+            run_id: Uuid::nil(),
+            turn_id: Uuid::nil(),
+            workspace_id: Uuid::nil(),
+            agent_id: None,
+            chat_id: None,
+            dispatched_by_user_id: None,
+            seq: 1,
+            prompt: String::new(),
+            harness: String::new(),
+            model: None,
+            effort: None,
+            system_append: None,
+            resume_session_id: None,
+            checkpoint_branch: None,
+            hydrate_from_checkpoint_override: None,
+            scopes: Vec::new(),
+            policy_mode: LocalPolicyMode::VmAuto,
+            timeout_secs: None,
+        }
+    }
 }
 
 impl CompileTurnInput {
@@ -219,6 +253,7 @@ impl CompileTurnInput {
             system_append: None,
             resume_session_id: run.harness_session_id.clone(),
             checkpoint_branch: run.checkpoint_branch.clone(),
+            hydrate_from_checkpoint_override: None,
             scopes: Vec::new(),
             policy_mode: LocalPolicyMode::VmAuto,
             timeout_secs: None,
@@ -398,6 +433,51 @@ pub struct TurnCompiler {
     artifact_bucket: String,
 }
 
+fn match_local_provider_for_model<'a>(
+    providers: &'a [LocalProvider],
+    model: &str,
+) -> Option<&'a LocalProvider> {
+    let trimmed = model.trim();
+    let matches_exact = |p: &&LocalProvider| {
+        !trimmed.is_empty()
+            && (p.default_model == trimmed
+                || p.fast_model == trimmed
+                || p.deep_model == trimmed
+                || p.discovered_models.iter().any(|dm| dm.id == trimmed))
+    };
+    let has_any_model = |p: &&LocalProvider| {
+        !p.default_model.is_empty()
+            || !p.fast_model.is_empty()
+            || !p.deep_model.is_empty()
+            || !p.discovered_models.is_empty()
+    };
+
+    let enabled: Vec<&LocalProvider> = providers.iter().filter(|p| p.enabled).collect();
+    let found_enabled = match trimmed.to_ascii_lowercase().as_str() {
+        "fast" => enabled
+            .iter()
+            .copied()
+            .find(|p| !p.fast_model.is_empty())
+            .or_else(|| enabled.iter().copied().find(has_any_model)),
+        "deep" => enabled
+            .iter()
+            .copied()
+            .find(|p| !p.deep_model.is_empty())
+            .or_else(|| enabled.iter().copied().find(has_any_model)),
+        "" | "default" => enabled
+            .iter()
+            .copied()
+            .find(|p| !p.default_model.is_empty())
+            .or_else(|| enabled.iter().copied().find(has_any_model)),
+        _ => enabled
+            .iter()
+            .copied()
+            .find(matches_exact)
+            .or_else(|| enabled.first().copied()),
+    };
+    found_enabled.or_else(|| providers.iter().find(matches_exact))
+}
+
 impl TurnCompiler {
     #[must_use]
     pub fn new(
@@ -447,12 +527,18 @@ impl TurnCompiler {
     }
 
     /// Compiles a claimed turn into a self-contained [`PreparedTurnSpec`]:
+    /// - Enforces fail-closed `local_only` locality locks before minting tokens or revealing secrets
     /// - Mints a scoped per-turn `vsp_…` run token (`TOKEN_KIND_RUN`)
     /// - Resolves attached repositories into `Vec<RepoCheckoutSpec>`
     /// - Resolves turn attachments into `Vec<AttachmentDigest>` (with SHA-256 CAS digests)
     /// - Generates `.agents/rules/vesper-01.md` rules and checkpoint hydration flags
     /// - Brokers turn-scoped credentials via [`JitSecretBroker`] without `SECRETS_KEY`.
-    pub async fn compile(&self, mut input: CompileTurnInput) -> Result<PreparedTurnSpec, AppError> {
+    pub async fn compile(
+        &self,
+        input: impl Into<CompileTurnInput>,
+    ) -> Result<PreparedTurnSpec, TurnCompileError> {
+        let mut input = input.into();
+        let hydrate_override = input.hydrate_from_checkpoint_override;
         let loaded_run = qs::get_run(&self.pool, input.run_id, input.workspace_id)
             .await
             .map_err(db)?;
@@ -475,6 +561,9 @@ impl TurnCompiler {
             }
             if input.model.is_none() && !run.model.trim().is_empty() {
                 input.model = Some(run.model.clone());
+            }
+            if input.harness.trim().is_empty() && !run.harness.trim().is_empty() {
+                input.harness.clone_from(&run.harness);
             }
             if let Ok(parsed) = serde_json::from_value::<Resolved>(run.resolved_spec.clone()) {
                 resolved_spec = parsed;
@@ -505,9 +594,56 @@ impl TurnCompiler {
 
         if resolved_spec.harness.trim().is_empty() {
             resolved_spec.harness = normalize_backend(&input.harness);
+        } else if input.harness.trim().is_empty() {
+            input.harness.clone_from(&resolved_spec.harness);
         }
         if let Some(m) = &input.model {
             resolved_spec.model.clone_from(m);
+        }
+
+        // 0. Enforce Local-Only privacy locks fail-closed before minting tokens or brokering secrets.
+        let lm = LocalModels::new(self.pool.clone());
+        let space_id = chat_session.as_ref().and_then(|c| c.space_id);
+        let session_id = chat_session.as_ref().map(|c| c.id);
+        let speaker_persona_id = chat_session
+            .as_ref()
+            .and_then(chat_speaker_id)
+            .filter(|id| !id.is_nil());
+        let agent_persona_id = (!agent_id.is_nil()).then_some(agent_id);
+        let primary_persona = speaker_persona_id.or(agent_persona_id);
+        let (mut is_local_only, _) = lm
+            .effective_local_only(input.workspace_id, space_id, primary_persona, session_id)
+            .await?;
+        if !is_local_only
+            && let Some(agent_pid) = agent_persona_id
+            && primary_persona != Some(agent_pid)
+        {
+            let (agent_locked, _) = lm
+                .effective_local_only(input.workspace_id, None, Some(agent_pid), None)
+                .await?;
+            is_local_only = agent_locked;
+        }
+        if is_local_only {
+            let canonical_backend = normalize_backend(&input.harness);
+            if canonical_backend != "local" {
+                validate_local_only_privacy_target(None, true, false)?;
+            } else {
+                let allow_mesh_opt = resolved_spec.option("allow_mesh_on_private_tailnet")
+                    == "true"
+                    || std::env::var("VESPER_ALLOW_LOCAL_ONLY_MESH")
+                        .ok()
+                        .as_deref()
+                        == Some("1");
+                let providers = lm.list_providers(input.workspace_id).await?;
+                let target_model = input
+                    .model
+                    .as_deref()
+                    .unwrap_or(resolved_spec.model.as_str());
+                if let Some(prov) = match_local_provider_for_model(&providers, target_model) {
+                    let allow_mesh = allow_mesh_opt && is_private_tailnet_url(&prov.base_url);
+                    validate_local_only_provider(prov, true, allow_mesh)?;
+                }
+            }
         }
 
         let scopes = if !input.scopes.is_empty() {
@@ -596,7 +732,7 @@ impl TurnCompiler {
                 .filter(|&s| s > 0)
         });
 
-        Ok(assemble_turn_spec(AssembleTurnParams {
+        let mut spec = assemble_turn_spec(AssembleTurnParams {
             run_id: input.run_id,
             turn_id: input.turn_id,
             workspace_id: input.workspace_id,
@@ -619,7 +755,11 @@ impl TurnCompiler {
             env: BTreeMap::new(),
             policy_mode: input.policy_mode,
             timeout_secs,
-        }))
+        });
+        if let Some(val) = hydrate_override {
+            spec.hydrate_from_checkpoint = val && spec.checkpoint_branch.is_some();
+        }
+        Ok(spec)
     }
 
     async fn resolve_repositories(
@@ -878,5 +1018,276 @@ impl TurnCompiler {
 }
 
 #[cfg(test)]
-#[path = "turn_compiler_tests.rs"]
-mod tests;
+#[path = "."]
+mod legacy_tests_shim {
+    use super::*;
+
+    #[derive(Debug, Clone)]
+    pub struct CompileTurnInput {
+        pub run_id: Uuid,
+        pub turn_id: Uuid,
+        pub workspace_id: Uuid,
+        pub agent_id: Option<Uuid>,
+        pub chat_id: Option<Uuid>,
+        pub dispatched_by_user_id: Option<Uuid>,
+        pub seq: i32,
+        pub prompt: String,
+        pub harness: String,
+        pub model: Option<String>,
+        pub effort: Option<String>,
+        pub system_append: Option<String>,
+        pub resume_session_id: Option<String>,
+        pub checkpoint_branch: Option<String>,
+        pub scopes: Vec<String>,
+        pub policy_mode: LocalPolicyMode,
+        pub timeout_secs: Option<u64>,
+    }
+
+    impl From<CompileTurnInput> for super::CompileTurnInput {
+        fn from(v: CompileTurnInput) -> Self {
+            Self {
+                run_id: v.run_id,
+                turn_id: v.turn_id,
+                workspace_id: v.workspace_id,
+                agent_id: v.agent_id,
+                chat_id: v.chat_id,
+                dispatched_by_user_id: v.dispatched_by_user_id,
+                seq: v.seq,
+                prompt: v.prompt,
+                harness: v.harness,
+                model: v.model,
+                effort: v.effort,
+                system_append: v.system_append,
+                resume_session_id: v.resume_session_id,
+                checkpoint_branch: v.checkpoint_branch,
+                hydrate_from_checkpoint_override: None,
+                scopes: v.scopes,
+                policy_mode: v.policy_mode,
+                timeout_secs: v.timeout_secs,
+            }
+        }
+    }
+
+    #[path = "turn_compiler_tests.rs"]
+    mod tests;
+}
+
+#[cfg(test)]
+mod locality_and_hydration_tests {
+    use super::*;
+    use crate::localmodel::UpsertProviderInput;
+
+    #[tokio::test]
+    async fn turn_compiler_enforces_local_only_locality_and_hydration_override() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        vesper_db::seed::run(
+            &db.pool,
+            &vesper_db::seed::Options::default(),
+            vesper_core::auth::hash_password,
+        )
+        .await
+        .unwrap();
+        let user = vesper_db::identity::get_local_user(&db.pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let agent = crate::agents::store::create_agent(
+            &db.pool,
+            &crate::agents::store::CreateAgentParams {
+                workspace_id: user.workspace_id,
+                name: "PrivacyAgent".into(),
+                handle: "privacy-agent".into(),
+                color_index: 0,
+                role: "Engineer".into(),
+                specialty: "Privacy".into(),
+                model: "claude-sonnet-4-6".into(),
+                status: "idle".into(),
+                kind: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let chat = qc::create_chat_session(
+            &db.pool,
+            &qc::CreateChatSessionParams {
+                workspace_id: user.workspace_id,
+                created_by: user.id,
+                agent_id: agent.id,
+                title: "Privacy Locked Chat".into(),
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4-6".into(),
+                effort: "medium".into(),
+                auto_model: false,
+                persona_id: None,
+                space_id: None,
+                temporary: false,
+                hidden: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let lm = LocalModels::new(db.pool.clone());
+        lm.set_session_local_only(user.workspace_id, chat.id, true)
+            .await
+            .unwrap();
+
+        let cloud_run = qs::create_run(
+            &db.pool,
+            &qs::CreateRunParams {
+                workspace_id: user.workspace_id,
+                agent_id: agent.id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: serde_json::json!({
+                    "harness": "claude-code",
+                    "model": "claude-sonnet-4-6",
+                }),
+                definition_version_id: None,
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4-6".into(),
+                purpose: "chat".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let compiler = TurnCompiler::new(db.pool.clone(), None, "http://127.0.0.1:8080");
+
+        // 1. Non-local cloud harness must be rejected fail-closed under `local_only`.
+        let cloud_err = compiler
+            .compile(CompileTurnInput {
+                run_id: cloud_run.id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: user.workspace_id,
+                agent_id: Some(agent.id),
+                chat_id: Some(chat.id),
+                harness: "claude-code".into(),
+                prompt: "Sensitive prompt".into(),
+                ..CompileTurnInput::default()
+            })
+            .await
+            .expect_err("cloud harness must be rejected for local_only chat");
+        assert!(matches!(cloud_err, AppError::Conflict { .. }));
+
+        // 2. `local` harness backed by a remote cloud `openai_compat` URL must also be rejected!
+        let remote_prov_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO local_model_providers (
+                id, workspace_id, name, kind, base_url, api_key_enc,
+                default_model, fast_model, deep_model,
+                enabled, auto_fallback, background_tasks_local
+            ) VALUES ($1, $2, 'Remote Cloud OpenAI', 'openai_compat', 'https://api.openai.com/v1', NULL, 'gpt-4.1-mini', '', '', true, false, false)",
+        )
+        .bind(remote_prov_id)
+        .bind(user.workspace_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let local_run = qs::create_run(
+            &db.pool,
+            &qs::CreateRunParams {
+                workspace_id: user.workspace_id,
+                agent_id: agent.id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: serde_json::json!({
+                    "harness": "local",
+                    "model": "gpt-4.1-mini",
+                }),
+                definition_version_id: None,
+                harness: "local".into(),
+                model: "gpt-4.1-mini".into(),
+                purpose: "chat".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let remote_local_err = compiler
+            .compile(CompileTurnInput {
+                run_id: local_run.id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: user.workspace_id,
+                agent_id: Some(agent.id),
+                chat_id: Some(chat.id),
+                harness: "local".into(),
+                model: Some("gpt-4.1-mini".into()),
+                prompt: "Sensitive local prompt".into(),
+                ..CompileTurnInput::default()
+            })
+            .await
+            .expect_err("remote openai_compat URL must be rejected for local_only chat");
+        assert!(matches!(remote_local_err, AppError::Conflict { .. }));
+
+        // 3. Switching to a loopback `127.0.0.1` Ollama provider succeeds, and
+        // `hydrate_from_checkpoint_override` controls `hydrate_from_checkpoint`.
+        lm.delete_provider(user.workspace_id, remote_prov_id)
+            .await
+            .unwrap();
+        lm.upsert_provider(
+            user.workspace_id,
+            UpsertProviderInput {
+                name: "Local Ollama".into(),
+                kind: "ollama".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                default_model: "qwen2.5-coder:7b".into(),
+                enabled: Some(true),
+                ..UpsertProviderInput::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let warm_spec = compiler
+            .compile(CompileTurnInput {
+                run_id: local_run.id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: user.workspace_id,
+                agent_id: Some(agent.id),
+                chat_id: Some(chat.id),
+                harness: "local".into(),
+                model: Some("qwen2.5-coder:7b".into()),
+                checkpoint_branch: Some("vesper/cp/warm".into()),
+                hydrate_from_checkpoint_override: Some(false),
+                prompt: "Warm local turn".into(),
+                ..CompileTurnInput::default()
+            })
+            .await
+            .expect("loopback edge local model must be allowed under local_only");
+        assert!(!warm_spec.hydrate_from_checkpoint);
+        assert_eq!(
+            warm_spec.checkpoint_branch.as_deref(),
+            Some("vesper/cp/warm")
+        );
+
+        let cold_spec = compiler
+            .compile(CompileTurnInput {
+                run_id: local_run.id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: user.workspace_id,
+                agent_id: Some(agent.id),
+                chat_id: Some(chat.id),
+                harness: "local".into(),
+                model: Some("qwen2.5-coder:7b".into()),
+                checkpoint_branch: Some("vesper/cp/cold".into()),
+                hydrate_from_checkpoint_override: Some(true),
+                prompt: "Cold failover local turn".into(),
+                ..CompileTurnInput::default()
+            })
+            .await
+            .expect("cold failover compile");
+        assert!(cold_spec.hydrate_from_checkpoint);
+
+        db.close().await;
+    }
+}

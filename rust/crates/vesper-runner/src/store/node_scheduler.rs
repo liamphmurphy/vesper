@@ -38,6 +38,14 @@ pub struct NodeScheduleRequirements {
     /// Optional hard host architecture filter (e.g. `"aarch64"`, `"x86_64"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_arch: Option<String>,
+    /// Optional allowlist of live connected compute node IDs (e.g. nodes with an active
+    /// WebSocket in `NodeLeaseCoordinator`). When `Some`, nodes outside this list are ignored
+    /// and trigger cold failover if previously assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_node_ids: Option<Vec<String>>,
+    /// Run IDs temporarily excluded from mesh node claiming (e.g. chats leased by `vesper-tui --local`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_run_ids: Vec<Uuid>,
     /// Allows warm sticky turns already bound to a `cordoned` node to finish on that node.
     /// `draining` nodes always block new turns and trigger failover regardless of this flag.
     #[serde(default = "default_true")]
@@ -59,6 +67,8 @@ impl Default for NodeScheduleRequirements {
             required_capabilities: Vec::new(),
             required_os: None,
             required_arch: None,
+            allowed_node_ids: None,
+            excluded_run_ids: Vec::new(),
             allow_cordoned_warm_affinity: true,
             failover_when_full: false,
         }
@@ -122,6 +132,31 @@ impl NodeScheduleRequirements {
         self
     }
 
+    #[must_use]
+    pub fn with_allowed_node_ids<I, S>(mut self, ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allowed_node_ids = Some(
+            ids.into_iter()
+                .map(Into::into)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        );
+        self
+    }
+
+    #[must_use]
+    pub fn with_excluded_run_ids<I>(mut self, ids: I) -> Self
+    where
+        I: IntoIterator<Item = Uuid>,
+    {
+        self.excluded_run_ids = ids.into_iter().collect();
+        self
+    }
+
     /// Merges explicit requirements with fallback constraints declared in `runs.resolved_spec`.
     #[must_use]
     pub fn merged_with_resolved_spec(&self, resolved_spec: &Value) -> Self {
@@ -130,6 +165,12 @@ impl NodeScheduleRequirements {
             && let Some(b) = resolved_spec
                 .get("required_backend")
                 .and_then(Value::as_str)
+                .or_else(|| {
+                    resolved_spec
+                        .get("harness_options")
+                        .and_then(|o| o.get("required_backend"))
+                        .and_then(Value::as_str)
+                })
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         {
@@ -165,6 +206,26 @@ impl NodeScheduleRequirements {
                     {
                         merged.required_capabilities.push(trimmed.to_owned());
                     }
+                }
+            }
+        }
+        if let Some(opts) = resolved_spec
+            .get("harness_options")
+            .and_then(Value::as_object)
+        {
+            for key in [
+                "required_capability",
+                "node_capability",
+                "inference_capability",
+            ] {
+                if let Some(cap) = opts.get(key).and_then(Value::as_str).map(str::trim)
+                    && !cap.is_empty()
+                    && !merged
+                        .required_capabilities
+                        .iter()
+                        .any(|existing| existing.trim().eq_ignore_ascii_case(cap))
+                {
+                    merged.required_capabilities.push(cap.to_owned());
                 }
             }
         }
@@ -364,12 +425,20 @@ pub fn score_candidate_node(
     }
 }
 
+fn is_node_id_allowed(node_id: &str, reqs: &NodeScheduleRequirements) -> bool {
+    match &reqs.allowed_node_ids {
+        None => true,
+        Some(ids) => ids.iter().any(|allowed| allowed.trim() == node_id.trim()),
+    }
+}
+
 fn is_eligible_new_or_failover_peer(
     node: &RunnerNode,
     reqs: &NodeScheduleRequirements,
     now: DateTime<Utc>,
 ) -> bool {
-    node.revoked_at.is_none()
+    is_node_id_allowed(&node.id, reqs)
+        && node.revoked_at.is_none()
         && node.state.trim() == "active"
         && is_node_heartbeat_fresh(node, now)
         && !is_node_battery_paused(node)
@@ -380,13 +449,13 @@ fn is_eligible_new_or_failover_peer(
 /// Pure scheduling decision across a workspace's enrolled [`RunnerNode`]s:
 ///
 /// 1. **Warm sticky affinity:** If `assigned_node_id` names a non-revoked, fresh-heartbeat,
-///    non-battery-paused node that satisfies `reqs` and is `"active"` (or `"cordoned"` when
-///    `reqs.allow_cordoned_warm_affinity` is `true`; `"draining"` is always excluded), returns
-///    that node with `hydrate_from_checkpoint: false`.
+///    non-battery-paused node that satisfies `reqs` (including `allowed_node_ids`) and is
+///    `"active"` (or `"cordoned"` when `reqs.allow_cordoned_warm_affinity` is `true`;
+///    `"draining"` is always excluded), returns that node with `hydrate_from_checkpoint: false`.
 /// 2. **Cold checkpoint failover:** If `assigned_node_id` is `Some(prev)` and `prev` is stale,
-///    `draining`, revoked, missing, incompatible, or paused on battery (`ac_only && battery`),
-///    selects the highest-scoring `"active"` peer node with `hydrate_from_checkpoint: true` and
-///    `failover_from_node_id: Some(prev)`.
+///    disconnected (`!is_node_id_allowed`), `draining`, revoked, missing, incompatible, or
+///    paused on battery (`ac_only && battery`), selects the highest-scoring `"active"` peer
+///    node with `hydrate_from_checkpoint: true` and `failover_from_node_id: Some(prev)`.
 /// 3. **Initial placement:** If `assigned_node_id` is `None`, selects the highest-scoring
 ///    `"active"` node with `hydrate_from_checkpoint: false`.
 #[must_use]
@@ -405,7 +474,8 @@ pub fn evaluate_schedule_decision(
             let state = prev.state.trim();
             let admin_state_allows_warm =
                 state == "active" || (state == "cordoned" && reqs.allow_cordoned_warm_affinity);
-            let healthy_for_warm = prev.revoked_at.is_none()
+            let healthy_for_warm = is_node_id_allowed(&prev.id, reqs)
+                && prev.revoked_at.is_none()
                 && admin_state_allows_warm
                 && is_node_heartbeat_fresh(prev, now)
                 && !is_node_battery_paused(prev)
@@ -562,6 +632,9 @@ pub async fn claim_turn_for_eligible_node(
     .await?;
 
     for candidate in candidates {
+        if reqs.excluded_run_ids.contains(&candidate.run_id) {
+            continue;
+        }
         let effective_reqs = reqs.merged_with_resolved_spec(&candidate.resolved_spec);
         let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
@@ -1100,5 +1173,42 @@ mod tests {
         );
 
         db.close().await;
+    }
+
+    #[test]
+    fn allowed_node_ids_filters_disconnected_nodes_and_triggers_cold_failover() {
+        let now = Utc::now();
+        let node_a = sample_node("node-a", now);
+        let node_b = sample_node("node-b", now);
+        let nodes = vec![node_a, node_b];
+
+        // 1. Initial placement only considers nodes in `allowed_node_ids`.
+        let only_b = NodeScheduleRequirements::new().with_allowed_node_ids(["node-b"]);
+        let initial = evaluate_schedule_decision(&nodes, None, &only_b, now).unwrap();
+        assert_eq!(initial.node.id, "node-b");
+        assert!(!initial.warm_affinity);
+        assert!(!initial.hydrate_from_checkpoint);
+
+        // 2. Warm sticky affinity succeeds when `node-a` is in `allowed_node_ids`.
+        let both_allowed =
+            NodeScheduleRequirements::new().with_allowed_node_ids(["node-a", "node-b"]);
+        let warm = evaluate_schedule_decision(&nodes, Some("node-a"), &both_allowed, now).unwrap();
+        assert_eq!(warm.node.id, "node-a");
+        assert!(warm.warm_affinity);
+        assert!(!warm.hydrate_from_checkpoint);
+
+        // 3. When `node-a` drops its WebSocket (excluded from `allowed_node_ids` even though its
+        // DB heartbeat is still fresh), `evaluate_schedule_decision` fails over to `node-b` with
+        // `hydrate_from_checkpoint: true`.
+        let failover = evaluate_schedule_decision(&nodes, Some("node-a"), &only_b, now).unwrap();
+        assert_eq!(failover.node.id, "node-b");
+        assert!(!failover.warm_affinity);
+        assert!(failover.hydrate_from_checkpoint);
+        assert_eq!(failover.failover_from_node_id.as_deref(), Some("node-a"));
+
+        // 4. Empty `allowed_node_ids` yields `None`.
+        let none_allowed =
+            NodeScheduleRequirements::new().with_allowed_node_ids(Vec::<String>::new());
+        assert!(evaluate_schedule_decision(&nodes, Some("node-a"), &none_allowed, now).is_none());
     }
 }

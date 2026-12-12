@@ -128,6 +128,8 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     .with_nixpkgs_resolver(nixpkgs_resolver)
     .with_artifact_bucket(cfg.blob.artifact_bucket.as_str());
 
+    let enable_local_disk_folder_sync =
+        std::env::var("VESPER_SERVER_FOLDER_SYNC").ok().as_deref() == Some("1");
     let workers = AppWorkers::start(WorkerDeps {
         pool: pool.clone(),
         blobs: Arc::clone(&blobs),
@@ -137,9 +139,11 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         runs: Arc::clone(&state.runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
+        enable_local_disk_folder_sync,
         cancel: bg_cancel.clone(),
     })
     .await
+    .with_local_leases(Arc::clone(&state.local_leases))
     .with_node_leases(Arc::clone(&state.node_leases), cfg.public_url.clone());
     state.anonymous_api = cfg.no_sign_in;
     let exe_dir = std::env::current_exe()

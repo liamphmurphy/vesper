@@ -431,6 +431,48 @@ impl LoopbackNodeLinkHandle {
     }
 }
 
+pub const LOOPBACK_APP_NODE_ID: &str = "local-app-runner";
+pub const LOOPBACK_APP_NODE_NAME: &str = "This Mac (Loopback)";
+
+/// Computes the canonical `(backends, capabilities)` advertised by `vesper app`'s
+/// internal loopback `NodeLinkClient` for `backend_norm` (`"fake"`, `"bwrap"`, or microVM).
+#[must_use]
+pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String>) {
+    let mut backends = vesper_node::default_node_backends();
+    let norm = backend_norm.trim().to_ascii_lowercase();
+    let driver = match norm.as_str() {
+        "fake" => "fake",
+        "bwrap" => "bwrap",
+        _ => "microvm",
+    };
+    if !backends.iter().any(|b| b.eq_ignore_ascii_case(driver)) {
+        backends.push(driver.to_string());
+    }
+
+    let mut capabilities = Vec::new();
+    match driver {
+        "fake" => {
+            capabilities.push("fake".to_string());
+            capabilities.push("backend:fake".to_string());
+        }
+        "bwrap" => {
+            capabilities.push("bwrap".to_string());
+            capabilities.push("backend:bwrap".to_string());
+        }
+        _ => {
+            if std::env::consts::OS.eq_ignore_ascii_case("macos") {
+                capabilities.push("vm:mac".to_string());
+                capabilities.push("apple_hv".to_string());
+            } else {
+                capabilities.push("vm:kvm".to_string());
+            }
+            capabilities.push("backend:microvm".to_string());
+        }
+    }
+
+    (backends, capabilities)
+}
+
 fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
     let trimmed = server_url.trim().trim_end_matches('/');
     let parsed = Url::parse(trimmed)
@@ -449,7 +491,6 @@ fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
 /// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
 /// using the built-in [`ProcessTurnExecutor`] + [`NodeCasBlobClient`], suitable for
 /// `vesper app` desktop mode or E2E integration tests.
-#[allow(dead_code)]
 pub async fn spawn_loopback_node_link(
     server_url: &str,
     node_token: &str,
@@ -475,7 +516,6 @@ pub async fn spawn_loopback_node_link(
 
 /// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
 /// with a caller-supplied [`TurnExecutor`].
-#[allow(dead_code)]
 pub async fn spawn_loopback_node_link_with_executor(
     server_url: &str,
     node_token: &str,
@@ -484,9 +524,17 @@ pub async fn spawn_loopback_node_link_with_executor(
     executor: Arc<dyn TurnExecutor>,
 ) -> anyhow::Result<LoopbackNodeLinkHandle> {
     let base_url = validate_loopback_server_url(server_url)?;
-    let cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
+    let mut cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
         .with_slot_limit(slot_limit.max(1))
         .with_reconnect_delay(Duration::from_millis(50), Duration::from_secs(1));
+    cfg.power_state = vesper_node::detect_host_power_state();
+    if node_id == LOOPBACK_APP_NODE_ID {
+        cfg.name = LOOPBACK_APP_NODE_NAME.to_string();
+        let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
+        let (backends, capabilities) = loopback_app_node_profile(&backend_env);
+        cfg.backends = backends;
+        cfg.capabilities = capabilities;
+    }
     let client = NodeLinkClient::new(cfg, executor).context("build loopback NodeLinkClient")?;
     let ws_url = client.ws_url().clone();
     let active_slots_rx = client.subscribe_active_slots();
@@ -614,5 +662,139 @@ mod tests {
             panic!("non-loopback URL must be rejected");
         };
         assert!(err.to_string().contains("loopback"));
+    }
+
+    #[test]
+    fn loopback_app_node_profile_advertises_expected_backends_and_capabilities() {
+        let (fake_b, fake_caps) = loopback_app_node_profile("fake");
+        assert!(fake_b.iter().any(|b| b == "fake"));
+        assert!(fake_b.iter().any(|b| b == "claude-code"));
+        assert!(fake_caps.iter().any(|c| c == "fake"));
+
+        let (bwrap_b, bwrap_caps) = loopback_app_node_profile("bwrap");
+        assert!(bwrap_b.iter().any(|b| b == "bwrap"));
+        assert!(bwrap_caps.iter().any(|c| c == "bwrap"));
+
+        let (mv_b, mv_caps) = loopback_app_node_profile("microvm");
+        assert!(mv_b.iter().any(|b| b == "microvm"));
+        assert!(mv_caps.iter().any(|c| c == "vm:mac" || c == "vm:kvm"));
+    }
+
+    #[tokio::test]
+    async fn spawn_loopback_node_link_registers_against_live_http_router() {
+        use tokio::net::TcpListener;
+        use vesper_core::auth::hash_password;
+        use vesper_core::blob;
+        use vesper_core::config::BlobConfig;
+        use vesper_db::runner_nodes::{
+            MintEnrollmentTokenParams, RedeemEnrollmentParams, mint_enrollment_token,
+            redeem_enrollment_token,
+        };
+        use vesper_db::testdb;
+        use vesper_http::{AppState, router};
+        use vesper_realtime::hub::Hub;
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("{err}"),
+        };
+        vesper_db::seed::run(
+            &db.pool,
+            &vesper_db::seed::Options::default(),
+            hash_password,
+        )
+        .await
+        .expect("seed db");
+        let me = vesper_db::identity::get_local_user(&db.pool)
+            .await
+            .expect("get user")
+            .expect("local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec!["artifacts".into(), "run-logs".into()],
+            artifact_bucket: "artifacts".into(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let base_url = format!("http://{addr}");
+
+        let state = AppState::with_runs(
+            db.pool.clone(),
+            Hub::new(),
+            Arc::clone(&blobs),
+            "0.2.0-test",
+            |_| {},
+        )
+        .with_urls(base_url.as_str(), base_url.as_str());
+        let node_leases = Arc::clone(&state.node_leases);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router(state)).await;
+        });
+
+        let minted = mint_enrollment_token(
+            &db.pool,
+            &MintEnrollmentTokenParams {
+                workspace_id: me.workspace_id,
+                created_by_user_id: Some(me.id),
+                label: "loopback-test".into(),
+                ttl: Some(Duration::from_secs(300)),
+            },
+        )
+        .await
+        .expect("mint token");
+        let (backends, capabilities) = loopback_app_node_profile("fake");
+        let redeemed = redeem_enrollment_token(
+            &db.pool,
+            &minted.plaintext_token,
+            &RedeemEnrollmentParams {
+                node_id: LOOPBACK_APP_NODE_ID.into(),
+                name: LOOPBACK_APP_NODE_NAME.into(),
+                hostname: "localhost".into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                backends,
+                capabilities,
+                slot_limit: 2,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: Vec::new(),
+                disk_stats: serde_json::json!({}),
+                version: "0.2.0-test".into(),
+            },
+        )
+        .await
+        .expect("redeem token");
+
+        let handle = spawn_loopback_node_link(
+            &base_url,
+            &redeemed.node_token,
+            LOOPBACK_APP_NODE_ID,
+            dir.path().join("loopback-node"),
+            2,
+        )
+        .await
+        .expect("spawn loopback link");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(snap) = node_leases.connected_node(LOOPBACK_APP_NODE_ID) {
+                    assert_eq!(snap.name, LOOPBACK_APP_NODE_NAME);
+                    assert_eq!(snap.slot_limit, 2);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("loopback NodeLinkClient must connect and register in NodeLeaseCoordinator");
+
+        handle.shutdown().await.expect("clean loopback shutdown");
+        srv.abort();
+        db.close().await;
     }
 }
