@@ -27,6 +27,7 @@ const CLI_AUTH_START_PATH: &str = "/api/v1/cli-auth/start";
 const CLI_AUTH_POLL_PREFIX: &str = "/api/v1/cli-auth/poll/";
 const CONNECTOR_CALLBACK_PATH: &str = "/api/v1/connector-oauth/callback";
 const AGENT_API_PREFIX: &str = "/api/v1/agent/";
+const RUNNER_NODES_API_PREFIX: &str = "/api/v1/runner-nodes/";
 const BROWSER_EXTENSION_PREFIX: &str = "/api/v1/browser-extension/";
 const AUTOMATION_WEBHOOK_PREFIX: &str = "/api/v1/webhooks/triggers/";
 
@@ -150,7 +151,11 @@ pub(crate) async fn local_user(
     next: Next,
 ) -> Response {
     let path = path_of(&req);
-    if path == HEALTH_PATH || !path.starts_with("/api/") || path.starts_with(AGENT_API_PREFIX) {
+    if path == HEALTH_PATH
+        || !path.starts_with("/api/")
+        || path.starts_with(AGENT_API_PREFIX)
+        || path.starts_with(RUNNER_NODES_API_PREFIX)
+    {
         return next.run(req).await;
     }
     match vesper_db::identity::get_local_user(&s.pool).await {
@@ -195,6 +200,7 @@ pub(crate) fn person_facing(path: &str) -> bool {
     let open_prefixes = [
         CLI_AUTH_POLL_PREFIX,
         AGENT_API_PREFIX,
+        RUNNER_NODES_API_PREFIX,
         // The built-in browser: its own bearer token, not a session.
         BROWSER_EXTENSION_PREFIX,
         // Local/Tailscale automation webhooks carry X-Vesper-Webhook-Secret.

@@ -70,10 +70,26 @@ pub struct Info {
     pub size: u64,
 }
 
+/// Metadata for a content-addressed blob in `.cas`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CasInfo {
+    pub sha256: String,
+    pub content_type: String,
+    pub size: u64,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct LocalMeta {
     #[serde(default)]
     key: String,
+    #[serde(default)]
+    content_type: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct CasMeta {
     #[serde(default)]
     content_type: String,
     #[serde(default)]
@@ -152,6 +168,19 @@ impl Store {
             .map_err(|e| io_err(format!("blob: bucket {}", go_quote(bucket)), e))
     }
 
+    /// Validates and normalizes a 64-character ASCII hex SHA-256 digest to
+    /// lowercase.
+    pub fn normalize_sha256_hex(raw: &str) -> Result<String, BlobError> {
+        let trimmed = raw.trim();
+        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(BlobError::Invalid(format!(
+                "blob: invalid sha256 digest {}",
+                go_quote(raw)
+            )));
+        }
+        Ok(trimmed.to_ascii_lowercase())
+    }
+
     /// Stores a blob. `size` must be the body's exact length: a shorter or
     /// longer body fails and leaves nothing behind.
     pub async fn put(
@@ -162,6 +191,21 @@ impl Store {
         size: u64,
         content_type: &str,
     ) -> Result<(), BlobError> {
+        self.put_returning_sha256(bucket, key, body, size, content_type)
+            .await
+            .map(|_| ())
+    }
+
+    /// Stores a blob like [`Store::put`], also populating the content-addressed
+    /// `.cas` layer and returning the lowercase hex SHA-256 of the stored bytes.
+    pub async fn put_returning_sha256(
+        &self,
+        bucket: &str,
+        key: &str,
+        mut body: impl AsyncRead + Unpin,
+        size: u64,
+        content_type: &str,
+    ) -> Result<String, BlobError> {
         self.faulted("put", bucket, key)?;
         self.ensure_bucket(bucket).await?;
         let paths = self.object_paths(bucket, key)?;
@@ -172,10 +216,22 @@ impl Store {
             .create_temp("blob-")
             .await
             .map_err(|e| io_err(ctx(), e))?;
-        let mut limited = body.take(size.saturating_add(1));
-        let written = tokio::io::copy(&mut limited, &mut blob_file)
-            .await
-            .map_err(|e| io_err(ctx(), e))?;
+        let mut limited = (&mut body).take(size.saturating_add(1));
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; STREAM_IO_CHUNK];
+        let mut written = 0u64;
+        loop {
+            let n = limited.read(&mut buf).await.map_err(|e| io_err(ctx(), e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            blob_file
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| io_err(ctx(), e))?;
+            written = written.saturating_add(n as u64);
+        }
         if written != size {
             return Err(BlobError::Invalid(format!(
                 "{}: read {written} bytes, expected {size}",
@@ -184,6 +240,8 @@ impl Store {
         }
         blob_file.flush().await.map_err(|e| io_err(ctx(), e))?;
         drop(blob_file);
+
+        let digest = format_sha256(&hasher.finalize());
 
         let meta = go_json(&LocalMeta {
             key: key.to_owned(),
@@ -215,7 +273,224 @@ impl Store {
             .await
             .map_err(|e| io_err(ctx(), e))?;
         meta_tmp.disarm();
-        Ok(())
+
+        self.populate_cas_from_committed(&paths.blob, &digest, content_type, size, &ctx)
+            .await?;
+        Ok(digest)
+    }
+
+    /// Streams an object up to `max_bytes`, verifying its SHA-256 digest before
+    /// atomically committing both `<bucket>/...` and `.cas/...`. On mismatch or
+    /// size overflow, temp files are removed and zero files are committed.
+    pub async fn put_verified(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_sha256: &str,
+        mut body: impl AsyncRead + Unpin,
+        max_bytes: u64,
+        content_type: &str,
+    ) -> Result<CasInfo, BlobError> {
+        self.faulted("put", bucket, key)?;
+        let expected = Self::normalize_sha256_hex(expected_sha256)?;
+        self.ensure_bucket(bucket).await?;
+        if key.is_empty() {
+            return Err(BlobError::Invalid(
+                "blob: put_verified: key must not be empty".to_owned(),
+            ));
+        }
+        let paths = self.object_paths(bucket, key)?;
+        let ctx = || format!("blob: put_verified {bucket}/{key}");
+
+        let (mut blob_file, blob_tmp) = self
+            .create_temp("blob-")
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        let mut limited = (&mut body).take(max_bytes.saturating_add(1));
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; STREAM_IO_CHUNK];
+        let mut written = 0u64;
+        loop {
+            let n = limited.read(&mut buf).await.map_err(|e| io_err(ctx(), e))?;
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n as u64);
+            if written > max_bytes {
+                return Err(BlobError::Invalid(format!(
+                    "blob: put_verified {bucket}/{key}: body exceeds max {max_bytes} bytes"
+                )));
+            }
+            hasher.update(&buf[..n]);
+            blob_file
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| io_err(ctx(), e))?;
+        }
+        let actual = format_sha256(&hasher.finalize());
+        if actual != expected {
+            return Err(BlobError::Invalid(format!(
+                "blob: put_verified {bucket}/{key}: sha256 mismatch (got {actual}, expected {expected})"
+            )));
+        }
+        blob_file.flush().await.map_err(|e| io_err(ctx(), e))?;
+        drop(blob_file);
+
+        mkdir_all(&paths.dir).await.map_err(|e| io_err(ctx(), e))?;
+        let meta = go_json(&LocalMeta {
+            key: key.to_owned(),
+            content_type: content_type.to_owned(),
+            size: written,
+        })
+        .map_err(|source| BlobError::Meta {
+            context: ctx(),
+            source,
+        })?;
+        let (mut meta_file, meta_tmp) = self
+            .create_temp("meta-")
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        meta_file
+            .write_all(meta.as_bytes())
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        meta_file.flush().await.map_err(|e| io_err(ctx(), e))?;
+        drop(meta_file);
+
+        fs::rename(blob_tmp.path(), &paths.blob)
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        blob_tmp.disarm();
+        fs::rename(meta_tmp.path(), &paths.meta)
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        meta_tmp.disarm();
+
+        self.populate_cas_from_committed(&paths.blob, &expected, content_type, written, &ctx)
+            .await?;
+
+        Ok(CasInfo {
+            sha256: expected,
+            content_type: content_type.to_owned(),
+            size: written,
+        })
+    }
+
+    /// Reads metadata for a content-addressed blob in `.cas`.
+    pub async fn head_cas(&self, sha256: &str) -> Result<CasInfo, BlobError> {
+        let sha = Self::normalize_sha256_hex(sha256)?;
+        let paths = self.cas_paths(&sha)?;
+        let ctx = || format!("blob: head_cas {sha}");
+        let meta = read_cas_meta(&paths.meta)
+            .await
+            .map_err(|e| e.or_not_found(ctx()))?;
+        fs::metadata(&paths.blob)
+            .await
+            .map_err(|e| not_found_or(e, ctx()))?;
+        Ok(CasInfo {
+            sha256: sha,
+            content_type: meta.content_type,
+            size: meta.size,
+        })
+    }
+
+    /// Opens a content-addressed blob in `.cas` for reading.
+    pub async fn get_cas(&self, sha256: &str) -> Result<Object, BlobError> {
+        let sha = Self::normalize_sha256_hex(sha256)?;
+        let paths = self.cas_paths(&sha)?;
+        let ctx = || format!("blob: get_cas {sha}");
+        let meta = read_cas_meta(&paths.meta)
+            .await
+            .map_err(|e| e.or_not_found(ctx()))?;
+        let file = File::open(&paths.blob)
+            .await
+            .map_err(|e| not_found_or(e, ctx()))?;
+        Ok(Object {
+            body: file.take(u64::MAX),
+            content_type: meta.content_type,
+            content_length: meta.size,
+        })
+    }
+
+    /// Opens bytes `start` through `end` (inclusive) of a content-addressed
+    /// blob in `.cas`. An `end` past the last byte is clamped to it.
+    pub async fn get_cas_range(
+        &self,
+        sha256: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<Object, BlobError> {
+        let sha = Self::normalize_sha256_hex(sha256)?;
+        let ctx = |end: u64| format!("blob: get_cas {sha} bytes={start}-{end}");
+        if end < start {
+            return Err(BlobError::Invalid(format!("{}: invalid range", ctx(end))));
+        }
+        let paths = self.cas_paths(&sha)?;
+        let meta = read_cas_meta(&paths.meta)
+            .await
+            .map_err(|e| e.or_not_found(ctx(end)))?;
+        if start >= meta.size {
+            return Err(BlobError::Invalid(format!(
+                "{}: start past end ({})",
+                ctx(end),
+                meta.size
+            )));
+        }
+        let end = end.min(meta.size - 1);
+        let len = end - start + 1;
+        let mut file = File::open(&paths.blob)
+            .await
+            .map_err(|e| not_found_or(e, ctx(end)))?;
+        file.seek(io::SeekFrom::Start(start))
+            .await
+            .map_err(|e| io_err(ctx(end), e))?;
+        Ok(Object {
+            body: file.take(len),
+            content_type: meta.content_type,
+            content_length: len,
+        })
+    }
+
+    /// Ensures a bucket/key object (including legacy Go-layout objects written
+    /// before `.cas`) is indexed in `.cas`, returning its [`CasInfo`].
+    pub async fn ensure_cas_for_object(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> Result<CasInfo, BlobError> {
+        if key.is_empty() {
+            return Err(BlobError::Invalid(
+                "blob: ensure_cas: key must not be empty".to_owned(),
+            ));
+        }
+        let paths = self.object_paths(bucket, key)?;
+        let ctx = || format!("blob: ensure_cas {bucket}/{key}");
+        let meta = read_meta(&paths.meta)
+            .await
+            .map_err(|e| e.or_not_found(ctx()))?;
+        let mut file = File::open(&paths.blob)
+            .await
+            .map_err(|e| not_found_or(e, ctx()))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; STREAM_IO_CHUNK];
+        let mut size = 0u64;
+        loop {
+            let n = file.read(&mut buf).await.map_err(|e| io_err(ctx(), e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            size = size.saturating_add(n as u64);
+        }
+        drop(file);
+        let sha = format_sha256(&hasher.finalize());
+        self.populate_cas_from_committed(&paths.blob, &sha, &meta.content_type, size, &ctx)
+            .await?;
+        Ok(CasInfo {
+            sha256: sha,
+            content_type: meta.content_type,
+            size,
+        })
     }
 
     /// Opens a blob for reading.
@@ -399,6 +674,86 @@ impl Store {
         })
     }
 
+    fn cas_paths(&self, sha256: &str) -> Result<ObjectPaths, BlobError> {
+        let sha = Self::normalize_sha256_hex(sha256)?;
+        let dir = self.dir.join(".cas").join(&sha[..2]);
+        Ok(ObjectPaths {
+            blob: dir.join(format!("{sha}.blob")),
+            meta: dir.join(format!("{sha}.meta")),
+            dir,
+        })
+    }
+
+    async fn populate_cas_from_committed(
+        &self,
+        src_blob: &Path,
+        sha256: &str,
+        content_type: &str,
+        size: u64,
+        ctx: &(dyn Fn() -> String + Sync),
+    ) -> Result<(), BlobError> {
+        let cas_paths = self.cas_paths(sha256)?;
+        mkdir_all(&self.tmp_dir())
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        mkdir_all(&cas_paths.dir)
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+
+        let meta_exists = fs::metadata(&cas_paths.meta).await.is_ok();
+        let blob_exists = fs::metadata(&cas_paths.blob).await.is_ok();
+        if meta_exists && blob_exists {
+            return Ok(());
+        }
+
+        if !blob_exists {
+            match fs::hard_link(src_blob, &cas_paths.blob).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => {
+                    let mut src = File::open(src_blob).await.map_err(|e| io_err(ctx(), e))?;
+                    let (mut tmp_file, tmp_path) = self
+                        .create_temp("casblob-")
+                        .await
+                        .map_err(|e| io_err(ctx(), e))?;
+                    tokio::io::copy(&mut src, &mut tmp_file)
+                        .await
+                        .map_err(|e| io_err(ctx(), e))?;
+                    tmp_file.flush().await.map_err(|e| io_err(ctx(), e))?;
+                    drop(tmp_file);
+                    fs::rename(tmp_path.path(), &cas_paths.blob)
+                        .await
+                        .map_err(|e| io_err(ctx(), e))?;
+                    tmp_path.disarm();
+                }
+            }
+        }
+
+        let cas_meta = serde_json::to_vec(&CasMeta {
+            content_type: content_type.to_owned(),
+            size,
+        })
+        .map_err(|source| BlobError::Meta {
+            context: ctx(),
+            source,
+        })?;
+        let (mut meta_file, meta_tmp) = self
+            .create_temp("casmeta-")
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        meta_file
+            .write_all(&cas_meta)
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        meta_file.flush().await.map_err(|e| io_err(ctx(), e))?;
+        drop(meta_file);
+        fs::rename(meta_tmp.path(), &cas_paths.meta)
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        meta_tmp.disarm();
+        Ok(())
+    }
+
     /// Creates a new, uniquely named file in the temp directory (Go
     /// `os.CreateTemp(tmp, prefix+"*")`, mode 0600). The guard removes it
     /// unless disarmed.
@@ -467,7 +822,14 @@ impl MetaReadError {
     }
 }
 
+const STREAM_IO_CHUNK: usize = 64 * 1024;
+
 async fn read_meta(path: &Path) -> Result<LocalMeta, MetaReadError> {
+    let bytes = fs::read(path).await.map_err(MetaReadError::Io)?;
+    serde_json::from_slice(&bytes).map_err(MetaReadError::Json)
+}
+
+async fn read_cas_meta(path: &Path) -> Result<CasMeta, MetaReadError> {
     let bytes = fs::read(path).await.map_err(MetaReadError::Io)?;
     serde_json::from_slice(&bytes).map_err(MetaReadError::Json)
 }
@@ -483,11 +845,12 @@ fn validate_bucket(bucket: &str) -> Result<(), BlobError> {
     Ok(())
 }
 
+fn format_sha256(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn hex_sha256(key: &str) -> String {
-    Sha256::digest(key.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    format_sha256(&Sha256::digest(key.as_bytes()))
 }
 
 /// Serializes like Go's `encoding/json`, which also escapes `<`, `>`, `&`,
@@ -792,5 +1155,221 @@ mod tests {
             let body = res.expect("join").expect("put/get");
             assert!(body.starts_with(b"payload-"), "{body:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn cas_populated_on_put_and_served_via_head_get_and_range() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let s = Store::with_dir(root.path(), buckets(&["artifacts"]));
+        s.ensure_buckets().await.expect("ensure");
+
+        let payload = b"0123456789abcdef";
+        let expected_sha = hex_sha256("0123456789abcdef");
+        let returned_sha = s
+            .put_returning_sha256(
+                "artifacts",
+                "sample.bin",
+                &payload[..],
+                payload.len() as u64,
+                "application/octet-stream",
+            )
+            .await
+            .expect("put_returning_sha256");
+        assert_eq!(returned_sha, expected_sha);
+
+        // Uppercase with whitespace normalizes cleanly.
+        let head = s
+            .head_cas(&format!("  {}  ", expected_sha.to_ascii_uppercase()))
+            .await
+            .expect("head_cas");
+        assert_eq!(
+            head,
+            CasInfo {
+                sha256: expected_sha.clone(),
+                content_type: "application/octet-stream".to_owned(),
+                size: 16,
+            }
+        );
+
+        let obj = s.get_cas(&expected_sha).await.expect("get_cas");
+        assert_eq!(obj.content_type, "application/octet-stream");
+        assert_eq!(obj.content_length, 16);
+        assert_eq!(read_all(obj).await, payload);
+
+        let range = s
+            .get_cas_range(&expected_sha, 4, 9)
+            .await
+            .expect("get_cas_range");
+        assert_eq!(range.content_length, 6);
+        assert_eq!(read_all(range).await, b"456789");
+
+        let clamped = s
+            .get_cas_range(&expected_sha, 12, 999)
+            .await
+            .expect("clamped range");
+        assert_eq!(clamped.content_length, 4);
+        assert_eq!(read_all(clamped).await, b"cdef");
+
+        assert!(s.get_cas_range(&expected_sha, 16, 20).await.is_err());
+        assert!(s.get_cas_range(&expected_sha, 8, 3).await.is_err());
+
+        // Empty blob range must reject start=0 cleanly.
+        let empty_sha = s
+            .put_returning_sha256("artifacts", "empty", &b""[..], 0, "text/plain")
+            .await
+            .expect("put empty");
+        assert!(s.get_cas_range(&empty_sha, 0, 0).await.is_err());
+
+        // Missing valid SHA returns NotFound; malformed SHA returns Invalid.
+        let missing_sha = "f".repeat(64);
+        assert!(matches!(
+            s.head_cas(&missing_sha).await,
+            Err(BlobError::NotFound)
+        ));
+        assert!(matches!(
+            s.head_cas("not-a-sha").await,
+            Err(BlobError::Invalid(_))
+        ));
+        assert_eq!(s.list_buckets().await.expect("buckets"), ["artifacts"]);
+    }
+
+    #[tokio::test]
+    async fn put_verified_accepts_matching_digest_and_rejects_corrupted_stream_cleanly() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let s = Store::with_dir(root.path(), buckets(&["artifacts"]));
+        s.ensure_buckets().await.expect("ensure");
+
+        let good_payload = b"verified-attachment-payload";
+        let good_sha = format_sha256(&Sha256::digest(good_payload));
+
+        let info = s
+            .put_verified(
+                "artifacts",
+                "chat/att-1.txt",
+                &good_sha.to_ascii_uppercase(),
+                &good_payload[..],
+                1024,
+                "text/plain",
+            )
+            .await
+            .expect("put_verified good");
+        assert_eq!(
+            info,
+            CasInfo {
+                sha256: good_sha.clone(),
+                content_type: "text/plain".to_owned(),
+                size: good_payload.len() as u64,
+            }
+        );
+        assert_eq!(
+            read_all(s.get("artifacts", "chat/att-1.txt").await.expect("get")).await,
+            good_payload
+        );
+        assert_eq!(
+            read_all(s.get_cas(&good_sha).await.expect("get_cas")).await,
+            good_payload
+        );
+
+        // Corrupted stream fails digest verification and commits nothing.
+        let bad_payload = b"tampered-attachment-payload";
+        let unstored_expected = format_sha256(&Sha256::digest(b"untampered-bytes"));
+        let err = s
+            .put_verified(
+                "artifacts",
+                "chat/corrupt.txt",
+                &unstored_expected,
+                &bad_payload[..],
+                1024,
+                "text/plain",
+            )
+            .await
+            .expect_err("corrupted stream must fail");
+        assert!(matches!(err, BlobError::Invalid(_)), "{err:?}");
+        assert!(matches!(
+            s.get("artifacts", "chat/corrupt.txt").await,
+            Err(BlobError::NotFound)
+        ));
+        assert!(matches!(
+            s.head_cas(&unstored_expected).await,
+            Err(BlobError::NotFound)
+        ));
+        let bad_actual = format_sha256(&Sha256::digest(bad_payload));
+        assert!(matches!(
+            s.head_cas(&bad_actual).await,
+            Err(BlobError::NotFound)
+        ));
+
+        // Oversized stream fails max_bytes check and commits nothing.
+        let over_bytes = b"0123456789";
+        let over_sha = format_sha256(&Sha256::digest(over_bytes));
+        let over_err = s
+            .put_verified(
+                "artifacts",
+                "chat/too-large.bin",
+                &over_sha,
+                &over_bytes[..],
+                5,
+                "application/octet-stream",
+            )
+            .await
+            .expect_err("oversized stream must fail");
+        assert!(matches!(over_err, BlobError::Invalid(_)), "{over_err:?}");
+        assert!(matches!(
+            s.get("artifacts", "chat/too-large.bin").await,
+            Err(BlobError::NotFound)
+        ));
+
+        let leaked: Vec<_> = std::fs::read_dir(root.path().join(".tmp"))
+            .expect("tmp")
+            .collect();
+        assert!(leaked.is_empty(), ".tmp entries = {leaked:?}");
+    }
+
+    #[tokio::test]
+    async fn ensure_cas_for_object_backfills_legacy_go_layout_without_listing_cas_bucket() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let s = Store::with_dir(root.path(), buckets(&["artifacts"]));
+        let paths = s
+            .object_paths("artifacts", "legacy/go-object.txt")
+            .expect("paths");
+        std::fs::create_dir_all(&paths.dir).expect("mkdir");
+        let legacy_bytes = b"written-by-go-before-cas";
+        std::fs::write(&paths.blob, legacy_bytes).expect("write blob");
+        std::fs::write(
+            &paths.meta,
+            br#"{"key":"legacy/go-object.txt","content_type":"text/plain","size":24}"#,
+        )
+        .expect("write meta");
+
+        let expected_sha = format_sha256(&Sha256::digest(legacy_bytes));
+        assert!(matches!(
+            s.head_cas(&expected_sha).await,
+            Err(BlobError::NotFound)
+        ));
+
+        let info = s
+            .ensure_cas_for_object("artifacts", "legacy/go-object.txt")
+            .await
+            .expect("backfill cas");
+        assert_eq!(
+            info,
+            CasInfo {
+                sha256: expected_sha.clone(),
+                content_type: "text/plain".to_owned(),
+                size: legacy_bytes.len() as u64,
+            }
+        );
+        assert_eq!(
+            read_all(s.get_cas(&expected_sha).await.expect("get_cas")).await,
+            legacy_bytes
+        );
+
+        // Idempotent second call and `.cas` never appears in list_buckets().
+        let info_again = s
+            .ensure_cas_for_object("artifacts", "legacy/go-object.txt")
+            .await
+            .expect("second ensure_cas");
+        assert_eq!(info_again, info);
+        assert_eq!(s.list_buckets().await.expect("list_buckets"), ["artifacts"]);
     }
 }
