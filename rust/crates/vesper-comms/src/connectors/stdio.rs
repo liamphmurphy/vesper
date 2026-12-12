@@ -232,11 +232,8 @@ impl StdioSupervisor {
         )
         .await?;
 
-        let result = tokio::time::timeout(
-            RPC_INIT_TIMEOUT,
-            stdio_list_tools(&mut running, &logs),
-        )
-        .await;
+        let result =
+            tokio::time::timeout(RPC_INIT_TIMEOUT, stdio_list_tools(&mut running, &logs)).await;
 
         running.shutdown().await;
         if let Some(dir) = materialized {
@@ -275,11 +272,8 @@ impl StdioSupervisor {
         let Some(running) = guard.as_mut() else {
             return Err(AppError::internal("stdio process failed to start"));
         };
-        let res = tokio::time::timeout(
-            RPC_INIT_TIMEOUT,
-            stdio_list_tools(running, &entry.logs),
-        )
-        .await;
+        let res =
+            tokio::time::timeout(RPC_INIT_TIMEOUT, stdio_list_tools(running, &entry.logs)).await;
 
         match res {
             Ok(Ok(tools)) => {
@@ -612,7 +606,11 @@ fn resolve_command(
     bundle_dir: Option<&Path>,
 ) -> Result<ResolvedCommand, AppError> {
     let command = interpolate_vars(spec.command.trim(), vars);
-    let args: Vec<String> = spec.args.iter().map(|a| interpolate_vars(a, vars)).collect();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|a| interpolate_vars(a, vars))
+        .collect();
     let mut env_map = HashMap::with_capacity(spec.env.len());
     for (k, v) in &spec.env {
         env_map.insert(k.clone(), interpolate_vars(v, vars));
@@ -915,9 +913,10 @@ async fn stdio_rpc(
         if let Some(err) = val.get("error") {
             return Err(AppError::internal(format!("MCP JSON-RPC error: {err}")));
         }
-        return val.get("result").cloned().ok_or_else(|| {
-            AppError::internal("missing result in MCP JSON-RPC response")
-        });
+        return val
+            .get("result")
+            .cloned()
+            .ok_or_else(|| AppError::internal("missing result in MCP JSON-RPC response"));
     }
 }
 

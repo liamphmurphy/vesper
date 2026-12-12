@@ -532,9 +532,7 @@ impl Service {
                 } else {
                     None
                 };
-                let bundle_arg = bundle_sha
-                    .as_deref()
-                    .map(|sha| (sha, &bundle_files));
+                let bundle_arg = bundle_sha.as_deref().map(|sha| (sha, &bundle_files));
                 match self
                     .stdio
                     .probe_ephemeral_with_bundle(&input.source_type, &spec, &input.vars, bundle_arg)
@@ -806,8 +804,8 @@ impl Service {
 
         if bundle_version > 0 {
             let files_json = serde_json::to_value(&bundle_files).map_err(AppError::internal)?;
-            let caps_json = serde_json::to_value(&spec.requested_capabilities)
-                .map_err(AppError::internal)?;
+            let caps_json =
+                serde_json::to_value(&spec.requested_capabilities).map_err(AppError::internal)?;
             let bundle_src = if source_type.is_empty() {
                 SOURCE_SCRIPTED_BUNDLE
             } else {
@@ -1614,7 +1612,11 @@ impl Service {
         } else {
             app_slug
         })?;
-        let final_slug = if self.get_connector_by_slug(&base_slug, ws, user).await?.is_some() {
+        let final_slug = if self
+            .get_connector_by_slug(&base_slug, ws, user)
+            .await?
+            .is_some()
+        {
             let short = &app_id.simple().to_string()[..6];
             let mut candidate = format!("{base_slug}-{short}");
             if candidate.len() > 40 {
@@ -1753,11 +1755,10 @@ impl Service {
                 {
                     return (ps.state, host.online, host.host_name);
                 }
-                if let Some(host) = self.desktop_bridge.is_host_online(
-                    c.workspace_id,
-                    c.user_id,
-                    &c.host_device_id,
-                ) {
+                if let Some(host) =
+                    self.desktop_bridge
+                        .is_host_online(c.workspace_id, c.user_id, &c.host_device_id)
+                {
                     return ("stopped".to_string(), host.online, host.host_name);
                 }
                 ("offline".to_string(), false, c.host_name.clone())
@@ -1784,8 +1785,7 @@ impl Service {
         let Some(b) = bundle else {
             return Ok(None);
         };
-        let files: BTreeMap<String, String> =
-            serde_json::from_value(b.files).unwrap_or_default();
+        let files: BTreeMap<String, String> = serde_json::from_value(b.files).unwrap_or_default();
         if files.is_empty() {
             return Ok(None);
         }
@@ -2362,12 +2362,14 @@ mod tests {
             "/Users/dev/wt/bin:/workspace"
         );
 
+        assert!(validate_launch_spec(KIND_REMOTE_HTTP, "", &LaunchSpec::default()).is_ok());
         assert!(
-            validate_launch_spec(KIND_REMOTE_HTTP, "", &LaunchSpec::default()).is_ok()
-        );
-        assert!(
-            validate_launch_spec(KIND_SERVER_STDIO, SOURCE_LOCAL_BINARY, &LaunchSpec::default())
-                .is_err()
+            validate_launch_spec(
+                KIND_SERVER_STDIO,
+                SOURCE_LOCAL_BINARY,
+                &LaunchSpec::default()
+            )
+            .is_err()
         );
         assert!(
             validate_launch_spec(
@@ -2403,12 +2405,8 @@ mod tests {
             .is_ok()
         );
         assert!(
-            validate_launch_spec(
-                KIND_SERVER_STDIO,
-                SOURCE_CUSTOM_APP,
-                &LaunchSpec::default()
-            )
-            .is_ok()
+            validate_launch_spec(KIND_SERVER_STDIO, SOURCE_CUSTOM_APP, &LaunchSpec::default())
+                .is_ok()
         );
     }
 

@@ -2653,11 +2653,7 @@ fn validate_bundle_files(
     let mut total_bytes: usize = 0;
     let mut out = BTreeMap::new();
     for (path, content) in files {
-        if path.is_empty()
-            || path.starts_with('/')
-            || path.contains('\\')
-            || path.contains('\0')
-        {
+        if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
             return Err(McpError::invalid(format!(
                 "files: invalid relative path {path:?}"
             )));
@@ -2678,7 +2674,9 @@ fn validate_bundle_files(
                 "files: invalid relative path {path:?}"
             )));
         }
-        total_bytes = total_bytes.saturating_add(path.len()).saturating_add(content.len());
+        total_bytes = total_bytes
+            .saturating_add(path.len())
+            .saturating_add(content.len());
         if total_bytes > MAX_BUNDLE_TOTAL_BYTES {
             return Err(McpError::invalid(
                 "files: total bundle size exceeds 2 MB limit",
@@ -2864,43 +2862,47 @@ async fn propose_mcp_service(ctx: ToolContext, args: Value) -> Result<Value, Mcp
 
     let bundle_sha256 = comms_connectors::compute_bundle_sha256(&spec, &files_btree);
 
-    let (proposal_kind, target_connector_id, diff_summary) =
-        if let Some(raw_cid) = input.update_connector_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            let cid = parse_uuid("update_connector_id", raw_cid)?;
-            let exists: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
-            )
-            .bind(cid)
-            .bind(ws)
-            .bind(s.user_id)
-            .fetch_optional(&ctx.deps.pool)
-            .await?;
-            if exists.is_none() {
-                return Err(McpError::not_found(format!(
-                    "connector {cid} not found for update"
-                )));
-            }
-            let latest_files: Option<Value> = sqlx::query_scalar(
-                "SELECT files FROM connector_bundles \
+    let (proposal_kind, target_connector_id, diff_summary) = if let Some(raw_cid) = input
+        .update_connector_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let cid = parse_uuid("update_connector_id", raw_cid)?;
+        let exists: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        )
+        .bind(cid)
+        .bind(ws)
+        .bind(s.user_id)
+        .fetch_optional(&ctx.deps.pool)
+        .await?;
+        if exists.is_none() {
+            return Err(McpError::not_found(format!(
+                "connector {cid} not found for update"
+            )));
+        }
+        let latest_files: Option<Value> = sqlx::query_scalar(
+            "SELECT files FROM connector_bundles \
                  WHERE connector_id = $1 \
                  ORDER BY version DESC LIMIT 1",
-            )
-            .bind(cid)
-            .fetch_optional(&ctx.deps.pool)
-            .await?;
-            let old_files: BTreeMap<String, String> = latest_files
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            let diff = comms_connectors::diff_bundle_files(&old_files, &files_btree);
-            (comms_connectors::PROPOSAL_UPDATE, Some(cid), diff)
-        } else {
-            (comms_connectors::PROPOSAL_INSTALL, None, String::new())
-        };
+        )
+        .bind(cid)
+        .fetch_optional(&ctx.deps.pool)
+        .await?;
+        let old_files: BTreeMap<String, String> = latest_files
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let diff = comms_connectors::diff_bundle_files(&old_files, &files_btree);
+        (comms_connectors::PROPOSAL_UPDATE, Some(cid), diff)
+    } else {
+        (comms_connectors::PROPOSAL_INSTALL, None, String::new())
+    };
 
-    let launch_spec_json = serde_json::to_value(&spec)
-        .map_err(|e| McpError::invalid(format!("launch_spec: {e}")))?;
-    let bundle_files_json = serde_json::to_value(&files_btree)
-        .map_err(|e| McpError::invalid(format!("files: {e}")))?;
+    let launch_spec_json =
+        serde_json::to_value(&spec).map_err(|e| McpError::invalid(format!("launch_spec: {e}")))?;
+    let bundle_files_json =
+        serde_json::to_value(&files_btree).map_err(|e| McpError::invalid(format!("files: {e}")))?;
     let requested_caps_json = serde_json::to_value(&input.requested_capabilities)
         .map_err(|e| McpError::invalid(format!("requested_capabilities: {e}")))?;
 

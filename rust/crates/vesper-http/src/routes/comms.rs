@@ -27,7 +27,8 @@ use vesper_comms::calendar::{
     UpsertSavedPlaceInput, UpsertSourceInput, WritebackAckInput,
 };
 use vesper_comms::connectors::{
-    self, CreateInput as CreateConnectorInput, POLICY_ALLOW, Service as ConnectorsService,
+    self, CreateInput as CreateConnectorInput, KIND_DESKTOP_STDIO, KIND_REMOTE_HTTP,
+    KIND_SERVER_STDIO, LaunchSpec, POLICY_ALLOW, ProbeSpecInput, Service as ConnectorsService,
 };
 use vesper_comms::mail::client::{
     CreateAccountInput, ListMessagesFilter, MessageStatePatch, UpdateAccountInput, provider_presets,
@@ -47,7 +48,7 @@ use vesper_comms::recordings::{
     TranscriptSegment, UpdateInput as UpdateRecordingInput, UpsertVoiceprintInput,
 };
 use vesper_core::error::AppError;
-use vesper_db::models::{Connector, MailAccount, MailRule, MailTriageLog};
+use vesper_db::models::{Connector, ConnectorProposal, MailAccount, MailRule, MailTriageLog};
 use vesper_proto::error::ErrorCode;
 
 use crate::error::{ApiError, json_response};
@@ -82,9 +83,15 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/connectors/{id}"),
     ("POST", "/connectors/{id}/test"),
     ("POST", "/connectors/{id}/authorize"),
+    ("GET", "/connectors/{id}/logs"),
+    ("POST", "/connectors/{id}/stop"),
+    ("POST", "/connectors/{id}/restart"),
+    ("GET", "/connectors/{id}/versions"),
+    ("POST", "/connectors/{id}/rollback"),
     ("GET", "/chats/{id}/connector-approvals"),
     ("POST", "/connector-approvals/{id}"),
     ("GET", "/chats/{id}/connector-proposals"),
+    ("POST", "/connector-proposals/{id}/approve"),
     ("POST", "/connector-proposals/{id}/decline"),
 ];
 
@@ -209,6 +216,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/connectors/{id}/authorize",
             post(authorize_connector),
         )
+        .route("/api/v1/connectors/{id}/logs", get(get_connector_logs))
+        .route("/api/v1/connectors/{id}/stop", post(stop_connector))
+        .route("/api/v1/connectors/{id}/restart", post(restart_connector))
+        .route(
+            "/api/v1/connectors/{id}/versions",
+            get(list_connector_versions),
+        )
+        .route("/api/v1/connectors/{id}/rollback", post(rollback_connector))
         .route(connectors::CALLBACK_PATH, get(connector_callback))
         .route(
             "/api/v1/chats/{id}/connector-approvals",
@@ -221,6 +236,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/chats/{id}/connector-proposals",
             get(list_connector_proposals),
+        )
+        .route(
+            "/api/v1/connector-proposals/{id}/approve",
+            post(approve_connector_proposal),
         )
         .route(
             "/api/v1/connector-proposals/{id}/decline",
@@ -498,7 +517,7 @@ fn mail_service(state: &AppState) -> Result<Arc<MailService>, ApiError> {
         .unwrap_or_else(|| Arc::clone(&state.services.mail)))
 }
 
-fn connectors_service(state: &AppState) -> Result<Arc<ConnectorsService>, ApiError> {
+pub(crate) fn connectors_service(state: &AppState) -> Result<Arc<ConnectorsService>, ApiError> {
     state.services.connectors.clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1832,6 +1851,7 @@ async fn connectors_to_json(state: &AppState, rows: &[Connector]) -> Result<Vec<
         .await
         .map_err(|e| ApiError::internal("list connector personas", e))?
     };
+    let svc_opt = connectors_service(state).ok();
 
     let mut out = Vec::with_capacity(rows.len());
     for c in rows {
@@ -1851,6 +1871,17 @@ async fn connectors_to_json(state: &AppState, rows: &[Connector]) -> Result<Vec<
             .filter(|(cid, _)| *cid == c.id)
             .map(|(_, pid)| *pid)
             .collect();
+        let (runtime_state, host_online, runtime_host_name) = svc_opt
+            .as_ref()
+            .map(|svc| svc.runtime_status(c))
+            .unwrap_or_else(|| (c.status.clone(), true, c.host_name.clone()));
+        let host_name = if !runtime_host_name.is_empty() {
+            runtime_host_name
+        } else {
+            c.host_name.clone()
+        };
+        let space_ids: Vec<Uuid> = c.space_ids.clone().unwrap_or_default();
+        let launch_spec = connectors::parse_launch_spec(c);
         let mut item = json!({
             "id": c.id,
             "name": c.name,
@@ -1864,6 +1895,17 @@ async fn connectors_to_json(state: &AppState, rows: &[Connector]) -> Result<Vec<
             "persona_ids": persona_ids,
             "revision": c.revision,
             "created_at": c.created_at,
+            "kind": c.kind,
+            "source_type": c.source_type,
+            "launch_spec": launch_spec,
+            "space_ids": space_ids,
+            "custom_app_id": c.custom_app_id,
+            "bundle_version": c.bundle_version,
+            "bundle_sha256": c.bundle_sha256,
+            "host_device_id": c.host_device_id,
+            "host_name": host_name,
+            "host_online": host_online,
+            "runtime_state": runtime_state,
         });
         let oauth = connectors::oauth_config(c);
         let map = item.as_object_mut().expect("object");
@@ -1919,13 +1961,27 @@ async fn list_connectors(State(state): State<AppState>, ext: Extensions) -> Hand
 #[derive(Debug, Deserialize)]
 struct CreateConnectorBody {
     name: String,
+    #[serde(default)]
     url: String,
+    #[serde(default)]
     auth_kind: String,
     token: Option<String>,
     proposal_id: Option<Uuid>,
     oauth_client_id: Option<String>,
     oauth_client_secret: Option<String>,
     oauth_scopes: Option<Vec<String>>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    source_type: Option<String>,
+    #[serde(default)]
+    launch_spec: Option<LaunchSpec>,
+    #[serde(default)]
+    space_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    host_device_id: Option<String>,
+    #[serde(default)]
+    host_name: Option<String>,
 }
 
 async fn create_connector(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
@@ -1948,6 +2004,16 @@ async fn create_connector(State(state): State<AppState>, ext: Extensions, body: 
                     client_id: b.oauth_client_id.unwrap_or_default(),
                     client_secret: b.oauth_client_secret.unwrap_or_default(),
                     scopes: b.oauth_scopes.unwrap_or_default(),
+                    kind: b
+                        .kind
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| KIND_REMOTE_HTTP.to_owned()),
+                    source_type: b.source_type.unwrap_or_default(),
+                    launch_spec: b.launch_spec,
+                    space_ids: b.space_ids,
+                    host_device_id: b.host_device_id,
+                    host_name: b.host_name,
+                    ..CreateConnectorInput::default()
                 },
             )
             .await
@@ -1967,14 +2033,36 @@ async fn create_connector(State(state): State<AppState>, ext: Extensions, body: 
 
 #[derive(Debug, Deserialize)]
 struct ProbeConnectorBody {
+    #[serde(default)]
     url: String,
     token: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    source_type: Option<String>,
+    #[serde(default)]
+    launch_spec: Option<LaunchSpec>,
+    #[serde(default)]
+    host_device_id: Option<String>,
 }
 
-async fn probe_connector(State(state): State<AppState>, body: Body) -> Handled {
+async fn probe_connector(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
+    let user = acting_user(&ext)?;
     let b: ProbeConnectorBody = read_json(body, MAX_JSON_BODY).await?;
     let p = connectors_service(&state)?
-        .probe(&b.url, b.token.as_deref().unwrap_or(""))
+        .probe_spec(
+            user.workspace_id,
+            user.id,
+            ProbeSpecInput {
+                kind: b.kind.unwrap_or_default(),
+                url: b.url,
+                token: b.token.unwrap_or_default(),
+                source_type: b.source_type.unwrap_or_default(),
+                launch_spec: b.launch_spec,
+                host_device_id: b.host_device_id,
+                ..ProbeSpecInput::default()
+            },
+        )
         .await?;
     let mut res = json!({
         "reachable": p.reachable,
@@ -1999,6 +2087,16 @@ struct UpdateConnectorBody {
     oauth_client_id: Option<String>,
     oauth_client_secret: Option<String>,
     oauth_scopes: Option<Vec<String>>,
+    #[serde(default)]
+    launch_spec: Option<LaunchSpec>,
+    #[serde(default)]
+    source_type: Option<String>,
+    #[serde(default)]
+    space_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    host_device_id: Option<String>,
+    #[serde(default)]
+    host_name: Option<String>,
 }
 
 async fn update_connector(
@@ -2039,18 +2137,42 @@ async fn update_connector(
     let raw_tools =
         serde_json::to_value(&tools).map_err(|e| ApiError::internal("marshal tools", e))?;
 
+    let launch_changed = b.launch_spec.is_some() || b.source_type.is_some();
+    let next_source_type = b.source_type.unwrap_or_else(|| c.source_type.clone());
+    let next_launch_spec_struct = b
+        .launch_spec
+        .unwrap_or_else(|| connectors::parse_launch_spec(&c));
+    if launch_changed {
+        connectors::validate_launch_spec(&c.kind, &next_source_type, &next_launch_spec_struct)?;
+    }
+    let next_launch_spec = serde_json::to_value(&next_launch_spec_struct)
+        .map_err(|e| ApiError::internal("marshal launch_spec", e))?;
+    let next_space_ids = match b.space_ids {
+        Some(ids) => Some(ids),
+        None => c.space_ids.clone(),
+    };
+    let next_host_device_id = b.host_device_id.unwrap_or_else(|| c.host_device_id.clone());
+    let next_host_name = b.host_name.unwrap_or_else(|| c.host_name.clone());
+
     let mut tx = state
         .pool
         .begin()
         .await
         .map_err(|e| ApiError::internal("begin tx", e))?;
     let updated: Option<Connector> = sqlx::query_as(
-        "UPDATE connectors SET name = $1, tools = $2, revision = revision + 1 \
-         WHERE id = $3 AND workspace_id = $4 AND revision = $5 \
+        "UPDATE connectors \
+         SET name = $1, tools = $2, source_type = $3, launch_spec = $4, \
+             space_ids = $5, host_device_id = $6, host_name = $7, revision = revision + 1 \
+         WHERE id = $8 AND workspace_id = $9 AND revision = $10 \
          RETURNING *",
     )
     .bind(&name)
     .bind(&raw_tools)
+    .bind(&next_source_type)
+    .bind(&next_launch_spec)
+    .bind(&next_space_ids)
+    .bind(&next_host_device_id)
+    .bind(&next_host_name)
     .bind(c.id)
     .bind(user.workspace_id)
     .bind(b.revision)
@@ -2277,11 +2399,13 @@ async fn list_connector_approvals(
         Uuid,
         String,
         String,
+        String,
+        String,
         Value,
         Option<Uuid>,
         DateTime<Utc>,
     )> = sqlx::query_as(
-        "SELECT a.id, a.connector_id, c.name, a.tool, a.arguments, a.persona_id, a.created_at \
+        "SELECT a.id, a.connector_id, c.name, c.kind, c.host_name, a.tool, a.arguments, a.persona_id, a.created_at \
              FROM connector_approvals a \
              JOIN connectors c ON c.id = a.connector_id \
              WHERE a.chat_id = $1 AND a.state = 'pending' \
@@ -2294,16 +2418,20 @@ async fn list_connector_approvals(
 
     let approvals: Vec<Value> = rows
         .into_iter()
-        .map(|(aid, cid, cname, tool, args, _pid, created_at)| {
-            json!({
-                "id": aid,
-                "connector_id": cid,
-                "connector_name": cname,
-                "tool": tool,
-                "arguments": args,
-                "created_at": created_at,
-            })
-        })
+        .map(
+            |(aid, cid, cname, ckind, host_name, tool, args, _pid, created_at)| {
+                json!({
+                    "id": aid,
+                    "connector_id": cid,
+                    "connector_name": cname,
+                    "connector_kind": ckind,
+                    "host_name": host_name,
+                    "tool": tool,
+                    "arguments": args,
+                    "created_at": created_at,
+                })
+            },
+        )
         .collect();
     Ok(json_response(
         StatusCode::OK,
@@ -2404,8 +2532,8 @@ async fn list_connector_proposals(
         ));
     }
 
-    let rows: Vec<(Uuid, String, String, String, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id, name, url, auth_kind, reason, created_at \
+    let rows: Vec<ConnectorProposal> = sqlx::query_as(
+        "SELECT * \
          FROM connector_proposals \
          WHERE chat_id = $1 AND state = 'pending' \
          ORDER BY created_at ASC",
@@ -2417,20 +2545,246 @@ async fn list_connector_proposals(
 
     let proposals: Vec<Value> = rows
         .into_iter()
-        .map(|(pid, name, url, auth_kind, reason, created_at)| {
+        .map(|p| {
+            let space_ids: Vec<Uuid> = p.space_ids.unwrap_or_default();
             json!({
-                "id": pid,
-                "name": name,
-                "url": url,
-                "auth_kind": auth_kind,
-                "reason": reason,
-                "created_at": created_at,
+                "id": p.id,
+                "name": p.name,
+                "url": p.url,
+                "auth_kind": p.auth_kind,
+                "reason": p.reason,
+                "created_at": p.created_at,
+                "kind": p.kind,
+                "source_type": p.source_type,
+                "launch_spec": p.launch_spec,
+                "space_ids": space_ids,
+                "proposal_kind": p.proposal_kind,
+                "target_connector_id": p.target_connector_id,
+                "bundle_files": p.bundle_files,
+                "bundle_sha256": p.bundle_sha256,
+                "requested_capabilities": p.requested_capabilities,
+                "diff_summary": p.diff_summary,
             })
         })
         .collect();
     Ok(json_response(
         StatusCode::OK,
         &json!({ "proposals": proposals }),
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ApproveConnectorProposalBody {
+    #[serde(default)]
+    expected_sha256: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    space_ids: Option<Vec<Uuid>>,
+}
+
+async fn approve_connector_proposal(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let prop_id = parse_uuid_param(&id, "id")?;
+    let bytes = to_bytes(body, MAX_JSON_BODY).await.map_err(|e| {
+        ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            format!("read body: {e}"),
+            "body",
+        )
+    })?;
+    let b: ApproveConnectorProposalBody = if bytes.iter().all(u8::is_ascii_whitespace) {
+        ApproveConnectorProposalBody::default()
+    } else {
+        serde_json::from_slice(&bytes).map_err(|e| {
+            ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("invalid json: {e}"),
+                "body",
+            )
+        })?
+    };
+
+    let ws = user.workspace_id;
+    let uid = user.id;
+    let state_c = state.clone();
+    let (c, link) = run_local(move || async move {
+        connectors_service(&state_c)?
+            .approve_proposal(
+                ws,
+                uid,
+                prop_id,
+                b.expected_sha256.as_deref(),
+                b.token.as_deref(),
+                b.space_ids,
+            )
+            .await
+            .map_err(ApiError::from)
+    })
+    .await?;
+
+    let mut items = connectors_to_json(&state, &[c]).await?;
+    let connector = items.pop().unwrap_or(Value::Null);
+    let mut res = json!({ "connector": connector });
+    if !link.is_empty()
+        && let Some(map) = res.as_object_mut()
+    {
+        map.insert("authorize_url".to_owned(), json!(link));
+    }
+    Ok(json_response(StatusCode::OK, &res))
+}
+
+async fn get_connector_logs(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let conn_id = parse_uuid_param(&id, "id")?;
+    let svc = connectors_service(&state)?;
+    let c = svc
+        .get_connector(conn_id, user.workspace_id, user.id)
+        .await?;
+    let logs = svc.logs(&c).await?;
+    let (runtime_state, host_online, runtime_host_name) = svc.runtime_status(&c);
+    let host_name = if !runtime_host_name.is_empty() {
+        runtime_host_name
+    } else {
+        c.host_name.clone()
+    };
+    let pid: Option<u32> = match c.kind.as_str() {
+        KIND_SERVER_STDIO => svc.stdio.status(c.id).pid,
+        KIND_DESKTOP_STDIO => svc
+            .desktop_bridge
+            .plugin_state(c.workspace_id, c.user_id, c.id)
+            .and_then(|(_, ps)| ps.pid),
+        _ => None,
+    };
+    let mut res = json!({
+        "lines": logs.lines,
+        "runtime_state": runtime_state,
+        "host_name": host_name,
+        "host_online": host_online,
+    });
+    if let Some(pid) = pid
+        && let Some(map) = res.as_object_mut()
+    {
+        map.insert("pid".to_owned(), json!(pid));
+    }
+    Ok(json_response(StatusCode::OK, &res))
+}
+
+async fn stop_connector(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let conn_id = parse_uuid_param(&id, "id")?;
+    let svc = connectors_service(&state)?;
+    let c = svc
+        .get_connector(conn_id, user.workspace_id, user.id)
+        .await?;
+    let runtime_state = svc.stop_plugin(&c).await?;
+    let mut items = connectors_to_json(&state, &[c]).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({
+            "connector": items.pop().unwrap_or(Value::Null),
+            "runtime_state": runtime_state,
+        }),
+    ))
+}
+
+async fn restart_connector(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let conn_id = parse_uuid_param(&id, "id")?;
+    let svc = connectors_service(&state)?;
+    let c = svc
+        .get_connector(conn_id, user.workspace_id, user.id)
+        .await?;
+    let runtime_state = svc.restart_plugin(&c).await?;
+    let mut items = connectors_to_json(&state, &[c]).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({
+            "connector": items.pop().unwrap_or(Value::Null),
+            "runtime_state": runtime_state,
+        }),
+    ))
+}
+
+async fn list_connector_versions(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let conn_id = parse_uuid_param(&id, "id")?;
+    let svc = connectors_service(&state)?;
+    let bundles = svc
+        .list_bundles(conn_id, user.workspace_id, user.id)
+        .await?;
+    let versions: Vec<Value> = bundles
+        .into_iter()
+        .map(|b| {
+            json!({
+                "id": b.id,
+                "version": b.version,
+                "sha256": b.sha256,
+                "source_type": b.source_type,
+                "launch_spec": b.launch_spec,
+                "files": b.files,
+                "requested_capabilities": b.requested_capabilities,
+                "created_at": b.created_at,
+            })
+        })
+        .collect();
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "versions": versions }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct RollbackConnectorBody {
+    version: i32,
+}
+
+async fn rollback_connector(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let conn_id = parse_uuid_param(&id, "id")?;
+    let b: RollbackConnectorBody = read_json(body, MAX_JSON_BODY).await?;
+    let ws = user.workspace_id;
+    let uid = user.id;
+    let state_c = state.clone();
+    let rolled = run_local(move || async move {
+        connectors_service(&state_c)?
+            .rollback_bundle(conn_id, ws, uid, b.version)
+            .await
+            .map_err(ApiError::from)
+    })
+    .await?;
+    let mut items = connectors_to_json(&state, &[rolled]).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &items.pop().unwrap_or(Value::Null),
     ))
 }
 

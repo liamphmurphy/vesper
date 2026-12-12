@@ -690,7 +690,10 @@ mod tests {
                 device_id: "dev-1".to_string(),
                 host_name: "Liam's MacBook".to_string(),
                 platform: "macos".to_string(),
-                worktree_paths: HashMap::from([("repo".to_string(), "/Users/liam/repo".to_string())]),
+                worktree_paths: HashMap::from([(
+                    "repo".to_string(),
+                    "/Users/liam/repo".to_string(),
+                )]),
                 plugin_states: vec![DesktopPluginState {
                     connector_id: cid.to_string(),
                     slug: "xcode".to_string(),

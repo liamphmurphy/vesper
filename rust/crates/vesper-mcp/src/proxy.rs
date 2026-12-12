@@ -23,10 +23,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use vesper_comms::connectors::{KIND_DESKTOP_STDIO, KIND_REMOTE_HTTP};
 use vesper_core::httpclient::{SafeClientOptions, SafeHttpError, safe_client};
-use vesper_db::models::Connector as DbConnector;
 use vesper_customapps::customapps::{
     McpCallContext, McpServerApp, Service as CustomAppsService, TOOL_SCOPE_APP_ONLY, valid_slug,
 };
+use vesper_db::models::Connector as DbConnector;
 use vesper_harness::agentdef::{CUSTOM_APP_MCP_PREFIX, SECRETS_MCP_NAME};
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::runs::chat_personas::chat_speaker_id;
@@ -484,11 +484,8 @@ fn desktop_host_online(deps: &Deps, conn: &Connector) -> bool {
         .connectors
         .as_ref()
         .and_then(|svc| {
-            svc.desktop_bridge.is_host_online(
-                conn.workspace_id,
-                conn.user_id,
-                &conn.host_device_id,
-            )
+            svc.desktop_bridge
+                .is_host_online(conn.workspace_id, conn.user_id, &conn.host_device_id)
         })
         .is_some()
 }
@@ -608,11 +605,10 @@ async fn call_upstream_connector(
     }
 
     if conn.kind != KIND_REMOTE_HTTP {
-        let svc = deps
-            .services
-            .connectors
-            .as_ref()
-            .ok_or_else(|| format!("managed connector service unavailable for {}", conn.name))?;
+        let svc =
+            deps.services.connectors.as_ref().ok_or_else(|| {
+                format!("managed connector service unavailable for {}", conn.name)
+            })?;
         let db_conn = runner_to_db_connector(conn);
         let res = svc
             .call(&db_conn, tool_name, args)

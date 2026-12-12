@@ -383,7 +383,10 @@ mod tests {
         let h2 = compute_bundle_sha256(&spec, &files);
         assert_eq!(h1, h2);
         assert_eq!(h1.len(), 64);
-        assert!(h1.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(
+            h1.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
 
         // Mutating file content changes hash.
         let mut tampered_files = files.clone();
@@ -403,7 +406,10 @@ mod tests {
         let cid = Uuid::now_v7();
 
         let mut files = BTreeMap::new();
-        files.insert("server.py".to_string(), "#!/usr/bin/env python3\nprint('ok')\n".to_string());
+        files.insert(
+            "server.py".to_string(),
+            "#!/usr/bin/env python3\nprint('ok')\n".to_string(),
+        );
         files.insert("nested/helper.py".to_string(), "VAL = 42\n".to_string());
         let sha = compute_bundle_sha256(&spec, &files);
 

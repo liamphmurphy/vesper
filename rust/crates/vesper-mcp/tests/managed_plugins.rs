@@ -185,7 +185,11 @@ impl Harness {
         }
     }
 
-    async fn call_tool(&self, name: &str, args: Value) -> Result<Value, vesper_mcp::error::McpError> {
+    async fn call_tool(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, vesper_mcp::error::McpError> {
         let tool = self.reg.get(name).expect("tool registered");
         let ctx = ToolContext {
             deps: self.deps.clone(),
@@ -243,7 +247,11 @@ async fn propose_connector_supports_server_stdio_and_desktop_stdio() {
         .expect("desktop_stdio proposal");
     assert_eq!(desktop_res["state"], "pending");
     assert_eq!(desktop_res["kind"], "desktop_stdio");
-    let desktop_prop_id: Uuid = desktop_res["proposal_id"].as_str().unwrap().parse().unwrap();
+    let desktop_prop_id: Uuid = desktop_res["proposal_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     // Verify stored DB columns.
     let (kind, source_type, url, auth_kind, launch_spec, space_ids, req_caps): (
@@ -294,7 +302,10 @@ async fn propose_connector_supports_server_stdio_and_desktop_stdio() {
         )
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("flake_ref"), "unexpected err: {err}");
+    assert!(
+        err.to_string().contains("flake_ref"),
+        "unexpected err: {err}"
+    );
 }
 
 #[tokio::test]
@@ -677,7 +688,10 @@ async fn handle_connector_mcp_returns_immediate_offline_fallback_for_desktop_std
             .fetch_one(&h.pool)
             .await
             .unwrap();
-    assert_eq!(approvals, 0, "offline desktop call must not create approval");
+    assert_eq!(
+        approvals, 0,
+        "offline desktop call must not create approval"
+    );
 
     // 3. Space-scoped connector bound to a different space is 404 via proxy.
     let other_req = Request::builder()

@@ -8,14 +8,12 @@ pub async fn get_connector<'e>(
     workspace_id: uuid::Uuid,
     user_id: uuid::Uuid,
 ) -> sqlx::Result<Option<super::models::Connector>> {
-    sqlx::query_as(
-        "SELECT * FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .bind(user_id)
-    .fetch_optional(db)
-    .await
+    sqlx::query_as("SELECT * FROM connectors WHERE id = $1 AND workspace_id = $2 AND user_id = $3")
+        .bind(id)
+        .bind(workspace_id)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
 }
 
 /// HasPendingConnectorApproval.

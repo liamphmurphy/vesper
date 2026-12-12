@@ -185,7 +185,7 @@ impl AppState {
             &hub,
         );
         let desktop_vm = Arc::new(tokio::sync::RwLock::new(None));
-        let mcp_deps = vesper_mcp::Deps::new_with_services(
+        let mut mcp_deps = vesper_mcp::Deps::new_with_services(
             pool.clone(),
             Arc::clone(&runs),
             hub.clone(),
@@ -194,6 +194,9 @@ impl AppState {
         .with_blobs(Arc::clone(&blobs))
         .with_version(Arc::clone(&version))
         .with_desktop_vm(Arc::clone(&desktop_vm));
+        if let Some(caller) = build_connector_caller(&services) {
+            mcp_deps = mcp_deps.with_connector_caller(caller);
+        }
         let checks: Vec<(String, Arc<dyn Pinger>)> = vec![
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
@@ -251,7 +254,8 @@ impl AppState {
                 .with_public_url(self.pool.clone(), public_url.as_ref()),
         );
         self.services = Arc::clone(&updated);
-        self.mcp_deps.services = updated;
+        self.mcp_deps.services = Arc::clone(&updated);
+        self.mcp_deps.connector_caller = build_connector_caller(&updated);
         self.public_url = public_url;
         self.web_url = web_url;
         self
@@ -262,7 +266,8 @@ impl AppState {
         f(&mut next);
         let shared = Arc::new(next);
         self.services = Arc::clone(&shared);
-        self.mcp_deps.services = shared;
+        self.mcp_deps.services = Arc::clone(&shared);
+        self.mcp_deps.connector_caller = build_connector_caller(&shared);
     }
 
     /// Hands the API the design worker `vesper app` supervises.
@@ -289,7 +294,8 @@ impl AppState {
         let services =
             vesper_mcp::ensure_eval_executor(services, &self.pool, &self.runs, &self.hub);
         self.services = Arc::clone(&services);
-        self.mcp_deps.services = services;
+        self.mcp_deps.services = Arc::clone(&services);
+        self.mcp_deps.connector_caller = build_connector_caller(&services);
         self
     }
 
@@ -475,6 +481,115 @@ impl AppState {
             Some(self.pool.clone()),
             None,
         ))
+    }
+}
+
+pub(crate) fn build_connector_caller(
+    services: &ApplicationServices,
+) -> Option<Arc<dyn vesper_mcp::ConnectorCallProvider>> {
+    services.connectors.as_ref().map(|connectors| {
+        Arc::new(ServiceConnectorCallProvider {
+            connectors: Arc::clone(connectors),
+            custom_apps: Arc::clone(&services.custom_apps),
+        }) as Arc<dyn vesper_mcp::ConnectorCallProvider>
+    })
+}
+
+struct ServiceConnectorCallProvider {
+    connectors: Arc<vesper_comms::connectors::Service>,
+    custom_apps: Arc<vesper_customapps::customapps::Service>,
+}
+
+fn runner_to_db_connector(
+    c: &vesper_runner::store::models::Connector,
+) -> vesper_db::models::Connector {
+    vesper_db::models::Connector {
+        id: c.id,
+        workspace_id: c.workspace_id,
+        user_id: c.user_id,
+        name: c.name.clone(),
+        slug: c.slug.clone(),
+        url: c.url.clone(),
+        auth_kind: c.auth_kind.clone(),
+        status: c.status.clone(),
+        last_error: c.last_error.clone(),
+        last_checked_at: c.last_checked_at,
+        tools: c.tools.clone(),
+        cred_nonce: c.cred_nonce.clone(),
+        cred_ciphertext: c.cred_ciphertext.clone(),
+        oauth: c.oauth.clone(),
+        oauth_state: c.oauth_state.clone(),
+        revision: c.revision,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+        kind: c.kind.clone(),
+        source_type: c.source_type.clone(),
+        launch_spec: c.launch_spec.clone(),
+        space_ids: c.space_ids.clone(),
+        custom_app_id: c.custom_app_id,
+        bundle_version: c.bundle_version,
+        bundle_sha256: c.bundle_sha256.clone(),
+        host_device_id: c.host_device_id.clone(),
+        host_name: c.host_name.clone(),
+    }
+}
+
+impl vesper_mcp::ConnectorCallProvider for ServiceConnectorCallProvider {
+    fn call_connector_tool<'a>(
+        &'a self,
+        connector: &'a vesper_runner::store::models::Connector,
+        tool: &'a str,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send + 'a>> {
+        let connectors = Arc::clone(&self.connectors);
+        let custom_apps = Arc::clone(&self.custom_apps);
+        Box::pin(async move {
+            if let Some(app_id) = connector.custom_app_id {
+                let slug: String = sqlx::query_scalar(
+                    "SELECT slug FROM custom_apps WHERE id = $1 AND workspace_id = $2",
+                )
+                .bind(app_id)
+                .bind(connector.workspace_id)
+                .fetch_optional(&custom_apps.pool)
+                .await
+                .map_err(|e| format!("lookup custom app: {e}"))?
+                .ok_or_else(|| format!("custom app {app_id} not found"))?;
+                let app = custom_apps
+                    .get_mcp_server(connector.workspace_id, connector.user_id, &slug)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let arg_map = match args {
+                    serde_json::Value::Object(m) => m,
+                    _ => serde_json::Map::new(),
+                };
+                let out = custom_apps
+                    .call_mcp_tool(
+                        &app,
+                        tool,
+                        arg_map,
+                        vesper_customapps::customapps::McpCallContext::default(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if out.as_object().is_some_and(|m| m.contains_key("content")) {
+                    return Ok(out);
+                }
+                let text = match out {
+                    serde_json::Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                return Ok(serde_json::json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": false,
+                }));
+            }
+            let db_conn = runner_to_db_connector(connector);
+            let res = connectors
+                .call(&db_conn, tool, args)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        })
     }
 }
 
