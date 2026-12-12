@@ -11,4 +11,3 @@ pub mod pushreq;
 pub mod skillproposals;
 pub mod transfer;
 pub mod warroom;
-pub mod worktree_sync;

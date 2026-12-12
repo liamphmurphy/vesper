@@ -1,5 +1,5 @@
 //! Terminal WebSocket bridging, guest PTY wrapper, and shared constants used
-//! by Step Into Run and Desktop VMs.
+//! by Desktop VMs.
 
 use std::io;
 use std::pin::Pin;
@@ -7,20 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::task::{Context, Poll};
 
-use axum::Router;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Request};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::extract::ws::{Message, WebSocket};
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
-use vesper_core::auth::SESSION_COOKIE;
 use vesper_guest_proto::display::{DISPLAY_HEADER_SIZE, MAX_DISPLAY_FRAME_SIZE};
 
 use super::microvm_backend::{guest_err, stdin_pipe_closable};
@@ -31,7 +24,7 @@ use crate::microvm::driver::ByteStream;
 /// non-ASCII box-drawing and prompt glyphs as `_`.
 pub const DEV_TERMINAL_LANG: &str = "C.UTF-8";
 
-/// Guest Nix profile path used by Desktop VM overlays and Step Into Run shells.
+/// Guest Nix profile path used by Desktop VM overlays.
 pub const DEV_PROFILE_PATH: &str = "/home/node/.local/share/vesper-dev/profile";
 
 /// One repository configured to be cloned/synced into `/workspace`.
@@ -40,29 +33,6 @@ pub struct RepoSpec {
     pub repo_url: String,
     pub directory: String,
 }
-
-/// Allocates and releases gateway ports for custom terminal WebSocket handlers.
-pub trait TerminalPorts: Send + Sync {
-    /// Allocates (or reuses) a gateway port for `key` and registers `handler`
-    /// on it. Returns `None` when no gateway port is available.
-    fn assign_port(&self, key: Uuid, handler: Router) -> Option<u16>;
-
-    /// Unregisters any custom handler for `key` and returns its port to the
-    /// pool.
-    fn release_port(&self, key: Uuid);
-}
-
-/// Validates a browser session cookie for terminal WebSocket upgrades.
-pub trait TerminalAuth: Send + Sync {
-    fn valid_session<'a>(&'a self, token: &'a str) -> BoxFuture<'a, bool>;
-}
-
-/// Opens an interactive PTY for an upgraded terminal WebSocket connection.
-pub(crate) type OpenPtyFn = Arc<
-    dyn Fn(CancellationToken, i32, i32) -> BoxFuture<'static, io::Result<Box<dyn DevPty>>>
-        + Send
-        + Sync,
->;
 
 #[derive(Deserialize)]
 struct ResizeControl {
@@ -228,151 +198,6 @@ pub(crate) fn term_size(cols: i32, rows: i32, default_cols: u16, default_rows: u
     (c, r)
 }
 
-/// Extracts the non-empty `vesper_session` cookie value from HTTP headers.
-pub(crate) fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
-    for hv in headers.get_all(axum::http::header::COOKIE) {
-        let Ok(raw) = hv.to_str() else {
-            continue;
-        };
-        for part in raw.split(';') {
-            if let Some((name, value)) = part.split_once('=')
-                && name.trim() == SESSION_COOKIE
-            {
-                let v = value.trim();
-                if !v.is_empty() {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn parse_term_dimensions(query: Option<&str>) -> (i32, i32) {
-    let mut cols = 0i32;
-    let mut rows = 0i32;
-    if let Some(q) = query {
-        for pair in q.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                match k {
-                    "cols" => cols = v.parse::<i32>().unwrap_or(0),
-                    "rows" => rows = v.parse::<i32>().unwrap_or(0),
-                    _ => {}
-                }
-            }
-        }
-    }
-    if cols <= 0 {
-        cols = 120;
-    }
-    if rows <= 0 {
-        rows = 36;
-    }
-    (cols, rows)
-}
-
-/// Factory callback opening a live `PORT_DISPLAY` byte stream for Step Into Run GUI.
-pub(crate) type OpenDisplayFn = Arc<
-    dyn Fn(CancellationToken) -> BoxFuture<'static, io::Result<Box<dyn ByteStream>>> + Send + Sync,
->;
-
-/// Builds the `/ws` HTTP router for Step Into Run terminal sessions, enforcing
-/// allowed `Origin` headers and session cookies before upgrading the WebSocket.
-#[allow(dead_code)]
-pub(crate) fn terminal_router(
-    origins: Vec<String>,
-    auth: Option<Arc<dyn TerminalAuth>>,
-    attach_err_prefix: &'static str,
-    open_pty: OpenPtyFn,
-) -> Router {
-    terminal_router_with_display(origins, auth, attach_err_prefix, open_pty, None)
-}
-
-/// Builds `/ws` plus optional `/display` (live `PORT_DISPLAY` binary relay)
-/// sharing the same Origin and session cookie gate.
-pub(crate) fn terminal_router_with_display(
-    origins: Vec<String>,
-    auth: Option<Arc<dyn TerminalAuth>>,
-    attach_err_prefix: &'static str,
-    open_pty: OpenPtyFn,
-    open_display: Option<OpenDisplayFn>,
-) -> Router {
-    let origins = Arc::new(origins);
-    let ws_origins = Arc::clone(&origins);
-    let ws_auth = auth.clone();
-    let mut router = Router::new().route(
-        "/ws",
-        get(move |req: Request| {
-            let origins = Arc::clone(&ws_origins);
-            let auth = ws_auth.clone();
-            let open_pty = Arc::clone(&open_pty);
-            async move {
-                handle_terminal_ws(req, &origins, auth.as_deref(), attach_err_prefix, open_pty)
-                    .await
-            }
-        }),
-    );
-    if let Some(open_display) = open_display {
-        router = router.route(
-            "/display",
-            get(move |req: Request| {
-                let origins = Arc::clone(&origins);
-                let auth = auth.clone();
-                let open_display = Arc::clone(&open_display);
-                async move { handle_display_ws(req, &origins, auth.as_deref(), open_display).await }
-            }),
-        );
-    }
-    router
-}
-
-async fn handle_display_ws(
-    req: Request,
-    origins: &[String],
-    auth: Option<&dyn TerminalAuth>,
-    open_display: OpenDisplayFn,
-) -> Response {
-    let (mut parts, _body) = req.into_parts();
-    let origin = parts
-        .headers
-        .get(axum::http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !origins.iter().any(|allowed| allowed == origin) {
-        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
-    }
-    let Some(token) = extract_session_cookie(&parts.headers) else {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    };
-    let Some(auth) = auth else {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    };
-    if !auth.valid_session(token).await {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    }
-    let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-        Ok(ws) => ws,
-        Err(rej) => return rej.into_response(),
-    };
-    ws.on_upgrade(move |mut socket| async move {
-        let cancel = CancellationToken::new();
-        match open_display(cancel).await {
-            Ok(stream) => pump_display_websocket(socket, stream).await,
-            Err(err) => {
-                if let Ok(notice) = vesper_guest_proto::display::encode_server_msg(
-                    &vesper_guest_proto::display::DisplayServerMsg::ErrorNotice {
-                        code: 503,
-                        message: err.to_string(),
-                    },
-                ) {
-                    let _ = socket.send(Message::Binary(notice)).await;
-                }
-                let _ = socket.send(Message::Close(None)).await;
-            }
-        }
-    })
-}
-
 /// Reads one complete `PORT_DISPLAY` 6-byte-framed binary envelope from `r`.
 pub async fn read_raw_display_envelope<R: tokio::io::AsyncRead + Unpin>(
     r: &mut R,
@@ -394,8 +219,8 @@ pub async fn read_raw_display_envelope<R: tokio::io::AsyncRead + Unpin>(
     Ok(out)
 }
 
-/// Zero-reencode binary WebSocket relay for `PORT_DISPLAY` 6-byte envelopes,
-/// shared between `/api/v1/desktops/{id}/stream` and Step Into Run `/display`.
+/// Zero-reencode binary WebSocket relay for `PORT_DISPLAY` 6-byte envelopes
+/// (`/api/v1/desktops/{id}/stream`).
 pub async fn pump_display_websocket(socket: WebSocket, stream: Box<dyn ByteStream>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (mut guest_rd, mut guest_wr) = tokio::io::split(stream);
@@ -441,62 +266,6 @@ pub async fn pump_display_websocket(socket: WebSocket, stream: Box<dyn ByteStrea
         () = guest_to_ws => {}
         () = ws_to_guest => {}
     }
-}
-
-async fn handle_terminal_ws(
-    req: Request,
-    origins: &[String],
-    auth: Option<&dyn TerminalAuth>,
-    attach_err_prefix: &'static str,
-    open_pty: OpenPtyFn,
-) -> Response {
-    let (mut parts, _body) = req.into_parts();
-    // The session cookie is SameSite=Strict, which keeps other sites out but
-    // not other origins on this one: a playground on a neighbouring port gets
-    // the cookie too. Only Vesper's own pages may open the terminal.
-    let origin = parts
-        .headers
-        .get(axum::http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !origins.iter().any(|allowed| allowed == origin) {
-        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
-    }
-    let Some(token) = extract_session_cookie(&parts.headers) else {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    };
-    let Some(auth) = auth else {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    };
-    if !auth.valid_session(token).await {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    }
-    let (cols, rows) = parse_term_dimensions(parts.uri.query());
-    let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-        Ok(ws) => ws,
-        Err(rej) => return rej.into_response(),
-    };
-    ws.on_upgrade(move |socket| pump_terminal_ws(socket, cols, rows, attach_err_prefix, open_pty))
-}
-
-async fn pump_terminal_ws(
-    mut ws: WebSocket,
-    cols: i32,
-    rows: i32,
-    attach_err_prefix: &'static str,
-    open_pty: OpenPtyFn,
-) {
-    let cancel = CancellationToken::new();
-    let pty = match open_pty(cancel.clone(), cols, rows).await {
-        Ok(pty) => pty,
-        Err(err) => {
-            let msg = format!("\r\n{attach_err_prefix}{err}\r\n");
-            let _ = ws.send(Message::Text(msg.into())).await;
-            let _ = ws.send(Message::Close(None)).await;
-            return;
-        }
-    };
-    pump_pty_websocket_with_cancel(ws, pty, cancel).await;
 }
 
 /// Bridges an already-upgraded WebSocket (SwiftTerm / `DevTerminalConnection`
@@ -564,68 +333,6 @@ async fn pump_pty_websocket_with_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
-    use tower::ServiceExt;
-
-    struct RejectAllAuth;
-
-    impl TerminalAuth for RejectAllAuth {
-        fn valid_session<'a>(&'a self, _token: &'a str) -> BoxFuture<'a, bool> {
-            Box::pin(async { false })
-        }
-    }
-
-    fn noop_open_pty() -> OpenPtyFn {
-        Arc::new(|_cancel, _cols, _rows| {
-            Box::pin(async { Err(io::Error::other("not expected to open pty")) })
-        })
-    }
-
-    #[tokio::test]
-    async fn terminal_router_rejects_unauthenticated() {
-        let app = terminal_router(
-            vec!["http://localhost:8080".to_string()],
-            Some(Arc::new(RejectAllAuth)),
-            "[vesper] failed to attach terminal: ",
-            noop_open_pty(),
-        );
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/ws")
-                    .header("origin", "http://localhost:8080")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn terminal_router_rejects_other_origins() {
-        for origin in ["", "http://localhost:8091", "https://evil.example"] {
-            let app = terminal_router(
-                vec!["http://localhost:8080".to_string()],
-                Some(Arc::new(RejectAllAuth)),
-                "[vesper] failed to attach terminal: ",
-                noop_open_pty(),
-            );
-            let mut req = Request::builder()
-                .uri("/ws")
-                .header("cookie", format!("{SESSION_COOKIE}=stolen"));
-            if !origin.is_empty() {
-                req = req.header("origin", origin);
-            }
-            let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
-            assert_eq!(
-                resp.status(),
-                StatusCode::FORBIDDEN,
-                "Origin {origin:?}: status = {:?}, want 403",
-                resp.status()
-            );
-        }
-    }
 
     #[test]
     fn term_size_defaults_and_truncates() {

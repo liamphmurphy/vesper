@@ -1,7 +1,6 @@
-//! Chat Dev Sessions (Step Into Run), Chat Research Jobs, and Space Coordinator
-//! Threads/Budget routes.
+//! Chat Research Jobs and Space Coordinator Threads/Budget routes.
 //!
-//! Ported from `server/internal/httpapi/{chat_dev_session,research,coordinator}.go`.
+//! Ported from `server/internal/httpapi/{research,coordinator}.go`.
 
 use std::collections::HashMap;
 
@@ -24,9 +23,6 @@ use vesper_proto::error::ErrorCode;
 use vesper_runner::agents::store as agent_store;
 use vesper_runner::personas::store::Persona;
 use vesper_runner::runs::chat_compact::effective_chat_auto_rollover_with_workspace;
-use vesper_runner::runs::chat_dev_session::{
-    DevSessionView, HandBackInput, parse_dev_session_edited_files,
-};
 use vesper_runner::runs::coordinator::BudgetDecisionInput;
 use vesper_runner::runs::research::{ResearchInput, ResearchQuestion};
 use vesper_runner::store::chat as q_chat;
@@ -46,10 +42,6 @@ type Handled = Result<Response, ApiError>;
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
 pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/chats/{id}/dev-session"),
-    ("DELETE", "/chats/{id}/dev-session"),
-    ("POST", "/chats/{id}/dev-session/attach"),
-    ("POST", "/chats/{id}/dev-session/hand-back"),
     ("GET", "/chats/{id}/research"),
     ("POST", "/chats/{id}/research"),
     ("POST", "/chats/{id}/research/{jobId}/{action}"),
@@ -62,18 +54,6 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/v1/chats/{id}/dev-session",
-            get(get_chat_dev_session).delete(detach_chat_dev_session),
-        )
-        .route(
-            "/api/v1/chats/{id}/dev-session/attach",
-            post(attach_chat_dev_session),
-        )
-        .route(
-            "/api/v1/chats/{id}/dev-session/hand-back",
-            post(hand_back_chat_dev_session),
-        )
         .route(
             "/api/v1/chats/{id}/research",
             get(list_chat_research).post(start_chat_research),
@@ -126,20 +106,6 @@ fn parse_json<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
     })
 }
 
-fn parse_optional_json<T: DeserializeOwned + Default>(body: &Bytes) -> Result<T, ApiError> {
-    if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(T::default());
-    }
-    serde_json::from_slice(body).map_err(|e| {
-        ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            format!("invalid JSON body: {e}"),
-            "body",
-        )
-    })
-}
-
 fn db_err(what: &str, err: impl std::fmt::Display) -> ApiError {
     ApiError::internal(what, err)
 }
@@ -159,154 +125,7 @@ async fn own_chat(pool: &PgPool, user: &User, id: Uuid) -> Result<ChatSession, A
 }
 
 // ============================================================================
-// 1. Chat Dev Sessions (Step Into Run)
-// ============================================================================
-
-#[derive(Debug, Serialize)]
-struct ChatDevSessionEditedFileDto {
-    path: String,
-    additions: i64,
-    deletions: i64,
-    status: String,
-}
-
-#[derive(Debug, Serialize)]
-struct ChatDevSessionDto {
-    chat_id: Uuid,
-    run_id: Option<Uuid>,
-    available: bool,
-    state: String,
-    action: Option<String>,
-    port: Option<i32>,
-    repo_url: String,
-    repo_dir: String,
-    branch: String,
-    base_sha: String,
-    checkpoint_seq: i32,
-    edited_files: Vec<ChatDevSessionEditedFileDto>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_handoff_at: Option<DateTime<Utc>>,
-    step: Option<String>,
-    error: Option<String>,
-    updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct ChatDevSessionAttachRequest {
-    #[serde(default)]
-    repository: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct ChatDevSessionHandBackRequest {
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    revert: Option<bool>,
-    #[serde(default)]
-    run_gates: Option<bool>,
-}
-
-fn to_chat_dev_session(v: DevSessionView) -> ChatDevSessionDto {
-    let s = v.session;
-    let edited_files = parse_dev_session_edited_files(&s.edited_files)
-        .into_iter()
-        .map(|f| ChatDevSessionEditedFileDto {
-            path: f.path,
-            additions: f.additions,
-            deletions: f.deletions,
-            status: f.status,
-        })
-        .collect();
-    let action = s.action.filter(|a| !a.is_empty());
-    ChatDevSessionDto {
-        chat_id: s.chat_id,
-        run_id: s.run_id,
-        available: v.available,
-        state: s.state,
-        action,
-        port: s.port,
-        repo_url: s.repo_url,
-        repo_dir: s.repo_dir,
-        branch: s.branch,
-        base_sha: s.base_sha,
-        checkpoint_seq: s.checkpoint_seq,
-        edited_files,
-        last_handoff_at: s.last_handoff_at,
-        step: s.step,
-        error: s.error,
-        updated_at: s.updated_at,
-    }
-}
-
-async fn get_chat_dev_session(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let u = acting_user(&ext)?;
-    let chat_id = parse_uuid(&id, "id")?;
-    let view = state
-        .runs
-        .get_chat_dev_session(u.workspace_id, u.id, chat_id)
-        .await?;
-    Ok(json_response(StatusCode::OK, &to_chat_dev_session(view)))
-}
-
-async fn attach_chat_dev_session(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Handled {
-    let u = acting_user(&ext)?;
-    let chat_id = parse_uuid(&id, "id")?;
-    let req: ChatDevSessionAttachRequest = parse_optional_json(&body)?;
-    let repo_url = req.repository.unwrap_or_default();
-    let view = state
-        .runs
-        .attach_chat_dev_session(u.workspace_id, u.id, chat_id, &repo_url)
-        .await?;
-    Ok(json_response(StatusCode::OK, &to_chat_dev_session(view)))
-}
-
-async fn hand_back_chat_dev_session(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Handled {
-    let u = acting_user(&ext)?;
-    let chat_id = parse_uuid(&id, "id")?;
-    let req: ChatDevSessionHandBackRequest = parse_optional_json(&body)?;
-    let input = HandBackInput {
-        message: req.message.unwrap_or_default(),
-        revert: req.revert.unwrap_or(false),
-        run_gates: req.run_gates.unwrap_or(false),
-    };
-    let view = state
-        .runs
-        .hand_back_chat_dev_session(u.workspace_id, u.id, chat_id, input)
-        .await?;
-    Ok(json_response(StatusCode::OK, &to_chat_dev_session(view)))
-}
-
-async fn detach_chat_dev_session(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let u = acting_user(&ext)?;
-    let chat_id = parse_uuid(&id, "id")?;
-    let view = state
-        .runs
-        .detach_chat_dev_session(u.workspace_id, u.id, chat_id)
-        .await?;
-    Ok(json_response(StatusCode::OK, &to_chat_dev_session(view)))
-}
-
-// ============================================================================
-// 2. Chat Research Jobs
+// Chat Research Jobs
 // ============================================================================
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1180,15 +999,10 @@ async fn to_chat(
 mod tests {
     use super::*;
     use serde_json::json;
-    use vesper_runner::store::models::ChatDevSession;
 
     #[test]
-    fn openapi_routes_cover_all_nine_endpoints() {
-        assert_eq!(OPENAPI_ROUTES.len(), 9);
-        assert!(OPENAPI_ROUTES.contains(&("GET", "/chats/{id}/dev-session")));
-        assert!(OPENAPI_ROUTES.contains(&("DELETE", "/chats/{id}/dev-session")));
-        assert!(OPENAPI_ROUTES.contains(&("POST", "/chats/{id}/dev-session/attach")));
-        assert!(OPENAPI_ROUTES.contains(&("POST", "/chats/{id}/dev-session/hand-back")));
+    fn openapi_routes_cover_all_five_endpoints() {
+        assert_eq!(OPENAPI_ROUTES.len(), 5);
         assert!(OPENAPI_ROUTES.contains(&("GET", "/chats/{id}/research")));
         assert!(OPENAPI_ROUTES.contains(&("POST", "/chats/{id}/research")));
         assert!(OPENAPI_ROUTES.contains(&("POST", "/chats/{id}/research/{jobId}/{action}")));
@@ -1208,54 +1022,6 @@ mod tests {
         assert_eq!(research_task_state("cancelled"), "stopped");
         assert_eq!(research_task_state("running"), "running");
         assert_eq!(research_task_state("waiting"), "running");
-    }
-
-    #[test]
-    fn to_chat_dev_session_serializes_nullable_fields_like_go() {
-        let now = Utc::now();
-        let chat_id = Uuid::new_v4();
-        let view = DevSessionView {
-            session: ChatDevSession {
-                chat_id,
-                workspace_id: Uuid::new_v4(),
-                user_id: Uuid::new_v4(),
-                run_id: None,
-                runner_id: None,
-                stack: None,
-                repo_url: "https://github.com/acme/app".to_owned(),
-                repo_dir: "app".to_owned(),
-                branch: "main".to_owned(),
-                state: "stopped".to_owned(),
-                action: Some(String::new()),
-                action_payload: json!({}),
-                port: None,
-                base_sha: "abc1234".to_owned(),
-                checkpoint_seq: 2,
-                edited_files: json!([
-                    {"path": "src/lib.rs", "additions": 4, "deletions": 1, "status": "modified"}
-                ]),
-                last_handoff_diff: String::new(),
-                last_handoff_at: None,
-                step: None,
-                error: None,
-                updated_at: now,
-            },
-            available: true,
-            has_row: true,
-        };
-        let dto = to_chat_dev_session(view);
-        let v = serde_json::to_value(&dto).unwrap();
-        assert_eq!(v["chat_id"], chat_id.to_string());
-        assert!(v["run_id"].is_null());
-        assert!(v["action"].is_null());
-        assert!(v["port"].is_null());
-        assert!(v["step"].is_null());
-        assert!(v["error"].is_null());
-        assert!(v.get("last_handoff_at").is_none());
-        assert_eq!(v["available"], true);
-        assert_eq!(v["checkpoint_seq"], 2);
-        assert_eq!(v["edited_files"][0]["path"], "src/lib.rs");
-        assert_eq!(v["edited_files"][0]["status"], "modified");
     }
 
     #[test]
@@ -1294,18 +1060,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_json_and_optional_json_validation() {
+    fn parse_json_validation() {
         let empty = Bytes::new();
         let err = parse_json::<SpaceThreadBudgetDecisionIn>(&empty).unwrap_err();
         assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(err.body.field.as_deref(), Some("body"));
 
-        let ws = Bytes::from_static(b"   \n\t ");
-        let opt = parse_optional_json::<ChatDevSessionAttachRequest>(&ws).unwrap();
-        assert!(opt.repository.is_none());
-
         let bad = Bytes::from_static(b"{not-json");
-        let err = parse_optional_json::<ChatDevSessionAttachRequest>(&bad).unwrap_err();
+        let err = parse_json::<SpaceThreadBudgetDecisionIn>(&bad).unwrap_err();
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
     }
 

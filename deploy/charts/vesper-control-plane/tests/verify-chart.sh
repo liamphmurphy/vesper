@@ -385,7 +385,6 @@ assert_contains "templates/ingress.yaml" "idle_timeout.timeout_seconds=" "AWS AL
 assert_contains "values.yaml" "streamTimeoutSeconds: 3600" "Ingress 3600s streaming timeout default"
 assert_contains "templates/ingress.yaml" "/events" "SSE /events route"
 assert_contains "templates/ingress.yaml" "/api/v1/runner-nodes/connect" "runner-nodes WebSocket route"
-assert_contains "templates/ingress.yaml" "dev/ws" "chat dev/ws WebSocket route"
 assert_contains "templates/ingress.yaml" "/api/v1/desktops/" "desktop stream WebSocket route"
 assert_contains "templates/ingress.yaml" "/api/v1/runner-nodes/blobs" "runner-nodes blobs upload route"
 assert_contains "templates/ingress.yaml" "/api/v1/instance/import" "instance import upload route"

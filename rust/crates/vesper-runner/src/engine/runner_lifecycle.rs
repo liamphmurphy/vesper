@@ -6,7 +6,7 @@
 //! - Go's interface assertions on `Runner.Backend` (`HostFolders`,
 //!   `SpareWarmer`, `ModelLister`, `UsageProber`, `CacheBackend`,
 //!   `RunDependencyBackend`, `BatchPrewarmBackend`, `CacheLRUBackend`,
-//!   `PlaygroundBackend`, `DevWorkspaceBackend`, `RunPTYBackend`) are the
+//!   `PlaygroundBackend`) are the
 //!   explicit [`BackendCaps`] the runner is built with.
 //! - Collaborators of unported external packages sit behind narrow stand-in
 //!   traits on [`Runner`] (documented on each field). Go's nil `Pool` (unit
@@ -47,13 +47,12 @@ use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
 use super::push_staging::{HostGitPusher, PushGitHub};
 use super::repomap::RepoMapCache;
-use super::sandbox_shared::{PlaygroundBackend, ProxyBackend, RunPtyBackend};
+use super::sandbox_shared::{PlaygroundBackend, ProxyBackend};
 use super::services::TurnEnvironment;
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
 use super::storage::RunnerStorageBackend;
 use super::stream::{ChatDeltaStreamer, EventPublisher};
-use super::terminal_shared::{TerminalAuth, TerminalPorts};
 use super::turn_checkpoint::PreTurnCheckpoints;
 use super::turngate::TurnGateBackend;
 use super::usage_checks::UsageProber;
@@ -240,8 +239,6 @@ pub struct BackendCaps {
     pub cache_lru: Option<Arc<dyn CacheLruBackend>>,
     /// Starts and serves chat playgrounds (Go `PlaygroundBackend`).
     pub playground: Option<Arc<dyn PlaygroundBackend>>,
-    /// Interactive PTY and git inspection inside a chat run's microVM (Go `RunPTYBackend`).
-    pub run_pty: Option<Arc<dyn RunPtyBackend>>,
     /// Host disk accounting, orphan reaping, and on-demand storage pruning.
     pub storage: Option<Arc<dyn RunnerStorageBackend>>,
 }
@@ -357,11 +354,6 @@ pub struct Runner {
     pub draft_pr_backup: Option<Arc<dyn DraftPrBackup>>,
     /// Checks browser session cookies for the playground gateway (Go `auth.ValidSession`).
     pub playground_auth: Option<Arc<dyn PlaygroundAuth>>,
-    /// Optional override for the gateway port pool used by dev-workspace and
-    /// Step Into Run terminal handlers; `None` falls back to `playground_host()`.
-    pub terminal_ports: Option<Arc<dyn TerminalPorts>>,
-    /// Session cookie validator for terminal WebSocket upgrades.
-    pub terminal_auth: Option<Arc<dyn TerminalAuth>>,
     /// Executes IMAP folder moves for triaged mail (a stand-in for Go's
     /// `mail.Service` / `mail.Client.MoveByUID`); `None` leaves moves to the
     /// mail poller.
@@ -427,10 +419,6 @@ pub struct Runner {
     /// When the last host Nix cache LRU sweep ran, in Unix nanoseconds (0:
     /// never).
     pub(crate) last_nix_lru_at: AtomicI64,
-    /// Keeps Step Into Run actions/polls to one in flight (`step_into_run.rs`).
-    pub(crate) chat_dev_busy: AtomicBool,
-    /// Last Unix second attached chat dev sessions were refreshed (`step_into_run.rs`).
-    pub(crate) chat_dev_poll_at: AtomicI64,
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
@@ -570,8 +558,6 @@ impl Runner {
             code_graph: None,
             draft_pr_backup: None,
             playground_auth: None,
-            terminal_ports: None,
-            terminal_auth: None,
             mail_mover: None,
             on_heartbeat: None,
             nixpkgs_resolver: None,
@@ -598,8 +584,6 @@ impl Runner {
             cache_job_busy: AtomicBool::new(false),
             nixpkgs_refreshing: AtomicBool::new(false),
             last_nix_lru_at: AtomicI64::new(0),
-            chat_dev_busy: AtomicBool::new(false),
-            chat_dev_poll_at: AtomicI64::new(0),
         }
     }
 
@@ -716,7 +700,6 @@ impl Runner {
         self.refresh_nixpkgs_async(&ctx);
         self.expire_model_listings(&ctx).await;
         self.serve_playgrounds(&ctx).await;
-        self.init_chat_dev_sessions(&ctx).await;
         let mut beat = ticker(HEARTBEAT_INTERVAL);
         let mut sweep = ticker(FAST_SWEEP_INTERVAL);
         let mut gc_sweep = ticker(GC_SWEEP_INTERVAL);
@@ -1062,7 +1045,6 @@ impl Runner {
         Box::pin(self.tick_usage_checks(ctx)).await;
         Box::pin(self.resume_held(ctx)).await;
         Box::pin(self.tick_playgrounds(ctx)).await;
-        Box::pin(self.tick_chat_dev_session(ctx)).await;
         Box::pin(self.tick_vm_dependencies(ctx)).await;
         Box::pin(self.tick_runner_cache_jobs(ctx)).await;
         Box::pin(self.tick_war_rooms(ctx)).await;

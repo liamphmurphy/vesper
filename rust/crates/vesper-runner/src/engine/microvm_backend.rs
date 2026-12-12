@@ -58,6 +58,7 @@ use super::microvm_spare::{
 use super::microvm_trust::{GUEST_CA_BUNDLE_PATH, apply_trust_env, install_extra_ca_certs};
 use super::outbox::{OutboxFile, read_outbox_exec, remove_outbox_exec};
 use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH, HOME_PATH, WORKSPACE_PATH};
+use super::terminal_shared::{DEV_PROFILE_PATH, DEV_TERMINAL_LANG};
 use super::videofiles::{
     VideoFile, VideoFilesRequest, open_workspace_file_exec, read_video_files_exec,
 };
@@ -363,6 +364,30 @@ impl MicroVm {
             extra_ca_certs: self.cfg.extra_ca_certs.clone(),
             start_nix_daemon: true,
         }
+    }
+
+    /// Default interactive shell environment for Desktop/Workspace VMs.
+    pub(crate) fn dev_shell_env(&self) -> HashMap<String, String> {
+        let mut env: HashMap<String, String> = [
+            ("HOME", HOME_PATH.to_string()),
+            ("USER", "node".to_string()),
+            ("LOGNAME", "node".to_string()),
+            ("TMPDIR", "/tmp".to_string()),
+            ("LANG", DEV_TERMINAL_LANG.to_string()),
+            ("NIX_REMOTE", "daemon".to_string()),
+            (
+                "PATH",
+                format!(
+                    "{DEV_PROFILE_PATH}/bin:{HOME_PATH}/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin"
+                ),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        self.apply_cache_env(&mut env);
+        apply_trust_env(&self.cfg.extra_ca_certs, &mut env);
+        env
     }
 
     fn ca_bundle_file_write(&self) -> Option<FileWrite> {
@@ -968,11 +993,6 @@ impl MicroVm {
             .entry(run_id.to_string())
             .or_insert_with(|| RunVm::new(run_id))
             .clone()
-    }
-
-    pub(crate) async fn running_run_vm(&self, run_id: &str) -> Option<Arc<dyn Vm>> {
-        let rvm = lock(&self.st.runs).vms.get(run_id).cloned()?;
-        rvm.st.lock().await.vm.clone()
     }
 
     pub(crate) async fn acquire_vm(
