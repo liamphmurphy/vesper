@@ -18,6 +18,7 @@ pub mod quick_look;
 pub mod rail;
 pub mod recorder_nav;
 pub mod routing;
+pub mod session_layout;
 pub mod shortcuts_catalog;
 pub mod sidebar_tree;
 pub mod split_pane;

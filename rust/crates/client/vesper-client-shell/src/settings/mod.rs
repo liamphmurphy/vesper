@@ -1,6 +1,7 @@
 //! Shell settings, palette tokens, preferences, tray/dock, notifications, updates, perf HUD,
 //! backups, and service status (`shell/settings`).
 
+pub mod backup_import_fsm;
 pub mod backups;
 pub mod dock;
 pub mod media_provider;

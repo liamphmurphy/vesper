@@ -130,9 +130,14 @@ final class AppModel {
         let saved = SessionStore.load(from: sessionFileURL)
         restoringSession = true
         defer { restoringSession = false }
-        var paths = saved.tabs.compactMap(restorablePath)
-        if paths.isEmpty { paths = ["/"] }
-        let active = paths.indices.contains(saved.activeIndex) ? saved.activeIndex : 0
+        let plan = shSessionPlanRestore(
+            savedTabs: saved.tabs,
+            savedActiveIndex: Int64(saved.activeIndex),
+            serverUrl: connection?.baseURL.absoluteString,
+            playgroundPorts: playgroundPorts.map { UInt16($0) }
+        )
+        let paths = plan.paths
+        let active = Int(plan.activeIndex)
         let tabs = paths.map { makeTab(kind: .vesper, path: $0) }
         var created: [MainWindowController]
         if compactLayout {
@@ -151,23 +156,6 @@ final class AppModel {
         front.window?.makeKeyAndOrderFront(nil)
         if let conn = connection { Task { await installCookieIfNeeded(conn); tabs.forEach { $0.connect(conn) } } }
         Task { @MainActor [weak self] in self?.debugOpenTabs() }
-    }
-
-    /// A saved tab URL as a path on the current server (the port may differ from Electron's).
-    private func restorablePath(_ raw: String) -> String? {
-        guard let url = URL(string: raw), let host = url.host else { return nil }
-        if let base = connection?.baseURL {
-            if classifyNavigation(raw, serverURL: base.absoluteString, playgroundPorts: playgroundPorts) == .playground { return nil }
-            guard BridgeOrigin.normalizedHost(host) == BridgeOrigin.normalizedHost(base.host ?? "") else { return nil }
-        } else if BridgeOrigin.normalizedHost(host) != "localhost" {
-            return nil
-        } else if playgroundPorts.contains(url.port ?? 80) {
-            return nil
-        }
-        var path = url.path.isEmpty ? "/" : url.path
-        if let q = url.query { path += "?" + q }
-        if SettingsRouteResolver.resolve(path) != nil { return nil }
-        return path
     }
 
     /// A tab with its own page, state and bridge, not yet in any window.
@@ -415,7 +403,10 @@ final class AppModel {
                 groups.append(Group(tabs: w.tabs.list.items, active: w.tabs.list.activeIndex, frame: window.frame, isLast: w === last))
             }
         }
-        groups.sort { !$0.isLast && $1.isLast }
+        let ordered = shSessionOrderTabGroups(groups: groups.enumerated().map { idx, g in
+            ShTabGroupLayoutEntry(groupId: String(idx), activeIndex: UInt32(max(0, g.active)), isLastKey: g.isLast)
+        })
+        groups = ordered.compactMap { Int($0.groupId).map { groups[$0] } }
 
         restoringSession = true
         defer { restoringSession = false; scheduleSessionSave() }

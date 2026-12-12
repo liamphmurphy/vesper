@@ -25,20 +25,9 @@ final class CallDetectorWatcher {
     @ObservationIgnored private var client: APIClient?
     @ObservationIgnored private var onPrompt: (@MainActor (DetectedCall) -> Void)?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private var promptedAtByKey: [String: Date] = [:]
+    @ObservationIgnored private var dedupEntries: [ShCallDedupEntry] = []
 
     private static let pollInterval: Duration = .seconds(10)
-    private static let dedupWindowSeconds: TimeInterval = 30 * 60
-    private static let calendarWindowSeconds: TimeInterval = 10 * 60
-
-    private static let meetingApps: [(bundleId: String, displayName: String)] = [
-        ("us.zoom.xos", "Zoom"),
-        ("com.microsoft.teams2", "Microsoft Teams"),
-        ("com.microsoft.teams", "Microsoft Teams"),
-        ("com.apple.FaceTime", "FaceTime"),
-        ("com.cisco.webexmeetingsapp", "Webex"),
-        ("com.tinyspeck.slackmacgap", "Slack"),
-    ]
 
     func start(client: APIClient, onPrompt: @escaping @MainActor (DetectedCall) -> Void) {
         stop()
@@ -73,17 +62,7 @@ final class CallDetectorWatcher {
     /// Builds a deep-link route into `/recorder` that pre-fills title + Calendar event link and
     /// triggers recording automatically.
     static func recorderHref(for call: DetectedCall) -> String {
-        var components = URLComponents()
-        components.path = "/recorder"
-        var items: [URLQueryItem] = [
-            URLQueryItem(name: "auto_title", value: call.suggestedTitle),
-        ]
-        if let eventId = call.calendarEventId, !eventId.isEmpty {
-            items.append(URLQueryItem(name: "calendar_event_id", value: eventId))
-        }
-        items.append(URLQueryItem(name: "auto_start", value: "1"))
-        components.queryItems = items
-        return components.string ?? "/recorder?auto_start=1"
+        shCallRecorderHref(suggestedTitle: call.suggestedTitle, calendarEventId: call.calendarEventId)
     }
 
     // MARK: - Polling
@@ -91,97 +70,72 @@ final class CallDetectorWatcher {
     private func pollOnce() async {
         guard let client else { return }
 
-        guard let runningApp = Self.detectRunningMeetingApp() else {
-            activeCall = nil
-            return
-        }
-
-        // Only trigger when a microphone / input device is actively running somewhere,
-        // avoiding false positives from idle Slack or Zoom windows.
+        let runningBundleIds = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
         let micRunning = Self.isDefaultInputDeviceRunning()
-        guard micRunning else {
+        guard shCallDetectMeetingApp(runningBundleIds: runningBundleIds) != nil, micRunning else {
             activeCall = nil
             return
         }
 
         let now = Date()
-        pruneExpiredDedupEntries(now: now)
-
-        // Query upcoming/in-progress Calendar events within ±10 minutes to pre-bind metadata.
-        let matchingEvent = await fetchNearbyCalendarEvent(client: client, now: now)
-        let eventId = matchingEvent?.id
-        let dedupKey = "\(runningApp.displayName)|\(eventId ?? "")"
-
-        if let lastPrompt = promptedAtByKey[dedupKey],
-           now.timeIntervalSince(lastPrompt) < Self.dedupWindowSeconds {
-            return
+        let nowSecs = now.timeIntervalSince1970
+        let events = await fetchNearbyCalendarEvents(client: client, nowSecs: nowSecs)
+        let candidates = events.map { event in
+            ShCallCalendarCandidate(
+                id: event.id,
+                title: event.title,
+                startEpochSecs: APIDate.parse(event.startAt)?.timeIntervalSince1970,
+                allDay: event.allDay,
+                status: event.status
+            )
         }
 
-        let suggestedTitle: String = {
-            if let title = matchingEvent?.title.trimmingCharacters(in: .whitespacesAndNewlines),
-               !title.isEmpty {
-                return title
-            }
-            return "\(runningApp.displayName) Call"
-        }()
+        let eval = shCallEvaluate(
+            runningBundleIds: runningBundleIds,
+            micRunning: micRunning,
+            nowEpochSecs: nowSecs,
+            candidates: candidates,
+            dedupEntries: dedupEntries
+        )
+        dedupEntries = eval.updatedDedupEntries
+        if eval.clearActiveCall {
+            activeCall = nil
+            return
+        }
+        guard eval.shouldPrompt, let app = eval.matchedApp else { return }
 
+        let matchingEvent = eval.matchedEventId.flatMap { id in events.first { $0.id == id } }
         let attendees: [RecordingAttendee] = (matchingEvent?.attendees ?? []).map { att in
             RecordingAttendee(name: att.name, email: att.email, status: att.status)
         }
 
         let detected = DetectedCall(
             id: UUID().uuidString,
-            appName: runningApp.displayName,
-            bundleId: runningApp.bundleId,
-            calendarEventId: eventId,
-            suggestedTitle: suggestedTitle,
+            appName: app.displayName,
+            bundleId: app.bundleId,
+            calendarEventId: eval.matchedEventId,
+            suggestedTitle: eval.suggestedTitle,
             attendees: attendees,
             detectedAt: now
         )
 
-        promptedAtByKey[dedupKey] = now
         activeCall = detected
         onPrompt?(detected)
     }
 
-    private func fetchNearbyCalendarEvent(client: APIClient, now: Date) async -> CalendarEvent? {
-        let windowStart = now.addingTimeInterval(-Self.calendarWindowSeconds)
-        let windowEnd = now.addingTimeInterval(Self.calendarWindowSeconds)
-        let startISO = CalendarLogic.isoString(from: windowStart)
-        let endISO = CalendarLogic.isoString(from: windowEnd)
+    private func fetchNearbyCalendarEvents(client: APIClient, nowSecs: TimeInterval) async -> [CalendarEvent] {
+        let window = shCallCalendarWindow(nowEpochSecs: nowSecs)
+        let startISO = CalendarLogic.isoString(from: Date(timeIntervalSince1970: window.startEpochSecs))
+        let endISO = CalendarLogic.isoString(from: Date(timeIntervalSince1970: window.endEpochSecs))
 
         do {
             let res = try await client.send(
                 CalendarAPI.listEvents(start: startISO, end: endISO, limit: 10)
             )
-            // Prefer non-all-day, non-cancelled events closest to now.
-            let candidates = res.events.filter { event in
-                !event.allDay && event.status.lowercased() != "cancelled"
-            }
-            return candidates.min { lhs, rhs in
-                let lt = APIDate.parse(lhs.startAt)?.timeIntervalSince(now) ?? .greatestFiniteMagnitude
-                let rt = APIDate.parse(rhs.startAt)?.timeIntervalSince(now) ?? .greatestFiniteMagnitude
-                return abs(lt) < abs(rt)
-            }
+            return res.events
         } catch {
-            return nil
+            return []
         }
-    }
-
-    private func pruneExpiredDedupEntries(now: Date) {
-        promptedAtByKey = promptedAtByKey.filter { _, timestamp in
-            now.timeIntervalSince(timestamp) < Self.dedupWindowSeconds
-        }
-    }
-
-    private static func detectRunningMeetingApp() -> (bundleId: String, displayName: String)? {
-        let runningBundleIds = Set(
-            NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
-        )
-        for app in meetingApps where runningBundleIds.contains(app.bundleId) {
-            return app
-        }
-        return nil
     }
 
     nonisolated private static func isDefaultInputDeviceRunning() -> Bool {

@@ -1,6 +1,7 @@
 //! Module root for `shell/bridge`.
 
 pub mod bridge_origin;
+pub mod call_detector;
 pub mod capture;
 pub mod capture_options;
 pub mod common;

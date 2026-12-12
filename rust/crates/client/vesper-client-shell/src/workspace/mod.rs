@@ -9,6 +9,7 @@ pub mod inbox;
 pub mod mission_control;
 pub mod mockup_canvas;
 pub mod mockup_editor;
+pub mod needs_you_triage;
 pub mod onboarding;
 pub mod reports;
 pub mod scheduled;
