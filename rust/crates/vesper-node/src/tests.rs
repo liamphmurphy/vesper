@@ -21,9 +21,11 @@ use tokio::sync::{Mutex, Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use vesper_proto::local_runner::{LocalPolicyMode, LocalTurnEvent, LocalTurnUsage};
 use vesper_proto::runner_node::{
-    AttachmentDigest, ClientFrame, NodeAdminState, PreparedCredentialBundle, PreparedTurnSpec,
-    RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, RulesFileSpec,
-    ServerFrame, TunnelDataHeader, TunnelOpen, TunnelProtocol,
+    AttachmentDigest, ClientFrame, NodeAdminState, NodePowerState, PreparedCredentialBundle,
+    PreparedTurnSpec, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
+    RepoCheckoutSpec, RulesFileSpec, ServerFrame, TunnelDataHeader, TunnelOpen, TunnelProtocol,
+    TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadKind, WorkloadSpec,
+    WorkloadState,
 };
 
 use crate::blobs::{NodeCasBlobClient, NodeCasBlobConfig};
@@ -33,10 +35,12 @@ use crate::enroll::{
     load_node_credentials, request_node_drain,
 };
 use crate::error::NodeError;
+use crate::executor::NodeSandboxMode;
 use crate::link::{
     BoxTurnFuture, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor, ProcessTurnExecutorConfig,
     TurnExecutionContext, TurnExecutor, TurnSettlement, decode_tunnel_binary_frame,
-    encode_tunnel_binary_frame,
+    detect_host_power_state, encode_tunnel_binary_frame, parse_pmset_batt_output,
+    probe_sysfs_power_supply,
 };
 
 #[test]
@@ -578,6 +582,7 @@ impl TurnExecutor for GatedMockExecutor {
 
 #[tokio::test]
 async fn enroll_cas_cache_and_ws_reconnect_replay_end_to_end() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().join("runner-data");
 
@@ -822,6 +827,7 @@ async fn enroll_cas_cache_and_ws_reconnect_replay_end_to_end() {
 
 #[tokio::test]
 async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().join("proc-data");
 
@@ -1036,6 +1042,965 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
         .expect("tunnel result");
     assert!(ssrf_rejected, "non-loopback target_host must be rejected");
     assert_eq!(echoed, b"hello-loopback-tunnel");
+
+    shutdown.cancel();
+    client_task.await.expect("join").expect("shutdown");
+    cp_task.abort();
+}
+
+static ENV_TEST_RWLOCK: std::sync::LazyLock<tokio::sync::RwLock<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::RwLock::new(()));
+
+fn git_sync(cwd: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("spawn git in test");
+    assert!(
+        out.status.success(),
+        "git {:?} in {} failed: {}",
+        args,
+        cwd.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn create_bare_remote_with_seed_commit(base: &std::path::Path) -> (std::path::PathBuf, String) {
+    let bare = base.join("origin.git");
+    std::fs::create_dir_all(&bare).expect("mkdir bare");
+    git_sync(&bare, &["init", "--bare"]);
+
+    let seed = base.join("seed");
+    std::fs::create_dir_all(seed.join("src")).expect("mkdir seed/src");
+    git_sync(&seed, &["init"]);
+    git_sync(&seed, &["config", "user.name", "Seed Author"]);
+    git_sync(&seed, &["config", "user.email", "seed@example.com"]);
+    git_sync(&seed, &["checkout", "-b", "main"]);
+    std::fs::write(seed.join("README.md"), "seed-readme-v1\n").expect("write README");
+    std::fs::write(seed.join("src/lib.rs"), "pub fn v1() -> i32 { 1 }\n").expect("write lib.rs");
+    std::fs::write(seed.join("shared.txt"), "line-1\nline-2\nline-3\n").expect("write shared.txt");
+    git_sync(&seed, &["add", "-A"]);
+    git_sync(&seed, &["commit", "-m", "initial seed commit"]);
+    let seed_sha = git_sync(&seed, &["rev-parse", "HEAD"]);
+    let bare_str = bare.to_string_lossy().into_owned();
+    git_sync(&seed, &["remote", "add", "origin", &bare_str]);
+    git_sync(&seed, &["push", "-u", "origin", "main"]);
+    git_sync(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    (bare, seed_sha)
+}
+
+#[tokio::test]
+async fn git_checkout_shadow_index_checkpoint_push_and_cold_failover_hydration_work() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare_remote, seed_sha) = create_bare_remote_with_seed_commit(tmp.path());
+    let bare_url = bare_remote.to_string_lossy().into_owned();
+
+    // Stand up minimal mock CAS blob endpoint to verify best-effort turn transcript upload too!
+    let issued_token = "vrn_git_checkpoint_test_token";
+    let cp_state = Arc::new(MockControlPlaneState {
+        issued_node_token: issued_token.to_string(),
+        ..MockControlPlaneState::default()
+    });
+    let blob_app = Router::new()
+        .route(
+            "/api/v1/runner-nodes/blobs/{target}",
+            get(mock_blob_get_handler).put(mock_blob_put_handler),
+        )
+        .with_state(Arc::clone(&cp_state));
+    let blob_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind blob");
+    let blob_server_url = format!("http://{}", blob_listener.local_addr().expect("addr"));
+    let blob_server_task = tokio::spawn(async move {
+        let _ = axum::serve(blob_listener, blob_app).await;
+    });
+
+    // --- Node A: pre-populate target_dir ("." ) with .vesper-run marker to verify
+    //     non-empty directory git init + fetch + checkout, modify tracked & untracked
+    //     files WITHOUT git commit, and capture/push shadow-index checkpoint!
+    let node_a_data = tmp.path().join("node-a");
+    let blob_client_a = Arc::new(
+        NodeCasBlobClient::new(NodeCasBlobConfig::new(
+            &node_a_data,
+            &blob_server_url,
+            issued_token,
+        ))
+        .expect("blob client a"),
+    );
+
+    let exec_a = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&node_a_data).with_custom_command(vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            concat!(
+                "set -eu\n",
+                "test \"$(git config --local user.name)\" = 'Custom Bot'\n",
+                "test \"$(git config --local user.email)\" = 'custom-bot@vesper.test'\n",
+                "printf 'pub fn v2_dirty() -> i32 { 42 }\\n' > src/lib.rs\n",
+                "mkdir -p notes\n",
+                "printf 'uncommitted cold failover note\\n' > notes/todo.txt\n",
+                "echo 'TURN-1-TRANSCRIPT-LINE'\n"
+            )
+            .to_string(),
+        ]),
+        Some(blob_client_a),
+    );
+
+    // Pre-create `.vesper-run/preexisting` in Node A's workspace before `.git` exists
+    // so `target_dir == "."` exercises the non-empty directory checkout path!
+    let ws_a = exec_a.workspace_dir_for_run("run-cp-1").expect("ws_a");
+    std::fs::create_dir_all(ws_a.join(".vesper-run")).expect("mkdir .vesper-run");
+    std::fs::write(ws_a.join(".vesper-run/marker"), "keep").expect("write marker");
+
+    let mut cred_files = BTreeMap::new();
+    cred_files.insert(
+        ".ephemeral-cred.txt".to_string(),
+        "must-never-enter-git-checkpoint".to_string(),
+    );
+
+    let turn1_spec = PreparedTurnSpec {
+        turn_id: "turn-cp-1".to_string(),
+        run_id: "run-cp-1".to_string(),
+        seq: 1,
+        backend: "command".to_string(),
+        prompt: "make dirty edits".to_string(),
+        hydrate_from_checkpoint: false,
+        checkpoint_branch: Some("run-cp-1-branch".to_string()),
+        repo_checkouts: vec![RepoCheckoutSpec {
+            repo_id: "repo-1".to_string(),
+            name: "primary".to_string(),
+            clone_url: bare_url.clone(),
+            target_dir: ".".to_string(),
+            default_branch: Some("main".to_string()),
+            checkout_ref: Some("main".to_string()),
+            checkpoint_branch: Some("run-cp-1-branch".to_string()),
+            writable: true,
+        }],
+        rules_files: vec![RulesFileSpec {
+            path: "AGENTS.md".to_string(),
+            content: "# Workspace Rules\n".to_string(),
+            executable: false,
+        }],
+        credentials: PreparedCredentialBundle {
+            files: cred_files,
+            git_author_name: Some("Custom Bot".to_string()),
+            git_author_email: Some("custom-bot@vesper.test".to_string()),
+            ..PreparedCredentialBundle::default()
+        },
+        ..PreparedTurnSpec::default()
+    };
+
+    let (_steer_tx1, steer_rx1) = mpsc::unbounded_channel();
+    let (event_tx1, _event_rx1) = mpsc::unbounded_channel();
+    let settlement1 = exec_a
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-cp-1".to_string(),
+            spec: turn1_spec,
+            cancel: CancellationToken::new(),
+            steer_rx: steer_rx1,
+            event_tx: event_tx1,
+        })
+        .await
+        .expect("turn 1 execute_turn");
+
+    assert_eq!(settlement1.exit_code, Some(0));
+    assert!(settlement1.error.is_none());
+    assert!(
+        settlement1.checkpoint_error.is_none(),
+        "unexpected checkpoint_error: {:?}",
+        settlement1.checkpoint_error
+    );
+    let cp_sha = settlement1
+        .commit_sha
+        .clone()
+        .expect("shadow-index commit_sha must be populated");
+    assert_ne!(cp_sha, seed_sha);
+
+    // Non-destructive invariant: Node A's HEAD is STILL `seed_sha`, staged index is clean,
+    // and temporary shadow index file was cleaned up!
+    assert_eq!(
+        git_sync(&ws_a, &["rev-parse", "HEAD"]),
+        seed_sha,
+        "shadow-index checkpoint must NEVER move user HEAD"
+    );
+    assert_eq!(
+        git_sync(&ws_a, &["diff", "--cached", "--name-only"]),
+        "",
+        "shadow-index checkpoint must NEVER dirty user .git/index"
+    );
+    assert!(
+        !node_a_data.join("scratch/cp-index-turn-cp-1").exists(),
+        "temporary shadow index file must be removed after commit-tree"
+    );
+
+    // Remote bare repository received `refs/vesper/checkpoints/run-cp-1-branch` -> `cp_sha`
+    // and materialized credential file `.ephemeral-cred.txt` was NOT leaked into git!
+    let remote_cp_sha = git_sync(
+        &bare_remote,
+        &["rev-parse", "refs/vesper/checkpoints/run-cp-1-branch"],
+    );
+    assert_eq!(remote_cp_sha, cp_sha);
+    let tree_listing = git_sync(&bare_remote, &["ls-tree", "-r", "--name-only", &cp_sha]);
+    assert!(tree_listing.contains("src/lib.rs"));
+    assert!(tree_listing.contains("notes/todo.txt"));
+    assert!(
+        !tree_listing.contains(".ephemeral-cred.txt"),
+        "materialized turn secret file must never leak into checkpoint tree: {tree_listing}"
+    );
+    assert!(
+        !tree_listing.contains(".vesper-run"),
+        ".vesper-run scratch must never leak into checkpoint tree: {tree_listing}"
+    );
+
+    // Verify turn transcript was uploaded to CAS blob store!
+    let uploaded_blobs = cp_state.blobs.lock().await;
+    assert!(
+        uploaded_blobs
+            .values()
+            .any(|b| String::from_utf8_lossy(b).contains("TURN-1-TRANSCRIPT-LINE")),
+        "expected turn transcript to be uploaded via NodeCasBlobClient::upload_verified"
+    );
+    drop(uploaded_blobs);
+
+    // --- Node B: cold failover to a completely fresh runner data_dir with
+    //     `hydrate_from_checkpoint: true`, verifying uncommitted dirty edits are restored!
+    let node_b_data = tmp.path().join("node-b");
+    let exec_b = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&node_b_data).with_custom_command(vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "cat src/lib.rs && cat notes/todo.txt".to_string(),
+        ]),
+        None,
+    );
+
+    let turn2_spec = PreparedTurnSpec {
+        turn_id: "turn-cp-2".to_string(),
+        run_id: "run-cp-1".to_string(),
+        seq: 2,
+        backend: "command".to_string(),
+        prompt: "verify cold failover hydration".to_string(),
+        hydrate_from_checkpoint: true,
+        checkpoint_branch: Some("run-cp-1-branch".to_string()),
+        repo_checkouts: vec![RepoCheckoutSpec {
+            repo_id: "repo-1".to_string(),
+            name: "primary".to_string(),
+            clone_url: bare_url,
+            target_dir: ".".to_string(),
+            default_branch: Some("main".to_string()),
+            checkout_ref: Some("main".to_string()),
+            checkpoint_branch: Some("run-cp-1-branch".to_string()),
+            writable: true,
+        }],
+        ..PreparedTurnSpec::default()
+    };
+
+    let (_steer_tx2, steer_rx2) = mpsc::unbounded_channel();
+    let (event_tx2, _event_rx2) = mpsc::unbounded_channel();
+    let settlement2 = exec_b
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-cp-2".to_string(),
+            spec: turn2_spec,
+            cancel: CancellationToken::new(),
+            steer_rx: steer_rx2,
+            event_tx: event_tx2,
+        })
+        .await
+        .expect("turn 2 cold-failover execute_turn");
+
+    assert_eq!(settlement2.exit_code, Some(0));
+    assert!(
+        settlement2
+            .final_text
+            .contains("pub fn v2_dirty() -> i32 { 42 }"),
+        "cold failover must restore dirty tracked file: {}",
+        settlement2.final_text
+    );
+    assert!(
+        settlement2
+            .final_text
+            .contains("uncommitted cold failover note"),
+        "cold failover must restore untracked dirty file: {}",
+        settlement2.final_text
+    );
+
+    blob_server_task.abort();
+}
+
+#[tokio::test]
+async fn bwrap_sandbox_wrapper_and_dynamic_power_probing_work() {
+    let _env_guard = ENV_TEST_RWLOCK.write().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("bwrap-data");
+    let args_log = tmp.path().join("bwrap-args.txt");
+
+    // 1. Test `probe_sysfs_power_supply`, `parse_pmset_batt_output`, and `RUNNER_POWER_STATE`
+    let sysfs_ac = tmp.path().join("sysfs-ac");
+    std::fs::create_dir_all(sysfs_ac.join("AC0")).expect("mkdir AC0");
+    std::fs::write(sysfs_ac.join("AC0/type"), "Mains\n").expect("write type");
+    std::fs::write(sysfs_ac.join("AC0/online"), "1\n").expect("write online");
+    assert_eq!(probe_sysfs_power_supply(&sysfs_ac), NodePowerState::Ac);
+
+    let sysfs_batt = tmp.path().join("sysfs-batt");
+    std::fs::create_dir_all(sysfs_batt.join("BAT0")).expect("mkdir BAT0");
+    std::fs::write(sysfs_batt.join("BAT0/type"), "Battery\n").expect("write type");
+    std::fs::write(sysfs_batt.join("BAT0/status"), "Discharging\n").expect("write status");
+    assert_eq!(
+        probe_sysfs_power_supply(&sysfs_batt),
+        NodePowerState::Battery
+    );
+
+    assert_eq!(
+        parse_pmset_batt_output("Now drawing from 'Battery Power'\n -InternalBattery-0 82%"),
+        NodePowerState::Battery
+    );
+    assert_eq!(
+        parse_pmset_batt_output("Now drawing from 'AC Power'\n -InternalBattery-0 100%"),
+        NodePowerState::Ac
+    );
+
+    // SAFETY: Serialized across all env-mutating tests in this binary via `ENV_TEST_LOCK`.
+    unsafe {
+        std::env::set_var("RUNNER_POWER_STATE", "battery");
+    }
+    assert_eq!(detect_host_power_state(), NodePowerState::Battery);
+    unsafe {
+        std::env::set_var("RUNNER_POWER_STATE", "ac");
+    }
+    assert_eq!(detect_host_power_state(), NodePowerState::Ac);
+
+    unsafe {
+        std::env::set_var("VESPER_RUNNER_PROFILE", "bwrap");
+    }
+    let env_cfg = ProcessTurnExecutorConfig::from_env(&data_dir);
+    assert_eq!(env_cfg.sandbox_mode, NodeSandboxMode::Bwrap);
+    unsafe {
+        std::env::remove_var("VESPER_RUNNER_PROFILE");
+        std::env::remove_var("RUNNER_POWER_STATE");
+    }
+
+    // 2. Write deterministic fake `bwrap` wrapper recording all received flags and executing inner command
+    let fake_bwrap = tmp.path().join("fake-bwrap.sh");
+    let script = format!(
+        "#!/bin/sh\nset -eu\nlog_file='{}'\n: > \"$log_file\"\nchdir_target=''\nwhile [ \"$#\" -gt 0 ]; do\n  printf '%s\\n' \"$1\" >> \"$log_file\"\n  if [ \"$1\" = '--chdir' ]; then\n    chdir_target=\"$2\"\n  fi\n  if [ \"$1\" = '--' ]; then\n    shift\n    break\n  fi\n  shift\ndone\nif [ -n \"$chdir_target\" ]; then\n  cd \"$chdir_target\"\nfi\nexec \"$@\"\n",
+        args_log.display()
+    );
+    std::fs::write(&fake_bwrap, script.as_bytes()).expect("write fake-bwrap");
+    std::fs::set_permissions(&fake_bwrap, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake-bwrap");
+
+    unsafe {
+        std::env::set_var("VESPER_BWRAP_BIN", &fake_bwrap);
+    }
+
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Bwrap)
+            .with_custom_command(vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "echo BWRAP-SANDBOX-OK".to_string(),
+            ]),
+        None,
+    );
+
+    let spec = PreparedTurnSpec {
+        turn_id: "turn-bwrap-1".to_string(),
+        run_id: "run-bwrap-1".to_string(),
+        backend: "command".to_string(),
+        prompt: "sandboxed".to_string(),
+        ..PreparedTurnSpec::default()
+    };
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let settlement = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-bwrap-1".to_string(),
+            spec: spec.clone(),
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await
+        .expect("bwrap execute_turn");
+
+    assert_eq!(settlement.exit_code, Some(0));
+    assert_eq!(settlement.final_text.trim(), "BWRAP-SANDBOX-OK");
+
+    let recorded_flags: Vec<String> = std::fs::read_to_string(&args_log)
+        .expect("read bwrap args log")
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect();
+
+    let ws_str = exec
+        .workspace_dir_for_run("run-bwrap-1")
+        .expect("ws")
+        .to_string_lossy()
+        .into_owned();
+    let cache_str = data_dir.join("cache").to_string_lossy().into_owned();
+    let scratch_str = data_dir.join("scratch").to_string_lossy().into_owned();
+
+    assert_eq!(
+        recorded_flags,
+        vec![
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            &ws_str,
+            &ws_str,
+            "--bind",
+            &cache_str,
+            &cache_str,
+            "--bind",
+            &scratch_str,
+            &scratch_str,
+            "--die-with-parent",
+            "--chdir",
+            &ws_str,
+            "--",
+        ]
+    );
+
+    // 3. Fail-closed verification when `VESPER_BWRAP_BIN` cannot be spawned
+    unsafe {
+        std::env::set_var(
+            "VESPER_BWRAP_BIN",
+            tmp.path().join("missing-bwrap-binary-xyz"),
+        );
+    }
+    let (_steer_tx2, steer_rx2) = mpsc::unbounded_channel();
+    let (event_tx2, _event_rx2) = mpsc::unbounded_channel();
+    let fail_closed = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-bwrap-2".to_string(),
+            spec,
+            cancel: CancellationToken::new(),
+            steer_rx: steer_rx2,
+            event_tx: event_tx2,
+        })
+        .await;
+    assert!(
+        matches!(fail_closed, Err(NodeError::Io(_))),
+        "missing bwrap binary must fail closed with NodeError::Io, got {fail_closed:?}"
+    );
+
+    unsafe {
+        std::env::remove_var("VESPER_BWRAP_BIN");
+    }
+
+    // 4. Verify `NodeLinkClient` dynamically probes `RUNNER_POWER_STATE` on Heartbeat!
+    unsafe {
+        std::env::set_var("RUNNER_POWER_STATE", "battery");
+    }
+    let (hb_tx, mut hb_rx) = mpsc::unbounded_channel::<NodePowerState>();
+    let hb_app = Router::new().route(
+        RUNNER_NODE_WS_PATH,
+        get(move |ws: WebSocketUpgrade| {
+            let tx = hb_tx.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let _ = socket.recv().await; // NodeHello
+                    let welcome = ServerFrame::Welcome {
+                        protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                        node_id: "node-pwr".into(),
+                        workspace_id: "ws-pwr".into(),
+                        admin_state: NodeAdminState::Active,
+                        heartbeat_interval_secs: 1,
+                        lease_ttl_secs: 45,
+                        server_time: "2026-12-12T12:00:00Z".into(),
+                    };
+                    let _ = socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&welcome).expect("json").into(),
+                        ))
+                        .await;
+                    while let Some(Ok(AxumWsMessage::Text(txt))) = socket.recv().await {
+                        if let Ok(ClientFrame::Heartbeat { power_state, .. }) =
+                            serde_json::from_str(&txt)
+                        {
+                            let _ = tx.send(power_state);
+                            break;
+                        }
+                    }
+                })
+            }
+        }),
+    );
+    let hb_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind hb");
+    let hb_url = format!("http://{}", hb_listener.local_addr().expect("addr"));
+    let hb_server = tokio::spawn(async move {
+        let _ = axum::serve(hb_listener, hb_app).await;
+    });
+    let hb_client = NodeLinkClient::new(
+        NodeLinkConfig::new(&hb_url, "vrn_power_test_token_123", "node-pwr")
+            .with_heartbeat_override(Duration::from_millis(25)),
+        Arc::new(ProcessTurnExecutor::new(
+            ProcessTurnExecutorConfig::from_env(&data_dir),
+            None,
+        )),
+    )
+    .expect("hb client");
+    let hb_shutdown = CancellationToken::new();
+    let hb_run_tok = hb_shutdown.clone();
+    let hb_client_task =
+        tokio::spawn(async move { hb_client.run_until_shutdown(hb_run_tok).await });
+    let observed_power = tokio::time::timeout(Duration::from_secs(5), hb_rx.recv())
+        .await
+        .expect("heartbeat timeout")
+        .expect("heartbeat power state");
+    assert_eq!(observed_power, NodePowerState::Battery);
+    hb_shutdown.cancel();
+    let _ = hb_client_task.await;
+    hb_server.abort();
+    unsafe {
+        std::env::remove_var("RUNNER_POWER_STATE");
+    }
+}
+
+#[tokio::test]
+async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("jobs-node-data");
+    let (bare_remote, _seed_sha) = create_bare_remote_with_seed_commit(tmp.path());
+    let bare_url = bare_remote.to_string_lossy().into_owned();
+
+    let executor = Arc::new(ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir),
+        None,
+    ));
+
+    // Seed `<data_dir>/workspaces/run-jobs-1` cloned from `bare_remote` via `execute_turn`.
+    let seed_spec = PreparedTurnSpec {
+        turn_id: "turn-seed".to_string(),
+        run_id: "run-jobs-1".to_string(),
+        backend: "command".to_string(),
+        prompt: "seed".to_string(),
+        repo_checkouts: vec![RepoCheckoutSpec {
+            repo_id: "repo-1".to_string(),
+            name: "primary".to_string(),
+            clone_url: bare_url,
+            target_dir: ".".to_string(),
+            default_branch: Some("main".to_string()),
+            checkout_ref: Some("main".to_string()),
+            checkpoint_branch: None,
+            writable: true,
+        }],
+        ..PreparedTurnSpec::default()
+    };
+    let seed_exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir).with_custom_command(vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "git checkout -B feat/stage-branch".to_string(),
+        ]),
+        None,
+    );
+    let (_stx, srx) = mpsc::unbounded_channel();
+    let (etx, _erx) = mpsc::unbounded_channel();
+    seed_exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-seed".to_string(),
+            spec: seed_spec,
+            cancel: CancellationToken::new(),
+            steer_rx: srx,
+            event_tx: etx,
+        })
+        .await
+        .expect("seed workspace checkout");
+
+    let ws_dir = executor
+        .workspace_dir_for_run("run-jobs-1")
+        .expect("ws_dir");
+
+    // Verify isolated subagent 3-way conflict detection directly first:
+    // Subagent edits `shared.txt` line 2 while parent workspace concurrently has a conflicting
+    // edit on `shared.txt` line 2 before synthesis!
+    std::fs::write(
+        ws_dir.join("shared.txt"),
+        "line-1\nparent-uncommitted\nline-3\n",
+    )
+    .expect("write parent shared.txt");
+    // Inside isolated subagent, overwrite shared.txt AND have parent mutate shared.txt mid-subagent
+    let conflict_marker_path = ws_dir.join("shared.txt");
+    let conflict_res = executor
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-sub-conflict".to_string(),
+                run_id: "run-jobs-1".to_string(),
+                turn_id: None,
+                kind: TurnJobKind::Subagent,
+                payload: serde_json::json!({
+                    "prompt": "conflict test",
+                    "isolated": true,
+                    "custom_command": [
+                        "/bin/sh",
+                        "-c",
+                        format!(
+                            "printf 'line-1\\nsubagent-conflicting-edit\\nline-3\\n' > shared.txt && printf 'line-1\\nsibling-conflicting-edit\\nline-3\\n' > '{}' && echo SUBAGENT-CONFLICT-RAN",
+                            conflict_marker_path.display()
+                        )
+                    ]
+                }),
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(conflict_res.ok);
+    assert_eq!(conflict_res.result["merge_status"], "conflict");
+    assert_eq!(
+        conflict_res.result["conflict_files"],
+        serde_json::json!(["shared.txt"])
+    );
+    // Restore `shared.txt` to clean HEAD so our end-to-end WS pipeline starts clean!
+    git_sync(&ws_dir, &["checkout", "-f", "--", "shared.txt"]);
+
+    // Now test ManageWorkload + Subagent (isolated apply) + PrGate + PushStage over a live WS session!
+    #[derive(Default)]
+    struct WsJobsObserved {
+        workload_frames: Vec<ClientFrame>,
+        job_results: Vec<TurnJobResult>,
+    }
+
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<WsJobsObserved>();
+    let ws_app = Router::new().route(
+        RUNNER_NODE_WS_PATH,
+        get(move |ws: WebSocketUpgrade| {
+            let tx = done_tx.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let _ = socket.recv().await; // NodeHello
+                    let welcome = ServerFrame::Welcome {
+                        protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                        node_id: "node-jobs".into(),
+                        workspace_id: "ws-jobs".into(),
+                        admin_state: NodeAdminState::Active,
+                        heartbeat_interval_secs: 60,
+                        lease_ttl_secs: 90,
+                        server_time: "2026-12-12T12:00:00Z".into(),
+                    };
+                    let _ = socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&welcome).expect("json").into(),
+                        ))
+                        .await;
+
+                    let mut obs = WsJobsObserved::default();
+
+                    let recv_next_interesting =
+                        async |sock: &mut WebSocket| -> ClientFrame {
+                            loop {
+                                match sock.recv().await {
+                                    Some(Ok(AxumWsMessage::Text(txt))) => {
+                                        let frame: ClientFrame =
+                                            serde_json::from_str(&txt).expect("parse ClientFrame");
+                                        if !matches!(frame, ClientFrame::Heartbeat { .. }) {
+                                            return frame;
+                                        }
+                                    }
+                                    other => panic!("unexpected ws message: {other:?}"),
+                                }
+                            }
+                        };
+
+                    // 1. ManageWorkload Start -> Stop
+                    let wl_spec = WorkloadSpec {
+                        workload_id: "wl-pg-1".to_string(),
+                        workspace_id: "ws-jobs".to_string(),
+                        kind: WorkloadKind::Playground,
+                        run_id: Some("run-jobs-1".to_string()),
+                        config: serde_json::json!({"port": 8080}),
+                        env: BTreeMap::new(),
+                        exposed_ports: vec![3000],
+                    };
+                    let start_wl = ServerFrame::ManageWorkload {
+                        action: WorkloadAction::Start,
+                        spec: wl_spec.clone(),
+                    };
+                    socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&start_wl).expect("json").into(),
+                        ))
+                        .await
+                        .expect("send ManageWorkload Start");
+                    obs.workload_frames
+                        .push(recv_next_interesting(&mut socket).await);
+
+                    let stop_wl = ServerFrame::ManageWorkload {
+                        action: WorkloadAction::Stop,
+                        spec: wl_spec,
+                    };
+                    socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&stop_wl).expect("json").into(),
+                        ))
+                        .await
+                        .expect("send ManageWorkload Stop");
+                    obs.workload_frames
+                        .push(recv_next_interesting(&mut socket).await);
+
+                    // 2. TurnJobRequest: isolated Subagent creating `feature.txt` and committing/editing
+                    let usage_line = serde_json::to_string(&LocalTurnEvent::Usage {
+                        usage: LocalTurnUsage {
+                            input_tokens: 42,
+                            output_tokens: 17,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            cost_usd: 0.0125,
+                        },
+                    })
+                    .expect("usage json");
+                    let text_line = serde_json::to_string(&LocalTurnEvent::TextDelta {
+                        delta: "subagent-completed-feature".to_string(),
+                    })
+                    .expect("text json");
+
+                    let sub_req = ServerFrame::TurnJobRequest(TurnJobRequest {
+                        job_id: "job-sub-1".to_string(),
+                        run_id: "run-jobs-1".to_string(),
+                        turn_id: None,
+                        kind: TurnJobKind::Subagent,
+                        payload: serde_json::json!({
+                            "prompt": "add feature.txt",
+                            "isolated": true,
+                            "custom_command": [
+                                "/bin/sh",
+                                "-c",
+                                format!(
+                                    "printf 'feature-from-isolated-subagent\\n' > feature.txt && printf '%s\\n' '{}' && printf '%s\\n' '{}'",
+                                    usage_line, text_line
+                                )
+                            ]
+                        }),
+                    });
+                    socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&sub_req).expect("json").into(),
+                        ))
+                        .await
+                        .expect("send Subagent TurnJobRequest");
+                    if let ClientFrame::TurnJobResult(res) =
+                        recv_next_interesting(&mut socket).await
+                    {
+                        obs.job_results.push(res);
+                    }
+
+                    // 3. TurnJobRequest: PrGate (first fails `clean_worktree` while `feature.txt` is untracked,
+                    //    then commits `feature.txt` in a check and re-runs `PrGate` cleanly!)
+                    let gate_dirty_req = ServerFrame::TurnJobRequest(TurnJobRequest {
+                        job_id: "job-gate-dirty".to_string(),
+                        run_id: "run-jobs-1".to_string(),
+                        turn_id: None,
+                        kind: TurnJobKind::PrGate,
+                        payload: serde_json::json!({
+                            "clean_worktree": true,
+                            "checks": [
+                                {"name": "feature_exists", "command": "test -f feature.txt"}
+                            ]
+                        }),
+                    });
+                    socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&gate_dirty_req).expect("json").into(),
+                        ))
+                        .await
+                        .expect("send dirty PrGate");
+                    if let ClientFrame::TurnJobResult(res) =
+                        recv_next_interesting(&mut socket).await
+                    {
+                        obs.job_results.push(res);
+                    }
+
+                    // Commit `feature.txt` via a check command, then verify clean PrGate passes
+                    let gate_commit_and_clean = ServerFrame::TurnJobRequest(TurnJobRequest {
+                        job_id: "job-gate-clean".to_string(),
+                        run_id: "run-jobs-1".to_string(),
+                        turn_id: None,
+                        kind: TurnJobKind::PrGate,
+                        payload: serde_json::json!({
+                            "clean_worktree": false,
+                            "checks": [
+                                {
+                                    "name": "commit_feature",
+                                    "command": "git add feature.txt && git commit -m 'add feature.txt'"
+                                },
+                                {
+                                    "name": "verify_clean",
+                                    "command": "test -z \"$(git status --porcelain)\" && grep -q 'feature-from-isolated-subagent' feature.txt"
+                                }
+                            ]
+                        }),
+                    });
+                    socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&gate_commit_and_clean)
+                                .expect("json")
+                                .into(),
+                        ))
+                        .await
+                        .expect("send clean PrGate");
+                    if let ClientFrame::TurnJobResult(res) =
+                        recv_next_interesting(&mut socket).await
+                    {
+                        obs.job_results.push(res);
+                    }
+
+                    // 4. TurnJobRequest: PushStage pushing `feat/stage-branch` to `origin`
+                    let push_req = ServerFrame::TurnJobRequest(TurnJobRequest {
+                        job_id: "job-push-1".to_string(),
+                        run_id: "run-jobs-1".to_string(),
+                        turn_id: None,
+                        kind: TurnJobKind::PushStage,
+                        payload: serde_json::json!({
+                            "branch": "feat/stage-branch",
+                            "remote": "origin",
+                            "credentials": {
+                                "git_author_name": "Stage Pusher",
+                                "git_author_email": "stage@vesper.test"
+                            }
+                        }),
+                    });
+                    socket
+                        .send(AxumWsMessage::Text(
+                            serde_json::to_string(&push_req).expect("json").into(),
+                        ))
+                        .await
+                        .expect("send PushStage");
+                    if let ClientFrame::TurnJobResult(res) =
+                        recv_next_interesting(&mut socket).await
+                    {
+                        obs.job_results.push(res);
+                    }
+
+                    let _ = tx.send(obs);
+                })
+            }
+        }),
+    );
+
+    let cp_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind cp");
+    let cp_url = format!("http://{}", cp_listener.local_addr().expect("addr"));
+    let cp_task = tokio::spawn(async move {
+        let _ = axum::serve(cp_listener, ws_app).await;
+    });
+
+    let client = Arc::new(
+        NodeLinkClient::new(
+            NodeLinkConfig::new(&cp_url, "vrn_jobs_e2e_token_123", "node-jobs"),
+            executor,
+        )
+        .expect("node link client"),
+    );
+    // Pre-register a named custom endpoint on `wl-pg-1` to verify `register_workload_endpoint`!
+    assert!(
+        client
+            .register_workload_endpoint("wl-pg-1", "custom", "127.0.0.1:19090")
+            .is_none()
+    );
+
+    let shutdown = CancellationToken::new();
+    let run_shutdown = shutdown.clone();
+    let client_runner = Arc::clone(&client);
+    let client_task =
+        tokio::spawn(async move { client_runner.run_until_shutdown(run_shutdown).await });
+
+    let obs = tokio::time::timeout(Duration::from_secs(15), done_rx.recv())
+        .await
+        .expect("ws jobs e2e timeout")
+        .expect("ws jobs observed");
+
+    // Verify WorkloadStatus frames (Start -> Running with exposed + registered endpoints; Stop -> Stopped)
+    assert_eq!(obs.workload_frames.len(), 2);
+    match &obs.workload_frames[0] {
+        ClientFrame::WorkloadStatus {
+            workload_id,
+            kind,
+            state,
+            endpoints,
+            ..
+        } => {
+            assert_eq!(workload_id, "wl-pg-1");
+            assert_eq!(*kind, WorkloadKind::Playground);
+            assert_eq!(*state, WorkloadState::Running);
+            assert_eq!(
+                endpoints.get("3000").map(String::as_str),
+                Some("127.0.0.1:3000")
+            );
+            assert_eq!(
+                endpoints.get("8080").map(String::as_str),
+                Some("127.0.0.1:8080")
+            );
+            assert_eq!(
+                endpoints.get("custom").map(String::as_str),
+                Some("127.0.0.1:19090")
+            );
+        }
+        other => panic!("expected Running WorkloadStatus, got {other:?}"),
+    }
+    match &obs.workload_frames[1] {
+        ClientFrame::WorkloadStatus {
+            workload_id, state, ..
+        } => {
+            assert_eq!(workload_id, "wl-pg-1");
+            assert_eq!(*state, WorkloadState::Stopped);
+        }
+        other => panic!("expected Stopped WorkloadStatus, got {other:?}"),
+    }
+    assert!(client.workloads().list_active().is_empty());
+
+    // Verify TurnJobResults: [0] Subagent, [1] PrGate dirty fail, [2] PrGate clean pass, [3] PushStage
+    assert_eq!(obs.job_results.len(), 4);
+
+    let sub_res = &obs.job_results[0];
+    assert_eq!(sub_res.kind, TurnJobKind::Subagent);
+    assert!(sub_res.ok, "subagent failed: {:?}", sub_res.error);
+    assert_eq!(sub_res.result["result_text"], "subagent-completed-feature");
+    assert_eq!(sub_res.result["input_tokens"], 42);
+    assert_eq!(sub_res.result["output_tokens"], 17);
+    assert_eq!(sub_res.result["cost_usd"], 0.0125);
+    assert_eq!(sub_res.result["merge_status"], "applied");
+    assert_eq!(sub_res.result["conflict_files"], serde_json::json!([]));
+
+    let gate_dirty = &obs.job_results[1];
+    assert_eq!(gate_dirty.kind, TurnJobKind::PrGate);
+    assert!(!gate_dirty.ok);
+    assert_eq!(gate_dirty.result["passed"], false);
+    assert!(
+        gate_dirty
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("clean_worktree")
+    );
+
+    let gate_clean = &obs.job_results[2];
+    assert_eq!(gate_clean.kind, TurnJobKind::PrGate);
+    assert!(gate_clean.ok, "clean gate failed: {:?}", gate_clean.error);
+    assert_eq!(gate_clean.result["passed"], true);
+    assert_eq!(
+        gate_clean.result["checks"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let push_res = &obs.job_results[3];
+    assert_eq!(push_res.kind, TurnJobKind::PushStage);
+    assert!(push_res.ok, "push_stage failed: {:?}", push_res.error);
+    assert_eq!(push_res.result["branch"], "feat/stage-branch");
+    let pushed_sha = push_res.result["head_sha"]
+        .as_str()
+        .expect("head_sha string");
+    let remote_branch_sha = git_sync(&bare_remote, &["rev-parse", "refs/heads/feat/stage-branch"]);
+    assert_eq!(pushed_sha, remote_branch_sha);
 
     shutdown.cancel();
     client_task.await.expect("join").expect("shutdown");
