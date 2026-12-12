@@ -132,6 +132,40 @@ struct DesktopPluginBundleLaunchTests {
         #expect(Self.firstText(result) == "pong")
     }
 
+    @Test("a health probe doesn't stop a process a tool call picked up while it was listing tools")
+    func probeLeavesAdoptedProcessRunning() async throws {
+        let root = try Self.makePluginsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = ManagedPluginProcessRunner(pluginsRootDir: root)
+        let script = Self.serverScript(toolsListDelay: 1)
+
+        let probe = Task {
+            try await runner.handleRpc(
+                method: "plugin.probe",
+                payload: Self.bundlePayload(script: script, ["connector_id": .string(Self.connectorId)]),
+                worktreePaths: [:]
+            )
+        }
+        // Once the probe's process is up it sends tools/list, which the server
+        // holds for a second; the tool call lands on that same process meanwhile.
+        for _ in 0..<500 {
+            let state = await runner.allStates().first { $0.connectorId == Self.connectorId }?.state
+            if state == "running" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let called = try await runner.handleRpc(
+            method: "plugin.call_tool",
+            payload: Self.callPingPayload(script: script),
+            worktreePaths: [:]
+        )
+        let probed = try await probe.value
+        await runner.stopAll()
+
+        #expect(Self.toolNames(probed) == ["ping"])
+        #expect(Self.firstText(called) == "pong")
+    }
+
     @Test("a restart after a relaunch writes a missing bundle and comes up running")
     func restartWritesMissingBundle() async throws {
         let root = try Self.makePluginsRoot()

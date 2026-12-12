@@ -576,15 +576,23 @@ actor ManagedPluginProcessRunner {
         do {
             let tools = try await listTools(on: proc)
             if !keepRunning {
-                terminateProcess(connectorId: connectorId, reason: "Ephemeral probe complete")
+                stopProbeProcess(proc, reason: "Probe complete")
             }
             return .object(["tools": .array(tools)])
         } catch {
             if !keepRunning {
-                terminateProcess(connectorId: connectorId, reason: "Probe failed")
+                stopProbeProcess(proc, reason: "Probe failed")
             }
             throw error
         }
+    }
+
+    /// Stops the process a probe launched, unless another request picked it up
+    /// or replaced it while the probe waited: a saved connector's probe shares
+    /// its process slot with call_tool and restart.
+    private func stopProbeProcess(_ proc: ManagedProcess, reason: String) {
+        guard processes[proc.connectorId] === proc, proc.pendingRequests.isEmpty else { return }
+        terminateProcess(connectorId: proc.connectorId, reason: reason)
     }
 
     private func handleCallTool(

@@ -753,3 +753,232 @@ async fn desktop_plugins_ws_presence_and_reverse_rpc() {
 
     server_task.abort();
 }
+
+/// Connects a fake desktop host over the real WebSocket, says Hello, and waits
+/// until the server lists it as online.
+async fn connect_desktop_host(
+    app: &Router,
+    cookie: &str,
+    device_id: &str,
+) -> (
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app_for_server = app.clone();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app_for_server).await;
+    });
+
+    let mut ws_req = format!("ws://{addr}/api/v1/desktop-plugins/ws")
+        .into_client_request()
+        .unwrap();
+    ws_req
+        .headers_mut()
+        .insert(header::COOKIE, cookie.parse().unwrap());
+    let (mut ws, _) = connect_async(ws_req).await.expect("ws connect");
+    let welcome = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        .await
+        .expect("welcome timeout");
+    assert!(matches!(welcome, Some(Ok(ClientMsg::Text(_)))));
+
+    let hello = DesktopClientFrame::Hello {
+        device_id: device_id.to_owned(),
+        host_name: "Test Mac".to_owned(),
+        platform: "macos".to_owned(),
+        worktree_paths: HashMap::new(),
+        plugin_states: Vec::new(),
+    };
+    ws.send(ClientMsg::Text(
+        serde_json::to_string(&hello).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+
+    for _ in 0..50 {
+        let (_, hosts) = call(
+            app,
+            Method::GET,
+            "/api/v1/desktop-plugins/hosts",
+            cookie,
+            None,
+        )
+        .await;
+        if hosts["hosts"]
+            .as_array()
+            .is_some_and(|hosts| hosts.iter().any(|h| h["device_id"] == json!(device_id)))
+        {
+            return (ws, server_task);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("desktop host {device_id} never came online");
+}
+
+/// A scripted desktop bundle launches from its bundle directory on the Mac. The
+/// health probe must name the saved connector (so the Mac reuses its process and
+/// keeps the bundle where later launches look), and every RPC that can launch the
+/// plugin must carry the bundle, for a Mac that relaunched or never received it.
+#[tokio::test]
+async fn desktop_scripted_bundle_rpcs_carry_connector_and_bundle() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let (mut ws, server_task) = connect_desktop_host(&app, &cookie, "mac-bundle-1").await;
+
+    let seen: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    let seen_bg = Arc::clone(&seen);
+    let responder = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            let ClientMsg::Text(txt) = msg else {
+                continue;
+            };
+            let Ok(DesktopServerFrame::RpcRequest {
+                request_id,
+                method,
+                payload,
+            }) = serde_json::from_str::<DesktopServerFrame>(txt.as_str())
+            else {
+                continue;
+            };
+            let result = match method.as_str() {
+                "plugin.call_tool" => {
+                    json!({ "content": [{ "type": "text", "text": "pong" }], "isError": false })
+                }
+                "plugin.restart" => json!({ "state": "running" }),
+                _ => {
+                    json!({ "tools": [{ "name": "ping", "annotations": { "readOnlyHint": true } }] })
+                }
+            };
+            seen_bg.lock().unwrap().push((method, payload));
+            let resp = DesktopClientFrame::RpcResponse {
+                request_id,
+                ok: true,
+                result: Some(result),
+                error: None,
+            };
+            ws.send(ClientMsg::Text(
+                serde_json::to_string(&resp).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+        }
+    });
+    let last_payload = |method: &str| -> Value {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| panic!("desktop host never received {method}"))
+    };
+
+    let me = vesper_db::identity::get_local_user(&f.db.pool)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut msg = vesper_runner::runs::chat::ChatMessageInput::default();
+    msg.body = "install a desktop plugin".to_owned();
+    let chat = f
+        .state
+        .runs
+        .start_chat(
+            me.workspace_id,
+            me.id,
+            vesper_runner::runs::chat::ChatInput {
+                message: Some(msg),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let spec = LaunchSpec {
+        command: "/bin/sh".to_owned(),
+        args: vec!["server.sh".to_owned()],
+        ..LaunchSpec::default()
+    };
+    let files = BTreeMap::from([("server.sh".to_owned(), "exec cat\n".to_owned())]);
+    let sha = compute_bundle_sha256(&spec, &files);
+    let proposal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO connector_proposals (
+            chat_id, run_id, name, url, auth_kind, reason, state,
+            kind, source_type, launch_spec, proposal_kind,
+            bundle_files, bundle_sha256, requested_capabilities, diff_summary
+         )
+         VALUES ($1, $2, 'Bundle Plugin', '', 'none', 'Need a local tool', 'pending',
+                 'desktop_stdio', 'scripted_bundle', $3, 'install',
+                 $4, $5, '[\"stdio\"]'::jsonb, 'Initial install')
+         RETURNING id",
+    )
+    .bind(chat.id)
+    .bind(chat.current_run_id.unwrap())
+    .bind(serde_json::to_value(&spec).unwrap())
+    .bind(serde_json::to_value(&files).unwrap())
+    .bind(&sha)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+
+    // Approving deploys the bundle, then health-checks the saved connector.
+    let (st, approved) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/connector-proposals/{proposal_id}/approve"),
+        &cookie,
+        Some(json!({ "expected_sha256": sha })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "approve failed: {approved}");
+    let conn_id = Uuid::parse_str(approved["connector"]["id"].as_str().unwrap()).unwrap();
+    let slug = approved["connector"]["slug"].as_str().unwrap().to_owned();
+    assert_eq!(approved["connector"]["tools"][0]["name"], json!("ping"));
+    let bundle_files = serde_json::to_value(&files).unwrap();
+
+    let probe = last_payload("plugin.probe");
+    assert_eq!(probe["connector_id"], json!(conn_id.to_string()));
+    assert_eq!(probe["slug"], json!(slug));
+    assert_eq!(probe["bundle_sha256"], json!(sha));
+    assert_eq!(probe["bundle_files"], bundle_files);
+
+    let runner_conn: vesper_runner::store::models::Connector =
+        sqlx::query_as("SELECT * FROM connectors WHERE id = $1")
+            .bind(conn_id)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    let called = f
+        .state
+        .mcp_deps
+        .connector_caller
+        .as_ref()
+        .expect("connector_caller wired")
+        .call_connector_tool(&runner_conn, "ping", json!({}))
+        .await
+        .expect("desktop call_tool");
+    assert_eq!(called["content"][0]["text"], json!("pong"));
+    let call_tool = last_payload("plugin.call_tool");
+    assert_eq!(call_tool["connector_id"], json!(conn_id.to_string()));
+    assert_eq!(call_tool["bundle_sha256"], json!(sha));
+    assert_eq!(call_tool["bundle_files"], bundle_files);
+
+    let (st, restarted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/connectors/{conn_id}/restart"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "restart failed: {restarted}");
+    let restart = last_payload("plugin.restart");
+    assert_eq!(restart["connector_id"], json!(conn_id.to_string()));
+    assert_eq!(restart["bundle_sha256"], json!(sha));
+    assert_eq!(restart["bundle_files"], bundle_files);
+
+    responder.abort();
+    server_task.abort();
+}
