@@ -168,10 +168,10 @@ final class KnowledgeShellController {
     }
 
     func deleteBase(_ base: KnowledgeBase, in context: NativeScreenContext) async throws {
-        _ = try await context.store.mutate(
-            KnowledgeBasesAPI.deleteBase(id: base.id),
-            invalidating: KnowledgeBasesAPI.invalidation
-        )
+        let baseId = base.id
+        _ = try await context.store.runMutation(invalidating: KnowledgeBasesAPI.invalidation) {
+            try await KnowledgeBasesAPI.deleteBase(id: baseId, using: $0)
+        }
         _ = await context.store.refetch(Self.basesRequest)
         if activeDestination.activeBaseId == base.id {
             context.navigate("/knowledge")

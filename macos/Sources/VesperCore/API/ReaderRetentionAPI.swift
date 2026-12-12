@@ -127,45 +127,25 @@ public struct ReaderAnnotation: Codable, Sendable, Equatable, Hashable, Identifi
 
 public struct ReaderAnnotationListResponse: Codable, Sendable, Equatable {
     public var annotations: [ReaderAnnotation]
-
-    public init(annotations: [ReaderAnnotation] = []) {
-        self.annotations = annotations
-    }
-
+    public init(annotations: [ReaderAnnotation] = []) { self.annotations = annotations }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         annotations = try c.decodeIfPresent([ReaderAnnotation].self, forKey: .annotations) ?? []
     }
-
-    enum CodingKeys: String, CodingKey {
-        case annotations
-    }
+    enum CodingKeys: String, CodingKey { case annotations }
 }
 
 extension CreateReaderAnnotationBody {
     public init(
-        sourceKind: String,
-        sourceId: String,
-        sourceTitle: String = "",
-        sourceUrl: String = "",
-        quote: String = "",
-        note: String = "",
-        color: ReaderHighlightColor = .yellow,
-        locator: [String: JSONValue] = [:]
+        sourceKind: String, sourceId: String, sourceTitle: String = "", sourceUrl: String = "",
+        quote: String = "", note: String = "", color: ReaderHighlightColor = .yellow, locator: [String: JSONValue] = [:]
     ) {
         self.init(
-            sourceKind: sourceKind,
-            sourceId: sourceId,
-            sourceTitle: sourceTitle,
-            sourceUrl: sourceUrl,
-            quote: quote,
-            note: note,
-            color: color.rawValue,
-            locator: locator
+            sourceKind: sourceKind, sourceId: sourceId, sourceTitle: sourceTitle, sourceUrl: sourceUrl,
+            quote: quote, note: note, color: color.rawValue, locator: locator
         )
     }
 }
-
 
 public struct ReaderTranscriptLine: Codable, Sendable, Equatable, Hashable {
     public var start: Double
@@ -185,13 +165,10 @@ public struct ReaderTranscriptLine: Codable, Sendable, Equatable, Hashable {
         start = try c.decodeIfPresent(Double.self, forKey: .start) ?? 0
         dur = try c.decodeIfPresent(Double.self, forKey: .dur) ?? 0
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
-        timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp)
-            ?? ReaderRetentionLogic.formatTimestamp(start)
+        timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp) ?? ReaderRetentionLogic.formatTimestamp(start)
     }
 
-    enum CodingKeys: String, CodingKey {
-        case start, dur, text, timestamp
-    }
+    enum CodingKeys: String, CodingKey { case start, dur, text, timestamp }
 }
 
 public struct ReaderTranscriptView: Codable, Sendable, Equatable, Hashable {
@@ -283,7 +260,7 @@ extension ReviewRetentionCardBody {
 }
 
 
-// MARK: - API Request Builders
+// MARK: - API Request Builders (REST services ported to Rust `apiReader*` / `apiRetention*`)
 
 public enum ReaderRetentionAPI {
     public static let readerInvalidation = QueryInvalidation(prefixes: [["reader"]])
@@ -291,141 +268,91 @@ public enum ReaderRetentionAPI {
 
     // --- Annotations ---
 
-    /// GET /api/v1/reader/annotations
     public static func listAnnotations(
-        sourceKind: String? = nil,
-        sourceId: String? = nil,
-        query: String? = nil,
-        limit: Int? = nil
+        sourceKind: String? = nil, sourceId: String? = nil, query: String? = nil, limit: Int? = nil
     ) -> APIRequest<ReaderAnnotationListResponse> {
         .get("/reader/annotations", query: APIQuery.items(
-            ("source_kind", sourceKind),
-            ("source_id", sourceId),
-            ("q", query),
-            ("limit", limit)
+            ("source_kind", sourceKind), ("source_id", sourceId), ("q", query), ("limit", limit)
         ))
     }
 
-    /// POST /api/v1/reader/annotations
     public static func createAnnotation(_ body: CreateReaderAnnotationBody) -> APIRequest<ReaderAnnotation> {
         .post("/reader/annotations", body: .json(body))
     }
 
-    /// PATCH /api/v1/reader/annotations/{id}
     public static func updateAnnotation(id: String, _ body: UpdateReaderAnnotationBody) -> APIRequest<ReaderAnnotation> {
         .patch("/reader/annotations/\(APIPath.escape(id))", template: "/reader/annotations/{id}", body: .json(body))
     }
 
-    /// DELETE /api/v1/reader/annotations/{id} (204 No Content)
     public static func deleteAnnotation(id: String) -> APIRequest<APIEmpty> {
         .delete("/reader/annotations/\(APIPath.escape(id))", template: "/reader/annotations/{id}", decode: .empty)
     }
 
     // --- Reading Progress ---
 
-    /// GET /api/v1/reader/progress
     public static func getProgress(sourceKind: String, sourceId: String) -> APIRequest<ReaderProgress> {
-        .get("/reader/progress", query: APIQuery.items(
-            ("source_kind", sourceKind),
-            ("source_id", sourceId)
-        ))
+        .get("/reader/progress", query: APIQuery.items(("source_kind", sourceKind), ("source_id", sourceId)))
     }
 
-    /// PUT /api/v1/reader/progress
     public static func upsertProgress(_ body: UpsertReaderProgressBody) -> APIRequest<ReaderProgress> {
         .put("/reader/progress", body: .json(body))
     }
 
     // --- Offline Article & Timed Video Transcript ---
 
-    /// GET /api/v1/reader/article
     public static func getArticle(itemId: String? = nil, url: String? = nil) -> APIRequest<ReaderArticleView> {
         .get("/reader/article", query: APIQuery.items(("item_id", itemId), ("url", url)))
     }
 
-    /// GET /api/v1/reader/transcript
     public static func getTranscript(
-        itemId: String? = nil,
-        url: String? = nil,
-        lang: String? = nil
+        itemId: String? = nil, url: String? = nil, lang: String? = nil
     ) -> APIRequest<ReaderTranscriptView> {
         .get("/reader/transcript", query: APIQuery.items(("item_id", itemId), ("url", url), ("lang", lang)))
     }
 
     // --- FSRS-5 Active Retention ---
 
-    /// GET /api/v1/retention/cards
     public static func listCards(
-        deck: String? = nil,
-        state: String? = nil,
-        dueOnly: Bool? = nil,
-        includeSuspended: Bool? = nil,
-        query: String? = nil,
-        limit: Int? = nil
+        deck: String? = nil, state: String? = nil, dueOnly: Bool? = nil,
+        includeSuspended: Bool? = nil, query: String? = nil, limit: Int? = nil
     ) -> APIRequest<RetentionCardListResponse> {
         .get("/retention/cards", query: APIQuery.items(
-            ("deck", deck),
-            ("state", state),
-            ("due_only", dueOnly),
-            ("include_suspended", includeSuspended),
-            ("q", query),
-            ("limit", limit)
+            ("deck", deck), ("state", state), ("due_only", dueOnly),
+            ("include_suspended", includeSuspended), ("q", query), ("limit", limit)
         ))
     }
 
-    /// POST /api/v1/retention/cards
     public static func createCard(_ body: CreateRetentionCardBody) -> APIRequest<RetentionCard> {
         .post("/retention/cards", body: .json(body))
     }
 
-    /// PATCH /api/v1/retention/cards/{id}
     public static func updateCard(id: String, _ body: UpdateRetentionCardBody) -> APIRequest<RetentionCard> {
         .patch("/retention/cards/\(APIPath.escape(id))", template: "/retention/cards/{id}", body: .json(body))
     }
 
-    /// DELETE /api/v1/retention/cards/{id} (204 No Content)
     public static func deleteCard(id: String) -> APIRequest<APIEmpty> {
         .delete("/retention/cards/\(APIPath.escape(id))", template: "/retention/cards/{id}", decode: .empty)
     }
 
-    /// GET /api/v1/retention/queue
     public static func getQueue(deck: String? = nil, limit: Int? = nil) -> APIRequest<RetentionQueueResponse> {
         .get("/retention/queue", query: APIQuery.items(("deck", deck), ("limit", limit)))
     }
 
-    /// POST /api/v1/retention/cards/{id}/review
-    public static func reviewCard(
-        id: String,
-        rating: RetentionRating,
-        durationMs: Int
-    ) -> APIRequest<RetentionReviewResult> {
-        .post(
-            "/retention/cards/\(APIPath.escape(id))/review",
-            template: "/retention/cards/{id}/review",
-            body: .json(ReviewRetentionCardBody(rating: rating, durationMs: durationMs))
-        )
+    public static func reviewCard(id: String, rating: RetentionRating, durationMs: Int) -> APIRequest<RetentionReviewResult> {
+        .post("/retention/cards/\(APIPath.escape(id))/review", template: "/retention/cards/{id}/review",
+              body: .json(ReviewRetentionCardBody(rating: rating, durationMs: durationMs)))
     }
 
-    /// POST /api/v1/retention/cards/from-course/{courseId}
     public static func seedCardsFromCourse(courseId: String) -> APIRequest<RetentionSeedCourseResult> {
-        .post(
-            "/retention/cards/from-course/\(APIPath.escape(courseId))",
-            template: "/retention/cards/from-course/{courseId}"
-        )
+        .post("/retention/cards/from-course/\(APIPath.escape(courseId))", template: "/retention/cards/from-course/{courseId}")
     }
 
-    /// POST /api/v1/retention/cards/from-annotation/{annotationId}
     public static func createCardFromAnnotation(
-        annotationId: String,
-        front: String? = nil,
-        back: String? = nil,
-        deck: String? = nil
+        annotationId: String, front: String? = nil, back: String? = nil, deck: String? = nil
     ) -> APIRequest<RetentionCard> {
-        .post(
-            "/retention/cards/from-annotation/\(APIPath.escape(annotationId))",
-            template: "/retention/cards/from-annotation/{annotationId}",
-            body: .json(CreateCardFromAnnotationBody(front: front, back: back, deck: deck))
-        )
+        .post("/retention/cards/from-annotation/\(APIPath.escape(annotationId))",
+              template: "/retention/cards/from-annotation/{annotationId}",
+              body: .json(CreateCardFromAnnotationBody(front: front, back: back, deck: deck)))
     }
 }
 

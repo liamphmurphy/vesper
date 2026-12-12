@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use regex::Regex;
 
-/// Wave 4a ceiling for `macos/Sources/VesperCore/**/*.swift` total line count.
+/// Wave 4b ceiling for `macos/Sources/VesperCore/**/*.swift` total line count.
 /// Baseline before Wave 1 was 66,333 LOC; after Wave 1 Tier-3 reap it was ~64,009 LOC;
-/// after Wave 3 it was ~63,941 LOC; after Wave 4a (collapsing remaining 1:1 mirror structs
-/// onto `VesperClient` typealiases) it is ~63,697 LOC.
-pub const VESPER_CORE_MAX_LOC: usize = 63_850;
+/// after Wave 3 it was ~63,941 LOC; after Wave 4a it was ~63,697 LOC; after Wave 4b
+/// (porting all remaining domain REST API clients to `vesper-client-api` and slimming
+/// Swift wrappers) it is ~62,293 LOC.
+pub const VESPER_CORE_MAX_LOC: usize = 62_350;
 
 pub fn run(repo_root: &Path) -> Result<bool> {
     let mut errors: Vec<String> = Vec::new();
