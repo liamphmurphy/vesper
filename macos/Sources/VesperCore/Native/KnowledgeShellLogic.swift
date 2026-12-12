@@ -107,13 +107,11 @@ public struct KnowledgeExplorerRow: Sendable, Equatable, Hashable, Identifiable 
 
 /// What the explorer derives from the tree to keep rows short: the title prefix each folder's
 /// pages share (hidden on their rows) and the folders whose pages are all shared (badged once).
-public struct KnowledgeExplorerDecor: Sendable, Equatable {
-    public var titlePrefixes: [String: String]
-    public var sharedFolders: Set<String>
+public typealias KnowledgeExplorerDecor = KnExplorerDecor
 
+extension KnExplorerDecor {
     public init(titlePrefixes: [String: String] = [:], sharedFolders: Set<String> = []) {
-        self.titlePrefixes = titlePrefixes
-        self.sharedFolders = sharedFolders
+        self.init(titlePrefixes: titlePrefixes, sharedFolders: Array(sharedFolders))
     }
 }
 
@@ -473,17 +471,11 @@ extension KnImportStep: RawRepresentable {
     }
 }
 
-public struct KnowledgeImportEntryClassification: Sendable, Equatable {
-    public var filter: KnowledgeImportFilter
-    public var note: String
-    public var symbol: String
-    public var tone: Tone
+public typealias KnowledgeImportEntryClassification = KnImportEntryClassification
 
+extension KnImportEntryClassification {
     public init(filter: KnowledgeImportFilter, note: String, symbol: String, tone: Tone) {
-        self.filter = filter
-        self.note = note
-        self.symbol = symbol
-        self.tone = tone
+        self.init(filter: filter, note: note, symbol: symbol, tone: tone.rawValue)
     }
 }
 
@@ -839,8 +831,7 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func explorerDecor(for root: KnowledgeTreeFolder) -> KnowledgeExplorerDecor {
-        let decor = knShellExplorerDecor(rootNodes: KnShellAdapters.fromTree(root))
-        return KnowledgeExplorerDecor(titlePrefixes: decor.titlePrefixes, sharedFolders: Set(decor.sharedFolders))
+        knShellExplorerDecor(rootNodes: KnShellAdapters.fromTree(root))
     }
 
     public static func filterAttachments(_ attachments: [KnowledgeAttachment], matching text: String) -> [KnowledgeAttachment] {
@@ -1236,13 +1227,7 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func classifyImportEntry(_ entry: KnowledgeVaultEntry) -> KnowledgeImportEntryClassification {
-        let resp = knShellClassifyImportEntry(entry: KnShellAdapters.fromVaultEntry(entry))
-        return KnowledgeImportEntryClassification(
-            filter: resp.filter,
-            note: resp.note,
-            symbol: resp.symbol,
-            tone: Tone(rawValue: resp.tone) ?? .neutral
-        )
+        knShellClassifyImportEntry(entry: KnShellAdapters.fromVaultEntry(entry))
     }
 
     public static func importFilterCounts(plan: KnowledgeVaultPlan?) -> [KnowledgeImportFilter: Int] {
