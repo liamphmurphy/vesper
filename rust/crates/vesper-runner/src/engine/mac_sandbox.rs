@@ -221,8 +221,11 @@ fn shell_single_quote(raw: &str) -> String {
 /// - `swift`: injects `--disable-sandbox` for SwiftPM subcommands
 ///   (`build`, `test`, `package`, `run`) because macOS forbids nested
 ///   `sandbox_apply()` inside the outer Vesper Seatbelt profile.
-/// - `xcodebuild`: injects `-IDEPackageSupportDisableManifestSandbox YES`
-///   (bypassing `cfprefsd` via `NSArgumentDomain`) for the same reason.
+/// - `xcodebuild`: injects `-IDEPackageSupportDisableManifestSandbox=YES`,
+///   `-IDEPackageSupportDisablePluginExecutionSandbox=YES`,
+///   `SWIFTC_DISABLE_SANDBOX=YES` (disables nested `sandbox-exec` around
+///   `swift-plugin-server` macro expansion), and `ENABLE_USER_SCRIPT_SANDBOXING=NO`
+///   for the same reason.
 ///
 /// Both shims exec the resolved toolchain binary directly so `/usr/bin/xcrun`
 /// never overwrites the isolated per-run `$TMPDIR`.
@@ -285,19 +288,39 @@ fn stage_seatbelt_tool_shims(fake_home: &Path, toolchain_dirs: &[PathBuf]) -> Op
     {
         let script = format!(
             "#!/bin/sh\n\
-             # Outer Vesper Seatbelt sandbox forbids nested SwiftPM manifest sandboxes.\n\
+             # Outer Vesper Seatbelt sandbox forbids nested SwiftPM manifest/plugin,\n\
+             # swiftc macro-plugin, and user-script sandboxes.\n\
              REAL_XCODEBUILD={quoted}\n\
              skip=0\n\
+             has_manifest=0\n\
+             has_plugin=0\n\
+             has_swiftc=0\n\
+             has_script=0\n\
              for arg in \"$@\"; do\n\
                case \"$arg\" in\n\
-                 -help|--help|-h|-version|-usage|-IDEPackageSupportDisableManifestSandbox) skip=1 ;;\n\
+                 -help|--help|-h|-version|-usage|-showsdks|-checkFirstLaunchStatus|-runFirstLaunch|-license|-create-xcframework) skip=1 ;;\n\
+                 -IDEPackageSupportDisableManifestSandbox|-IDEPackageSupportDisableManifestSandbox=*|IDEPackageSupportDisableManifestSandbox=*) has_manifest=1 ;;\n\
+                 -IDEPackageSupportDisablePluginExecutionSandbox|-IDEPackageSupportDisablePluginExecutionSandbox=*|IDEPackageSupportDisablePluginExecutionSandbox=*) has_plugin=1 ;;\n\
+                 SWIFTC_DISABLE_SANDBOX=*) has_swiftc=1 ;;\n\
+                 ENABLE_USER_SCRIPT_SANDBOXING=*) has_script=1 ;;\n\
                esac\n\
              done\n\
-             if [ \"$skip\" = \"0\" ]; then\n\
-               exec \"$REAL_XCODEBUILD\" -IDEPackageSupportDisableManifestSandbox YES \"$@\"\n\
-             else\n\
+             if [ \"$skip\" = \"1\" ]; then\n\
                exec \"$REAL_XCODEBUILD\" \"$@\"\n\
-             fi\n",
+             fi\n\
+             if [ \"$has_plugin\" = \"0\" ]; then\n\
+               set -- -IDEPackageSupportDisablePluginExecutionSandbox=YES \"$@\"\n\
+             fi\n\
+             if [ \"$has_manifest\" = \"0\" ]; then\n\
+               set -- -IDEPackageSupportDisableManifestSandbox=YES \"$@\"\n\
+             fi\n\
+             if [ \"$has_swiftc\" = \"0\" ]; then\n\
+               set -- \"$@\" SWIFTC_DISABLE_SANDBOX=YES\n\
+             fi\n\
+             if [ \"$has_script\" = \"0\" ]; then\n\
+               set -- \"$@\" ENABLE_USER_SCRIPT_SANDBOXING=NO\n\
+             fi\n\
+             exec \"$REAL_XCODEBUILD\" \"$@\"\n",
             quoted = shell_single_quote(xb_str),
         );
         if write_executable_script(&bin_dir.join("xcodebuild"), &script).is_ok() {
@@ -2188,23 +2211,27 @@ mod tests {
             "SWIFT:package --help"
         );
 
-        // xcodebuild gets -IDEPackageSupportDisableManifestSandbox YES unless skipped.
+        // xcodebuild gets `=`-syntax SwiftPM + swiftc + script sandbox overrides unless skipped.
         assert_eq!(
             run_shim("xcodebuild", &["-project", "App.xcodeproj", "build"]),
-            "XCODEBUILD:-IDEPackageSupportDisableManifestSandbox YES -project App.xcodeproj build"
+            "XCODEBUILD:-IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES -project App.xcodeproj build SWIFTC_DISABLE_SANDBOX=YES ENABLE_USER_SCRIPT_SANDBOXING=NO"
         );
         assert_eq!(run_shim("xcodebuild", &["-version"]), "XCODEBUILD:-version");
+        assert_eq!(
+            run_shim("xcodebuild", &["-showsdks"]),
+            "XCODEBUILD:-showsdks"
+        );
         assert_eq!(
             run_shim(
                 "xcodebuild",
                 &[
-                    "-IDEPackageSupportDisableManifestSandbox",
-                    "NO",
+                    "-IDEPackageSupportDisableManifestSandbox=NO",
                     "-project",
-                    "App.xcodeproj"
+                    "App.xcodeproj",
+                    "SWIFTC_DISABLE_SANDBOX=NO",
                 ]
             ),
-            "XCODEBUILD:-IDEPackageSupportDisableManifestSandbox NO -project App.xcodeproj"
+            "XCODEBUILD:-IDEPackageSupportDisablePluginExecutionSandbox=YES -IDEPackageSupportDisableManifestSandbox=NO -project App.xcodeproj SWIFTC_DISABLE_SANDBOX=NO ENABLE_USER_SCRIPT_SANDBOXING=NO"
         );
     }
 
