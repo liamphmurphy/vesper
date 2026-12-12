@@ -8,7 +8,7 @@ DMG := build/Vesper-arm64.dmg
 
 # The Rust client core VesperCore links (Package.swift). Skips in a second when nothing changed.
 rust-ffi:
-	../scripts/build-rust-apple.sh
+	../scripts/build-rust-apple.sh --macos-only
 
 build: rust-ffi
 	swift build
