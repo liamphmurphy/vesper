@@ -6074,6 +6074,16 @@ paths:
         Creates a new chat seeded with the message prefix up to `message_id`.
         For coding chats with `branch_repo: true`, attaches the repository on a
         new fork branch seeded from the fork point's commit or branch.
+
+        When `{id}` is an aside (a thread, a live aside or a second opinion),
+        `message_id` is one of the aside's messages and the fork is promoted
+        to a top-level chat with full tools: the parent's messages through the
+        thread's anchor (or saved by the time the aside was asked), a system
+        divider, then the aside's exchange through `message_id`. It takes the
+        parent's persona, Space, connectors, secrets, participants and
+        repositories, branching from the parent's last commit before the
+        aside; a second opinion's fork keeps its harness and model.
+        `forked_from_chat_id` is the parent.
       tags: [chats]
       requestBody:
         required: true
@@ -9205,7 +9215,7 @@ components:
       type: object
       required: [message_id]
       properties:
-        message_id: { type: string, format: uuid }
+        message_id: { type: string, format: uuid, description: "The last message to copy; on an aside, one of the aside's messages" }
         title: { type: string, maxLength: 200 }
         branch_repo: { type: boolean, description: "When true on a coding chat, check out a new fork branch seeded from the fork point's commit or branch" }
         branch_name: { type: string, maxLength: 80, description: "Optional work branch name (TYPE/slug) when branch_repo is true; defaults to feat/fork-<short-id>" }
