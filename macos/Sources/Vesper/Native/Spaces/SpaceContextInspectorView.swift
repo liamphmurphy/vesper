@@ -69,6 +69,8 @@ struct SpaceContextInspectorView: View {
     @State private var syncingBranches = false
     @State private var showClosedBranches = false
     @State private var addingConnector = false
+    @State private var logsTarget: ConnectorLogsTarget?
+    @State private var restartingConnectorIds: Set<String> = []
     @FocusState private var knowledgePathFocused: Bool
 
     private static let personasRequest = API.listPersonas()
@@ -163,6 +165,9 @@ struct SpaceContextInspectorView: View {
             guard addingKnowledge else { return }
             await loadKnowledgePages()
         }
+        .sheet(item: $logsTarget) { target in
+            ConnectorLogsSheet(client: context.store.client, connectorId: target.id, connectorName: target.name)
+        }
     }
 
     // MARK: - Panel Layout
@@ -182,8 +187,7 @@ struct SpaceContextInspectorView: View {
         let budget = hasCoordinator
             ? SpaceBoardLogic.budgetSummary(context.store.entry(threadsRequest).data?.threads ?? [])
             : nil
-        let attachedIds = Set(space.connectorIds)
-        let attachedConnectors = connectors.filter { attachedIds.contains($0.id) }.count
+        let attachedConnectors = attachedConnectors(for: space, from: connectors).count
         let instructions = space.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -257,7 +261,7 @@ struct SpaceContextInspectorView: View {
                 personaPicker(space: space, personas: personas, p: p)
             }
 
-            panelSection("connectors", title: "Connectors", count: attachedConnectors, p: p) {
+            panelSection("connectors", title: "Connectors & Plugins", count: attachedConnectors, p: p) {
                 connectorsAccessory(space: space, connectors: connectors, p: p)
             } content: {
                 connectorsBody(space: space, connectors: connectors, p: p)
@@ -1343,15 +1347,21 @@ struct SpaceContextInspectorView: View {
         }
     }
 
-    // MARK: - Connectors
+    // MARK: - Connectors & Plugins
+
+    private func attachedConnectors(for space: API.ChatSpace, from connectors: [API.Connector]) -> [API.Connector] {
+        let spaceList = Set(space.connectorIds)
+        return connectors.filter { conn in
+            spaceList.contains(conn.id) || (conn.spaceIds?.contains(space.id) == true)
+        }
+    }
 
     private func connectorsSection(space: API.ChatSpace, connectors: [API.Connector], p: NativePalette) -> some View {
-        let attachedSet = Set(space.connectorIds)
-        let attached = connectors.filter { attachedSet.contains($0.id) }
+        let attached = attachedConnectors(for: space, from: connectors)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("CONNECTORS")
+                Text("CONNECTORS & PLUGINS")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(p.tertiaryText)
                 if !attached.isEmpty {
@@ -1368,8 +1378,8 @@ struct SpaceContextInspectorView: View {
 
     @ViewBuilder
     private func connectorsAccessory(space: API.ChatSpace, connectors: [API.Connector], p: NativePalette) -> some View {
-        let attachedSet = Set(space.connectorIds)
-        if connectors.contains(where: { !attachedSet.contains($0.id) }) {
+        let attachedIds = Set(attachedConnectors(for: space, from: connectors).map(\.id))
+        if connectors.contains(where: { !attachedIds.contains($0.id) }) {
             Button {
                 addingConnector.toggle()
             } label: {
@@ -1378,49 +1388,53 @@ struct SpaceContextInspectorView: View {
                     .foregroundStyle(p.accent)
             }
             .buttonStyle(.plain)
-            .help("Add a connector to this space")
+            .help("Add a connector or plugin to this space")
             .accessibilityLabel(addingConnector ? "Cancel adding a connector" : "Add a connector to this space")
         }
     }
 
     private func connectorsBody(space: API.ChatSpace, connectors: [API.Connector], p: NativePalette) -> some View {
-        let attachedSet = Set(space.connectorIds)
-        let attached = connectors.filter { attachedSet.contains($0.id) }
-        let available = connectors.filter { !attachedSet.contains($0.id) }
+        let attached = attachedConnectors(for: space, from: connectors)
+        let attachedIds = Set(attached.map(\.id))
+        let available = connectors.filter { !attachedIds.contains($0.id) }
+        let offlineDesktopHosts = Array(Set(
+            attached
+                .filter { ConnectorDisplay.isDesktopHostOffline($0) }
+                .map { ($0.hostName?.isEmpty == false) ? $0.hostName! : "Desktop host" }
+        )).sorted()
 
         return VStack(alignment: .leading, spacing: 8) {
+            if !offlineDesktopHosts.isEmpty {
+                let hostLabel = offlineDesktopHosts.joined(separator: ", ")
+                let warn = theme.swiftUIColor("state-waiting", fallback: .orange)
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(warn)
+                    Text("\(hostLabel) offline \u{00B7} host tools paused")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(warn)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(warn.opacity(0.35), lineWidth: 1))
+            }
+
             if connectors.isEmpty {
-                Text("No connectors configured yet. Add one in Settings \u{2192} Connectors.")
+                Text("No connectors or plugins configured yet. Add one in Settings \u{2192} Connectors & Plugins.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.tertiaryText)
             } else if attached.isEmpty && !addingConnector {
-                Text("No connectors attached. Chats in this space won\u{2019}t inherit any connectors.")
+                Text("No connectors or plugins attached. Chats in this space won\u{2019}t inherit any plugins.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.tertiaryText)
             }
 
             ForEach(attached, id: \.id) { connector in
-                HStack(spacing: 6) {
-                    Image(systemName: "puzzlepiece.extension")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(p.secondaryText)
-                    Text(connector.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button {
-                        let next = SpacesLogic.toggledConnectorIds(space.connectorIds, toggling: connector.id)
-                        patchSpace(API.ChatSpacePatch(connectorIds: next))
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Remove connector")
-                }
-                .padding(.vertical, 3)
+                attachedConnectorRow(connector, space: space, p: p)
             }
 
             if addingConnector && !available.isEmpty {
@@ -1441,6 +1455,13 @@ struct SpaceContextInspectorView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
+                                Text(ConnectorDisplay.runtimeLabel(connector.kind))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(p.secondaryText)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(p.surface, in: Capsule())
+                                    .overlay(Capsule().stroke(p.border))
                                 Spacer()
                             }
                             .padding(.vertical, 3)
@@ -1452,6 +1473,133 @@ struct SpaceContextInspectorView: View {
                 .padding(8)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+            }
+        }
+    }
+
+    private func attachedConnectorRow(_ connector: API.Connector, space: API.ChatSpace, p: NativePalette) -> some View {
+        let isManaged = ConnectorDisplay.isManagedStdio(connector.kind)
+        let summary = ConnectorDisplay.statusSummary(connector)
+        let dotColor: Color = switch summary.tone {
+        case .done: theme.swiftUIColor("state-done", fallback: .green)
+        case .human: theme.swiftUIColor("state-waiting", fallback: .orange)
+        case .blocked: theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        case .neutral: p.tertiaryText
+        }
+        let stateText: String = {
+            if ConnectorDisplay.effectiveKind(connector.kind) == .desktopStdio,
+               let host = connector.hostName, !host.isEmpty {
+                return "\(summary.label) \u{00B7} \(host)"
+            }
+            return summary.label
+        }()
+        let isRestarting = restartingConnectorIds.contains(connector.id)
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: isManaged ? "terminal" : "puzzlepiece.extension")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.secondaryText)
+                Text(connector.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Text(ConnectorDisplay.runtimeLabel(connector.kind))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(p.surface, in: Capsule())
+                    .overlay(Capsule().stroke(p.border))
+                Spacer(minLength: 4)
+                if isManaged {
+                    Button {
+                        logsTarget = ConnectorLogsTarget(id: connector.id, name: connector.name)
+                    } label: {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("View plugin logs")
+
+                    Button {
+                        restartConnector(connector)
+                    } label: {
+                        if isRestarting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10))
+                                .foregroundStyle(p.secondaryText)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRestarting)
+                    .help("Restart plugin")
+                }
+                Button {
+                    detachConnector(connector, from: space)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 10))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Remove from this space")
+            }
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                Text(stateText)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.secondaryText)
+                    .lineLimit(1)
+            }
+            .padding(.leading, 16)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func restartConnector(_ connector: API.Connector) {
+        guard !restartingConnectorIds.contains(connector.id), let client = context.store.client else { return }
+        restartingConnectorIds.insert(connector.id)
+        Task {
+            defer { restartingConnectorIds.remove(connector.id) }
+            do {
+                _ = try await client.send(API.restartConnector(id: connector.id))
+                context.store.invalidate(QueryInvalidation(resources: ["connectors"]))
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "space.connector.restart",
+                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
+        }
+    }
+
+    private func detachConnector(_ connector: API.Connector, from space: API.ChatSpace) {
+        if space.connectorIds.contains(connector.id) {
+            let next = SpacesLogic.toggledConnectorIds(space.connectorIds, toggling: connector.id)
+            patchSpace(API.ChatSpacePatch(connectorIds: next))
+        }
+        if let boundSpaces = connector.spaceIds, boundSpaces.contains(space.id) {
+            let remaining = boundSpaces.filter { $0 != space.id }
+            Task {
+                do {
+                    _ = try await context.store.mutate(
+                        API.updateConnector(id: connector.id, body: API.ConnectorPatch(revision: connector.revision, spaceIds: remaining)),
+                        invalidating: QueryInvalidation(resources: ["connectors", "spaces"])
+                    )
+                } catch {
+                    context.showToast(ToastItemModel(
+                        id: "space.connector.detach",
+                        title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    ))
+                }
             }
         }
     }

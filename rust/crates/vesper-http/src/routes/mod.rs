@@ -9,6 +9,7 @@ pub mod chats_runs;
 pub mod comms;
 pub mod companion_auth;
 pub mod customapps;
+pub mod desktop_plugins;
 pub mod desktops;
 pub mod dev_infra;
 pub mod dev_phase2;
@@ -44,6 +45,7 @@ pub fn router() -> Router<AppState> {
         .merge(knowledge::router())
         .merge(comms::router())
         .merge(customapps::router())
+        .merge(desktop_plugins::router())
         .merge(desktops::router())
         .merge(dev_phase2::router())
         .merge(local_runner::router())
@@ -72,6 +74,7 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(knowledge::OPENAPI_ROUTES);
     out.extend_from_slice(comms::OPENAPI_ROUTES);
     out.extend_from_slice(customapps::OPENAPI_ROUTES);
+    out.extend_from_slice(desktop_plugins::OPENAPI_ROUTES);
     out.extend_from_slice(dev_phase2::OPENAPI_ROUTES);
     out.extend_from_slice(secrets_backup::OPENAPI_ROUTES);
     out.extend_from_slice(media_voice::OPENAPI_ROUTES);

@@ -92,6 +92,8 @@ extension ChatScreen {
                     }
                 }
 
+                activePluginsHeaderPill(session: session)
+
                 if let sched = session.scheduledTask {
                     ChatScheduleHeaderPill(
                         summary: sched,
@@ -239,6 +241,91 @@ extension ChatScreen {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(p.background)
+        .onAppear {
+            context.store.load(API.listConnectors())
+        }
+    }
+
+    // MARK: - Active Plugins Toolbar Pill
+
+    @ViewBuilder
+    private func activePluginsHeaderPill(session: API.ChatSession) -> some View {
+        let p = theme.palette
+        let connectors = context.store.entry(API.listConnectors()).data?.connectors ?? []
+        let spaceId = session.space?.id
+        let spaceConnectorIds = Set(
+            spaceId.flatMap { context.store.entry(API.getChatSpace(spaceId: $0)).data?.connectorIds } ?? []
+        )
+        let supervisor = context.window()?.app.system.desktopPluginSupervisor
+        let runningDesktopIds = Set(
+            (supervisor?.pluginStates.values ?? Dictionary<String, DesktopPluginState>().values)
+                .filter { $0.state == "running" }
+                .map(\.connectorId)
+        )
+
+        let relevantPlugins = connectors.filter { conn in
+            guard ConnectorDisplay.isManagedStdio(conn.kind) else { return false }
+            if let spaceId {
+                if spaceConnectorIds.contains(conn.id) || conn.spaceIds?.contains(spaceId) == true {
+                    return true
+                }
+            } else if (conn.spaceIds ?? []).isEmpty && (conn.runtimeState == .running || ConnectorDisplay.isDesktopHostOffline(conn)) {
+                return true
+            }
+            return runningDesktopIds.contains(conn.id)
+        }
+
+        let count = max(relevantPlugins.count, runningDesktopIds.count)
+        if count > 0 {
+            let hasOfflineDesktop = relevantPlugins.contains { ConnectorDisplay.isDesktopHostOffline($0) }
+            let hostName: String? = relevantPlugins
+                .first(where: { ConnectorDisplay.effectiveKind($0.kind) == .desktopStdio && !($0.hostName ?? "").isEmpty })?
+                .hostName
+                ?? (!runningDesktopIds.isEmpty ? supervisor?.hostName : nil)
+            let dotColor = hasOfflineDesktop
+                ? theme.swiftUIColor("state-waiting", fallback: .orange)
+                : theme.swiftUIColor("state-done", fallback: .green)
+            let label: String = {
+                if hasOfflineDesktop {
+                    return "Host offline"
+                }
+                let base = count == 1 ? "1 plugin" : "\(count) plugins"
+                if let hostName, !hostName.isEmpty {
+                    return "\(base) \u{00B7} \(hostName)"
+                }
+                return base
+            }()
+
+            Button {
+                if spaceId != nil {
+                    if model.inspectorOpen && model.inspectorTabId == ChatInspectorLogic.spaceTabId {
+                        model.inspectorOpen = false
+                    } else {
+                        model.inspectorTabId = ChatInspectorLogic.spaceTabId
+                        model.inspectorOpen = true
+                    }
+                } else {
+                    context.window()?.app.aux.openSettings(destination: .pane(pane: .connectors))
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                    Text(label)
+                        .lineLimit(1)
+                }
+                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                .foregroundStyle(hasOfflineDesktop ? dotColor : p.secondaryText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(hasOfflineDesktop ? dotColor.opacity(0.12) : p.surface, in: Capsule())
+                .overlay(Capsule().stroke(hasOfflineDesktop ? dotColor.opacity(0.4) : p.border, lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(spaceId != nil ? "Show Space Connectors & Plugins" : "Open Connectors & Plugins Settings")
+        }
     }
 
     // MARK: - Space Coordinator Chrome

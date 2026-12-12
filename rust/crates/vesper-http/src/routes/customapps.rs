@@ -390,6 +390,7 @@ async fn create_custom_app(
         )
         .await
         .map_err(ApiError::from)?;
+    sync_headless_custom_app_connector(&state, u.workspace_id, u.id, &detail.summary).await;
     Ok(json_response(StatusCode::CREATED, &detail))
 }
 
@@ -464,7 +465,52 @@ async fn update_custom_app(
         )
         .await
         .map_err(ApiError::from)?;
+    sync_headless_custom_app_connector(&state, u.workspace_id, u.id, &detail.summary).await;
     Ok(json_response(StatusCode::OK, &detail))
+}
+
+async fn sync_headless_custom_app_connector(
+    state: &AppState,
+    ws: Uuid,
+    user_id: Uuid,
+    summary: &vesper_customapps::customapps::AppSummary,
+) {
+    if !summary.manifest.headless {
+        return;
+    }
+    let Ok(conn_svc) = crate::routes::comms::connectors_service(state) else {
+        return;
+    };
+    let tools: Vec<vesper_comms::connectors::Tool> = summary
+        .mcp_tools
+        .iter()
+        .map(|t| vesper_comms::connectors::Tool {
+            name: t.name.clone(),
+            description: t.description.clone(),
+            input_schema: Some(Value::Object(t.input_schema.clone())),
+            write: true,
+            policy: vesper_comms::connectors::POLICY_ASK.to_owned(),
+        })
+        .collect();
+    if let Err(err) = conn_svc
+        .sync_headless_custom_app(
+            ws,
+            user_id,
+            summary.id,
+            &summary.name,
+            &summary.slug,
+            tools,
+            summary.space_id,
+        )
+        .await
+    {
+        tracing::warn!(
+            app_id = %summary.id,
+            slug = %summary.slug,
+            %err,
+            "best-effort headless custom app connector sync failed"
+        );
+    }
 }
 
 async fn delete_custom_app(
