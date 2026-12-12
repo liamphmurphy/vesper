@@ -11,6 +11,9 @@ struct ChatForkSheetView: View {
     let defaultTitle: String
     let hasRepo: Bool
     let message: API.ChatMessage
+    /// `chatId` is an aside (thread, live aside or second opinion) and `defaultTitle` its title:
+    /// the fork becomes a full chat seeded with the parent's conversation and the aside's exchange.
+    let fromAside: Bool
     let onClose: () -> Void
 
     @State private var title: String
@@ -19,13 +22,25 @@ struct ChatForkSheetView: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
-    init(chatId: String, defaultTitle: String, hasRepo: Bool, message: API.ChatMessage, onClose: @escaping () -> Void) {
+    init(
+        chatId: String,
+        defaultTitle: String,
+        hasRepo: Bool,
+        message: API.ChatMessage,
+        fromAside: Bool = false,
+        onClose: @escaping () -> Void
+    ) {
         self.chatId = chatId
         self.defaultTitle = defaultTitle
         self.hasRepo = hasRepo
         self.message = message
+        self.fromAside = fromAside
         self.onClose = onClose
-        _title = State(initialValue: defaultTitle.isEmpty ? "Forked chat" : "Fork of \(defaultTitle)")
+        if fromAside {
+            _title = State(initialValue: CompanionChatActionsLogic.asideForkDefaultTitle(asideTitle: defaultTitle))
+        } else {
+            _title = State(initialValue: defaultTitle.isEmpty ? "Forked chat" : "Fork of \(defaultTitle)")
+        }
         _branchRepo = State(initialValue: hasRepo && (message.gitCommitSha != nil || message.gitBranch != nil))
     }
 
@@ -35,11 +50,13 @@ struct ChatForkSheetView: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.branch")
                     .foregroundStyle(p.accent)
-                Text("Fork conversation from here")
+                Text(fromAside ? "Fork into a new chat" : "Fork conversation from here")
                     .font(.headline)
             }
 
-            Text("Starts a new independent conversation seeded with every message up to this point.")
+            Text(fromAside
+                ? "Starts a new chat with full tools, seeded with the conversation up to this aside and the aside\u{2019}s exchange."
+                : "Starts a new independent conversation seeded with every message up to this point.")
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.secondaryText)
 
@@ -53,7 +70,7 @@ struct ChatForkSheetView: View {
 
             if hasRepo {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Branch repository from this turn", isOn: $branchRepo)
+                    Toggle(fromAside ? "Branch repository from before the aside" : "Branch repository from this turn", isOn: $branchRepo)
                     if branchRepo {
                         TextField("Branch name (optional, e.g. feat/fork-alt)", text: $branchName)
                             .textFieldStyle(.roundedBorder)

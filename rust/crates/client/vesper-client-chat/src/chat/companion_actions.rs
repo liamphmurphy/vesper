@@ -24,6 +24,13 @@ pub struct CcChatAsideSummaryInput {
     pub second_opinion: Option<bool>,
 }
 
+/// One of an aside's messages, for picking where "Fork into new chat" forks.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CcChatAsideForkMessageInput {
+    pub id: String,
+    pub is_system: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatEditableMessageInput {
     pub id: String,
@@ -96,6 +103,40 @@ pub fn cc_chat_companion_fork_default_title(chat_title: String) -> String {
     } else {
         format!("Fork of {trimmed}")
     }
+}
+
+/// The aside title prefixes the server names asides with (`chat_asides.rs`).
+const ASIDE_TITLE_PREFIXES: [&str; 3] = ["Aside:", "Thread:", "Second opinion:"];
+
+/// The default title of a chat forked from an aside: "Fork of" its question,
+/// without the "Aside: "/"Thread: "/"Second opinion: " prefix (the server's
+/// `default_aside_fork_title`).
+#[uniffi::export]
+pub fn cc_chat_aside_fork_default_title(aside_title: String) -> String {
+    let title = aside_title.trim();
+    let question = ASIDE_TITLE_PREFIXES
+        .iter()
+        .find_map(|p| title.strip_prefix(p))
+        .unwrap_or(title);
+    cc_chat_companion_fork_default_title(question.to_string())
+}
+
+/// The aside message "Fork into new chat" forks at: its latest message from the
+/// person or persona. None while it is still answering, so a fork never cuts a
+/// reply in half, or before it has any.
+#[uniffi::export]
+pub fn cc_chat_aside_fork_message_id(
+    messages: Vec<CcChatAsideForkMessageInput>,
+    running: bool,
+) -> Option<String> {
+    if running {
+        return None;
+    }
+    messages
+        .into_iter()
+        .rev()
+        .find(|m| !m.is_system)
+        .map(|m| m.id)
 }
 
 #[uniffi::export]
@@ -235,6 +276,18 @@ mod tests {
             cc_chat_companion_fork_default_title("Plan".into()),
             "Fork of Plan"
         );
+        assert_eq!(
+            cc_chat_aside_fork_default_title("Thread: why so slow?".into()),
+            "Fork of why so slow?"
+        );
+        assert_eq!(
+            cc_chat_aside_fork_default_title("Second opinion: safe?".into()),
+            "Fork of safe?"
+        );
+        assert_eq!(
+            cc_chat_aside_fork_default_title(" Aside: ".into()),
+            "Forked chat"
+        );
         assert!(cc_chat_companion_should_queue_offline(
             true,
             Some(CcChatOfflineErrorKind::Timeout),
@@ -247,5 +300,20 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn aside_fork_point_is_the_latest_finished_message() {
+        let msg = |id: &str, is_system: bool| CcChatAsideForkMessageInput {
+            id: id.into(),
+            is_system,
+        };
+        let messages = vec![msg("q", false), msg("a", false), msg("note", true)];
+        assert_eq!(
+            cc_chat_aside_fork_message_id(messages.clone(), false),
+            Some("a".into())
+        );
+        assert_eq!(cc_chat_aside_fork_message_id(messages, true), None);
+        assert_eq!(cc_chat_aside_fork_message_id(vec![], false), None);
     }
 }

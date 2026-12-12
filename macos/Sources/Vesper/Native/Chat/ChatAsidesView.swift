@@ -100,6 +100,7 @@ private struct ChatAsideCardView: View {
     @State private var watchedKey: QueryKey?
     @State private var busy = false
     @State private var actionError: String?
+    @State private var forkTarget: API.ChatMessage?
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: aside.id, limit: 50)
@@ -188,13 +189,20 @@ private struct ChatAsideCardView: View {
                     .foregroundStyle(p.tertiaryText)
             }
 
-            if live, case .answered = content.status {
+            if case .answered = content.status {
                 HStack(spacing: 6) {
-                    actionButton("Queue as follow-up", systemImage: "clock") {
-                        API.queueChatFollowup(id: parentChatId, body: API.ChatMessageEdit(body: content.question))
+                    if live {
+                        actionButton("Queue as follow-up", systemImage: "clock") {
+                            API.queueChatFollowup(id: parentChatId, body: API.ChatMessageEdit(body: content.question))
+                        }
+                        actionButton("Steer with this", systemImage: "bolt") {
+                            API.steerChat(id: parentChatId, body: API.ChatSteerCreate(body: content.question))
+                        }
                     }
-                    actionButton("Steer with this", systemImage: "bolt") {
-                        API.steerChat(id: parentChatId, body: API.ChatSteerCreate(body: content.question))
+                    if let forkAt = CompanionChatActionsLogic.asideForkMessage(messages, running: answering) {
+                        chipButton("Fork into new chat", systemImage: "arrow.triangle.branch") {
+                            forkTarget = forkAt
+                        }
                     }
                 }
             }
@@ -211,6 +219,23 @@ private struct ChatAsideCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Aside: \(content.question)")
         .task(id: aside.id) { watchMessages() }
+        .sheet(isPresented: Binding(
+            get: { forkTarget != nil },
+            set: { if !$0 { forkTarget = nil } }
+        )) {
+            if let forkTarget {
+                // The parent's session is loaded by the chat screen this card sits in.
+                let parent = context.store.entry(API.getChat(id: parentChatId)).data
+                ChatForkSheetView(
+                    chatId: aside.id,
+                    defaultTitle: aside.title,
+                    hasRepo: !(parent?.repoUrl ?? "").isEmpty,
+                    message: forkTarget,
+                    fromAside: true,
+                    onClose: { self.forkTarget = nil }
+                )
+            }
+        }
         // Refetch as the aside moves on, also without the live event stream.
         .onChange(of: "\(aside.state.rawValue):\(aside.messageCount)") { _, _ in
             Task { _ = await context.store.refetch(messagesRequest) }
@@ -226,10 +251,14 @@ private struct ChatAsideCardView: View {
         systemImage: String,
         request: @escaping () -> APIRequest<V>
     ) -> some View {
-        let p = theme.palette
-        return Button {
+        chipButton(title, systemImage: systemImage) {
             Task { await run(request()) }
-        } label: {
+        }
+    }
+
+    private func chipButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        let p = theme.palette
+        return Button(action: action) {
             Label(title, systemImage: systemImage)
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.secondaryText)

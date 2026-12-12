@@ -15,6 +15,7 @@ struct ChatThreadInspectorView: View {
     @State private var sending = false
     @State private var sendError: String?
     @State private var watchedKeys: [QueryKey] = []
+    @State private var forkTarget: API.ChatMessage?
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -46,6 +47,7 @@ struct ChatThreadInspectorView: View {
         let threadMessages = (thread.flatMap { context.store.entry(API.listChatMessages(id: $0.id, limit: 100)).data?.messages } ?? [])
             .filter { $0.role != .system }
         let isRunning = threadSession?.state == .running
+        let forkAt = CompanionChatActionsLogic.asideForkMessage(threadMessages, running: isRunning)
 
         let anchorPersona: API.PersonaSummary? = {
             if let mp = parent?.persona { return mp }
@@ -143,6 +145,22 @@ struct ChatThreadInspectorView: View {
                                         .foregroundStyle(p.secondaryText)
                                 }
                             }
+
+                            if let forkAt {
+                                Button {
+                                    forkTarget = forkAt
+                                } label: {
+                                    Label("Fork into new chat", systemImage: "arrow.triangle.branch")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.secondaryText)
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 24)
+                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+                                        .contentShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Continue this thread as its own chat, with full tools")
+                            }
                         }
                     } else {
                         Text("Ask about this message. The main conversation won\u{2019}t see this thread.")
@@ -215,6 +233,21 @@ struct ChatThreadInspectorView: View {
         .onDisappear {
             for key in watchedKeys { context.store.stopObserving(key) }
             watchedKeys = []
+        }
+        .sheet(isPresented: Binding(
+            get: { forkTarget != nil },
+            set: { if !$0 { forkTarget = nil } }
+        )) {
+            if let forkTarget, let thread {
+                ChatForkSheetView(
+                    chatId: thread.id,
+                    defaultTitle: thread.title,
+                    hasRepo: !(host?.repoUrl ?? "").isEmpty,
+                    message: forkTarget,
+                    fromAside: true,
+                    onClose: { self.forkTarget = nil }
+                )
+            }
         }
     }
 
