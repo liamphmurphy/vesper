@@ -52,7 +52,7 @@ struct ChatDetailView: View {
     @State private var sendingSuggestedPrompt = false
     /// Anchors the live turn across the handoff window when `getChat` flips idle before
     /// `listChatMessages` delivers the persisted reply row.
-    @State private var heldLiveTurn: (chatId: String, runId: String?, since: String?)? = nil
+    @State private var heldLiveTurn: ChHeldLiveTurn? = nil
     @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
 
     private static let liveBottomId = "live-activity-card"
@@ -84,44 +84,52 @@ struct ChatDetailView: View {
         let asides = store.entry(CompanionChatQueries.asides(chatId)).data?.asides ?? []
         let personas = store.entry(CompanionChatQueries.personas).data?.personas ?? []
         let isRunning = session?.state == .running
-        let sessionAuthoritative = chatEntry.hasData
-            && !chatEntry.isFromCache
-            && !chatEntry.isInvalidated
-            && !chatEntry.isFetching
-        let messagesAuthoritative = messagesEntry.hasData
-            && !messagesEntry.isFromCache
-            && !messagesEntry.isInvalidated
-            && !messagesEntry.isFetching
-            && (messagesEntry.data?.hasMore == true || (session?.messageCount ?? 0) <= messages.count)
         let liveSince = ChatTurnActivity.runningSince(for: messages)
-        let effectiveLiveRunId = isRunning
-            ? session?.currentRunId
-            : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.runId ?? session?.currentRunId) : session?.currentRunId)
-        let effectiveLiveSince = isRunning
-            ? liveSince
-            : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.since ?? liveSince) : liveSince)
-        let showLiveTurn: Bool = {
-            if isRunning { return true }
-            let streams = CompanionChatStreamTap.shared.store
-            let activeStream = streams.stream(for: chatId)
-            let hasMatchingStream: Bool = {
-                guard let activeStream else { return false }
-                guard let effectiveLiveRunId, !effectiveLiveRunId.isEmpty, !activeStream.runId.isEmpty else { return true }
-                return activeStream.runId == effectiveLiveRunId
-            }()
-            let streamSuperseded = streams.isSuperseded(
+        let liveIdentity = chResolveLiveTurnIdentity(
+            chatId: chatId,
+            isRunning: isRunning,
+            sessionRunId: session?.currentRunId,
+            liveSince: liveSince,
+            held: heldLiveTurn
+        )
+        let activeStream = isRunning ? nil : CompanionChatStreamTap.shared.store.stream(for: chatId)
+        let streamSuperseded = isRunning
+            ? false
+            : CompanionChatStreamTap.shared.store.isSuperseded(
                 chatId: chatId,
-                runId: effectiveLiveRunId,
+                runId: liveIdentity.effectiveLiveRunId,
                 messages: messages
             )
-            return ChatStreamStore.shouldKeepLiveTurnMounted(
-                isRunning: false,
-                wasShowingLiveTurn: heldLiveTurn?.chatId == chatId,
-                hasActiveStream: hasMatchingStream,
-                streamSuperseded: streamSuperseded,
-                messagesAuthoritative: messagesAuthoritative
-            )
-        }()
+        let liveReconcile = chReconcileLiveTurn(input: ChLiveTurnReconcileInput(
+            chatId: chatId,
+            isRunning: isRunning,
+            sessionRunId: session?.currentRunId,
+            sessionMessageCount: Int64(session?.messageCount ?? 0),
+            loadedMessageCount: Int64(messages.count),
+            messagesHasMore: messagesEntry.data?.hasMore == true,
+            liveSince: liveSince,
+            sessionFreshness: ChQueryFreshness(
+                hasData: chatEntry.hasData,
+                isFromCache: chatEntry.isFromCache,
+                isInvalidated: chatEntry.isInvalidated,
+                isFetching: chatEntry.isFetching
+            ),
+            messagesFreshness: ChQueryFreshness(
+                hasData: messagesEntry.hasData,
+                isFromCache: messagesEntry.isFromCache,
+                isInvalidated: messagesEntry.isInvalidated,
+                isFetching: messagesEntry.isFetching
+            ),
+            held: heldLiveTurn,
+            activeStreamRunId: activeStream?.runId,
+            hasActiveStream: activeStream != nil,
+            streamSuperseded: streamSuperseded
+        ))
+        let sessionAuthoritative = liveReconcile.sessionAuthoritative
+        let messagesAuthoritative = liveReconcile.messagesAuthoritative
+        let effectiveLiveRunId = liveReconcile.effectiveLiveRunId
+        let effectiveLiveSince = liveReconcile.effectiveLiveSince
+        let showLiveTurn = liveReconcile.showLiveTurn
         let title = session.map { $0.title.isEmpty ? initialTitle : $0.title } ?? initialTitle
         let loadError = (session == nil && messages.isEmpty) ? (chatEntry.error ?? messagesEntry.error)?.userMessage : nil
         let queuedDrafts = CompanionChatActionsLogic.queuedDrafts(connection.offlineQueue.items, chatId: chatId)
@@ -235,11 +243,7 @@ struct ChatDetailView: View {
             ),
             initial: true
         ) { _, _ in
-            if isRunning {
-                heldLiveTurn = (chatId: chatId, runId: session?.currentRunId, since: liveSince)
-            } else if !showLiveTurn {
-                heldLiveTurn = nil
-            }
+            heldLiveTurn = liveReconcile.nextHeld
             CompanionChatStreamTap.shared.store.reconcile(
                 chatId: chatId,
                 runId: effectiveLiveRunId,
@@ -794,8 +798,17 @@ struct ChatDetailView: View {
         sessionAuthoritative: Bool,
         messagesAuthoritative: Bool
     ) -> String {
-        runEventsKey(session: session, messages: messages)
-            + "|\(messages.last?.bodyMd.count ?? 0)|\(showLiveTurn)|\(sessionAuthoritative)|\(messagesAuthoritative)"
+        chLiveTurnReconcileKey(
+            chatId: chatId,
+            sessionState: session?.state.rawValue ?? "",
+            runId: session?.currentRunId ?? "",
+            messageCount: Int64(messages.count),
+            lastMessageId: messages.last?.id ?? "",
+            lastMessageBodyLen: Int64(messages.last?.bodyMd.count ?? 0),
+            showLiveTurn: showLiveTurn,
+            sessionAuthoritative: sessionAuthoritative,
+            messagesAuthoritative: messagesAuthoritative
+        )
     }
 
     /// Finished turns' steps never change, so each run's events load once and then come from the cache.

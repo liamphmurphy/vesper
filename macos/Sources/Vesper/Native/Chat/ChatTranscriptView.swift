@@ -67,7 +67,7 @@ struct ChatTranscriptView: View {
     @State private var suggestedPromptError: String?
     /// Keeps the live turn identity anchored across the brief handoff window where `getChat`
     /// flips `state == .idle` before `listChatMessages` finishes delivering the persisted reply.
-    @State private var heldLiveTurn: (chatId: String, runId: String?, since: String?)? = nil
+    @State private var heldLiveTurn: ChHeldLiveTurn? = nil
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -217,41 +217,54 @@ struct ChatTranscriptView: View {
             && lastAssistantMessage != nil
             && (lastAssistantMessage?.seq ?? 0) > (lastUserMessage?.seq ?? 0)
         let sessionEntry = store.entry(API.getChat(id: chatId))
-        let sessionAuthoritative = sessionEntry.hasData
-            && !sessionEntry.isFromCache
-            && !sessionEntry.isInvalidated
-            && !sessionEntry.isFetching
-        let messagesAuthoritative = messagesEntry.hasData
-            && !messagesEntry.isFromCache
-            && !messagesEntry.isInvalidated
-            && !messagesEntry.isFetching
-            && (messagesEntry.data?.hasMore == true || (session?.messageCount ?? 0) <= messages.count)
-        let effectiveLiveRunId = isRunning ? session?.currentRunId : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.runId ?? session?.currentRunId) : session?.currentRunId)
-        let effectiveLiveSince = isRunning ? liveSince : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.since ?? liveSince) : liveSince)
         // Short-circuit when `isRunning` is true so `ChatTranscriptView.body` never subscribes to
         // `chatStreams` during active streaming; when idle, check synchronously so the live turn
         // unmounts on the exact frame the persisted reply arrives (0 blank frames, 0 duplicates).
-        let showLiveTurn: Bool = {
-            if isRunning { return true }
-            let activeStream = context.chatStreams.stream(for: chatId)
-            let hasMatchingStream: Bool = {
-                guard let activeStream else { return false }
-                guard let effectiveLiveRunId, !effectiveLiveRunId.isEmpty, !activeStream.runId.isEmpty else { return true }
-                return activeStream.runId == effectiveLiveRunId
-            }()
-            let streamSuperseded = context.chatStreams.isSuperseded(
+        let liveIdentity = chResolveLiveTurnIdentity(
+            chatId: chatId,
+            isRunning: isRunning,
+            sessionRunId: session?.currentRunId,
+            liveSince: liveSince,
+            held: heldLiveTurn
+        )
+        let activeStream = isRunning ? nil : context.chatStreams.stream(for: chatId)
+        let streamSuperseded = isRunning
+            ? false
+            : context.chatStreams.isSuperseded(
                 chatId: chatId,
-                runId: effectiveLiveRunId,
+                runId: liveIdentity.effectiveLiveRunId,
                 messages: messages
             )
-            return ChatStreamStore.shouldKeepLiveTurnMounted(
-                isRunning: false,
-                wasShowingLiveTurn: heldLiveTurn?.chatId == chatId,
-                hasActiveStream: hasMatchingStream,
-                streamSuperseded: streamSuperseded,
-                messagesAuthoritative: messagesAuthoritative
-            )
-        }()
+        let liveReconcile = chReconcileLiveTurn(input: ChLiveTurnReconcileInput(
+            chatId: chatId,
+            isRunning: isRunning,
+            sessionRunId: session?.currentRunId,
+            sessionMessageCount: Int64(session?.messageCount ?? 0),
+            loadedMessageCount: Int64(messages.count),
+            messagesHasMore: messagesEntry.data?.hasMore == true,
+            liveSince: liveSince,
+            sessionFreshness: ChQueryFreshness(
+                hasData: sessionEntry.hasData,
+                isFromCache: sessionEntry.isFromCache,
+                isInvalidated: sessionEntry.isInvalidated,
+                isFetching: sessionEntry.isFetching
+            ),
+            messagesFreshness: ChQueryFreshness(
+                hasData: messagesEntry.hasData,
+                isFromCache: messagesEntry.isFromCache,
+                isInvalidated: messagesEntry.isInvalidated,
+                isFetching: messagesEntry.isFetching
+            ),
+            held: heldLiveTurn,
+            activeStreamRunId: activeStream?.runId,
+            hasActiveStream: activeStream != nil,
+            streamSuperseded: streamSuperseded
+        ))
+        let sessionAuthoritative = liveReconcile.sessionAuthoritative
+        let messagesAuthoritative = liveReconcile.messagesAuthoritative
+        let effectiveLiveRunId = liveReconcile.effectiveLiveRunId
+        let effectiveLiveSince = liveReconcile.effectiveLiveSince
+        let showLiveTurn = liveReconcile.showLiveTurn
         let queuedFollowups = store.entry(API.listChatFollowups(id: chatId)).data?.followups ?? []
         let suggestedClickAction = ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send
         let activeSuggestions = ChatSuggestedPromptsLogic.active(
@@ -669,12 +682,21 @@ struct ChatTranscriptView: View {
                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                         }
                     }
-                    .onChange(of: "\(chatId)|\(isRunning)|\(showLiveTurn)|\(sessionAuthoritative)|\(messagesAuthoritative)|\(session?.currentRunId ?? "")|\(messages.count)|\(messages.last?.id ?? "")", initial: true) { _, _ in
-                        if isRunning {
-                            heldLiveTurn = (chatId: chatId, runId: session?.currentRunId, since: liveSince)
-                        } else if !showLiveTurn {
-                            heldLiveTurn = nil
-                        }
+                    .onChange(
+                        of: chLiveTurnReconcileKey(
+                            chatId: chatId,
+                            sessionState: session?.state.rawValue ?? "",
+                            runId: session?.currentRunId ?? "",
+                            messageCount: Int64(messages.count),
+                            lastMessageId: messages.last?.id ?? "",
+                            lastMessageBodyLen: Int64(messages.last?.bodyMd.count ?? 0),
+                            showLiveTurn: showLiveTurn,
+                            sessionAuthoritative: sessionAuthoritative,
+                            messagesAuthoritative: messagesAuthoritative
+                        ),
+                        initial: true
+                    ) { _, _ in
+                        heldLiveTurn = liveReconcile.nextHeld
                         context.chatStreams.reconcile(
                             chatId: chatId,
                             runId: effectiveLiveRunId,

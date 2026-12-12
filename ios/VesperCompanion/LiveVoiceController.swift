@@ -75,7 +75,12 @@ final class LiveVoiceController {
 
     /// Microphone level while the person has the floor, the persona's voice level while it speaks.
     var level: Float {
-        turn.phase == .replying ? audio.voiceLevel : (recognizer.listening ? audio.micLevel : 0)
+        lvDisplayLevel(
+            phase: turn.phase,
+            voiceLevel: audio.voiceLevel,
+            micLevel: audio.micLevel,
+            listening: recognizer.listening
+        )
     }
 
     // MARK: - Lifetime
@@ -232,17 +237,23 @@ final class LiveVoiceController {
 
     private func tick() {
         guard ready, recognizer.listening else { return }
-        switch turn.phase {
-        case .listening:
-            if LiveVoiceTurn.utteranceEnded(transcript: recognizer.transcript, lastChange: recognizer.lastChange, now: Date(), settled: recognizer.settled) {
-                endUtterance()
-            }
-        case .replying:
-            peakLevel = max(peakLevel, audio.micLevel)
-            if LiveVoiceBargeIn.shouldInterrupt(transcript: recognizer.transcript, peakLevel: peakLevel) {
-                interrupt()
-            }
-        case .sending, .waiting:
+        let decision = lvTickDecision(
+            phase: turn.phase,
+            transcript: recognizer.transcript,
+            lastChangeEpochSecs: recognizer.lastChange.timeIntervalSince1970,
+            nowEpochSecs: Date().timeIntervalSince1970,
+            settled: recognizer.settled,
+            micLevel: audio.micLevel,
+            peakLevel: peakLevel,
+            allowBargeIn: true
+        )
+        peakLevel = decision.peakLevel
+        switch decision.action {
+        case .endUtterance:
+            endUtterance()
+        case .interrupt:
+            interrupt()
+        case .none:
             break
         }
     }
@@ -293,22 +304,31 @@ final class LiveVoiceController {
     }
 
     private func scheduleReopenIfNeeded(from prevPhase: LiveVoiceTurn.Phase) {
-        if turn.phase != .listening || speaking {
+        let decision = lvReopenDecision(
+            prevPhase: prevPhase,
+            currentPhase: turn.phase,
+            resumeCooldown: turn.resumeCooldown,
+            speaking: speaking,
+            revealing: false
+        )
+        switch decision.action {
+        case .cancel:
             reopenTask?.cancel()
             reopenTask = nil
             coolingDown = false
-            return
-        }
-        guard prevPhase != .listening, turn.resumeCooldown > 0 else { return }
-        reopenTask?.cancel()
-        coolingDown = true
-        let delay = turn.resumeCooldown
-        reopenTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, !self.ended else { return }
-            self.coolingDown = false
-            self.reopenTask = nil
-            self.syncMicrophone()
+        case .schedule:
+            reopenTask?.cancel()
+            coolingDown = true
+            let delay = decision.delaySecs
+            reopenTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, !self.ended else { return }
+                self.coolingDown = false
+                self.reopenTask = nil
+                self.syncMicrophone()
+            }
+        case .keep:
+            break
         }
     }
 
@@ -317,10 +337,17 @@ final class LiveVoiceController {
     /// dropped and a fresh one opens after the echo cooldown, so the end of the answer can't leak
     /// into what the person says next.
     private func syncMicrophone() {
-        let available = ready && !micMuted && !audio.suspended && recognizer.problem == nil
-        let personsTurn = turn.phase == .listening && !coolingDown && !speaking
-        let overAnswer = turn.phase == .replying && speaking
-        let open = available && (personsTurn || overAnswer)
+        let open = lvShouldMicBeOpen(input: LvMicInput(
+            ready: ready,
+            muted: micMuted,
+            suspended: audio.suspended,
+            hasProblem: recognizer.problem != nil,
+            phase: turn.phase,
+            coolingDown: coolingDown,
+            speaking: speaking,
+            revealing: false,
+            allowBargeIn: true
+        ))
         if open && !recognizer.listening {
             peakLevel = 0
             recognizer.start()
