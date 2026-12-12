@@ -80,22 +80,19 @@ fn zeroizing_credential_guard_enforces_permissions_and_zeroes_bytes_on_drop() {
     cred_env.insert("OVERRIDE_ME".to_string(), "ephemeral-secret".to_string());
     cred_env.insert(
         "GITHUB_TOKEN".to_string(),
-        "ghs_top_secret_12345".to_string(),
+        "test-github-token-12345".to_string(),
     );
 
     let mut cred_files = BTreeMap::new();
     cred_files.insert(
         ".vesper-run/auth/profile.json".to_string(),
-        r#"{"api_key":"sk-super-secret-value"}"#.to_string(),
+        r#"{"api_key":"test-profile-secret-value"}"#.to_string(),
     );
 
     let bundle = PreparedCredentialBundle {
         env: cred_env,
         files: cred_files,
-        ssh_private_key: Some(
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETKEYDATA\n-----END OPENSSH PRIVATE KEY-----"
-                .to_string(),
-        ),
+        ssh_private_key: Some("mock-openssh-key-fixture-bytes-for-zeroization-test\n".to_string()),
         known_hosts: Some("github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey".to_string()),
         git_author_name: Some("Vesper Bot".to_string()),
         git_author_email: Some("bot@vesper.example".to_string()),

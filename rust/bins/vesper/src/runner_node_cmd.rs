@@ -533,10 +533,32 @@ mod tests {
 
         match parsed.runner.action {
             Some(RunnerSubcommand::Enroll(args)) => {
+                let expected_slots = std::env::var("RUNNER_MAX_CONCURRENT")
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(4);
                 assert_eq!(args.server_url, "https://vesper.example.com");
                 assert_eq!(args.data_dir, PathBuf::from("/var/lib/vesper-runner"));
-                assert_eq!(args.slots, 4);
+                assert_eq!(args.slots, expected_slots);
                 assert!(!args.ac_only);
+            }
+            other => panic!("expected Enroll, got {other:?}"),
+        }
+
+        let explicit_slots = TestRunnerCli::try_parse_from([
+            "vesper-runner",
+            "enroll",
+            "--server-url",
+            "https://vesper.example.com",
+            "--slots",
+            "6",
+            "--ac-only",
+        ])
+        .expect("parse explicit --slots and --ac-only");
+        match explicit_slots.runner.action {
+            Some(RunnerSubcommand::Enroll(args)) => {
+                assert_eq!(args.slots, 6);
+                assert!(args.ac_only);
             }
             other => panic!("expected Enroll, got {other:?}"),
         }

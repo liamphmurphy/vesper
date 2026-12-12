@@ -62,13 +62,13 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
     let ws = Uuid::now_v7();
     let reader = MapSecretReader::arc([
         ("SECRETS_KEY", "master-encryption-key-must-never-leak"),
-        ("harness:anthropic", "sk-ant-api03-secret"),
-        ("harness:openai", "sk-proj-openai-secret"),
-        ("harness:google", "AIzaSy-gemini-secret"),
-        ("git:pat", "ghp_pat_token_123"),
-        ("git:ssh_key", "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n"),
+        ("harness:anthropic", "test-anthropic-secret"),
+        ("harness:openai", "test-openai-secret"),
+        ("harness:google", "test-gemini-secret"),
+        ("git:pat", "test-git-pat-123"),
+        ("git:ssh_key", "mock-git-ssh-key-fixture\n"),
         ("db:staging", "postgres://staging-secret"),
-        ("stripe:live", "sk_live_unrelated"),
+        ("stripe:live", "test_stripe_unrelated"),
     ]);
     let broker = JitSecretBroker::new(Some(reader));
 
@@ -87,7 +87,7 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
             .env
             .get("ANTHROPIC_API_KEY")
             .map(String::as_str),
-        Some("sk-ant-api03-secret")
+        Some("test-anthropic-secret")
     );
     assert!(!claude_no_repo.env.contains_key("OPENAI_API_KEY"));
     assert!(!claude_no_repo.env.contains_key("GEMINI_API_KEY"));
@@ -102,10 +102,10 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
     );
     let serialized = serde_json::to_string(&claude_no_repo).unwrap();
     assert!(!serialized.contains("master-encryption-key"));
-    assert!(!serialized.contains("sk-proj-openai-secret"));
-    assert!(!serialized.contains("AIzaSy-gemini-secret"));
+    assert!(!serialized.contains("test-openai-secret"));
+    assert!(!serialized.contains("test-gemini-secret"));
     assert!(!serialized.contains("staging-secret"));
-    assert!(!serialized.contains("sk_live_unrelated"));
+    assert!(!serialized.contains("test_stripe_unrelated"));
 
     // 2. Codex turn WITH attached repo: gets OPENAI_API_KEY + git PAT + git SSH key, no Claude/Gemini/SECRETS_KEY.
     let codex_with_repo = broker
@@ -117,21 +117,21 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
             .env
             .get("OPENAI_API_KEY")
             .map(String::as_str),
-        Some("sk-proj-openai-secret")
+        Some("test-openai-secret")
     );
     assert_eq!(
         codex_with_repo.env.get("GH_TOKEN").map(String::as_str),
-        Some("ghp_pat_token_123")
+        Some("test-git-pat-123")
     );
     assert_eq!(
         codex_with_repo.env.get("GITHUB_TOKEN").map(String::as_str),
-        Some("ghp_pat_token_123")
+        Some("test-git-pat-123")
     );
     assert!(
         codex_with_repo
             .ssh_private_key
             .as_deref()
-            .is_some_and(|k| k.contains("OPENSSH PRIVATE KEY"))
+            .is_some_and(|k| k.contains("mock-git-ssh-key-fixture"))
     );
     assert!(
         codex_with_repo
@@ -150,7 +150,7 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
         .unwrap();
     assert_eq!(
         agy_bundle.env.get("GEMINI_API_KEY").map(String::as_str),
-        Some("AIzaSy-gemini-secret")
+        Some("test-gemini-secret")
     );
     assert!(!agy_bundle.env.contains_key("ANTHROPIC_API_KEY"));
     assert!(!agy_bundle.env.contains_key("OPENAI_API_KEY"));
@@ -160,7 +160,7 @@ async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
 #[tokio::test]
 async fn claude_oauth_token_maps_to_claude_code_oauth_env() {
     let ws = Uuid::now_v7();
-    let oauth_tok = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123456789";
+    let oauth_tok = "sk-ant-oat01-x";
     let reader = MapSecretReader::arc([("harness:anthropic", oauth_tok)]);
     let broker = JitSecretBroker::new(Some(reader));
 
@@ -196,7 +196,7 @@ fn assemble_turn_spec_builds_rules_checkpoint_mcp_and_scrubs_secrets_key() {
         .insert("SECRETS_KEY".into(), "forbidden-cred-leak".into());
     creds
         .env
-        .insert("ANTHROPIC_API_KEY".into(), "sk-ant-valid".into());
+        .insert("ANTHROPIC_API_KEY".into(), "test-ant-valid".into());
     creds.git_author_name = Some("Liam".into());
     creds.git_author_email = Some("liam@vesper.dev".into());
 
@@ -336,8 +336,8 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
     let turn_id = Uuid::now_v7();
     let reader = MapSecretReader::arc([
         ("SECRETS_KEY", "never-expose-this"),
-        ("harness:anthropic", "sk-ant-compiled"),
-        ("harness:openai", "sk-openai-excluded"),
+        ("harness:anthropic", "test-ant-compiled"),
+        ("harness:openai", "test-openai-excluded"),
     ]);
     let compiler = TurnCompiler::new(db.pool.clone(), Some(reader), "https://api.vesper.test/");
 
@@ -381,7 +381,7 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
             .env
             .get("ANTHROPIC_API_KEY")
             .map(String::as_str),
-        Some("sk-ant-compiled")
+        Some("test-ant-compiled")
     );
     assert!(!spec.credentials.env.contains_key("OPENAI_API_KEY"));
     assert!(!spec.credentials.env.contains_key("SECRETS_KEY"));
