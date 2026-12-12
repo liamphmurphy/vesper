@@ -1,12 +1,12 @@
 # Vesper Microsoft Azure AKS Production Overlay (`deploy/charts/overlays/values-aks.yaml`)
 #
 # Targets separated Two-Plane Vesper deployments on Azure Kubernetes Service (AKS):
-#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#   - Plane 1 (`controlPlane`): single-writer `vesper serve` backed by
 #     Azure Database for PostgreSQL Flexible Server (`existingSecret`), Azure Disk
 #     CSI `managed-csi-premium` ReadWriteOnce blob storage, Azure Workload Identity
 #     (`aksClientId` + `azure.workload.identity/use: "true"`), and managed NGINX /
 #     Azure Application Gateway for Containers 3600s streaming routing.
-#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled onto
+#   - Plane 2 (`runner`): zero-DB, zero-secret compute pool scheduled onto
 #     AKS Dv5 / Ev5 (`Standard_D8s_v5` / `Standard_E8s_v5`) nested-virtualization
 #     KVM runner node pools.
 #
@@ -16,12 +16,13 @@
 #     -f deploy/charts/overlays/values-aks.yaml
 #
 # Usage (Standalone split-plane installs):
-#   yq '.vesperControlPlane' deploy/charts/overlays/values-aks.yaml | \
+#   yq '.controlPlane' deploy/charts/overlays/values-aks.yaml | \
 #     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
-#   yq '.vesperRunner' deploy/charts/overlays/values-aks.yaml | \
+#   yq '.runner' deploy/charts/overlays/values-aks.yaml | \
 #     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
 
-vesperControlPlane:
+controlPlane:
+  enabled: true
   replicaCount: 1
 
   publicUrl: "https://vesper.aks.example.com"
@@ -110,9 +111,13 @@ vesperControlPlane:
       memory: "4Gi"
 
 # Plane 2: Zero-DB, Zero-Secret Compute Runner Pool on AKS Dv5 / Ev5 Nested-Virt
-# Never pass control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
-vesperRunner:
+# Never pass control-plane database, blob-store, or master secret-key env vars to `runner`.
+runner:
+  enabled: true
   replicaCount: 2
+
+  controlPlane:
+    serverUrl: "https://vesper.aks.example.com"
 
   serviceAccount:
     create: true

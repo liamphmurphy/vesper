@@ -21,6 +21,14 @@
     "securityContext"
   ],
   "properties": {
+    "global": {
+      "type": "object",
+      "description": "Shared Helm umbrella global values injected during subchart rendering."
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "Subchart enable toggle injected by the umbrella vesper chart condition."
+    },
     "replicaCount": {
       "type": "integer",
       "minimum": 1,

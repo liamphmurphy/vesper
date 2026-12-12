@@ -18,6 +18,10 @@ REPO_ROOT=$(CDPATH= cd -- "$CHARTS_DIR/../.." && pwd)
 OVERLAYS_DIR="$CHARTS_DIR/overlays"
 CP_CHART_DIR="$CHARTS_DIR/vesper-control-plane"
 CP_SCHEMA="$CP_CHART_DIR/values.schema.json"
+RN_CHART_DIR="$CHARTS_DIR/vesper-runner"
+RN_SCHEMA="$RN_CHART_DIR/values.schema.json"
+UMBRELLA_CHART_DIR="$CHARTS_DIR/vesper"
+UMBRELLA_SCHEMA="$UMBRELLA_CHART_DIR/values.schema.json"
 WORKFLOW_YML="$REPO_ROOT/.github/workflows/release-containers.yml"
 K8S_DOC="$REPO_ROOT/docs/deploy/kubernetes.md"
 
@@ -153,8 +157,8 @@ import sys, yaml
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     doc = yaml.safe_load(fh)
 assert isinstance(doc, dict), "root YAML document must be a mapping"
-assert isinstance(doc.get("vesperControlPlane"), dict), "missing vesperControlPlane mapping"
-assert isinstance(doc.get("vesperRunner"), dict), "missing vesperRunner mapping"
+assert isinstance(doc.get("controlPlane"), dict), "missing controlPlane mapping"
+assert isinstance(doc.get("runner"), dict), "missing runner mapping"
 ' "$full" >/dev/null 2>&1; then
       pass "PyYAML AST parse & umbrella sections verified: $label"
     else
@@ -163,7 +167,7 @@ assert isinstance(doc.get("vesperRunner"), dict), "missing vesperRunner mapping"
   fi
 }
 
-# Extract top-level subtree (`vesperControlPlane` or `vesperRunner`), stripping 2-space prefix
+# Extract top-level subtree (`controlPlane` or `runner`), stripping 2-space prefix
 extract_subtree() {
   file="$1"
   section="$2"
@@ -197,8 +201,8 @@ do
   ov_path=${overlay_pair%%:*}
   ov_name=${overlay_pair#*:}
   validate_yaml_file "$ov_path" "$ov_name"
-  assert_regex "$ov_path" "^vesperControlPlane:[ ]*$" "$ov_name defines vesperControlPlane root section"
-  assert_regex "$ov_path" "^vesperRunner:[ ]*$" "$ov_name defines vesperRunner root section"
+  assert_regex "$ov_path" "^controlPlane:[ ]*$" "$ov_name defines controlPlane root section"
+  assert_regex "$ov_path" "^runner:[ ]*$" "$ov_name defines runner root section"
 done
 
 printf '==> 2. Verifying Control-Plane single-writer, RWO storage, existingSecret, Schema parity & >=3600s timeouts\n'
@@ -208,6 +212,14 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 SCHEMA_KEYS=""
 if [ -f "$CP_SCHEMA" ] && command -v jq >/dev/null 2>&1; then
   SCHEMA_KEYS=$(jq -r '.properties | keys[]' "$CP_SCHEMA" | sort -u)
+fi
+RN_SCHEMA_KEYS=""
+if [ -f "$RN_SCHEMA" ] && command -v jq >/dev/null 2>&1; then
+  RN_SCHEMA_KEYS=$(jq -r '.properties | keys[]' "$RN_SCHEMA" | sort -u)
+fi
+UMBRELLA_SCHEMA_KEYS=""
+if [ -f "$UMBRELLA_SCHEMA" ] && command -v jq >/dev/null 2>&1; then
+  UMBRELLA_SCHEMA_KEYS=$(jq -r '.properties | keys[]' "$UMBRELLA_SCHEMA" | sort -u)
 fi
 
 for overlay_pair in \
@@ -220,14 +232,14 @@ do
   ov_name=${overlay_pair#*:}
   cp_sub="$TMP_DIR/cp-$ov_name"
   rn_sub="$TMP_DIR/rn-$ov_name"
-  extract_subtree "$ov_path" "vesperControlPlane" > "$cp_sub"
-  extract_subtree "$ov_path" "vesperRunner" > "$rn_sub"
+  extract_subtree "$ov_path" "controlPlane" > "$cp_sub"
+  extract_subtree "$ov_path" "runner" > "$rn_sub"
 
   # Single-writer replicaCount: 1 on control plane
-  assert_regex "$cp_sub" "^replicaCount:[ ]*1[ ]*$" "$ov_name sets vesperControlPlane.replicaCount: 1"
+  assert_regex "$cp_sub" "^replicaCount:[ ]*1[ ]*$" "$ov_name sets controlPlane.replicaCount: 1"
 
   # HTTPS publicUrl (no http:// loopback or insecure origin in production overlays)
-  assert_regex "$cp_sub" '^publicUrl:[ ]*"https://[^"]+"' "$ov_name enforces HTTPS vesperControlPlane.publicUrl"
+  assert_regex "$cp_sub" '^publicUrl:[ ]*"https://[^"]+"' "$ov_name enforces HTTPS controlPlane.publicUrl"
 
   # Non-empty existingSecret references for auth and database
   if awk '
@@ -244,8 +256,8 @@ do
   fi
 
   # ReadWriteOnce persistence on both control plane and runner
-  assert_regex "$cp_sub" "^[ ]*-[ ]*ReadWriteOnce[ ]*$" "$ov_name configures ReadWriteOnce storage on vesperControlPlane"
-  assert_regex "$rn_sub" "^[ ]*-[ ]*ReadWriteOnce[ ]*$" "$ov_name configures ReadWriteOnce storage on vesperRunner"
+  assert_regex "$cp_sub" "^[ ]*-[ ]*ReadWriteOnce[ ]*$" "$ov_name configures ReadWriteOnce storage on controlPlane"
+  assert_regex "$rn_sub" "^[ ]*-[ ]*ReadWriteOnce[ ]*$" "$ov_name configures ReadWriteOnce storage on runner"
 
   # >= 3600s streaming timeout on every overlay (streamTimeoutSeconds / timeoutSeconds / timeoutSec)
   if awk '
@@ -261,7 +273,23 @@ do
     fail "$ov_name missing >= 3600s streaming SSE/WebSocket timeout configuration"
   fi
 
-  # Cross-check every top-level key in vesperControlPlane against values.schema.json
+  # Cross-check every top-level key in overlay against umbrella values.schema.json
+  if [ -n "$UMBRELLA_SCHEMA_KEYS" ]; then
+    OV_KEYS=$(awk '/^[A-Za-z0-9_]+:/ { sub(/:.*/, "", $1); print $1 }' "$ov_path" | sort -u)
+    BAD_OV=""
+    for k in $OV_KEYS; do
+      if ! printf '%s\n' "$UMBRELLA_SCHEMA_KEYS" | grep -Fxq "$k"; then
+        BAD_OV="$BAD_OV $k"
+      fi
+    done
+    if [ -z "$BAD_OV" ]; then
+      pass "$ov_name root keys conform to umbrella vesper/values.schema.json"
+    else
+      fail "$ov_name contains root keys rejected by umbrella vesper/values.schema.json:$BAD_OV"
+    fi
+  fi
+
+  # Cross-check every top-level key in controlPlane against values.schema.json
   if [ -n "$SCHEMA_KEYS" ]; then
     CP_KEYS=$(awk '/^[A-Za-z0-9_]+:/ { sub(/:.*/, "", $1); print $1 }' "$cp_sub" | sort -u)
     BAD_KEYS=""
@@ -271,9 +299,25 @@ do
       fi
     done
     if [ -z "$BAD_KEYS" ]; then
-      pass "$ov_name vesperControlPlane keys conform to values.schema.json"
+      pass "$ov_name controlPlane keys conform to values.schema.json"
     else
-      fail "$ov_name contains vesperControlPlane keys rejected by values.schema.json:$BAD_KEYS"
+      fail "$ov_name contains controlPlane keys rejected by values.schema.json:$BAD_KEYS"
+    fi
+  fi
+
+  # Cross-check every top-level key in runner against vesper-runner/values.schema.json
+  if [ -n "$RN_SCHEMA_KEYS" ]; then
+    RN_KEYS=$(awk '/^[A-Za-z0-9_]+:/ { sub(/:.*/, "", $1); print $1 }' "$rn_sub" | sort -u)
+    BAD_RN=""
+    for k in $RN_KEYS; do
+      if ! printf '%s\n' "$RN_SCHEMA_KEYS" | grep -Fxq "$k"; then
+        BAD_RN="$BAD_RN $k"
+      fi
+    done
+    if [ -z "$BAD_RN" ]; then
+      pass "$ov_name runner keys conform to vesper-runner/values.schema.json"
+    else
+      fail "$ov_name contains runner keys rejected by vesper-runner/values.schema.json:$BAD_RN"
     fi
   fi
 done
@@ -304,11 +348,11 @@ do
   assert_not_regex "$cp_sub" "^[ ]*secretsKey:[ ]*'[^']+'" "$ov_name omits single-quoted inline auth.secretsKey"
   assert_not_regex "$cp_sub" '^[ ]*password:[ ]*"[^"]+"' "$ov_name omits inline postgresql.auth.password"
 
-  # Zero-DB / Zero-Blob / Zero-Secret on vesperRunner
-  assert_not_contains "$rn_sub" "DATABASE_URL" "$ov_name vesperRunner references zero DATABASE_URL"
-  assert_not_contains "$rn_sub" "BLOB_DIR" "$ov_name vesperRunner references zero BLOB_DIR"
-  assert_not_contains "$rn_sub" "SECRETS_KEY" "$ov_name vesperRunner references zero SECRETS_KEY"
-  assert_not_regex "$rn_sub" "^[ ]*privileged:[ ]*true" "$ov_name vesperRunner never sets privileged: true"
+  # Zero-DB / Zero-Blob / Zero-Secret on runner
+  assert_not_contains "$rn_sub" "DATABASE_URL" "$ov_name runner references zero DATABASE_URL"
+  assert_not_contains "$rn_sub" "BLOB_DIR" "$ov_name runner references zero BLOB_DIR"
+  assert_not_contains "$rn_sub" "SECRETS_KEY" "$ov_name runner references zero SECRETS_KEY"
+  assert_not_regex "$rn_sub" "^[ ]*privileged:[ ]*true" "$ov_name runner never sets privileged: true"
 done
 
 printf '==> 4. Verifying provider-specific Workload Identity, storage, networking & KVM scheduling\n'
@@ -393,22 +437,31 @@ do
 done
 
 if command -v helm >/dev/null 2>&1 && [ -d "$CP_CHART_DIR" ]; then
-  printf '==> 7. Running helm lint & helm template on extracted vesperControlPlane overlays\n'
+  printf '==> 7. Running helm lint & helm template on extracted controlPlane and umbrella overlays\n'
+  TMP_UMBRELLA=$(mktemp -d)
+  cp -R "$CP_CHART_DIR" "$TMP_UMBRELLA/vesper-control-plane"
+  cp -R "$RN_CHART_DIR" "$TMP_UMBRELLA/vesper-runner"
+  cp -R "$UMBRELLA_CHART_DIR" "$TMP_UMBRELLA/vesper"
+  helm dependency update "$TMP_UMBRELLA/vesper" >/dev/null
   for overlay_pair in \
     "$EKS_YML:values-eks.yaml" \
     "$GKE_YML:values-gke.yaml" \
     "$AKS_YML:values-aks.yaml" \
     "$GENERIC_YML:values-generic.yaml"
   do
+    ov_path=${overlay_pair%%:*}
     ov_name=${overlay_pair#*:}
     cp_sub="$TMP_DIR/cp-$ov_name"
     if helm lint "$CP_CHART_DIR" -f "$cp_sub" >/dev/null && \
-       helm template vesper-cp "$CP_CHART_DIR" -f "$cp_sub" >/dev/null; then
-      pass "helm lint + helm template succeeded for $ov_name (vesperControlPlane)"
+       helm template vesper-cp "$CP_CHART_DIR" -f "$cp_sub" >/dev/null && \
+       helm lint "$TMP_UMBRELLA/vesper" -f "$ov_path" --set runner.enrollment.existingSecret=vesper-runner-enroll >/dev/null && \
+       helm template vesper "$TMP_UMBRELLA/vesper" -f "$ov_path" --set runner.enrollment.existingSecret=vesper-runner-enroll >/dev/null; then
+      pass "helm lint + helm template succeeded for $ov_name (controlPlane + umbrella)"
     else
-      fail "helm lint or helm template failed for $ov_name (vesperControlPlane)"
+      fail "helm lint or helm template failed for $ov_name (controlPlane + umbrella)"
     fi
   done
+  rm -rf "$TMP_UMBRELLA"
 else
   printf '  [INFO] helm binary not installed in this environment; offline overlay & contract checks completed.\n'
 fi
