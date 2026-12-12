@@ -12,8 +12,9 @@ pub mod snapshot_cache;
 
 pub use offline_queue::{
     OQ_LOCAL_ID_PREFIX, OqActionCategory, OqActionKind, OqActionRecord, OqActionStatus,
-    OqFlushDecision, OqOfflineQueue, OqQueueError, oq_action_kind_label, oq_action_summary,
-    oq_action_system_image, oq_classify_http_flush_error, oq_is_local_id,
+    OqFlushDecision, OqOfflineQueue, OqQueueError, OqReplayRequest, oq_action_kind_label,
+    oq_action_summary, oq_action_system_image, oq_build_replay_request,
+    oq_classify_http_flush_error, oq_extract_created_id, oq_is_local_id,
     oq_should_queue_http_status,
 };
 pub use policy::{
