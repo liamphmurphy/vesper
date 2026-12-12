@@ -1,92 +1,29 @@
 import Foundation
 import VesperClient
 
-// MARK: - Pull Request Feed & Detail Models
+// MARK: - Model Identifiable Conformances
 
-/// One open pull request shown in the PR Review Workbench queue.
-
-/// Response returned by `GET /api/v1/github/prs`.
-
-/// One commit on a pull request.
 extension PRCommit: Identifiable {
     public var id: String { sha }
 }
 
-/// One changed file in a pull request, including its unified diff patch.
 extension PRFile: Identifiable {
     public var id: String { filename }
 }
 
-/// One GitHub check run on the PR head commit.
-
-/// One legacy commit status on the PR head (Vercel, CircleCI, Buildkite, …).
 extension PRCommitStatus: Identifiable {
     public var id: String { context }
 }
 
-/// The head commit's check runs and commit statuses rolled up into one state.
-
-/// GitHub's answer to `POST .../merge`.
-
-/// Sanitized log or check-run output returned by `GET .../checks/{check_id}/log`.
-
-/// One submitted GitHub review on a PR.
-
-/// One GitHub inline review comment.
-
-/// One GitHub review conversation thread anchored to a file line.
 extension PRReviewThreadItem: Identifiable {
     public var id: String {
         enApiPrThreadItemId(threadNodeId: threadNodeId, rootId: rootId, path: path, line: Int64(line), side: side)
     }
 }
 
-/// Full GitHub pull request detail including commits, changed files, check runs, reviews, and threads.
-
-// MARK: - Local Review, Comments, Pre-Review & Envelope Models
-
-/// One local draft or persona-proposed review record (`pr_reviews`).
-
-/// One inline comment or AI pre-review suggestion (`pr_review_comments`).
-
-/// One parallel AI pre-review execution record (`pr_prereview_runs`).
-
-/// Active local workbench review state for one pull request.
-
-/// Summary of a Vesper push request linked to this PR.
-
-// MARK: - Guided Review
-
-/// Something that backs, or is missing behind, a guide stop.
-
-/// One hunk worth reading, with the reasons for its rank.
-
-/// One changed file's category, risk and view state in the guide.
 extension PRGuideFile: Identifiable {
     public var id: String { path }
 }
-
-/// Counts for the guide's progress line.
-
-/// The reading order and review progress for one pull request: hunks ranked
-/// riskiest first, files that need no reading set aside, and what the reviewer
-/// has already viewed.
-
-/// Response of `PUT /api/v1/github/prs/{owner}/{repo}/{number}/viewed`.
-
-/// Response envelope returned by `GET /api/v1/github/prs/{owner}/{repo}/{number}`.
-
-/// One line-pinned finding produced by an AI pre-review angle analyzer.
-
-/// Response returned by `POST /api/v1/github/prs/{owner}/{repo}/{number}/prereview`.
-
-/// GitHub's response to submitting a pull request review.
-
-/// Response returned by `POST /api/v1/github/prs/reviews/{id}/submit`.
-
-/// Response returned by `POST .../threads/resolve`.
-
-/// Response returned by `POST /api/v1/github/prs/{owner}/{repo}/{number}/fix-loop`.
 
 // MARK: - Request Bodies
 

@@ -21,10 +21,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use vesper_comms::connectors::{KIND_DESKTOP_STDIO, KIND_REMOTE_HTTP};
 use vesper_core::httpclient::{SafeClientOptions, SafeHttpError, safe_client};
 use vesper_customapps::customapps::{
     McpCallContext, McpServerApp, Service as CustomAppsService, TOOL_SCOPE_APP_ONLY, valid_slug,
 };
+use vesper_db::models::Connector as DbConnector;
 use vesper_harness::agentdef::{CUSTOM_APP_MCP_PREFIX, SECRETS_MCP_NAME};
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::runs::chat_personas::chat_speaker_id;
@@ -445,6 +447,58 @@ fn decode_connector_tools(conn: &Connector) -> Vec<ConnectorToolSpec> {
     serde_json::from_value(conn.tools.clone()).unwrap_or_default()
 }
 
+fn runner_to_db_connector(c: &Connector) -> DbConnector {
+    DbConnector {
+        id: c.id,
+        workspace_id: c.workspace_id,
+        user_id: c.user_id,
+        name: c.name.clone(),
+        slug: c.slug.clone(),
+        url: c.url.clone(),
+        auth_kind: c.auth_kind.clone(),
+        status: c.status.clone(),
+        last_error: c.last_error.clone(),
+        last_checked_at: c.last_checked_at,
+        tools: c.tools.clone(),
+        cred_nonce: c.cred_nonce.clone(),
+        cred_ciphertext: c.cred_ciphertext.clone(),
+        oauth: c.oauth.clone(),
+        oauth_state: c.oauth_state.clone(),
+        revision: c.revision,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+        kind: c.kind.clone(),
+        source_type: c.source_type.clone(),
+        launch_spec: c.launch_spec.clone(),
+        space_ids: c.space_ids.clone(),
+        custom_app_id: c.custom_app_id,
+        bundle_version: c.bundle_version,
+        bundle_sha256: c.bundle_sha256.clone(),
+        host_device_id: c.host_device_id.clone(),
+        host_name: c.host_name.clone(),
+    }
+}
+
+fn desktop_host_online(deps: &Deps, conn: &Connector) -> bool {
+    deps.services
+        .connectors
+        .as_ref()
+        .and_then(|svc| {
+            svc.desktop_bridge
+                .is_host_online(conn.workspace_id, conn.user_id, &conn.host_device_id)
+        })
+        .is_some()
+}
+
+fn desktop_host_label(conn: &Connector) -> &str {
+    let trimmed = conn.host_name.trim();
+    if trimmed.is_empty() {
+        "desktop"
+    } else {
+        trimmed
+    }
+}
+
 async fn resolve_connector_for(
     deps: &Deps,
     caller: &Caller,
@@ -456,19 +510,20 @@ async fn resolve_connector_for(
         .ok()??;
     let speaker = chat_speaker_id(&chat)?;
     let rows: Vec<Connector> = sqlx::query_as(
-        "SELECT c.id, c.workspace_id, c.user_id, c.name, c.slug, c.url, c.auth_kind, c.status, \
-                c.last_error, c.last_checked_at, c.tools, c.cred_nonce, c.cred_ciphertext, \
-                c.oauth, c.oauth_state, c.revision, c.created_at, c.updated_at \
+        "SELECT c.* \
          FROM connectors c \
          JOIN connector_personas cp ON cp.connector_id = c.id \
          WHERE c.workspace_id = $1 AND c.user_id = $2 AND cp.persona_id = $3 \
            AND ($4::uuid[] IS NULL OR c.id = ANY($4::uuid[])) \
+           AND (c.space_ids IS NULL OR cardinality(c.space_ids) = 0 \
+                OR ($5::uuid IS NOT NULL AND $5::uuid = ANY(c.space_ids))) \
          ORDER BY c.slug",
     )
     .bind(chat.workspace_id)
     .bind(chat.created_by)
     .bind(speaker)
     .bind(&chat.connector_ids)
+    .bind(chat.space_id)
     .fetch_all(&deps.pool)
     .await
     .ok()?;
@@ -547,6 +602,19 @@ async fn call_upstream_connector(
 ) -> Result<Value, String> {
     if let Some(caller) = &deps.connector_caller {
         return caller.call_connector_tool(conn, tool_name, args).await;
+    }
+
+    if conn.kind != KIND_REMOTE_HTTP {
+        let svc =
+            deps.services.connectors.as_ref().ok_or_else(|| {
+                format!("managed connector service unavailable for {}", conn.name)
+            })?;
+        let db_conn = runner_to_db_connector(conn);
+        let res = svc
+            .call(&db_conn, tool_name, args)
+            .await
+            .map_err(|e| e.to_string())?;
+        return serde_json::to_value(res).map_err(|e| e.to_string());
     }
 
     let bearer = if conn.auth_kind != "none" {
@@ -680,6 +748,16 @@ async fn handle_connector_mcp(deps: &Deps, caller: &Caller, slug: &str, body: &B
                 "initialize" => jsonrpc_ok(id, initialize_payload(&conn.slug, version)),
                 "notifications/initialized" | "ping" => jsonrpc_ok(id, json!({})),
                 "tools/list" => {
+                    let offline_prefix = if conn.kind == KIND_DESKTOP_STDIO
+                        && !desktop_host_online(&deps, &conn)
+                    {
+                        Some(format!(
+                            "[Desktop host '{}' offline] ",
+                            desktop_host_label(&conn)
+                        ))
+                    } else {
+                        None
+                    };
                     let listed: Vec<Value> = tools
                         .iter()
                         .filter(|t| t.policy != "off")
@@ -691,9 +769,14 @@ async fn handle_connector_mcp(deps: &Deps, caller: &Caller, slug: &str, body: &B
                             } else {
                                 json!({ "type": "object" })
                             };
+                            let description = if let Some(prefix) = &offline_prefix {
+                                format!("{prefix}{}", t.description)
+                            } else {
+                                t.description.clone()
+                            };
                             json!({
                                 "name": t.name,
-                                "description": t.description,
+                                "description": description,
                                 "inputSchema": schema,
                             })
                         })
@@ -716,6 +799,16 @@ async fn handle_connector_mcp(deps: &Deps, caller: &Caller, slug: &str, body: &B
                             tool_error_result(format!("unknown tool {}", call.name)),
                         ));
                     };
+                    if conn.kind == KIND_DESKTOP_STDIO && !desktop_host_online(&deps, &conn) {
+                        let host = desktop_host_label(&conn);
+                        return Some(jsonrpc_ok(
+                            id,
+                            tool_error_result(format!(
+                                "Desktop host '{host}' is offline; host tools for '{}' are paused. Fall back to headless microVM checks or wait until the desktop host reconnects.",
+                                conn.name
+                            )),
+                        ));
+                    }
                     let args = if call.arguments.is_null() {
                         json!({})
                     } else {

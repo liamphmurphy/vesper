@@ -15,7 +15,7 @@ extension SettingsPane: Identifiable {
         case .promptTemplates: return "Prompt Templates"
         case .personas: return "Personas"
         case .secrets: return "Credentials & API Secrets"
-        case .connectors: return "Connectors"
+        case .connectors: return "Connectors & Plugins"
         case .mail: return "Mail Butler"
         case .calendar: return "Calendar & Reminders"
         case .messagingBridge: return "Messaging Bridge"

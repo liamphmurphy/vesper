@@ -15,16 +15,41 @@
 # assembled by hand rather than with xcodebuild. With rustup it adds the three targets itself;
 # on Linux without rustup it borrows one from nixpkgs.
 #
-# Usage: scripts/build-rust-apple.sh [--force | --print-stamp]
+# Usage: scripts/build-rust-apple.sh [--macos-only] [--force | --print-stamp]
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out_dir="${repo_root}/macos/staged/rust-ffi"
 xcframework="${out_dir}/VesperClientFFI.xcframework"
 stamp_file="${out_dir}/.stamp"
-targets=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
 force=0
-[[ "${1:-}" == "--force" ]] && force=1
+print_stamp=0
+macos_only=0
+for arg in "$@"; do
+  case "${arg}" in
+    --force) force=1 ;;
+    --print-stamp) print_stamp=1 ;;
+    --macos-only) macos_only=1 ;;
+    *)
+      echo "usage: scripts/build-rust-apple.sh [--macos-only] [--force | --print-stamp]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${macos_only}" == 1 ]]; then
+  targets=(aarch64-apple-darwin)
+  slices=(
+    "macos-arm64 aarch64-apple-darwin macos -"
+  )
+else
+  targets=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
+  slices=(
+    "macos-arm64 aarch64-apple-darwin macos -"
+    "ios-arm64 aarch64-apple-ios ios -"
+    "ios-arm64-simulator aarch64-apple-ios-sim ios simulator"
+  )
+fi
 
 log() { printf '==> %s\n' "$*" >&2; }
 
@@ -43,13 +68,21 @@ input_stamp() {
   )
 }
 
-if [[ "${1:-}" == "--print-stamp" ]]; then
+if [[ "${print_stamp}" == 1 ]]; then
   printf '%s\n' "$(input_stamp)"
   exit 0
 fi
 
 stamp="$(input_stamp)"
-if [[ "${force}" == 0 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
+slices_present=1
+for slice in "${slices[@]}"; do
+  read -r id _ _ _ <<<"${slice}"
+  if [[ ! -f "${xcframework}/${id}/libvesper_client.a" ]]; then
+    slices_present=0
+    break
+  fi
+done
+if [[ "${force}" == 0 && "${slices_present}" == 1 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
   && -d "${xcframework}" && -n "$(find "${out_dir}/Swift" -maxdepth 1 -name '*.swift' -print -quit 2>/dev/null)" \
   && -f "${out_dir}/API/API+Schemas.swift" && -f "${out_dir}/API/API+Operations.swift" && -f "${out_dir}/API/Domain+Schemas.swift" ]]; then
   log "VesperClientFFI is up to date"
@@ -131,12 +164,7 @@ mkdir -p "${work}/API"
   --domain-schemas "${repo_root}/rust/vesper-client/domain-api-schemas.yaml" \
   --out-dir "${work}/API" >&2)
 
-# One slice per platform: LibraryIdentifier, rust target, platform, and variant (if any).
-slices=(
-  "macos-arm64 aarch64-apple-darwin macos -"
-  "ios-arm64 aarch64-apple-ios ios -"
-  "ios-arm64-simulator aarch64-apple-ios-sim ios simulator"
-)
+# Assemble the xcframework from the requested slices.
 fw="${work}/VesperClientFFI.xcframework"
 plist_entries=""
 for slice in "${slices[@]}"; do

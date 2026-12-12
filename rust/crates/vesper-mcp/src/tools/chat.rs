@@ -8,7 +8,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use vesper_comms::connectors::KIND_DESKTOP_STDIO;
 use vesper_core::error::AppError;
+use vesper_db::models::Connector as DbConnector;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::personas::store as persona_store;
@@ -169,7 +171,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_connectors",
-        "The person's MCP connectors: name, host, whether each is working (with its last error) and whether you can use it in this chat, plus connectors already proposed here. Check it before propose_connector.",
+        "The person's MCP connectors and managed plugins (remote_http, server_stdio, desktop_stdio): name, kind, source_type, live runtime_state, desktop host online/offline presence, Space bindings, last error, and whether you can use each in this chat, plus connected desktop_hosts and pending proposals. Check it before propose_connector or propose_mcp_service.",
         json!({
             "type": "object",
             "properties": {}
@@ -829,14 +831,46 @@ async fn propose_persona_character(ctx: ToolContext, args: Value) -> Result<Valu
 struct ChatConnectorOut {
     name: String,
     slug: String,
+    kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    source_type: String,
     host: String,
     auth: String,
     status: String,
+    runtime_state: String,
+    host_online: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    host_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space_ids: Option<Vec<Uuid>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_app_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "is_zero_i32")]
+    bundle_version: i32,
     #[serde(skip_serializing_if = "String::is_empty")]
     last_error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     checked_at: Option<DateTime<Utc>>,
     usable_here: bool,
+}
+
+#[derive(Serialize)]
+struct DesktopHostOut {
+    device_id: String,
+    host_name: String,
+    platform: String,
+    online: bool,
+}
+
+#[derive(Serialize)]
+struct PendingConnectorProposalOut {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    host: String,
+    kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    source_type: String,
+    proposal_kind: String,
 }
 
 #[derive(Serialize)]
@@ -846,29 +880,19 @@ struct PendingProposalOut {
 }
 
 #[derive(sqlx::FromRow)]
-struct ConnectorRow {
-    id: Uuid,
-    name: String,
-    slug: String,
-    url: String,
-    auth_kind: String,
-    status: String,
-    last_error: String,
-    last_checked_at: Option<DateTime<Utc>>,
-}
-
-#[derive(sqlx::FromRow)]
 struct ConnectorProposalRow {
     name: String,
     url: String,
+    kind: String,
+    source_type: String,
+    proposal_kind: String,
 }
 
 async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "list_connectors").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let rows: Vec<ConnectorRow> = sqlx::query_as(
-        "SELECT id, name, slug, url, auth_kind, status, last_error, last_checked_at \
-         FROM connectors \
+    let rows: Vec<DbConnector> = sqlx::query_as(
+        "SELECT * FROM connectors \
          WHERE workspace_id = $1 AND user_id = $2 \
          ORDER BY lower(name), id",
     )
@@ -885,20 +909,32 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
              JOIN connector_personas cp ON cp.connector_id = c.id \
              WHERE c.workspace_id = $1 AND c.user_id = $2 AND cp.persona_id = $3 \
                AND ($4::uuid[] IS NULL OR c.id = ANY($4::uuid[])) \
+               AND (c.space_ids IS NULL OR cardinality(c.space_ids) = 0 \
+                    OR ($5::uuid IS NOT NULL AND $5::uuid = ANY(c.space_ids))) \
              ORDER BY c.slug",
         )
         .bind(ws)
         .bind(s.user_id)
         .bind(speaker_id)
         .bind(&chat.connector_ids)
+        .bind(chat.space_id)
         .fetch_all(&ctx.deps.pool)
         .await?;
         usable.extend(mine);
     }
 
+    let conn_svc = ctx.deps.services.connectors.as_deref();
+
     let out: Vec<ChatConnectorOut> = rows
         .into_iter()
         .map(|r| {
+            let (runtime_state, host_online, host_name) = if let Some(svc) = conn_svc {
+                svc.runtime_status(&r)
+            } else if r.kind == KIND_DESKTOP_STDIO {
+                ("offline".to_owned(), false, r.host_name.clone())
+            } else {
+                (r.status.clone(), true, r.host_name.clone())
+            };
             let last_error = if r.last_error.chars().count() > MAX_CONNECTOR_ERROR {
                 let mut clipped: String = r.last_error.chars().take(MAX_CONNECTOR_ERROR).collect();
                 clipped.push('…');
@@ -906,21 +942,51 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
             } else {
                 r.last_error
             };
+            let usable_here = usable.contains(&r.id)
+                && match r.space_ids.as_deref() {
+                    Some(ids) if !ids.is_empty() => {
+                        chat.space_id.is_some_and(|sid| ids.contains(&sid))
+                    }
+                    _ => true,
+                };
             ChatConnectorOut {
                 name: r.name,
                 slug: r.slug,
+                kind: r.kind,
+                source_type: r.source_type,
                 host: host_of(&r.url),
                 auth: r.auth_kind,
                 status: r.status,
+                runtime_state,
+                host_online,
+                host_name,
+                space_ids: r.space_ids,
+                custom_app_id: r.custom_app_id,
+                bundle_version: r.bundle_version,
                 last_error,
                 checked_at: r.last_checked_at,
-                usable_here: usable.contains(&r.id),
+                usable_here,
             }
         })
         .collect();
 
+    let desktop_hosts: Vec<DesktopHostOut> = conn_svc
+        .map(|svc| {
+            svc.desktop_bridge
+                .list_hosts(ws, s.user_id)
+                .into_iter()
+                .map(|h| DesktopHostOut {
+                    device_id: h.device_id,
+                    host_name: h.host_name,
+                    platform: h.platform,
+                    online: h.online,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let proposals: Vec<ConnectorProposalRow> = sqlx::query_as(
-        "SELECT name, url FROM connector_proposals \
+        "SELECT name, url, kind, source_type, proposal_kind FROM connector_proposals \
          WHERE chat_id = $1 AND state = 'pending' \
          ORDER BY created_at, id",
     )
@@ -928,16 +994,20 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
     .fetch_all(&ctx.deps.pool)
     .await?;
 
-    let pending: Vec<PendingProposalOut> = proposals
+    let pending: Vec<PendingConnectorProposalOut> = proposals
         .into_iter()
-        .map(|p| PendingProposalOut {
+        .map(|p| PendingConnectorProposalOut {
             name: p.name,
             host: host_of(&p.url),
+            kind: p.kind,
+            source_type: p.source_type,
+            proposal_kind: p.proposal_kind,
         })
         .collect();
 
     Ok(json!({
         "connectors": out,
+        "desktop_hosts": desktop_hosts,
         "pending_proposals": pending,
         "href": "/settings?section=connectors"
     }))

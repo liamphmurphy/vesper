@@ -1,7 +1,7 @@
 //! MCP connectors service, validation, credential sealing, and Streamable HTTP MCP client.
 //! Ported from `server/internal/connectors/connectors.go`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
@@ -16,11 +16,14 @@ use url::Url;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
-use vesper_db::models::{Connector, ConnectorProposal};
+use vesper_db::models::{Connector, ConnectorBundle, ConnectorProposal};
 use vesper_harness::agentdef::{LEGACY_RESERVED_MCP_NAME, RESERVED_MCP_NAME};
 
+use super::bundle::compute_bundle_sha256;
+use super::desktop_bridge::DesktopPluginBridge;
 use super::oauth::OAuthState;
 use super::presets::{normalize_scopes, preset_for_url};
+use super::stdio::{LogLine, StdioSupervisor};
 
 pub const AUTH_OAUTH: &str = "oauth";
 pub const AUTH_TOKEN: &str = "token";
@@ -33,6 +36,19 @@ pub const POLICY_OFF: &str = "off";
 pub const STATUS_CONNECTED: &str = "connected";
 pub const STATUS_NEEDS_LOGIN: &str = "needs_sign_in";
 pub const STATUS_OFFLINE: &str = "offline";
+
+pub const KIND_REMOTE_HTTP: &str = "remote_http";
+pub const KIND_SERVER_STDIO: &str = "server_stdio";
+pub const KIND_DESKTOP_STDIO: &str = "desktop_stdio";
+
+pub const SOURCE_NIX_FLAKE: &str = "nix_flake";
+pub const SOURCE_NPX_UVX: &str = "npx_uvx";
+pub const SOURCE_LOCAL_BINARY: &str = "local_binary";
+pub const SOURCE_CUSTOM_APP: &str = "custom_app";
+pub const SOURCE_SCRIPTED_BUNDLE: &str = "scripted_bundle";
+
+pub const PROPOSAL_INSTALL: &str = "install";
+pub const PROPOSAL_UPDATE: &str = "update";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -58,6 +74,138 @@ pub struct Tool {
 /// Decodes a connector's stored tool list.
 pub fn tools(c: &Connector) -> Vec<Tool> {
     serde_json::from_value(c.tools.clone()).unwrap_or_default()
+}
+
+/// Classifies a discovered MCP tool's write-ness and safe default policy
+/// (`allow` for read-only, `ask` for write) using MCP `readOnlyHint`.
+pub(crate) fn classify_tool(
+    name: String,
+    description: Option<String>,
+    input_schema: Option<serde_json::Value>,
+    read_only_hint: Option<bool>,
+) -> Tool {
+    let write = read_only_hint.map(|ro| !ro).unwrap_or(true);
+    let policy = if write { POLICY_ASK } else { POLICY_ALLOW }.to_string();
+    Tool {
+        name,
+        description: description.unwrap_or_default(),
+        input_schema,
+        write,
+        policy,
+    }
+}
+
+/// Launch specification for managed `server_stdio` and `desktop_stdio` MCP plugins.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchSpec {
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flake_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_spec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_sec: Option<i32>,
+    #[serde(default)]
+    pub requested_capabilities: Vec<String>,
+}
+
+/// Decodes a connector's stored `launch_spec` JSONB column.
+pub fn parse_launch_spec(c: &Connector) -> LaunchSpec {
+    serde_json::from_value(c.launch_spec.clone()).unwrap_or_default()
+}
+
+/// Validates `kind`, `source_type`, and `LaunchSpec` fields for a connector.
+pub fn validate_launch_spec(
+    kind: &str,
+    source_type: &str,
+    spec: &LaunchSpec,
+) -> Result<(), AppError> {
+    match kind {
+        KIND_REMOTE_HTTP => Ok(()),
+        KIND_SERVER_STDIO | KIND_DESKTOP_STDIO => {
+            if let Some(timeout) = spec.idle_timeout_sec
+                && timeout < 0
+            {
+                return Err(AppError::invalid(
+                    "launch_spec.idle_timeout_sec",
+                    "idle_timeout_sec must be >= 0",
+                ));
+            }
+            match source_type {
+                SOURCE_NIX_FLAKE => {
+                    if spec
+                        .flake_ref
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                    {
+                        return Err(AppError::invalid(
+                            "launch_spec.flake_ref",
+                            "nix_flake plugins require flake_ref",
+                        ));
+                    }
+                    Ok(())
+                }
+                SOURCE_NPX_UVX => {
+                    if spec
+                        .package_spec
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                    {
+                        return Err(AppError::invalid(
+                            "launch_spec.package_spec",
+                            "npx_uvx plugins require package_spec",
+                        ));
+                    }
+                    Ok(())
+                }
+                SOURCE_LOCAL_BINARY => {
+                    if spec.command.trim().is_empty() {
+                        return Err(AppError::invalid(
+                            "launch_spec.command",
+                            "local_binary plugins require command",
+                        ));
+                    }
+                    Ok(())
+                }
+                SOURCE_SCRIPTED_BUNDLE => {
+                    if spec.command.trim().is_empty() {
+                        return Err(AppError::invalid(
+                            "launch_spec.command",
+                            "scripted_bundle plugins require command",
+                        ));
+                    }
+                    Ok(())
+                }
+                SOURCE_CUSTOM_APP => Ok(()),
+                _ => Err(AppError::invalid(
+                    "source_type",
+                    "must be nix_flake, npx_uvx, local_binary, custom_app, or scripted_bundle",
+                )),
+            }
+        }
+        _ => Err(AppError::invalid(
+            "kind",
+            "must be remote_http, server_stdio, or desktop_stdio",
+        )),
+    }
+}
+
+/// Replaces `${WORKTREE_LOCAL_PATH}` and `${WORKSPACE_PATH}` placeholders using `vars`.
+pub fn interpolate_vars(s: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = s.to_string();
+    for key in ["WORKTREE_LOCAL_PATH", "WORKSPACE_PATH"] {
+        if let Some(val) = vars.get(key) {
+            out = out.replace(&format!("${{{key}}}"), val);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -165,7 +313,7 @@ pub struct Probe {
 }
 
 /// Input to [`Service::create`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CreateInput {
     pub name: String,
     pub url: String,
@@ -175,6 +323,69 @@ pub struct CreateInput {
     pub client_id: String,
     pub client_secret: String,
     pub scopes: Vec<String>,
+    pub kind: String,
+    pub source_type: String,
+    pub launch_spec: Option<LaunchSpec>,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub custom_app_id: Option<Uuid>,
+    pub bundle_files: Option<BTreeMap<String, String>>,
+    pub bundle_sha256: Option<String>,
+    pub host_device_id: Option<String>,
+    pub host_name: Option<String>,
+}
+
+impl Default for CreateInput {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            url: String::new(),
+            auth: String::new(),
+            token: String::new(),
+            proposal_id: None,
+            client_id: String::new(),
+            client_secret: String::new(),
+            scopes: Vec::new(),
+            kind: KIND_REMOTE_HTTP.to_string(),
+            source_type: String::new(),
+            launch_spec: None,
+            space_ids: None,
+            custom_app_id: None,
+            bundle_files: None,
+            bundle_sha256: None,
+            host_device_id: None,
+            host_name: None,
+        }
+    }
+}
+
+/// Input to [`Service::probe_spec`] for probing any connector kind before saving.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProbeSpecInput {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub source_type: String,
+    #[serde(default)]
+    pub launch_spec: Option<LaunchSpec>,
+    #[serde(default)]
+    pub bundle_files: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub bundle_sha256: Option<String>,
+    #[serde(default)]
+    pub host_device_id: Option<String>,
+    #[serde(default)]
+    pub vars: HashMap<String, String>,
+}
+
+/// Captured logs returned by [`Service::logs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorLogs {
+    pub connector_id: Uuid,
+    pub lines: Vec<LogLine>,
 }
 
 /// Result of an MCP `tools/call` invocation.
@@ -197,6 +408,8 @@ pub struct Service {
     pub pool: PgPool,
     pub secret_box: Option<Arc<SecretBox>>,
     pub public_url: String,
+    pub stdio: Arc<StdioSupervisor>,
+    pub desktop_bridge: Arc<DesktopPluginBridge>,
     transport: Arc<dyn HttpTransport>,
 }
 
@@ -211,6 +424,8 @@ impl Service {
             pool,
             secret_box,
             public_url: public_url.into(),
+            stdio: Arc::new(StdioSupervisor::new()),
+            desktop_bridge: Arc::new(DesktopPluginBridge::new()),
             transport,
         })
     }
@@ -225,6 +440,8 @@ impl Service {
             pool,
             secret_box,
             public_url: public_url.into(),
+            stdio: Arc::new(StdioSupervisor::new()),
+            desktop_bridge: Arc::new(DesktopPluginBridge::new()),
             transport,
         }
     }
@@ -281,6 +498,115 @@ impl Service {
         }))
     }
 
+    /// Probes any connector specification (`remote_http`, `server_stdio`, or `desktop_stdio`)
+    /// before saving it.
+    pub async fn probe_spec(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        input: ProbeSpecInput,
+    ) -> Result<Probe, AppError> {
+        let kind = if input.kind.trim().is_empty() {
+            KIND_REMOTE_HTTP
+        } else {
+            input.kind.trim()
+        };
+        match kind {
+            KIND_REMOTE_HTTP => self.probe(&input.url, &input.token).await,
+            KIND_SERVER_STDIO => {
+                let spec = input.launch_spec.unwrap_or_default();
+                validate_launch_spec(kind, &input.source_type, &spec)?;
+                let bundle_files = input.bundle_files.unwrap_or_default();
+                let bundle_sha = if !bundle_files.is_empty() {
+                    let computed = compute_bundle_sha256(&spec, &bundle_files);
+                    if let Some(ref exp) = input.bundle_sha256
+                        && !exp.is_empty()
+                        && exp != &computed
+                    {
+                        return Err(AppError::invalid(
+                            "bundle_sha256",
+                            "bundle sha256 does not match files",
+                        ));
+                    }
+                    Some(computed)
+                } else {
+                    None
+                };
+                let bundle_arg = bundle_sha.as_deref().map(|sha| (sha, &bundle_files));
+                match self
+                    .stdio
+                    .probe_ephemeral_with_bundle(&input.source_type, &spec, &input.vars, bundle_arg)
+                    .await
+                {
+                    Ok(list) => Ok(Probe {
+                        reachable: true,
+                        needs_auth: false,
+                        tools: list.len(),
+                        error: String::new(),
+                    }),
+                    Err(e) => Ok(Probe {
+                        reachable: false,
+                        needs_auth: false,
+                        tools: 0,
+                        error: e.to_string(),
+                    }),
+                }
+            }
+            KIND_DESKTOP_STDIO => {
+                let spec = input.launch_spec.unwrap_or_default();
+                validate_launch_spec(kind, &input.source_type, &spec)?;
+                let bundle_files = input.bundle_files;
+                let bundle_sha = match (&bundle_files, &input.bundle_sha256) {
+                    (Some(files), _) if !files.is_empty() => {
+                        let computed = compute_bundle_sha256(&spec, files);
+                        if let Some(ref exp) = input.bundle_sha256
+                            && !exp.is_empty()
+                            && exp != &computed
+                        {
+                            return Err(AppError::invalid(
+                                "bundle_sha256",
+                                "bundle sha256 does not match files",
+                            ));
+                        }
+                        Some(computed)
+                    }
+                    (_, Some(exp)) if !exp.is_empty() => Some(exp.clone()),
+                    _ => None,
+                };
+                match self
+                    .desktop_bridge
+                    .probe(
+                        ws,
+                        user,
+                        input.host_device_id.as_deref(),
+                        &input.source_type,
+                        &spec,
+                        bundle_sha.as_deref(),
+                        bundle_files.as_ref(),
+                    )
+                    .await
+                {
+                    Ok((list, _)) => Ok(Probe {
+                        reachable: true,
+                        needs_auth: false,
+                        tools: list.len(),
+                        error: String::new(),
+                    }),
+                    Err(e) => Ok(Probe {
+                        reachable: false,
+                        needs_auth: false,
+                        tools: 0,
+                        error: e.to_string(),
+                    }),
+                }
+            }
+            _ => Err(AppError::invalid(
+                "kind",
+                "must be remote_http, server_stdio, or desktop_stdio",
+            )),
+        }
+    }
+
     pub(crate) async fn seal(&self, c: &Connector, cred: &Credential) -> Result<(), AppError> {
         let Some(sbox) = self.secret_box.as_deref() else {
             return Err(AppError::conflict(
@@ -331,17 +657,54 @@ impl Service {
         if name.is_empty() || name.chars().count() > 60 {
             return Err(AppError::invalid("name", "must be 1–60 characters"));
         }
-        let server = validate_url(&input.url)?;
-        if !matches!(input.auth.as_str(), AUTH_OAUTH | AUTH_TOKEN | AUTH_NONE) {
+
+        let kind = if input.kind.trim().is_empty() {
+            KIND_REMOTE_HTTP.to_string()
+        } else {
+            input.kind.trim().to_string()
+        };
+        if !matches!(
+            kind.as_str(),
+            KIND_REMOTE_HTTP | KIND_SERVER_STDIO | KIND_DESKTOP_STDIO
+        ) {
+            return Err(AppError::invalid(
+                "kind",
+                "must be remote_http, server_stdio, or desktop_stdio",
+            ));
+        }
+
+        let auth = if kind == KIND_REMOTE_HTTP {
+            input.auth.clone()
+        } else if input.auth.trim().is_empty() {
+            AUTH_NONE.to_string()
+        } else {
+            input.auth.clone()
+        };
+
+        let server = if kind == KIND_REMOTE_HTTP {
+            validate_url(&input.url)?
+        } else {
+            input.url.trim().to_string()
+        };
+
+        let spec = input.launch_spec.clone().unwrap_or_default();
+        let source_type = if kind == KIND_REMOTE_HTTP {
+            String::new()
+        } else {
+            input.source_type.trim().to_string()
+        };
+        validate_launch_spec(&kind, &source_type, &spec)?;
+
+        if !matches!(auth.as_str(), AUTH_OAUTH | AUTH_TOKEN | AUTH_NONE) {
             return Err(AppError::invalid(
                 "auth_kind",
                 "must be oauth, token or none",
             ));
         }
-        if input.auth == AUTH_TOKEN && input.token.trim().is_empty() {
+        if auth == AUTH_TOKEN && input.token.trim().is_empty() {
             return Err(AppError::invalid("token", "enter the API token"));
         }
-        if input.auth != AUTH_NONE && self.secret_box.is_none() {
+        if auth != AUTH_NONE && self.secret_box.is_none() {
             return Err(AppError::conflict(
                 "set SECRETS_KEY on the server to store connector sign-ins",
             ));
@@ -350,7 +713,7 @@ impl Service {
         let mut client_id = String::new();
         let mut client_secret = String::new();
         let mut scopes = Vec::new();
-        if input.auth == AUTH_OAUTH {
+        if auth == AUTH_OAUTH {
             client_id = input.client_id.trim().to_string();
             client_secret = input.client_secret.trim().to_string();
             if client_id.is_empty() && !client_secret.is_empty() {
@@ -390,9 +753,34 @@ impl Service {
             }
         }
 
+        let bundle_files = input.bundle_files.unwrap_or_default();
+        let (bundle_version, bundle_sha256) = if !bundle_files.is_empty() {
+            let computed = compute_bundle_sha256(&spec, &bundle_files);
+            if let Some(ref exp) = input.bundle_sha256
+                && !exp.is_empty()
+                && exp != &computed
+            {
+                return Err(AppError::invalid(
+                    "bundle_sha256",
+                    "bundle sha256 does not match files",
+                ));
+            }
+            (1i32, computed)
+        } else {
+            (0i32, input.bundle_sha256.unwrap_or_default())
+        };
+
+        let launch_spec_json = serde_json::to_value(&spec).map_err(AppError::internal)?;
+        let host_device_id = input.host_device_id.unwrap_or_default();
+        let host_name = input.host_name.unwrap_or_default();
+
         let mut out: Connector = sqlx::query_as(
-            "INSERT INTO connectors (workspace_id, user_id, name, slug, url, auth_kind)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO connectors (
+                workspace_id, user_id, name, slug, url, auth_kind,
+                kind, source_type, launch_spec, space_ids, custom_app_id,
+                bundle_version, bundle_sha256, host_device_id, host_name
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
              RETURNING *",
         )
         .bind(ws)
@@ -400,10 +788,65 @@ impl Service {
         .bind(&name)
         .bind(&slug)
         .bind(&server)
-        .bind(&input.auth)
+        .bind(&auth)
+        .bind(&kind)
+        .bind(&source_type)
+        .bind(&launch_spec_json)
+        .bind(&input.space_ids)
+        .bind(input.custom_app_id)
+        .bind(bundle_version)
+        .bind(&bundle_sha256)
+        .bind(&host_device_id)
+        .bind(&host_name)
         .fetch_one(&self.pool)
         .await
         .map_err(AppError::internal)?;
+
+        if bundle_version > 0 {
+            let files_json = serde_json::to_value(&bundle_files).map_err(AppError::internal)?;
+            let caps_json =
+                serde_json::to_value(&spec.requested_capabilities).map_err(AppError::internal)?;
+            let bundle_src = if source_type.is_empty() {
+                SOURCE_SCRIPTED_BUNDLE
+            } else {
+                source_type.as_str()
+            };
+            sqlx::query(
+                "INSERT INTO connector_bundles (
+                    connector_id, version, sha256, source_type, launch_spec, files,
+                    requested_capabilities, approved_by
+                 )
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(out.id)
+            .bind(bundle_version)
+            .bind(&bundle_sha256)
+            .bind(bundle_src)
+            .bind(&launch_spec_json)
+            .bind(&files_json)
+            .bind(&caps_json)
+            .bind(user)
+            .execute(&self.pool)
+            .await
+            .map_err(AppError::internal)?;
+
+            if kind == KIND_DESKTOP_STDIO {
+                let _ = self
+                    .desktop_bridge
+                    .deploy_bundle(
+                        ws,
+                        user,
+                        non_empty(&host_device_id),
+                        out.id,
+                        bundle_version,
+                        &bundle_sha256,
+                        bundle_src,
+                        &spec,
+                        &bundle_files,
+                    )
+                    .await;
+            }
+        }
 
         if let Some(p) = proposal {
             sqlx::query(
@@ -427,7 +870,7 @@ impl Service {
             }
         }
 
-        match input.auth.as_str() {
+        match auth.as_str() {
             AUTH_OAUTH => {
                 if !client_id.is_empty() || !scopes.is_empty() || !client_secret.is_empty() {
                     let stored = serde_json::to_value(OAuthState {
@@ -590,47 +1033,103 @@ impl Service {
     /// Existing tools preserve their policy; new tools start on their safe default.
     pub async fn refresh(&self, c: Connector) -> Result<Connector, AppError> {
         let known = tools(&c);
-        let token = match self.token(&c).await {
-            Ok(t) => t,
-            Err(_) => {
-                return self
-                    .set_health(
-                        &c,
-                        STATUS_NEEDS_LOGIN,
-                        "Sign in again to keep using this connector.",
-                        &known,
-                    )
-                    .await;
-            }
-        };
-
-        let result = tokio::time::timeout(PROBE_TIMEOUT, async {
-            let mut sess = self.mcp_open(&c.url, &token).await?;
-            self.mcp_list_tools(&mut sess).await
-        })
-        .await;
-
-        match result {
-            Ok(Ok(mut listed)) => {
-                for tool in &mut listed {
-                    if let Some(prev) = known.iter().find(|k| k.name == tool.name) {
-                        tool.policy = prev.policy.clone();
+        match c.kind.as_str() {
+            KIND_SERVER_STDIO => {
+                if c.source_type == SOURCE_CUSTOM_APP {
+                    return self.set_health(&c, STATUS_CONNECTED, "", &known).await;
+                }
+                let spec = parse_launch_spec(&c);
+                let active_bundle = self.load_active_bundle_files(&c).await?;
+                let bundle_arg = active_bundle
+                    .as_ref()
+                    .map(|(sha, files)| (sha.as_str(), files));
+                let vars = HashMap::new();
+                match self
+                    .stdio
+                    .list_tools(c.id, &c.source_type, &spec, &vars, bundle_arg)
+                    .await
+                {
+                    Ok(mut listed) => {
+                        merge_tool_policies(&mut listed, &known);
+                        self.set_health(&c, STATUS_CONNECTED, "", &listed).await
+                    }
+                    Err(e) => {
+                        self.set_health(&c, STATUS_OFFLINE, &e.to_string(), &known)
+                            .await
                     }
                 }
-                self.set_health(&c, STATUS_CONNECTED, "", &listed).await
             }
-            Ok(Err(McpOpenError::AuthRejected)) => {
-                self.set_health(
-                    &c,
-                    STATUS_NEEDS_LOGIN,
-                    "The server rejected the sign-in.",
-                    &known,
-                )
-                .await
-            }
-            Ok(Err(McpOpenError::Other(_))) | Err(_) => {
-                self.set_health(&c, STATUS_OFFLINE, "Couldn't reach the server.", &known)
+            KIND_DESKTOP_STDIO => {
+                let spec = parse_launch_spec(&c);
+                let active_bundle = self.load_active_bundle_files(&c).await?;
+                let bundle_sha = active_bundle.as_ref().map(|(sha, _)| sha.as_str());
+                let bundle_files = active_bundle.as_ref().map(|(_, files)| files);
+                match self
+                    .desktop_bridge
+                    .probe(
+                        c.workspace_id,
+                        c.user_id,
+                        non_empty(&c.host_device_id),
+                        &c.source_type,
+                        &spec,
+                        bundle_sha,
+                        bundle_files,
+                    )
                     .await
+                {
+                    Ok((mut listed, host_info)) => {
+                        merge_tool_policies(&mut listed, &known);
+                        let _ = self
+                            .update_connector_host(c.id, &host_info.device_id, &host_info.host_name)
+                            .await;
+                        self.set_health(&c, STATUS_CONNECTED, "", &listed).await
+                    }
+                    Err(e) => {
+                        self.set_health(&c, STATUS_OFFLINE, &e.to_string(), &known)
+                            .await
+                    }
+                }
+            }
+            _ => {
+                let token = match self.token(&c).await {
+                    Ok(t) => t,
+                    Err(_) => {
+                        return self
+                            .set_health(
+                                &c,
+                                STATUS_NEEDS_LOGIN,
+                                "Sign in again to keep using this connector.",
+                                &known,
+                            )
+                            .await;
+                    }
+                };
+
+                let result = tokio::time::timeout(PROBE_TIMEOUT, async {
+                    let mut sess = self.mcp_open(&c.url, &token).await?;
+                    self.mcp_list_tools(&mut sess).await
+                })
+                .await;
+
+                match result {
+                    Ok(Ok(mut listed)) => {
+                        merge_tool_policies(&mut listed, &known);
+                        self.set_health(&c, STATUS_CONNECTED, "", &listed).await
+                    }
+                    Ok(Err(McpOpenError::AuthRejected)) => {
+                        self.set_health(
+                            &c,
+                            STATUS_NEEDS_LOGIN,
+                            "The server rejected the sign-in.",
+                            &known,
+                        )
+                        .await
+                    }
+                    Ok(Err(McpOpenError::Other(_))) | Err(_) => {
+                        self.set_health(&c, STATUS_OFFLINE, "Couldn't reach the server.", &known)
+                            .await
+                    }
+                }
             }
         }
     }
@@ -652,66 +1151,663 @@ impl Service {
         Ok(cred.access_token)
     }
 
-    /// Forwards one tool call with the person's credentials.
+    /// Forwards one tool call with the person's credentials or managed runtime.
     pub async fn call(
         &self,
         c: &Connector,
         tool: &str,
         args: serde_json::Value,
     ) -> Result<CallToolResult, AppError> {
-        let token = match self.token(c).await {
-            Ok(t) => t,
-            Err(_) => {
-                let _ = self
-                    .set_health(
-                        c,
-                        STATUS_NEEDS_LOGIN,
-                        "Sign in again to keep using this connector.",
-                        &tools(c),
+        match c.kind.as_str() {
+            KIND_SERVER_STDIO => {
+                let spec = parse_launch_spec(c);
+                let active_bundle = self.load_active_bundle_files(c).await?;
+                let bundle_arg = active_bundle
+                    .as_ref()
+                    .map(|(sha, files)| (sha.as_str(), files));
+                let vars = HashMap::new();
+                self.stdio
+                    .call_tool(c.id, &c.source_type, &spec, &vars, bundle_arg, tool, args)
+                    .await
+            }
+            KIND_DESKTOP_STDIO => {
+                let spec = parse_launch_spec(c);
+                let (res, host_info) = self
+                    .desktop_bridge
+                    .call_tool(
+                        c.workspace_id,
+                        c.user_id,
+                        non_empty(&c.host_device_id),
+                        c.id,
+                        &c.slug,
+                        &c.source_type,
+                        &spec,
+                        tool,
+                        args,
                     )
-                    .await;
-                return Err(AppError::internal(format!(
-                    "{} needs you to sign in again",
-                    c.name
-                )));
+                    .await?;
+                if c.host_device_id != host_info.device_id || c.host_name != host_info.host_name {
+                    let _ = self
+                        .update_connector_host(c.id, &host_info.device_id, &host_info.host_name)
+                        .await;
+                }
+                Ok(res)
+            }
+            _ => {
+                let token = match self.token(c).await {
+                    Ok(t) => t,
+                    Err(_) => {
+                        let _ = self
+                            .set_health(
+                                c,
+                                STATUS_NEEDS_LOGIN,
+                                "Sign in again to keep using this connector.",
+                                &tools(c),
+                            )
+                            .await;
+                        return Err(AppError::internal(format!(
+                            "{} needs you to sign in again",
+                            c.name
+                        )));
+                    }
+                };
+
+                let param_headers = extract_param_headers(c, tool, &args);
+
+                let result = tokio::time::timeout(CALL_TIMEOUT, async {
+                    let mut sess = self.mcp_open(&c.url, &token).await?;
+                    if !param_headers.is_empty() {
+                        let _ = self.mcp_list_tools(&mut sess).await;
+                    }
+                    self.mcp_call_tool(&mut sess, tool, args, &param_headers)
+                        .await
+                })
+                .await;
+
+                match result {
+                    Ok(Ok(res)) => Ok(res),
+                    Ok(Err(McpOpenError::AuthRejected)) => {
+                        let _ = self
+                            .set_health(
+                                c,
+                                STATUS_NEEDS_LOGIN,
+                                "The server rejected the sign-in.",
+                                &tools(c),
+                            )
+                            .await;
+                        Err(AppError::internal(format!(
+                            "{} needs you to sign in again",
+                            c.name
+                        )))
+                    }
+                    Ok(Err(McpOpenError::Other(_))) | Err(_) => {
+                        let _ = self
+                            .set_health(c, STATUS_OFFLINE, "Couldn't reach the server.", &tools(c))
+                            .await;
+                        Err(AppError::internal(format!("couldn't reach {}", c.name)))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Approves a pending connector proposal (`install` or `update`).
+    ///
+    /// Verifies `expected_sha256` when supplied, inserts a versioned
+    /// `connector_bundles` row, deploys to desktop host if `desktop_stdio`,
+    /// refreshes tools (preserving existing tool policies on update), grants
+    /// proposing persona access, and marks the proposal `approved`.
+    pub async fn approve_proposal(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        proposal_id: Uuid,
+        expected_sha256: Option<&str>,
+        token: Option<&str>,
+        space_ids: Option<Vec<Uuid>>,
+    ) -> Result<(Connector, String), AppError> {
+        let proposal = match self.get_connector_proposal(proposal_id, ws, user).await? {
+            Some(p) if p.state == "pending" => p,
+            _ => {
+                return Err(AppError::invalid(
+                    "proposal_id",
+                    "that proposal is no longer open",
+                ));
             }
         };
 
-        let param_headers = extract_param_headers(c, tool, &args);
+        if let Some(exp) = expected_sha256
+            && !exp.is_empty()
+            && exp != proposal.bundle_sha256
+        {
+            return Err(AppError::conflict(format!(
+                "proposal bundle hash mismatch: expected {exp}, got {}",
+                proposal.bundle_sha256
+            )));
+        }
 
-        let result = tokio::time::timeout(CALL_TIMEOUT, async {
-            let mut sess = self.mcp_open(&c.url, &token).await?;
-            if !param_headers.is_empty() {
-                let _ = self.mcp_list_tools(&mut sess).await;
-            }
-            self.mcp_call_tool(&mut sess, tool, args, &param_headers)
+        let spec: LaunchSpec =
+            serde_json::from_value(proposal.launch_spec.clone()).unwrap_or_default();
+        let files: BTreeMap<String, String> =
+            serde_json::from_value(proposal.bundle_files.clone()).unwrap_or_default();
+        let effective_spaces = space_ids.or_else(|| proposal.space_ids.clone());
+
+        if proposal.proposal_kind == PROPOSAL_UPDATE {
+            let target_id = proposal.target_connector_id.ok_or_else(|| {
+                AppError::invalid(
+                    "target_connector_id",
+                    "update proposal is missing target_connector_id",
+                )
+            })?;
+            let target = self.get_connector(target_id, ws, user).await?;
+            let effective_source = if proposal.source_type.is_empty() {
+                target.source_type.clone()
+            } else {
+                proposal.source_type.clone()
+            };
+            validate_launch_spec(&target.kind, &effective_source, &spec)?;
+
+            let sha256 = if !files.is_empty() {
+                let computed = compute_bundle_sha256(&spec, &files);
+                if !proposal.bundle_sha256.is_empty() && proposal.bundle_sha256 != computed {
+                    return Err(AppError::conflict(format!(
+                        "proposal bundle sha256 mismatch: stored {}, computed {computed}",
+                        proposal.bundle_sha256
+                    )));
+                }
+                computed
+            } else {
+                proposal.bundle_sha256.clone()
+            };
+
+            let max_ver: i32 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(version), 0) FROM connector_bundles WHERE connector_id = $1",
+            )
+            .bind(target.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(AppError::internal)?;
+
+            let has_bundle = !files.is_empty() || !sha256.is_empty();
+            let next_ver = if has_bundle {
+                max_ver.max(target.bundle_version) + 1
+            } else {
+                target.bundle_version
+            };
+
+            let launch_spec_json = serde_json::to_value(&spec).map_err(AppError::internal)?;
+            let updated: Connector = sqlx::query_as(
+                "UPDATE connectors
+                 SET source_type = $2,
+                     launch_spec = $3,
+                     space_ids = COALESCE($4, space_ids),
+                     bundle_version = $5,
+                     bundle_sha256 = $6,
+                     revision = revision + 1,
+                     updated_at = now()
+                 WHERE id = $1
+                 RETURNING *",
+            )
+            .bind(target.id)
+            .bind(&effective_source)
+            .bind(&launch_spec_json)
+            .bind(&effective_spaces)
+            .bind(next_ver)
+            .bind(&sha256)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(AppError::internal)?;
+
+            if has_bundle {
+                let files_json = serde_json::to_value(&files).map_err(AppError::internal)?;
+                let bundle_src = if effective_source.is_empty() {
+                    SOURCE_SCRIPTED_BUNDLE
+                } else {
+                    effective_source.as_str()
+                };
+                sqlx::query(
+                    "INSERT INTO connector_bundles (
+                        connector_id, version, sha256, source_type, launch_spec, files,
+                        requested_capabilities, approved_by
+                     )
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                )
+                .bind(updated.id)
+                .bind(next_ver)
+                .bind(&sha256)
+                .bind(bundle_src)
+                .bind(&launch_spec_json)
+                .bind(&files_json)
+                .bind(&proposal.requested_capabilities)
+                .bind(user)
+                .execute(&self.pool)
                 .await
-        })
-        .await;
+                .map_err(AppError::internal)?;
 
-        match result {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(McpOpenError::AuthRejected)) => {
-                let _ = self
-                    .set_health(
-                        c,
-                        STATUS_NEEDS_LOGIN,
-                        "The server rejected the sign-in.",
-                        &tools(c),
-                    )
-                    .await;
-                Err(AppError::internal(format!(
-                    "{} needs you to sign in again",
-                    c.name
-                )))
+                if updated.kind == KIND_DESKTOP_STDIO && !files.is_empty() {
+                    let _ = self
+                        .desktop_bridge
+                        .deploy_bundle(
+                            ws,
+                            user,
+                            non_empty(&updated.host_device_id),
+                            updated.id,
+                            next_ver,
+                            &sha256,
+                            bundle_src,
+                            &spec,
+                            &files,
+                        )
+                        .await;
+                }
             }
-            Ok(Err(McpOpenError::Other(_))) | Err(_) => {
-                let _ = self
-                    .set_health(c, STATUS_OFFLINE, "Couldn't reach the server.", &tools(c))
-                    .await;
-                Err(AppError::internal(format!("couldn't reach {}", c.name)))
+
+            if updated.kind == KIND_SERVER_STDIO {
+                let _ = self.stdio.stop(updated.id).await;
+            }
+
+            let refreshed = self.refresh(updated).await?;
+
+            sqlx::query(
+                "UPDATE connector_proposals SET state = 'approved', connector_id = $2, decided_at = now()
+                 WHERE id = $1 AND state = 'pending'",
+            )
+            .bind(proposal.id)
+            .bind(refreshed.id)
+            .execute(&self.pool)
+            .await
+            .map_err(AppError::internal)?;
+
+            if let Some(persona_id) = proposal.proposed_by {
+                sqlx::query(
+                    "INSERT INTO connector_personas (connector_id, persona_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                )
+                .bind(refreshed.id)
+                .bind(persona_id)
+                .execute(&self.pool)
+                .await
+                .map_err(AppError::internal)?;
+            }
+
+            return Ok((refreshed, String::new()));
+        }
+
+        // Default: install proposal.
+        let bundle_files_opt = if files.is_empty() { None } else { Some(files) };
+        let bundle_sha_opt = if proposal.bundle_sha256.is_empty() {
+            None
+        } else {
+            Some(proposal.bundle_sha256.clone())
+        };
+        self.create(
+            ws,
+            user,
+            CreateInput {
+                name: proposal.name,
+                url: proposal.url,
+                auth: proposal.auth_kind,
+                token: token.unwrap_or_default().to_string(),
+                proposal_id: Some(proposal.id),
+                kind: proposal.kind,
+                source_type: proposal.source_type,
+                launch_spec: Some(spec),
+                space_ids: effective_spaces,
+                bundle_files: bundle_files_opt,
+                bundle_sha256: bundle_sha_opt,
+                ..CreateInput::default()
+            },
+        )
+        .await
+    }
+
+    /// Lists all versioned source bundles for a connector, newest first.
+    pub async fn list_bundles(
+        &self,
+        connector_id: Uuid,
+        ws: Uuid,
+        user: Uuid,
+    ) -> Result<Vec<ConnectorBundle>, AppError> {
+        let _ = self.get_connector(connector_id, ws, user).await?;
+        sqlx::query_as::<_, ConnectorBundle>(
+            "SELECT * FROM connector_bundles WHERE connector_id = $1 ORDER BY version DESC",
+        )
+        .bind(connector_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(AppError::internal)
+    }
+
+    /// Rolls a managed connector back to a previously approved bundle version.
+    pub async fn rollback_bundle(
+        &self,
+        connector_id: Uuid,
+        ws: Uuid,
+        user: Uuid,
+        version: i32,
+    ) -> Result<Connector, AppError> {
+        let c = self.get_connector(connector_id, ws, user).await?;
+        let bundle: ConnectorBundle = sqlx::query_as(
+            "SELECT * FROM connector_bundles WHERE connector_id = $1 AND version = $2",
+        )
+        .bind(connector_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or(AppError::NotFound)?;
+
+        let spec: LaunchSpec =
+            serde_json::from_value(bundle.launch_spec.clone()).unwrap_or_default();
+        let files: BTreeMap<String, String> =
+            serde_json::from_value(bundle.files.clone()).unwrap_or_default();
+        if !files.is_empty() {
+            let computed = compute_bundle_sha256(&spec, &files);
+            if computed != bundle.sha256 {
+                return Err(AppError::conflict(format!(
+                    "stored bundle v{version} failed integrity check"
+                )));
             }
         }
+
+        let updated: Connector = sqlx::query_as(
+            "UPDATE connectors
+             SET source_type = $2,
+                 launch_spec = $3,
+                 bundle_version = $4,
+                 bundle_sha256 = $5,
+                 revision = revision + 1,
+                 updated_at = now()
+             WHERE id = $1
+             RETURNING *",
+        )
+        .bind(c.id)
+        .bind(&bundle.source_type)
+        .bind(&bundle.launch_spec)
+        .bind(bundle.version)
+        .bind(&bundle.sha256)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(AppError::internal)?;
+
+        match updated.kind.as_str() {
+            KIND_SERVER_STDIO => {
+                let _ = self.stdio.stop(updated.id).await;
+            }
+            KIND_DESKTOP_STDIO => {
+                let _ = self
+                    .desktop_bridge
+                    .rollback_bundle(
+                        ws,
+                        user,
+                        non_empty(&updated.host_device_id),
+                        updated.id,
+                        bundle.version,
+                        &bundle.sha256,
+                        &bundle.source_type,
+                        &spec,
+                        &files,
+                    )
+                    .await;
+            }
+            _ => {}
+        }
+
+        self.refresh(updated).await
+    }
+
+    /// Upserts a unified `connectors` row for a headless custom app MCP server
+    /// (`kind = 'server_stdio'`, `source_type = 'custom_app'`), preserving
+    /// existing per-tool policies.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sync_headless_custom_app(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        app_id: Uuid,
+        name: &str,
+        app_slug: &str,
+        mut incoming_tools: Vec<Tool>,
+        space_id: Option<Uuid>,
+    ) -> Result<Connector, AppError> {
+        let existing: Option<Connector> = sqlx::query_as(
+            "SELECT * FROM connectors WHERE custom_app_id = $1 AND workspace_id = $2",
+        )
+        .bind(app_id)
+        .bind(ws)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(AppError::internal)?;
+
+        let space_ids = space_id.map(|sid| vec![sid]);
+
+        if let Some(prev) = existing {
+            let known = tools(&prev);
+            merge_tool_policies(&mut incoming_tools, &known);
+            let tools_json = serde_json::to_value(&incoming_tools).map_err(AppError::internal)?;
+            return sqlx::query_as::<_, Connector>(
+                "UPDATE connectors
+                 SET name = $2,
+                     tools = $3,
+                     space_ids = COALESCE($4, space_ids),
+                     status = $5,
+                     last_error = '',
+                     last_checked_at = now(),
+                     revision = revision + 1,
+                     updated_at = now()
+                 WHERE id = $1
+                 RETURNING *",
+            )
+            .bind(prev.id)
+            .bind(name.trim())
+            .bind(tools_json)
+            .bind(&space_ids)
+            .bind(STATUS_CONNECTED)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(AppError::internal);
+        }
+
+        let base_slug = slug(if app_slug.trim().is_empty() {
+            name
+        } else {
+            app_slug
+        })?;
+        let final_slug = if self
+            .get_connector_by_slug(&base_slug, ws, user)
+            .await?
+            .is_some()
+        {
+            let short = &app_id.simple().to_string()[..6];
+            let mut candidate = format!("{base_slug}-{short}");
+            if candidate.len() > 40 {
+                candidate.truncate(40);
+                candidate = candidate.trim_end_matches('-').to_string();
+            }
+            candidate
+        } else {
+            base_slug
+        };
+
+        let tools_json = serde_json::to_value(&incoming_tools).map_err(AppError::internal)?;
+        sqlx::query_as::<_, Connector>(
+            "INSERT INTO connectors (
+                workspace_id, user_id, name, slug, url, auth_kind, status, tools,
+                kind, source_type, space_ids, custom_app_id, last_checked_at
+             )
+             VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, $10, $11, now())
+             RETURNING *",
+        )
+        .bind(ws)
+        .bind(user)
+        .bind(name.trim())
+        .bind(&final_slug)
+        .bind(AUTH_NONE)
+        .bind(STATUS_CONNECTED)
+        .bind(tools_json)
+        .bind(KIND_SERVER_STDIO)
+        .bind(SOURCE_CUSTOM_APP)
+        .bind(&space_ids)
+        .bind(app_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(AppError::internal)
+    }
+
+    /// Returns captured runtime logs for a managed connector.
+    pub async fn logs(&self, c: &Connector) -> Result<ConnectorLogs, AppError> {
+        let lines = match c.kind.as_str() {
+            KIND_SERVER_STDIO => self.stdio.logs(c.id),
+            KIND_DESKTOP_STDIO => {
+                self.desktop_bridge
+                    .logs(
+                        c.workspace_id,
+                        c.user_id,
+                        non_empty(&c.host_device_id),
+                        c.id,
+                    )
+                    .await?
+            }
+            _ => Vec::new(),
+        };
+        Ok(ConnectorLogs {
+            connector_id: c.id,
+            lines,
+        })
+    }
+
+    /// Stops a managed connector process.
+    pub async fn stop_plugin(&self, c: &Connector) -> Result<String, AppError> {
+        match c.kind.as_str() {
+            KIND_SERVER_STDIO => {
+                self.stdio.stop(c.id).await?;
+                Ok("stopped".to_string())
+            }
+            KIND_DESKTOP_STDIO => {
+                self.desktop_bridge
+                    .stop(
+                        c.workspace_id,
+                        c.user_id,
+                        non_empty(&c.host_device_id),
+                        c.id,
+                    )
+                    .await?;
+                Ok("stopped".to_string())
+            }
+            _ => Err(AppError::conflict(
+                "remote HTTP connectors do not have a managed process to stop",
+            )),
+        }
+    }
+
+    /// Restarts a managed connector process.
+    pub async fn restart_plugin(&self, c: &Connector) -> Result<String, AppError> {
+        match c.kind.as_str() {
+            KIND_SERVER_STDIO => {
+                let spec = parse_launch_spec(c);
+                let active_bundle = self.load_active_bundle_files(c).await?;
+                let bundle_arg = active_bundle
+                    .as_ref()
+                    .map(|(sha, files)| (sha.as_str(), files));
+                let vars = HashMap::new();
+                let st = self
+                    .stdio
+                    .restart(c.id, &c.source_type, &spec, &vars, bundle_arg)
+                    .await?;
+                Ok(st.state)
+            }
+            KIND_DESKTOP_STDIO => {
+                let spec = parse_launch_spec(c);
+                let val = self
+                    .desktop_bridge
+                    .restart(
+                        c.workspace_id,
+                        c.user_id,
+                        non_empty(&c.host_device_id),
+                        c.id,
+                        &c.source_type,
+                        &spec,
+                    )
+                    .await?;
+                let state = val
+                    .get("state")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("running")
+                    .to_string();
+                Ok(state)
+            }
+            _ => Err(AppError::conflict(
+                "remote HTTP connectors do not have a managed process to restart",
+            )),
+        }
+    }
+
+    /// Returns `(runtime_state, host_online, host_name)` for a connector.
+    pub fn runtime_status(&self, c: &Connector) -> (String, bool, String) {
+        match c.kind.as_str() {
+            KIND_SERVER_STDIO => {
+                let st = self.stdio.status(c.id);
+                (st.state, true, "server".to_string())
+            }
+            KIND_DESKTOP_STDIO => {
+                if let Some((host, ps)) =
+                    self.desktop_bridge
+                        .plugin_state(c.workspace_id, c.user_id, c.id)
+                {
+                    return (ps.state, host.online, host.host_name);
+                }
+                if let Some(host) =
+                    self.desktop_bridge
+                        .is_host_online(c.workspace_id, c.user_id, &c.host_device_id)
+                {
+                    return ("stopped".to_string(), host.online, host.host_name);
+                }
+                ("offline".to_string(), false, c.host_name.clone())
+            }
+            _ => (c.status.clone(), true, String::new()),
+        }
+    }
+
+    async fn load_active_bundle_files(
+        &self,
+        c: &Connector,
+    ) -> Result<Option<(String, BTreeMap<String, String>)>, AppError> {
+        if c.bundle_version <= 0 {
+            return Ok(None);
+        }
+        let bundle: Option<ConnectorBundle> = sqlx::query_as(
+            "SELECT * FROM connector_bundles WHERE connector_id = $1 AND version = $2",
+        )
+        .bind(c.id)
+        .bind(c.bundle_version)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(AppError::internal)?;
+        let Some(b) = bundle else {
+            return Ok(None);
+        };
+        let files: BTreeMap<String, String> = serde_json::from_value(b.files).unwrap_or_default();
+        if files.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((b.sha256, files)))
+    }
+
+    async fn update_connector_host(
+        &self,
+        id: Uuid,
+        device_id: &str,
+        host_name: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE connectors SET host_device_id = $2, host_name = $3, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(device_id)
+        .bind(host_name)
+        .execute(&self.pool)
+        .await
+        .map_err(AppError::internal)?;
+        Ok(())
     }
 
     // ---- Database query helpers ----
@@ -855,20 +1951,8 @@ impl Service {
             let resp: McpListToolsResult =
                 serde_json::from_value(result).map_err(|e| McpOpenError::Other(e.to_string()))?;
             for t in resp.tools {
-                let write = t
-                    .annotations
-                    .as_ref()
-                    .and_then(|a| a.read_only_hint)
-                    .map(|ro| !ro)
-                    .unwrap_or(true);
-                let policy = if write { POLICY_ASK } else { POLICY_ALLOW }.to_string();
-                out.push(Tool {
-                    name: t.name,
-                    description: t.description.unwrap_or_default(),
-                    input_schema: t.input_schema,
-                    write,
-                    policy,
-                });
+                let ro = t.annotations.as_ref().and_then(|a| a.read_only_hint);
+                out.push(classify_tool(t.name, t.description, t.input_schema, ro));
             }
             match resp.next_cursor {
                 Some(next) if !next.is_empty() => cursor = Some(next),
@@ -1136,6 +2220,23 @@ pub fn validate_url(raw: &str) -> Result<String, AppError> {
     Ok(raw.to_string())
 }
 
+fn merge_tool_policies(listed: &mut [Tool], known: &[Tool]) {
+    for tool in listed {
+        if let Some(prev) = known.iter().find(|k| k.name == tool.name) {
+            tool.policy = prev.policy.clone();
+        }
+    }
+}
+
+fn non_empty(s: &str) -> Option<&str> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 /// Computes the tool-prefix slug for a connector (`mcp__<slug>__<tool>`).
 pub fn slug(name: &str) -> Result<String, AppError> {
     let lowered = name.to_lowercase();
@@ -1246,6 +2347,67 @@ mod tests {
         assert!(slug("vesper").is_err());
         assert!(slug("lazyagents").is_err());
         assert!(slug("!!!").is_err());
+    }
+
+    #[test]
+    fn launch_spec_validation_and_var_interpolation() {
+        let mut vars = HashMap::new();
+        vars.insert(
+            "WORKTREE_LOCAL_PATH".to_string(),
+            "/Users/dev/wt".to_string(),
+        );
+        vars.insert("WORKSPACE_PATH".to_string(), "/workspace".to_string());
+        assert_eq!(
+            interpolate_vars("${WORKTREE_LOCAL_PATH}/bin:${WORKSPACE_PATH}", &vars),
+            "/Users/dev/wt/bin:/workspace"
+        );
+
+        assert!(validate_launch_spec(KIND_REMOTE_HTTP, "", &LaunchSpec::default()).is_ok());
+        assert!(
+            validate_launch_spec(
+                KIND_SERVER_STDIO,
+                SOURCE_LOCAL_BINARY,
+                &LaunchSpec::default()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_launch_spec(
+                KIND_SERVER_STDIO,
+                SOURCE_LOCAL_BINARY,
+                &LaunchSpec {
+                    command: "/usr/bin/mcp".to_string(),
+                    ..LaunchSpec::default()
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_launch_spec(
+                KIND_DESKTOP_STDIO,
+                SOURCE_NIX_FLAKE,
+                &LaunchSpec {
+                    flake_ref: Some("github:org/mcp".to_string()),
+                    ..LaunchSpec::default()
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_launch_spec(
+                KIND_DESKTOP_STDIO,
+                SOURCE_NPX_UVX,
+                &LaunchSpec {
+                    package_spec: Some("@mcp/server".to_string()),
+                    ..LaunchSpec::default()
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_launch_spec(KIND_SERVER_STDIO, SOURCE_CUSTOM_APP, &LaunchSpec::default())
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1388,6 +2550,15 @@ mod tests {
             revision: 1,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            kind: "remote_http".to_string(),
+            source_type: String::new(),
+            launch_spec: serde_json::json!({}),
+            space_ids: None,
+            custom_app_id: None,
+            bundle_version: 0,
+            bundle_sha256: String::new(),
+            host_device_id: String::new(),
+            host_name: String::new(),
         };
 
         let res = svc

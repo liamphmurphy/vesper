@@ -75,6 +75,8 @@ pub struct AppSummary {
     pub mounts: Mounts,
     pub db_size_bytes: i32,
     pub has_mcp_server: bool,
+    #[serde(default)]
+    pub headless: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_tools: Vec<McpToolSpec>,
     pub created_at: DateTime<Utc>,
@@ -474,7 +476,11 @@ impl Service {
             Mounts::new()
         };
 
-        let (bundle_js, bundle_css) = self.bundle_ui(&slug, &manifest, &files).await?;
+        let (bundle_js, bundle_css) = if manifest.headless {
+            (String::new(), String::new())
+        } else {
+            self.bundle_ui(&slug, &manifest, &files).await?
+        };
         let (bundle_mcp, mcp_tools_val) = self.compile_mcp_server(&slug, &manifest, &files).await?;
 
         let manifest_val = serde_json::to_value(&manifest).map_err(AppError::internal)?;
@@ -632,7 +638,11 @@ impl Service {
         if create_version {
             next_files = normalize_files(&next_files)?;
             next_manifest = normalize_manifest(next_manifest, &next_files)?;
-            compiled_ui = Some(self.bundle_ui(slug, &next_manifest, &next_files).await?);
+            compiled_ui = Some(if next_manifest.headless {
+                (String::new(), String::new())
+            } else {
+                self.bundle_ui(slug, &next_manifest, &next_files).await?
+            });
             compiled_mcp = Some(
                 self.compile_mcp_server(slug, &next_manifest, &next_files)
                     .await?,
@@ -1167,6 +1177,9 @@ impl Service {
         m: &Manifest,
         files: &HashMap<String, String>,
     ) -> Result<(String, String), AppError> {
+        if m.headless {
+            return Ok((String::new(), String::new()));
+        }
         bundle_ui(
             &BundleUiOptions {
                 vm: self.vm(),
@@ -1232,6 +1245,8 @@ pub fn downgrade_privileged_capabilities(caps: &Capabilities) -> (Capabilities, 
 }
 
 fn app_summary_from_row(r: AppSummaryRow) -> AppSummary {
+    let manifest = decode_manifest(&r.manifest);
+    let headless = manifest.headless;
     AppSummary {
         id: r.id,
         slug: r.slug,
@@ -1240,11 +1255,12 @@ fn app_summary_from_row(r: AppSummaryRow) -> AppSummary {
         icon: r.icon,
         space_id: r.space_id,
         current_seq: r.current_seq,
-        manifest: decode_manifest(&r.manifest),
+        manifest,
         capabilities: decode_capabilities(&r.capabilities),
         mounts: decode_mounts(&r.mounts),
         db_size_bytes: r.size_bytes.unwrap_or(0),
         has_mcp_server: r.has_mcp_server,
+        headless,
         mcp_tools: r
             .mcp_tools
             .as_ref()
@@ -1474,6 +1490,221 @@ mod tests {
             svc.get(ws, uid, "notes-app").await,
             Err(AppError::NotFound)
         ));
+
+        svc.close().await;
+        db.close().await;
+    }
+
+    struct FakeMcpProcess;
+
+    impl crate::customapps::vm::VmProcess for FakeMcpProcess {
+        fn write_stdin(
+            &self,
+            _data: Vec<u8>,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn close_stdin(&self) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn read_stdout(&self) -> crate::customapps::vm::BoxFuture<'_, Result<Vec<u8>, String>> {
+            Box::pin(async {
+                let line = json!({
+                    "type": "result",
+                    "ok": true,
+                    "result": {
+                        "tools": [{
+                            "name": "ping",
+                            "description": "Ping headless MCP service",
+                            "input_schema": { "type": "object" }
+                        }]
+                    }
+                });
+                Ok(format!("{line}\n").into_bytes())
+            })
+        }
+
+        fn read_stderr(&self) -> crate::customapps::vm::BoxFuture<'_, Result<Vec<u8>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn kill(
+            &self,
+            _grace: std::time::Duration,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn wait(&self) -> crate::customapps::vm::BoxFuture<'_, Result<i32, String>> {
+            Box::pin(async { Ok(0) })
+        }
+
+        fn close(&self) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct FakeMcpVm;
+
+    impl VmBackend for FakeMcpVm {
+        fn start_app_vm_process(
+            &self,
+            _req: crate::customapps::vm::VmExecRequest,
+        ) -> crate::customapps::vm::BoxFuture<
+            '_,
+            Result<Arc<dyn crate::customapps::vm::VmProcess>, String>,
+        > {
+            Box::pin(async {
+                Ok(Arc::new(FakeMcpProcess) as Arc<dyn crate::customapps::vm::VmProcess>)
+            })
+        }
+
+        fn read_app_vm_file(
+            &self,
+            _app: crate::customapps::vm::VmAppSpec,
+            _guest_path: String,
+            _limit: i64,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<Vec<u8>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn unlink_app_vm_paths(
+            &self,
+            _app: crate::customapps::vm::VmAppSpec,
+            _paths: Vec<String>,
+            _recursive: bool,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn sync_app_vm_policy(
+            &self,
+            _app: crate::customapps::vm::VmAppSpec,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn app_vm_status(&self, _app_id: Uuid) -> VmStatus {
+            VmStatus::default()
+        }
+
+        fn stop_app_vm(
+            &self,
+            _app_id: Uuid,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn restart_app_vm(
+            &self,
+            _app: crate::customapps::vm::VmAppSpec,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn delete_app_vm(
+            &self,
+            _app_id: Uuid,
+        ) -> crate::customapps::vm::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn notify_app_window_closed(&self, _app_id: Uuid) {}
+
+        fn set_app_rpc_handler(&self, _broker: Arc<crate::customapps::rpc_broker::AppRpcBroker>) {}
+    }
+
+    #[tokio::test]
+    async fn headless_custom_app_create_update_and_restore_seq() {
+        let Some((svc, db, ws, uid)) = seed_service().await else {
+            return;
+        };
+        svc.set_vm(Some(Arc::new(FakeMcpVm)));
+
+        // 1. Create headless app without app.tsx
+        let created = svc
+            .create(
+                ws,
+                uid,
+                CreateInput {
+                    slug: "headless-mcp".to_string(),
+                    name: "Headless MCP".to_string(),
+                    manifest: Some(Manifest {
+                        headless: true,
+                        ..Default::default()
+                    }),
+                    files: HashMap::from([(
+                        "server.ts".to_string(),
+                        "export const version = 1;".to_string(),
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(created.summary.headless);
+        assert!(created.summary.has_mcp_server);
+        assert!(created.summary.manifest.headless);
+        assert_eq!(created.summary.manifest.entry, "");
+        assert_eq!(created.summary.manifest.mcp_entry, "server.ts");
+        assert!(created.current.bundle_js.is_empty());
+        assert!(created.current.bundle_css.is_empty());
+
+        let mcp_v1 = svc.get_mcp_server(ws, uid, "headless-mcp").await.unwrap();
+        assert!(mcp_v1.bundle_mcp_js.contains("version = 1"));
+        assert_eq!(mcp_v1.tools.len(), 1);
+        assert_eq!(mcp_v1.tools[0].name, "ping");
+
+        // 2. Update headless app
+        let updated = svc
+            .update(
+                ws,
+                uid,
+                "headless-mcp",
+                UpdateInput {
+                    files: HashMap::from([(
+                        "server.ts".to_string(),
+                        "export const version = 2;".to_string(),
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(updated.summary.current_seq, 2);
+        assert!(updated.summary.headless);
+        assert!(updated.current.bundle_js.is_empty());
+        assert!(updated.current.bundle_css.is_empty());
+
+        let mcp_v2 = svc.get_mcp_server(ws, uid, "headless-mcp").await.unwrap();
+        assert!(mcp_v2.bundle_mcp_js.contains("version = 2"));
+
+        // 3. Roll back to seq 1 via restore_seq
+        let restored = svc
+            .update(
+                ws,
+                uid,
+                "headless-mcp",
+                UpdateInput {
+                    restore_seq: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(restored.summary.current_seq, 3);
+        assert!(restored.summary.headless);
+        assert!(restored.current.bundle_js.is_empty());
+        assert!(restored.current.bundle_css.is_empty());
+
+        let mcp_v3 = svc.get_mcp_server(ws, uid, "headless-mcp").await.unwrap();
+        assert!(mcp_v3.bundle_mcp_js.contains("version = 1"));
+        assert!(!mcp_v3.bundle_mcp_js.contains("version = 2"));
 
         svc.close().await;
         db.close().await;
