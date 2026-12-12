@@ -176,8 +176,10 @@ final class InstanceMigrateWizardModel {
     var remoteSchemaVersion: Int64?
     var remoteKeyConfigured: Bool?
     var switchedToProfile = false
+    var isSwitchingProfile = false
     var switchError: String?
 
+    @ObservationIgnored var profilesController: MacServerProfilesController = .shared
     @ObservationIgnored private weak var aux: AuxWindows?
     @ObservationIgnored private var activeProcess: Process?
     @ObservationIgnored private var resolvedToken: String?
@@ -366,7 +368,19 @@ final class InstanceMigrateWizardModel {
         }
     }
 
-    func switchToRemoteServerProfile() {
+    func configureVerifiedTargetForTesting(
+        baseURL: URL,
+        token: String,
+        deviceId: String? = nil,
+        deviceName: String? = nil
+    ) {
+        resolvedBaseURL = baseURL
+        resolvedToken = token
+        resolvedDeviceId = deviceId
+        resolvedDeviceName = deviceName
+    }
+
+    func switchToRemoteServerProfile() async {
         switchError = nil
         guard let baseURL = resolvedBaseURL,
               let token = resolvedToken,
@@ -375,6 +389,9 @@ final class InstanceMigrateWizardModel {
             switchError = "Missing verified remote server credentials."
             return
         }
+
+        isSwitchingProfile = true
+        defer { isSwitchingProfile = false }
 
         let hostLabel = baseURL.host ?? "Remote Vesper"
         let trimmedName = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -390,25 +407,24 @@ final class InstanceMigrateWizardModel {
         let tailscaleHosts = hostLabel.hasSuffix(".ts.net") ? [hostLabel] : []
 
         do {
+            try profilesController.saveBearerToken(token, for: profileId, dataDirectory: dataDirectory)
             if !AuxWindows.isScratchRun {
                 let keychain = SystemKeychain()
                 let tokenData = Data(token.utf8)
-                try keychain.write(
+                try? keychain.write(
                     service: SecretsKeyStore.service,
                     account: "server-profile-token:\(profileId)",
                     data: tokenData
                 )
-                try keychain.write(
+                try? keychain.write(
                     service: SecretsKeyStore.service,
                     account: "device-token:\(deviceId)",
                     data: tokenData
                 )
             }
 
-            let cacheDir = dataDirectory.appendingPathComponent("cache", isDirectory: true)
-            try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-            let profileStore = VesperStore(storageDirectory: cacheDir, namespace: profileId)
-            let remoteProfile = crProfileRemoteAuthenticated(
+            let profileStore = profilesController.store(dataDirectory: dataDirectory)
+            var remoteProfile = crProfileRemoteAuthenticated(
                 id: profileId,
                 name: displayName,
                 url: baseURL.absoluteString,
@@ -418,6 +434,7 @@ final class InstanceMigrateWizardModel {
                 contributeLocalRunner: false,
                 runnerAcOnly: true
             )
+            remoteProfile.updatedAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
             try profileStore.upsertProfile(remoteProfile, setActive: true)
 
             AppStateFile.update(dataDirectory: dataDirectory) { state in
@@ -425,9 +442,37 @@ final class InstanceMigrateWizardModel {
                 state["lastMigratedRemoteURL"] = baseURL.absoluteString
             }
 
-            let remoteClient = APIClient(baseURL: baseURL, auth: .bearer(token))
-            aux?.store?.setClient(remoteClient, namespace: profileId)
+            if let app = aux?.app {
+                await app.activateRemoteProfile(remoteProfile, endpointURL: baseURL, token: token)
+            } else {
+                let remoteClient = APIClient(baseURL: baseURL, auth: .bearer(token))
+                aux?.store?.setClient(remoteClient, namespace: profileId)
+            }
             switchedToProfile = true
+        } catch {
+            switchError = error.localizedDescription
+        }
+    }
+
+    func rollbackToEmbeddedLocalMac() async {
+        switchError = nil
+        isSwitchingProfile = true
+        defer { isSwitchingProfile = false }
+
+        do {
+            let profileStore = profilesController.store(dataDirectory: dataDirectory)
+            if let embedded = profileStore.profiles.first(where: { $0.kind == .embeddedMac }) {
+                _ = try profileStore.selectProfile(id: embedded.id)
+            }
+
+            AppStateFile.update(dataDirectory: dataDirectory) { state in
+                state["activeServerProfileId"] = "local"
+            }
+
+            if let app = aux?.app {
+                await app.activateEmbeddedProfile()
+            }
+            switchedToProfile = false
         } catch {
             switchError = error.localizedDescription
         }
@@ -833,11 +878,18 @@ private struct InstanceMigrateWizardSheet: View {
                     message: "Your local data directory (\(model.dataDirectory.path)) stays untouched on disk on this Mac for instant rollback at any time."
                 ) {
                     if model.switchedToProfile {
-                        SettingsBadge(label: "Active Profile", tone: .done)
+                        HStack(spacing: 8) {
+                            SettingsBadge(label: "Active Profile", tone: .done)
+                            Button("Roll Back to Embedded Local Mac") {
+                                Task { await model.rollbackToEmbeddedLocalMac() }
+                            }
+                            .disabled(model.isSwitchingProfile)
+                        }
                     } else {
                         Button("Switch to Remote Server Profile") {
-                            model.switchToRemoteServerProfile()
+                            Task { await model.switchToRemoteServerProfile() }
                         }
+                        .disabled(model.isSwitchingProfile)
                     }
                 }
                 if let switchErr = model.switchError {

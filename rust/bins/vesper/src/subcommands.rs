@@ -57,6 +57,10 @@ use crate::companion_tls::CompanionTlsServer;
 use crate::harness_creds::{
     WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
 };
+use crate::runner_node_cmd::{
+    LOOPBACK_APP_NODE_ID, LOOPBACK_APP_NODE_NAME, LoopbackNodeLinkHandle,
+    loopback_app_node_profile, spawn_loopback_node_link, spawn_loopback_node_link_with_executor,
+};
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
 use crate::wiring;
@@ -1177,6 +1181,886 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     run_result
 }
 
+/// Provisions (or rotates on restart) the internal loopback `runner_nodes` credential
+/// (`node_id = "local-app-runner"`, `name = "This Mac (Loopback)"`) for the seeded local
+/// workspace so `vesper app` dogfoods the real Plane 1 -> Plane 2 Node Link over `127.0.0.1`.
+async fn provision_loopback_app_node(
+    pool: &sqlx::PgPool,
+    workspace_id: Uuid,
+    created_by_user_id: Option<Uuid>,
+    backend_norm: &str,
+    slot_limit: u32,
+    version: &str,
+) -> anyhow::Result<String> {
+    let mut minted = vesper_db::runner_nodes::mint_enrollment_token(
+        pool,
+        &vesper_db::runner_nodes::MintEnrollmentTokenParams {
+            workspace_id,
+            created_by_user_id,
+            label: "vesper-app-loopback".to_string(),
+            ttl: Some(Duration::from_secs(300)),
+        },
+    )
+    .await
+    .context("mint loopback runner enrollment token")?;
+
+    let (backends, capabilities) = loopback_app_node_profile(backend_norm);
+    let redeem_res = vesper_db::runner_nodes::redeem_enrollment_token(
+        pool,
+        &minted.plaintext_token,
+        &vesper_db::runner_nodes::RedeemEnrollmentParams {
+            node_id: LOOPBACK_APP_NODE_ID.to_string(),
+            name: LOOPBACK_APP_NODE_NAME.to_string(),
+            hostname: vesper_node::detect_hostname(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            backends,
+            capabilities,
+            slot_limit: i32::try_from(slot_limit.max(1)).unwrap_or(4),
+            power_state: vesper_node::detect_host_power_state().as_str().to_string(),
+            ac_only: false,
+            tailscale_addrs: Vec::new(),
+            disk_stats: serde_json::json!({}),
+            version: version.to_string(),
+        },
+    )
+    .await;
+    vesper_node::zeroize_string(&mut minted.plaintext_token);
+    let redeemed = redeem_res.context("redeem loopback runner node credential")?;
+    Ok(redeemed.node_token)
+}
+
+/// Plane 2 [`vesper_node::TurnExecutor`] driving turns and mid-turn jobs inside
+/// `vesper app`'s booted [`MicroVm`] backend over the loopback Node Link.
+struct MicroVmNodeTurnExecutor {
+    mv: Arc<MicroVm>,
+    blobs: Arc<vesper_node::NodeCasBlobClient>,
+    guest_mcp_url: String,
+}
+
+impl MicroVmNodeTurnExecutor {
+    fn map_mv_harness_event(
+        ev: &vesper_harness::core::Event,
+    ) -> Option<vesper_proto::local_runner::LocalTurnEvent> {
+        use vesper_harness::core::EventBody;
+        use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
+
+        match ev.as_body()? {
+            EventBody::AssistantMessage {
+                text,
+                delta,
+                streaming: _,
+            } => {
+                let chunk = delta.unwrap_or(text);
+                (!chunk.is_empty()).then_some(LocalTurnEvent::TextDelta { delta: chunk })
+            }
+            EventBody::Thinking { text } => {
+                (!text.is_empty()).then_some(LocalTurnEvent::ThinkingDelta { delta: text })
+            }
+            EventBody::ToolCall(tc) => Some(LocalTurnEvent::ToolCall {
+                call_id: tc.id,
+                tool: tc.tool,
+                input: tc.input,
+            }),
+            EventBody::ToolResult(tr) => Some(LocalTurnEvent::ToolResult {
+                call_id: tr.id,
+                tool: tr.tool,
+                output: serde_json::Value::String(tr.output),
+                is_error: tr.is_error,
+            }),
+            EventBody::Usage(u) => Some(LocalTurnEvent::Usage {
+                usage: LocalTurnUsage {
+                    input_tokens: u.input_tokens,
+                    output_tokens: u.output_tokens,
+                    cache_read_tokens: u.cached_tokens.unwrap_or(0),
+                    cache_write_tokens: 0,
+                    cost_usd: u.cost_usd.unwrap_or(0.0),
+                },
+            }),
+            EventBody::Error { message } => Some(LocalTurnEvent::Error { message }),
+            EventBody::HarnessStarted {
+                harness,
+                model,
+                session_id,
+            } => Some(LocalTurnEvent::Lifecycle {
+                state: "harness_started".to_string(),
+                detail: Some(format!(
+                    "harness={harness} model={model} session_id={session_id}"
+                )),
+            }),
+            EventBody::HarnessNotice { code, message } => Some(LocalTurnEvent::Lifecycle {
+                state: format!("notice:{code}"),
+                detail: Some(message),
+            }),
+            EventBody::Activity { phase, detail } => Some(LocalTurnEvent::Lifecycle {
+                state: format!("activity:{}", phase.as_str()),
+                detail,
+            }),
+            EventBody::ReplyBlock { kind } => Some(LocalTurnEvent::Lifecycle {
+                state: format!("reply_block:{kind}"),
+                detail: None,
+            }),
+            EventBody::Plan { steps, .. } => {
+                let vals = steps
+                    .into_iter()
+                    .filter_map(|s| serde_json::to_value(s).ok())
+                    .collect();
+                Some(LocalTurnEvent::PlanUpdate { steps: vals })
+            }
+        }
+    }
+
+    async fn run_exec_capture(
+        &self,
+        cancel: &CancellationToken,
+        run_id: &str,
+        spec: vesper_runner::engine::backend::ExecSpec,
+        timeout_secs: Option<u64>,
+    ) -> Result<(i32, String), vesper_node::NodeError> {
+        use tokio::io::AsyncReadExt as _;
+
+        let proc = Backend::start(self.mv.as_ref(), cancel, run_id, spec)
+            .await
+            .map_err(vesper_node::NodeError::Io)?;
+        let stdout = proc.take_stdout();
+        let stderr = proc.take_stderr();
+
+        let out_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(r) = stdout {
+                let _ = r.take(64 * 1024).read_to_end(&mut buf).await;
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let err_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(r) = stderr {
+                let _ = r.take(64 * 1024).read_to_end(&mut buf).await;
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+
+        let code = if let Some(secs) = timeout_secs.filter(|&s| s > 0) {
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = proc.kill();
+                    proc.close();
+                    return Err(vesper_node::NodeError::Cancelled);
+                }
+                () = tokio::time::sleep(Duration::from_secs(secs)) => {
+                    let _ = proc.kill();
+                    proc.close();
+                    124
+                }
+                res = proc.wait() => res.map_err(vesper_node::NodeError::Io)?,
+            }
+        } else {
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = proc.kill();
+                    proc.close();
+                    return Err(vesper_node::NodeError::Cancelled);
+                }
+                res = proc.wait() => res.map_err(vesper_node::NodeError::Io)?,
+            }
+        };
+        proc.close();
+
+        let mut combined = out_task.await.unwrap_or_default();
+        let err_txt = err_task.await.unwrap_or_default();
+        if !err_txt.trim().is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&err_txt);
+        }
+        Ok((code, combined))
+    }
+}
+
+impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
+    fn execute_turn<'a>(
+        &'a self,
+        mut ctx: vesper_node::TurnExecutionContext,
+    ) -> vesper_node::BoxTurnFuture<'a> {
+        Box::pin(async move {
+            use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+            use vesper_harness::agentdef::{HarnessKind, Mode, Resolved, ResolvedScope, Source};
+            use vesper_harness::core::{
+                ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
+            };
+            use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
+            use vesper_runner::engine::backend::ExecSpec;
+            use vesper_runner::engine::prepare::{
+                SSH_KEY_ENV, chat_repo_setup_script, turn_wrapper,
+            };
+
+            if ctx.cancel.is_cancelled() {
+                return Err(vesper_node::NodeError::Cancelled);
+            }
+
+            Backend::ensure_workspace(self.mv.as_ref(), &ctx.cancel, &ctx.spec.run_id)
+                .await
+                .map_err(vesper_node::NodeError::Io)?;
+
+            let mut cred_bundle = std::mem::take(&mut ctx.spec.credentials);
+            let mut launch_env: HashMap<String, String> =
+                ctx.spec.env.clone().into_iter().collect();
+            for (k, v) in &cred_bundle.env {
+                launch_env.insert(k.clone(), v.clone());
+            }
+            if let Some(ssh_key) = cred_bundle
+                .ssh_private_key
+                .as_ref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                launch_env.insert(SSH_KEY_ENV.to_string(), ssh_key.clone());
+            }
+            let author_name = cred_bundle
+                .git_author_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(vesper_node::DEFAULT_GIT_AUTHOR_NAME)
+                .to_string();
+            let author_email = cred_bundle
+                .git_author_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(vesper_node::DEFAULT_GIT_AUTHOR_EMAIL)
+                .to_string();
+            launch_env
+                .entry("GIT_AUTHOR_NAME".to_string())
+                .or_insert_with(|| author_name.clone());
+            launch_env
+                .entry("GIT_COMMITTER_NAME".to_string())
+                .or_insert_with(|| author_name.clone());
+            launch_env
+                .entry("GIT_AUTHOR_EMAIL".to_string())
+                .or_insert_with(|| author_email.clone());
+            launch_env
+                .entry("GIT_COMMITTER_EMAIL".to_string())
+                .or_insert_with(|| author_email.clone());
+            launch_env.insert("VESPER_TURN_ID".to_string(), ctx.spec.turn_id.clone());
+            launch_env.insert("VESPER_RUN_ID".to_string(), ctx.spec.run_id.clone());
+            launch_env.insert("VESPER_MCP_URL".to_string(), self.guest_mcp_url.clone());
+            if let Some(tok) = &ctx.spec.mcp_token {
+                launch_env.insert("VESPER_TOKEN".to_string(), tok.clone());
+            }
+
+            if !ctx.spec.repo_checkouts.is_empty() {
+                for (idx, repo) in ctx.spec.repo_checkouts.iter().enumerate() {
+                    let dir = if repo.target_dir.trim().is_empty() || repo.target_dir.trim() == "."
+                    {
+                        String::new()
+                    } else {
+                        repo.target_dir.trim().to_string()
+                    };
+                    let branches: Vec<String> = repo.checkout_ref.iter().cloned().collect();
+                    let mut script = chat_repo_setup_script(
+                        &repo.clone_url,
+                        &branches,
+                        &author_name,
+                        &author_email,
+                    );
+                    if ctx.spec.hydrate_from_checkpoint
+                        && let Some(cp) = repo
+                            .checkpoint_branch
+                            .as_deref()
+                            .or(ctx.spec.checkpoint_branch.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        let quoted = vesper_runner::engine::backend::shell_quote(cp);
+                        script.push_str(&format!(
+                            "\ngit fetch --quiet origin {quoted} 2>/dev/null && git checkout -q -f FETCH_HEAD || true\n"
+                        ));
+                    }
+                    let (code, out) = self
+                        .run_exec_capture(
+                            &ctx.cancel,
+                            &ctx.spec.run_id,
+                            ExecSpec {
+                                name: format!("repo-setup-{idx}"),
+                                argv: vec!["sh".to_string(), "-c".to_string(), script],
+                                env: launch_env.clone(),
+                                dir,
+                                files: HashMap::new(),
+                                networks: Vec::new(),
+                            },
+                            Some(300),
+                        )
+                        .await?;
+                    if code != 0 {
+                        vesper_node::zeroize_bundle(&mut cred_bundle);
+                        return Err(vesper_node::NodeError::Protocol(format!(
+                            "microVM repository setup exited {code}: {}",
+                            out.trim()
+                        )));
+                    }
+                }
+            }
+
+            let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+            for (rel, content) in &cred_bundle.files {
+                files.insert(rel.clone(), content.as_bytes().to_vec());
+            }
+            for rule in &ctx.spec.rules_files {
+                files.insert(rule.path.clone(), rule.content.as_bytes().to_vec());
+            }
+
+            let vm_ws_dir = Backend::workspace_dir(self.mv.as_ref(), &ctx.spec.run_id);
+            let mut image_attachments = Vec::new();
+            for att in &ctx.spec.attachment_digests {
+                if att.sha256.trim().is_empty() {
+                    continue;
+                }
+                let bytes = match self.blobs.get_bytes(&att.sha256).await {
+                    Ok(b) => b,
+                    Err(err) => {
+                        vesper_node::zeroize_bundle(&mut cred_bundle);
+                        return Err(err);
+                    }
+                };
+                let disk_rel = att.disk_path.trim().trim_start_matches('/').to_string();
+                if att.content_type.starts_with("image/") {
+                    image_attachments
+                        .push(ImageAttachment::path(format!("{vm_ws_dir}/{disk_rel}")));
+                }
+                files.insert(disk_rel, bytes);
+            }
+            vesper_node::zeroize_bundle(&mut cred_bundle);
+
+            let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+                state: "workspace_ready".to_string(),
+                detail: Some(vm_ws_dir.clone()),
+            });
+
+            let kind = HarnessKind::from_alias(&ctx.spec.backend)
+                .or_else(
+                    || match ctx.spec.backend.trim().to_ascii_lowercase().as_str() {
+                        "microvm" | "bwrap" | "fake" => Some(HarnessKind::ClaudeCode),
+                        _ => None,
+                    },
+                )
+                .ok_or_else(|| {
+                    vesper_node::NodeError::InvalidInput(format!(
+                        "unsupported microVM turn backend {:?}",
+                        ctx.spec.backend
+                    ))
+                })?;
+            let adapter = vesper_harness::registry::for_name(kind.as_str())
+                .map_err(|e| vesper_node::NodeError::InvalidInput(e.to_string()))?;
+
+            let ws = HarnessWorkspace {
+                dependency_cache_dir: self.mv.dependency_cache_dir().to_string(),
+                dir: vm_ws_dir,
+                mcp_url: self.guest_mcp_url.clone(),
+                token: ctx.spec.mcp_token.clone().unwrap_or_default(),
+                token_env: "VESPER_TOKEN".to_string(),
+                policy_token: String::new(),
+                container_sandbox: true,
+                policy_hook_command: Vec::new(),
+            };
+            let resolved_scopes = ctx
+                .spec
+                .scopes
+                .iter()
+                .map(|s| ResolvedScope {
+                    scope: s.clone(),
+                    mode: Mode::Allowed,
+                    source: Source::Agent,
+                })
+                .collect();
+            let model_str = ctx.spec.model.clone().unwrap_or_default();
+            let resolved = Resolved {
+                harness: kind.as_str().to_string(),
+                model: model_str.clone(),
+                scopes: resolved_scopes,
+                ..Resolved::default()
+            };
+            let turn = HarnessTurn {
+                spec: resolved,
+                prompt: ctx.spec.prompt.clone(),
+                session_id: ctx.spec.resume_session_id.clone().unwrap_or_default(),
+                images: image_attachments,
+                system_append: ctx.spec.system_append.clone().unwrap_or_default(),
+                config_tag: ctx.spec.turn_id.clone(),
+            };
+            let inv = adapter
+                .invocation(&ws, &turn)
+                .map_err(|e| vesper_node::NodeError::Protocol(e.to_string()))?;
+            if inv.argv.is_empty() {
+                return Err(vesper_node::NodeError::Protocol(
+                    "harness invocation returned empty argv".into(),
+                ));
+            }
+            for (rel, content) in inv.files {
+                files.insert(rel, content);
+            }
+            for (k, v) in inv.env {
+                launch_env.insert(k, v);
+            }
+
+            let mut argv = turn_wrapper();
+            argv.extend(inv.argv);
+            let mut parser = adapter.new_parser(&model_str);
+
+            let proc = Backend::start(
+                self.mv.as_ref(),
+                &ctx.cancel,
+                &ctx.spec.run_id,
+                ExecSpec {
+                    name: format!("turn-{}", ctx.spec.seq.max(1)),
+                    argv,
+                    env: launch_env,
+                    dir: String::new(),
+                    files,
+                    networks: Vec::new(),
+                },
+            )
+            .await
+            .map_err(vesper_node::NodeError::Io)?;
+
+            let mut proc_stdin = proc.take_stdin();
+            let stdout = proc.take_stdout().ok_or_else(|| {
+                vesper_node::NodeError::Protocol("microVM process stdout unavailable".into())
+            })?;
+            let stderr = proc.take_stderr();
+            let stderr_task = tokio::spawn(async move {
+                let Some(stderr) = stderr else {
+                    return String::new();
+                };
+                let mut reader = BufReader::new(stderr).lines();
+                let mut lines = Vec::new();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if lines.len() < 32 {
+                        lines.push(line);
+                    }
+                }
+                lines.join("\n")
+            });
+
+            let mut stdout_lines = BufReader::new(stdout).lines();
+            let mut transcript_bytes = Vec::new();
+            let mut timed_out = false;
+            let mut cancelled = false;
+            let timeout_dur = ctx
+                .spec
+                .timeout_secs
+                .filter(|&s| s > 0)
+                .map(Duration::from_secs);
+            let has_timeout = timeout_dur.is_some();
+            let mut timeout_fut = Box::pin(tokio::time::sleep(
+                timeout_dur.unwrap_or(Duration::from_secs(86_400 * 365)),
+            ));
+
+            loop {
+                tokio::select! {
+                    () = ctx.cancel.cancelled() => {
+                        cancelled = true;
+                        let _ = proc.interrupt();
+                        let _ = proc.kill();
+                        break;
+                    }
+                    () = &mut timeout_fut, if has_timeout => {
+                        timed_out = true;
+                        let _ = proc.interrupt();
+                        let _ = proc.kill();
+                        break;
+                    }
+                    maybe_steer = ctx.steer_rx.recv() => {
+                        if let Some(msg) = maybe_steer {
+                            let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+                                state: "steered".to_string(),
+                                detail: Some(msg.clone()),
+                            });
+                            if let Some(stdin) = &mut proc_stdin {
+                                let mut line = msg.into_bytes();
+                                line.push(b'\n');
+                                let _ = stdin.write_all(&line).await;
+                                let _ = stdin.flush().await;
+                            }
+                        }
+                    }
+                    line_res = stdout_lines.next_line() => {
+                        match line_res {
+                            Ok(Some(line)) => {
+                                transcript_bytes.extend_from_slice(line.as_bytes());
+                                transcript_bytes.push(b'\n');
+                                for ev in parser.line(line.as_bytes()) {
+                                    if let Some(mapped) = Self::map_mv_harness_event(&ev) {
+                                        let _ = ctx.event_tx.send(mapped);
+                                    }
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(err) => {
+                                let _ = proc.kill();
+                                proc.close();
+                                return Err(vesper_node::NodeError::Io(err));
+                            }
+                        }
+                    }
+                }
+            }
+
+            drop(proc_stdin);
+            let exit_code = proc.wait().await.unwrap_or(1);
+            proc.close();
+            let stderr_summary = stderr_task.await.unwrap_or_default();
+
+            if cancelled {
+                return Err(vesper_node::NodeError::Cancelled);
+            }
+
+            let parsed = parser.result();
+            let usage = LocalTurnUsage {
+                input_tokens: parsed.usage.input_tokens,
+                output_tokens: parsed.usage.output_tokens,
+                cache_read_tokens: parsed.usage.cached_tokens,
+                cache_write_tokens: 0,
+                cost_usd: parsed.usage.cost_usd,
+            };
+            let error = if timed_out {
+                Some("turn execution timed out".to_string())
+            } else if parsed.is_error && !parsed.error.trim().is_empty() {
+                Some(parsed.error)
+            } else if exit_code != 0 {
+                let detail = stderr_summary.trim();
+                if detail.is_empty() {
+                    Some(format!("microVM harness exited with code {exit_code}"))
+                } else {
+                    Some(format!(
+                        "microVM harness exited with code {exit_code}: {detail}"
+                    ))
+                }
+            } else {
+                None
+            };
+
+            if !transcript_bytes.is_empty() {
+                let key = if ctx.spec.seq > 0 {
+                    format!("runs/{}/turn-{:03}.jsonl", ctx.spec.run_id, ctx.spec.seq)
+                } else {
+                    format!("runs/{}/turns/{}.jsonl", ctx.spec.run_id, ctx.spec.turn_id)
+                };
+                let _ = self
+                    .blobs
+                    .upload_verified("run-logs", &key, transcript_bytes, "application/x-ndjson")
+                    .await;
+            }
+
+            Ok(vesper_node::TurnSettlement {
+                session_id: (!parsed.session_id.trim().is_empty()).then_some(parsed.session_id),
+                exit_code: Some(if timed_out { 124 } else { exit_code }),
+                usage,
+                final_text: parsed.final_text,
+                checkpoint_branch: ctx.spec.checkpoint_branch,
+                commit_sha: None,
+                checkpoint_error: None,
+                error,
+            })
+        })
+    }
+
+    fn execute_turn_job<'a>(
+        &'a self,
+        req: vesper_proto::runner_node::TurnJobRequest,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = vesper_proto::runner_node::TurnJobResult> + Send + 'a>> {
+        Box::pin(async move {
+            use vesper_proto::runner_node::{
+                PreparedCredentialBundle, PreparedTurnSpec, TurnJobKind, TurnJobResult,
+            };
+            use vesper_runner::engine::backend::{ExecSpec, shell_quote};
+            use vesper_runner::engine::prepare::SSH_KEY_ENV;
+
+            if cancel.is_cancelled() {
+                return TurnJobResult {
+                    job_id: req.job_id,
+                    run_id: req.run_id,
+                    kind: req.kind,
+                    ok: false,
+                    result: serde_json::Value::Null,
+                    error: Some("cancelled".to_string()),
+                };
+            }
+
+            match req.kind {
+                TurnJobKind::PrGate => {
+                    let checks = req
+                        .payload
+                        .get("checks")
+                        .and_then(serde_json::Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut receipts = Vec::new();
+                    let mut failed_names = Vec::new();
+
+                    for check in checks {
+                        let name = check
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("check")
+                            .to_string();
+                        let command = check
+                            .get("command")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let timeout_secs = check
+                            .get("timeout_secs")
+                            .and_then(serde_json::Value::as_u64);
+                        let started = Instant::now();
+                        match self
+                            .run_exec_capture(
+                                &cancel,
+                                &req.run_id,
+                                ExecSpec {
+                                    name: format!("pr-gate-{name}"),
+                                    argv: vec![
+                                        "sh".to_string(),
+                                        "-lc".to_string(),
+                                        command.clone(),
+                                    ],
+                                    env: HashMap::new(),
+                                    dir: String::new(),
+                                    files: HashMap::new(),
+                                    networks: Vec::new(),
+                                },
+                                timeout_secs,
+                            )
+                            .await
+                        {
+                            Ok((code, output)) => {
+                                let passed = code == 0;
+                                if !passed {
+                                    failed_names.push(name.clone());
+                                }
+                                let duration_ms =
+                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                                receipts.push(serde_json::json!({
+                                    "name": name,
+                                    "command": command,
+                                    "passed": passed,
+                                    "exit_code": code,
+                                    "duration_ms": duration_ms,
+                                    "output": output.trim(),
+                                }));
+                            }
+                            Err(err) => {
+                                return TurnJobResult {
+                                    job_id: req.job_id,
+                                    run_id: req.run_id,
+                                    kind: TurnJobKind::PrGate,
+                                    ok: false,
+                                    result: serde_json::Value::Null,
+                                    error: Some(err.to_string()),
+                                };
+                            }
+                        }
+                    }
+
+                    let all_passed = failed_names.is_empty();
+                    TurnJobResult {
+                        job_id: req.job_id,
+                        run_id: req.run_id,
+                        kind: TurnJobKind::PrGate,
+                        ok: all_passed,
+                        result: serde_json::json!({
+                            "passed": all_passed,
+                            "checks": receipts,
+                        }),
+                        error: (!all_passed)
+                            .then(|| format!("PR gates failed: {}", failed_names.join(", "))),
+                    }
+                }
+                TurnJobKind::PushStage => {
+                    let branch = req
+                        .payload
+                        .get("branch")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if branch.is_empty() {
+                        return TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PushStage,
+                            ok: false,
+                            result: serde_json::Value::Null,
+                            error: Some("push_stage branch must not be empty".to_string()),
+                        };
+                    }
+                    let remote = req
+                        .payload
+                        .get("remote")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("origin");
+                    let target_dir = req
+                        .payload
+                        .get("target_dir")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty() && *d != ".")
+                        .unwrap_or("")
+                        .to_string();
+                    let mut creds: PreparedCredentialBundle = req
+                        .payload
+                        .get("credentials")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    let mut env: HashMap<String, String> = creds.env.clone().into_iter().collect();
+                    if let Some(ssh_key) = creds
+                        .ssh_private_key
+                        .as_ref()
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        env.insert(SSH_KEY_ENV.to_string(), ssh_key.clone());
+                    }
+                    vesper_node::zeroize_bundle(&mut creds);
+
+                    let q_branch = shell_quote(&branch);
+                    let q_remote = shell_quote(remote);
+                    let script = format!(
+                        "set -eu\nsha=$(git rev-parse --verify {q_branch})\ngit push {q_remote} {q_branch} >/dev/null 2>&1\nprintf '%s' \"$sha\"\n"
+                    );
+                    match self
+                        .run_exec_capture(
+                            &cancel,
+                            &req.run_id,
+                            ExecSpec {
+                                name: "push-stage".to_string(),
+                                argv: vec!["sh".to_string(), "-c".to_string(), script],
+                                env,
+                                dir: target_dir,
+                                files: HashMap::new(),
+                                networks: Vec::new(),
+                            },
+                            Some(120),
+                        )
+                        .await
+                    {
+                        Ok((0, sha)) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PushStage,
+                            ok: true,
+                            result: serde_json::json!({
+                                "branch": branch,
+                                "head_sha": sha.trim(),
+                            }),
+                            error: None,
+                        },
+                        Ok((code, out)) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PushStage,
+                            ok: false,
+                            result: serde_json::Value::Null,
+                            error: Some(format!("git push exited {code}: {}", out.trim())),
+                        },
+                        Err(err) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PushStage,
+                            ok: false,
+                            result: serde_json::Value::Null,
+                            error: Some(err.to_string()),
+                        },
+                    }
+                }
+                TurnJobKind::Subagent => {
+                    let prompt = req
+                        .payload
+                        .get("prompt")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let backend = req
+                        .payload
+                        .get("backend")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("claude-code")
+                        .to_string();
+                    let model = req
+                        .payload
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let mcp_token = req
+                        .payload
+                        .get("mcp_token")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let system_append = req
+                        .payload
+                        .get("system_append")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let credentials: PreparedCredentialBundle = req
+                        .payload
+                        .get("credentials")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+
+                    let (_steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel();
+                    let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+                    let sub_ctx = vesper_node::TurnExecutionContext {
+                        lease_id: format!("subagent-{}", req.job_id),
+                        spec: PreparedTurnSpec {
+                            turn_id: req.job_id.clone(),
+                            run_id: req.run_id.clone(),
+                            seq: 0,
+                            backend,
+                            model,
+                            prompt,
+                            system_append,
+                            mcp_url: Some(self.guest_mcp_url.clone()),
+                            mcp_token,
+                            credentials,
+                            ..PreparedTurnSpec::default()
+                        },
+                        cancel,
+                        steer_rx,
+                        event_tx,
+                    };
+                    match self.execute_turn(sub_ctx).await {
+                        Ok(settlement) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::Subagent,
+                            ok: settlement.error.is_none(),
+                            result: serde_json::json!({
+                                "result_text": settlement.final_text,
+                                "input_tokens": settlement.usage.input_tokens,
+                                "output_tokens": settlement.usage.output_tokens,
+                                "cost_usd": settlement.usage.cost_usd,
+                            }),
+                            error: settlement.error,
+                        },
+                        Err(err) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::Subagent,
+                            ok: false,
+                            result: serde_json::Value::Null,
+                            error: Some(err.to_string()),
+                        },
+                    }
+                }
+            }
+        })
+    }
+}
+
 fn is_allowed_loopback_host(host: &str, port: u16) -> bool {
     let lower = host.trim().to_ascii_lowercase();
     lower == format!("127.0.0.1:{port}")
@@ -1351,10 +2235,12 @@ async fn run_app_with_db(
         runs: Arc::clone(&state.runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
+        enable_local_disk_folder_sync: true,
         cancel: bg_cancel.clone(),
     })
     .await
-    .with_node_leases(Arc::clone(&state.node_leases), cfg.public_url.clone());
+    .with_local_leases(Arc::clone(&state.local_leases))
+    .with_node_leases(Arc::clone(&state.node_leases), base_url.clone());
 
     if let Some(sb) = &secret_box {
         state = state.with_secret_box(Arc::clone(sb));
@@ -1419,8 +2305,13 @@ async fn run_app_with_db(
 
     let runner_cancel = CancellationToken::new();
     let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut loopback_node_handle: Option<LoopbackNodeLinkHandle> = None;
 
     if !disable_runner {
+        let use_loopback_node_link = std::env::var("VESPER_APP_LEGACY_INPROCESS_RUNNER")
+            .ok()
+            .as_deref()
+            != Some("1");
         let host_mcp_url = format!("{base_url}/mcp");
         let mcp_url = if is_fake || is_bwrap {
             host_mcp_url.clone()
@@ -1431,6 +2322,26 @@ async fn run_app_with_db(
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or_else(|| usize::try_from(cfg.runner.max_concurrent.max(1)).unwrap_or(2));
+        let loopback_slot_limit = u32::try_from(max_concurrent.max(1)).unwrap_or(4);
+        let loopback_node_token = if use_loopback_node_link {
+            let local_user = vesper_db::identity::get_local_user(&pool)
+                .await
+                .context("load seeded local user for loopback node")?
+                .ok_or_else(|| anyhow!("seeded local user missing for loopback node"))?;
+            Some(
+                provision_loopback_app_node(
+                    &pool,
+                    local_user.workspace_id,
+                    Some(local_user.id),
+                    &backend_norm,
+                    loopback_slot_limit,
+                    &cfg.version,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let local_origin = wiring::localhost_url(&base_url);
         let rcfg = RunnerConfig {
             id: format!("app-runner-{}", Uuid::new_v4()),
@@ -1468,6 +2379,7 @@ async fn run_app_with_db(
             git_cache_max_age: Some(Duration::from_secs(
                 cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
             )),
+            disable_direct_turn_claims: use_loopback_node_link,
             ..RunnerConfig::default()
         };
 
@@ -1528,6 +2440,19 @@ async fn run_app_with_db(
                 }
                 starting_done.store(false, Ordering::SeqCst);
             }));
+            if let Some(mut node_token) = loopback_node_token {
+                let loopback_dir = data_dir.join("loopback-node");
+                let handle_res = spawn_loopback_node_link(
+                    &base_url,
+                    &node_token,
+                    LOOPBACK_APP_NODE_ID,
+                    loopback_dir,
+                    loopback_slot_limit,
+                )
+                .await;
+                vesper_node::zeroize_string(&mut node_token);
+                loopback_node_handle = Some(handle_res?);
+            }
         } else if is_bwrap {
             if let Ok(mut g) = rootfs_status.write() {
                 *g = RootfsStatus::ready(&data_dir.join("images"));
@@ -1562,6 +2487,37 @@ async fn run_app_with_db(
                 }
                 starting_done.store(false, Ordering::SeqCst);
             }));
+            if let Some(mut node_token) = loopback_node_token {
+                let loopback_dir = data_dir.join("loopback-node");
+                tokio::fs::create_dir_all(&loopback_dir)
+                    .await
+                    .with_context(|| {
+                        format!("create loopback node dir {}", loopback_dir.display())
+                    })?;
+                let blob_client = Arc::new(
+                    vesper_node::NodeCasBlobClient::new(vesper_node::NodeCasBlobConfig::new(
+                        &loopback_dir,
+                        &base_url,
+                        &node_token,
+                    ))
+                    .context("create bwrap loopback NodeCasBlobClient")?,
+                );
+                let exec_cfg = vesper_node::ProcessTurnExecutorConfig::from_env(&loopback_dir)
+                    .with_sandbox_mode(vesper_node::NodeSandboxMode::Bwrap);
+                let executor: Arc<dyn vesper_node::TurnExecutor> = Arc::new(
+                    vesper_node::ProcessTurnExecutor::new(exec_cfg, Some(blob_client)),
+                );
+                let handle_res = spawn_loopback_node_link_with_executor(
+                    &base_url,
+                    &node_token,
+                    LOOPBACK_APP_NODE_ID,
+                    loopback_slot_limit,
+                    executor,
+                )
+                .await;
+                vesper_node::zeroize_string(&mut node_token);
+                loopback_node_handle = Some(handle_res?);
+            }
         } else {
             // Ensure rootfs (potentially downloading with live `/api/v1/system/vm-image`
             // progress) and boot the microVM backend asynchronously so `vesper app`
@@ -1571,6 +2527,7 @@ async fn run_app_with_db(
             let exe_dir_buf = exe_dir.map(Path::to_path_buf);
             let api_router_clone = api_router.clone();
             let base_url_clone = base_url.clone();
+            let loopback_url = base_url.clone();
             let pool_clone = pool.clone();
             let blobs_clone = Arc::clone(&blobs);
             let hub_clone = hub.clone();
@@ -1600,6 +2557,7 @@ async fn run_app_with_db(
                     }
                 };
                 let vm_dir = data_dir_buf.join("vm");
+                let guest_mcp_url = mcp_url.clone();
                 let (mv, vz_proc, _rootfs) = match build_microvm_backend_with_rootfs(
                     &cfg_clone,
                     &vm_dir,
@@ -1644,6 +2602,50 @@ async fn run_app_with_db(
                     }
                 }
 
+                let mut mv_loopback_handle: Option<LoopbackNodeLinkHandle> = None;
+                if let Some(mut node_token) = loopback_node_token {
+                    let loopback_dir = data_dir_buf.join("loopback-node");
+                    let _ = tokio::fs::create_dir_all(&loopback_dir).await;
+                    match vesper_node::NodeCasBlobClient::new(vesper_node::NodeCasBlobConfig::new(
+                        &loopback_dir,
+                        &loopback_url,
+                        &node_token,
+                    )) {
+                        Ok(blob_client) => {
+                            let executor: Arc<dyn vesper_node::TurnExecutor> =
+                                Arc::new(MicroVmNodeTurnExecutor {
+                                    mv: Arc::clone(&mv),
+                                    blobs: Arc::new(blob_client),
+                                    guest_mcp_url,
+                                });
+                            match spawn_loopback_node_link_with_executor(
+                                &loopback_url,
+                                &node_token,
+                                LOOPBACK_APP_NODE_ID,
+                                loopback_slot_limit,
+                                executor,
+                            )
+                            .await
+                            {
+                                Ok(h) => mv_loopback_handle = Some(h),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        err = %err,
+                                        "failed to attach microVM loopback NodeLinkClient"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                err = %err,
+                                "failed to create microVM loopback NodeCasBlobClient"
+                            );
+                        }
+                    }
+                    vesper_node::zeroize_string(&mut node_token);
+                }
+
                 let caps = microvm_caps(&mv);
                 let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
                     .with_local_leases(local_leases);
@@ -1672,6 +2674,10 @@ async fn run_app_with_db(
                 let runner = Arc::new(runner);
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded microvm runner stopped with error");
+                }
+
+                if let Some(h) = mv_loopback_handle {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;
                 }
 
                 {
@@ -1726,6 +2732,9 @@ async fn run_app_with_db(
 
     bg_cancel.cancel();
     runner_cancel.cancel();
+    if let Some(h) = loopback_node_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;
+    }
     workers.stop().await;
     if let Some(srv) = companion_server {
         srv.stop().await;

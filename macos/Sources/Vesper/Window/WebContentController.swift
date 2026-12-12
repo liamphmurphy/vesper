@@ -113,7 +113,7 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
     private var overlayVisible: Bool {
         if state.loadError != nil { return true }
         guard kind == .vesper && app.connection == nil else { return false }
-        if let health = app.stack?.health, health.phase == .error || health.phase == .stopped {
+        if !app.isUsingRemoteProfile, let health = app.stack?.health, health.phase == .error || health.phase == .stopped {
             return true
         }
         // When a local SQLite read cache exists, render the restored native screen immediately
@@ -260,7 +260,10 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
             context.onSidebarViewChange = { [weak self] view in self?.state.nativeSidebar = view }
             context.onInspectorViewChange = { [weak self] builder in self?.state.nativeInspectorView = builder }
             context.window = { [weak self] in self?.host }
-            context.stack = { [weak self] in self?.app.stack }
+            context.stack = { [weak self] in
+                guard let app = self?.app, !app.isUsingRemoteProfile else { return nil }
+                return app.stack
+            }
             context.showLogs = { [weak self] in self?.app.actions.showLogs() }
             context.restartStack = { [weak self] in self?.app.actions.restartStack() }
             context.isActiveTabCheck = { [weak self] in

@@ -10,14 +10,23 @@ use axum::response::Response;
 use axum::routing::get;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_proto::error::ErrorCode;
-use vesper_proto::local_runner::{ClientFrame, LOCAL_RUNNER_WS_PATH, ServerFrame};
+use vesper_proto::local_runner::{ClientFrame, LOCAL_RUNNER_WS_PATH, LocalTurnUsage, ServerFrame};
+use vesper_proto::runner_node::{
+    NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame as NodeServerFrame,
+};
 use vesper_realtime::hub::Hub;
 use vesper_realtime::local_lease::{
     LeaseError, LeaseHandle, LocalLeaseCoordinator, LocalRunnerInfo, TurnCompletion,
 };
-use vesper_runner::store::chat as q_chat;
+use vesper_realtime::node_lease::{
+    CompleteNodeTurnInput, NodeConnectionHandle, NodeHeartbeatInput, NodeLeaseCoordinator,
+    NodeRegistration,
+};
+use vesper_runner::store::{chat as q_chat, runner as q_runner, runs as q_runs};
 
 use crate::error::ApiError;
 use crate::{AppState, acting_user};
@@ -57,23 +66,75 @@ async fn ws_handler(
 
     let leases = Arc::clone(&state.local_leases);
     let hub = state.hub.clone();
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, chat_id, leases, hub)))
+    let bridge = LocalNodeBridge {
+        pool: Some(state.pool.clone()),
+        node_leases: Arc::clone(&state.node_leases),
+        workspace_id: user.workspace_id,
+    };
+    Ok(
+        ws.on_upgrade(move |socket| {
+            handle_socket_with_bridge(socket, chat_id, leases, hub, bridge)
+        }),
+    )
 }
 
+#[derive(Clone)]
+struct LocalNodeBridge {
+    pool: Option<PgPool>,
+    node_leases: Arc<NodeLeaseCoordinator>,
+    workspace_id: Uuid,
+}
+
+impl LocalNodeBridge {
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        Self {
+            pool: None,
+            node_leases: Arc::new(NodeLeaseCoordinator::default()),
+            workspace_id: Uuid::nil(),
+        }
+    }
+}
+
+#[cfg(test)]
 async fn handle_socket(
     socket: WebSocket,
     chat_id: Uuid,
     leases: Arc<LocalLeaseCoordinator>,
     hub: Hub,
 ) {
-    let (mut ws_tx, mut ws_rx) = socket.split();
+    handle_socket_with_bridge(socket, chat_id, leases, hub, LocalNodeBridge::in_memory()).await;
+}
 
-    let Some(handle) = register_session(&mut ws_tx, &mut ws_rx, chat_id, &leases).await else {
+async fn handle_socket_with_bridge(
+    socket: WebSocket,
+    chat_id: Uuid,
+    leases: Arc<LocalLeaseCoordinator>,
+    hub: Hub,
+    bridge: LocalNodeBridge,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let ephemeral_node_id = format!("local-tui:{chat_id}");
+
+    let Some((handle, node_handle)) = register_session(
+        &mut ws_tx,
+        &mut ws_rx,
+        chat_id,
+        &ephemeral_node_id,
+        &leases,
+        &bridge,
+    )
+    .await
+    else {
         return;
     };
 
     let lease_id = handle.lease_id;
     let mut lease_rx = handle.rx;
+    let (node_conn_id, mut node_rx) = match node_handle {
+        Some(nh) => (Some(nh.connection_id), Some(nh.rx)),
+        None => (None, None),
+    };
 
     loop {
         tokio::select! {
@@ -82,6 +143,13 @@ async fn handle_socket(
                     break;
                 };
                 if send_frame(&mut ws_tx, &frame).await.is_err() {
+                    break;
+                }
+            }
+            Some(node_frame) = recv_optional_node_frame(&mut node_rx) => {
+                if let Some(local_frame) = node_frame.to_local_runner()
+                    && send_frame(&mut ws_tx, &local_frame).await.is_err()
+                {
                     break;
                 }
             }
@@ -106,7 +174,9 @@ async fn handle_socket(
                         if handle_client_text(
                             &mut ws_tx,
                             chat_id,
+                            &ephemeral_node_id,
                             &leases,
+                            &bridge,
                             &hub,
                             text.as_str(),
                         )
@@ -121,6 +191,14 @@ async fn handle_socket(
         }
     }
 
+    if let Some(conn_id) = node_conn_id {
+        let _ = bridge
+            .node_leases
+            .unregister_connection(&ephemeral_node_id, conn_id);
+    } else {
+        let _ = bridge.node_leases.unregister_node(&ephemeral_node_id);
+    }
+
     let orphaned = leases.unregister(chat_id, &lease_id);
     if !orphaned.is_empty() {
         tracing::warn!(
@@ -132,12 +210,23 @@ async fn handle_socket(
     }
 }
 
+async fn recv_optional_node_frame(
+    rx: &mut Option<tokio::sync::mpsc::Receiver<NodeServerFrame>>,
+) -> Option<NodeServerFrame> {
+    match rx.as_mut() {
+        Some(inner) => inner.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn register_session(
     ws_tx: &mut SplitSink<WebSocket, Message>,
     ws_rx: &mut SplitStream<WebSocket>,
     chat_id: Uuid,
+    ephemeral_node_id: &str,
     leases: &LocalLeaseCoordinator,
-) -> Option<LeaseHandle> {
+    bridge: &LocalNodeBridge,
+) -> Option<(LeaseHandle, Option<NodeConnectionHandle>)> {
     while let Some(msg) = ws_rx.next().await {
         match msg {
             Err(_) | Ok(Message::Close(_)) => return None,
@@ -170,6 +259,13 @@ async fn register_session(
                         hostname,
                         backends,
                     } => {
+                        let node_name = if runner_id.trim().is_empty() {
+                            ephemeral_node_id.to_owned()
+                        } else {
+                            runner_id.clone()
+                        };
+                        let node_hostname = hostname.clone();
+                        let node_backends = backends.clone();
                         let info = LocalRunnerInfo {
                             runner_id,
                             cwd,
@@ -188,7 +284,29 @@ async fn register_session(
                                     leases.unregister(chat_id, &handle.lease_id);
                                     return None;
                                 }
-                                return Some(handle);
+                                let node_handle = bridge
+                                    .node_leases
+                                    .register_node(NodeRegistration {
+                                        node_id: ephemeral_node_id.to_owned(),
+                                        workspace_id: bridge.workspace_id,
+                                        name: node_name,
+                                        hostname: node_hostname,
+                                        os: String::new(),
+                                        arch: String::new(),
+                                        backends: node_backends,
+                                        capabilities: vec!["local_tui".to_owned()],
+                                        slot_limit: 1,
+                                        active_slots: 0,
+                                        power_state: NodePowerState::Unknown,
+                                        ac_only: false,
+                                        admin_state: NodeAdminState::Active,
+                                        tailscale_addrs: Vec::new(),
+                                        disk_stats: NodeDiskStats::default(),
+                                        version: String::new(),
+                                        running_turn_ids: Vec::new(),
+                                    })
+                                    .ok();
+                                return Some((handle, node_handle));
                             }
                             Err(err) => {
                                 let _ = send_error(ws_tx, lease_error_code(&err), &err.to_string())
@@ -215,7 +333,9 @@ async fn register_session(
 async fn handle_client_text(
     ws_tx: &mut SplitSink<WebSocket, Message>,
     chat_id: Uuid,
+    ephemeral_node_id: &str,
     leases: &LocalLeaseCoordinator,
+    bridge: &LocalNodeBridge,
     hub: &Hub,
     text: &str,
 ) -> Result<(), axum::Error> {
@@ -230,15 +350,41 @@ async fn handle_client_text(
         ClientFrame::Register { .. } => {
             send_error(ws_tx, "already_registered", "session is already registered").await
         }
-        ClientFrame::Heartbeat { lease_id } => match leases.heartbeat(chat_id, &lease_id) {
-            Ok(ttl_sec) => {
-                send_frame(ws_tx, &ServerFrame::HeartbeatAck { lease_id, ttl_sec }).await
+        ClientFrame::Heartbeat { lease_id } => {
+            let _ = bridge.node_leases.handle_heartbeat(NodeHeartbeatInput {
+                node_id: ephemeral_node_id.to_owned(),
+                active_slots: 0,
+                slot_limit: 1,
+                power_state: NodePowerState::Unknown,
+                ac_only: false,
+                disk_stats: NodeDiskStats::default(),
+                running_turn_ids: Vec::new(),
+                tailscale_addrs: Vec::new(),
+                capabilities: vec!["local_tui".to_owned()],
+            });
+            match leases.heartbeat(chat_id, &lease_id) {
+                Ok(ttl_sec) => {
+                    send_frame(ws_tx, &ServerFrame::HeartbeatAck { lease_id, ttl_sec }).await
+                }
+                Err(err) => send_error(ws_tx, lease_error_code(&err), &err.to_string()).await,
             }
-            Err(err) => send_error(ws_tx, lease_error_code(&err), &err.to_string()).await,
-        },
+        }
         ClientFrame::TurnAccept { turn_id, lease_id } => {
             if let Err(err) = leases.accept_turn(chat_id, &lease_id, &turn_id) {
                 return send_error(ws_tx, lease_error_code(&err), &err.to_string()).await;
+            }
+            if let Some(ref pool) = bridge.pool
+                && let Ok(turn_uuid) = Uuid::parse_str(turn_id.trim())
+            {
+                let _ = sqlx::query(
+                    "UPDATE run_turns \
+                     SET status = 'running', \
+                         process_started_at = coalesce(process_started_at, now()) \
+                     WHERE id = $1 AND status = 'pending'",
+                )
+                .bind(turn_uuid)
+                .execute(pool)
+                .await;
             }
             Ok(())
         }
@@ -283,14 +429,43 @@ async fn handle_client_text(
         } => {
             let completion = TurnCompletion {
                 chat_id,
-                turn_id,
-                session_id,
-                usage,
-                final_text,
-                error,
+                turn_id: turn_id.clone(),
+                session_id: session_id.clone(),
+                usage: usage.clone(),
+                final_text: final_text.clone(),
+                error: error.clone(),
             };
             if let Err(err) = leases.complete_turn(chat_id, &lease_id, completion, Some(hub)) {
                 return send_error(ws_tx, lease_error_code(&err), &err.to_string()).await;
+            }
+            if bridge.node_leases.is_turn_assigned(&turn_id) {
+                let _ = bridge.node_leases.handle_turn_complete(
+                    None,
+                    CompleteNodeTurnInput {
+                        node_id: ephemeral_node_id.to_owned(),
+                        turn_id: turn_id.clone(),
+                        run_id: String::new(),
+                        lease_id: lease_id.clone(),
+                        session_id: session_id.clone(),
+                        exit_code: Some(if error.is_some() { 1 } else { 0 }),
+                        usage: usage.clone(),
+                        final_text: final_text.clone(),
+                        checkpoint_branch: None,
+                        error: error.clone(),
+                    },
+                );
+            }
+            if let Some(ref pool) = bridge.pool {
+                settle_standalone_local_turn(
+                    pool,
+                    chat_id,
+                    &turn_id,
+                    session_id.as_deref(),
+                    &usage,
+                    &final_text,
+                    error.as_deref(),
+                )
+                .await;
             }
             Ok(())
         }
@@ -308,6 +483,124 @@ async fn handle_client_text(
             );
             Ok(())
         }
+    }
+}
+
+async fn settle_standalone_local_turn(
+    pool: &PgPool,
+    chat_id: Uuid,
+    turn_id: &str,
+    session_id: Option<&str>,
+    usage: &LocalTurnUsage,
+    final_text: &str,
+    error: Option<&str>,
+) {
+    let Ok(turn_uuid) = Uuid::parse_str(turn_id.trim()) else {
+        return;
+    };
+    let Ok(Some(turn_row)) = q_runner::get_turn(pool, turn_uuid).await else {
+        return;
+    };
+    if turn_row.status != "running" {
+        return;
+    }
+
+    let failed = error.is_some_and(|e| !e.trim().is_empty());
+    let exit_code: i32 = if failed { 1 } else { 0 };
+    let usage_json = serde_json::to_value(usage).unwrap_or_else(|_| json!({}));
+
+    // Note: Postgres `run_turns_status_check` enforces `status IN ('pending', 'running', 'done')`,
+    // matching `vesper_runner::store::runner::finish_turn` while `runs.state` records
+    // `'completed'` / `'waiting'` / `'failed'`.
+    let settled_res = sqlx::query(
+        "UPDATE run_turns \
+         SET status = 'done', \
+             ended_at = coalesce(ended_at, now()), \
+             exit_code = coalesce(exit_code, $2), \
+             usage = $3 \
+         WHERE id = $1 AND status = 'running'",
+    )
+    .bind(turn_uuid)
+    .bind(exit_code)
+    .bind(&usage_json)
+    .execute(pool)
+    .await;
+
+    let Ok(done) = settled_res else {
+        return;
+    };
+    if done.rows_affected() == 0 {
+        return;
+    }
+
+    let run_id = turn_row.run_id;
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        let _ = q_runner::set_run_session(pool, run_id, Some(sid)).await;
+    }
+
+    let cost_micros = (usage.cost_usd * 1_000_000.0) as i64;
+    let _ = q_runs::add_run_usage(
+        pool,
+        &q_runs::AddRunUsageParams {
+            id: run_id,
+            tool_calls: 0,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cost_usd_micros: cost_micros.max(0),
+            cost_source: (cost_micros > 0).then(|| "harness".to_owned()),
+        },
+    )
+    .await;
+
+    let chat_row = q_runs::chat_session_of_run(pool, run_id)
+        .await
+        .ok()
+        .flatten();
+    let effective_chat_id = chat_row.as_ref().map_or(chat_id, |c| c.id);
+    let harness = chat_row
+        .as_ref()
+        .map_or("claude-code", |c| c.harness.as_str());
+    let model = chat_row.as_ref().map_or("", |c| c.model.as_str());
+
+    if !failed && !final_text.trim().is_empty() {
+        let _ = sqlx::query(
+            "INSERT INTO chat_messages (session_id, seq, role, body_md, harness, model, run_id, run_turn_id) \
+             SELECT $1, (SELECT coalesce(max(seq), 0) + 1 FROM chat_messages WHERE session_id = $1), \
+                    'assistant', $2, $3, $4, $5, $6 \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM chat_messages \
+                 WHERE session_id = $1 AND role = 'assistant' AND run_turn_id IS NOT DISTINCT FROM $6 \
+                   AND $6 IS NOT NULL \
+             )",
+        )
+        .bind(effective_chat_id)
+        .bind(final_text)
+        .bind(harness)
+        .bind(model)
+        .bind(run_id)
+        .bind(turn_uuid)
+        .execute(pool)
+        .await;
+    }
+
+    if failed {
+        let outcome = error.unwrap_or("local runner turn failed");
+        let _ = q_runs::set_run_state(pool, run_id, "failed", None, Some(outcome)).await;
+        let _ = q_chat::set_chat_run_state(pool, effective_chat_id, Some(run_id), "idle").await;
+        return;
+    }
+
+    let has_more_turns = q_runner::has_pending_turn(pool, run_id)
+        .await
+        .unwrap_or(false);
+    if has_more_turns {
+        let _ = q_runs::set_run_state(pool, run_id, "running", None, None).await;
+    } else if chat_row.is_some() {
+        let _ = q_runs::set_run_state(pool, run_id, "waiting", Some("human_reply"), None).await;
+        let _ = q_chat::set_chat_run_state(pool, effective_chat_id, Some(run_id), "idle").await;
+    } else {
+        let outcome = (!final_text.trim().is_empty()).then_some(final_text);
+        let _ = q_runs::set_run_state(pool, run_id, "completed", None, outcome).await;
     }
 }
 

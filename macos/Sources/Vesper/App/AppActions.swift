@@ -29,7 +29,7 @@ final class DefaultAppActions: AppActions {
     func checkForUpdates() { app?.aux.checkForUpdates() }
 
     func restartStack() {
-        guard let stack = app?.stack else { return }
+        guard let app, !app.isUsingRemoteProfile, let stack = app.stack else { return }
         Task { await stack.restart() }
     }
 

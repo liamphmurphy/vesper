@@ -402,6 +402,83 @@ impl Runner {
                 };
             }
         };
+
+        let chat_sess_res = if !c.chat_id.is_nil() {
+            qc::get_chat_session(&self.pool, c.chat_id, c.run.workspace_id).await
+        } else {
+            qc::chat_session_for_run(&self.pool, Some(c.run.id)).await
+        };
+        let chat_sess = match chat_sess_res {
+            Ok(sess) => sess,
+            Err(err) => {
+                let msg = format!("Failed to verify local-only privacy lock: {err}");
+                return LocalOutcome {
+                    res: TurnResult {
+                        is_error: true,
+                        error: msg.clone(),
+                        ..TurnResult::default()
+                    },
+                    raw: format!("{msg}\n").into_bytes(),
+                    code: 1,
+                    err: None,
+                };
+            }
+        };
+        let space_id = chat_sess.as_ref().and_then(|s| s.space_id);
+        let session_id = chat_sess
+            .as_ref()
+            .map(|s| s.id)
+            .or_else(|| (!c.chat_id.is_nil()).then_some(c.chat_id));
+        let speaker_persona_id = chat_sess
+            .as_ref()
+            .and_then(chat_speaker_id)
+            .filter(|id| !id.is_nil());
+        let agent_persona_id = (!c.run.agent_id.is_nil()).then_some(c.run.agent_id);
+        let allow_mesh = (c.spec.option("allow_mesh_on_private_tailnet") == "true"
+            || std::env::var("VESPER_ALLOW_LOCAL_ONLY_MESH")
+                .ok()
+                .as_deref()
+                == Some("1"))
+            && crate::localmodel::locality::is_private_tailnet_url(&prov.base_url);
+        let primary_persona = speaker_persona_id.or(agent_persona_id);
+        let mut scope_validation = lm
+            .validate_provider_for_scope(
+                c.run.workspace_id,
+                &prov,
+                allow_mesh,
+                space_id,
+                primary_persona,
+                session_id,
+            )
+            .await;
+        if scope_validation.is_ok()
+            && let Some(agent_pid) = agent_persona_id
+            && primary_persona != Some(agent_pid)
+        {
+            scope_validation = lm
+                .validate_provider_for_scope(
+                    c.run.workspace_id,
+                    &prov,
+                    allow_mesh,
+                    None,
+                    Some(agent_pid),
+                    None,
+                )
+                .await;
+        }
+        if let Err(err) = scope_validation {
+            let msg = err.to_string();
+            return LocalOutcome {
+                res: TurnResult {
+                    is_error: true,
+                    error: msg.clone(),
+                    ..TurnResult::default()
+                },
+                raw: format!("{msg}\n").into_bytes(),
+                code: 1,
+                err: None,
+            };
+        }
         if !api_key.is_empty() {
             sensitive.insert("VESPER_LOCAL_API_KEY".into(), api_key.clone());
             // Go's streamer shares this map; ours holds a copy.

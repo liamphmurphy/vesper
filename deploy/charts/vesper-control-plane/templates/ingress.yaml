@@ -155,6 +155,13 @@ spec:
                 name: {{ $fullName }}
                 port:
                   number: {{ $svcPort }}
+          - path: /api/v1/runner-nodes/ws
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
           - path: /api/v1/chats/[^/]+/local-runner
             pathType: ImplementationSpecific
             backend:

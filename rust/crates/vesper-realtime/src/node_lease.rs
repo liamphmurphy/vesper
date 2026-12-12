@@ -262,6 +262,7 @@ pub struct NodeHeartbeatInput {
     pub disk_stats: NodeDiskStats,
     pub running_turn_ids: Vec<String>,
     pub tailscale_addrs: Vec<String>,
+    pub capabilities: Vec<String>,
 }
 
 /// Outcome returned when a node rejects an assigned turn lease.
@@ -608,6 +609,9 @@ impl NodeLeaseCoordinator {
         entry.disk_stats = hb.disk_stats;
         if !hb.tailscale_addrs.is_empty() {
             entry.tailscale_addrs = hb.tailscale_addrs;
+        }
+        if !hb.capabilities.is_empty() {
+            entry.capabilities = hb.capabilities;
         }
         entry.last_heartbeat_at = now;
         let effective_ac_only = entry.policy_ac_only.unwrap_or(entry.ac_only);
@@ -1352,6 +1356,7 @@ mod tests {
                 },
                 running_turn_ids: Vec::new(),
                 tailscale_addrs: vec!["100.64.0.10".into()],
+                capabilities: Vec::new(),
             })
             .unwrap();
         assert!(matches!(

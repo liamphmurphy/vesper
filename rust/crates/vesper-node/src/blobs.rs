@@ -481,6 +481,19 @@ impl NodeCasBlobClient {
         Ok(uploaded)
     }
 
+    /// Uploads `body` to `PUT /api/v1/runner-nodes/blobs/{bucket}?key=...&sha256=...`
+    /// with end-to-end SHA-256 verification and seeds the local CAS disk cache.
+    pub async fn upload_verified(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: impl Into<Bytes>,
+        content_type: &str,
+    ) -> Result<UploadedCasBlob, NodeError> {
+        self.upload_bytes(bucket, key, body.into(), content_type)
+            .await
+    }
+
     /// Streams in-memory `bytes` to `PUT /api/v1/runner-nodes/blobs/{bucket}?key=...&sha256=...`
     /// and populates the local SHA-256 disk cache if within `max_cache_bytes`.
     pub async fn upload_bytes(

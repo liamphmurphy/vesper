@@ -1,12 +1,12 @@
 # Vesper Generic / Bare-Metal / Homelab Kubernetes Overlay (`deploy/charts/overlays/values-generic.yaml`)
 #
 # Targets self-hosted bare-metal, homelab, k3s, Talos Linux, and NixOS Kubernetes clusters:
-#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#   - Plane 1 (`controlPlane`): single-writer `vesper serve` backed by
 #     CloudNativePG (`existingSecret: vesper-cnpg-app`, or optional in-chart
 #     PostgreSQL 17 StatefulSet), `local-path` (or Rook Ceph RBD `ceph-rbd`)
 #     ReadWriteOnce blob storage, and Tailscale Kubernetes Operator HTTPS Ingress
 #     (`ingressClassName: tailscale`) with an optional NGINX Ingress preset.
-#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled directly
+#   - Plane 2 (`runner`): zero-DB, zero-secret compute pool scheduled directly
 #     onto bare-metal `/dev/kvm` Linux hosts.
 #
 # Usage (Umbrella chart `deploy/charts/vesper`):
@@ -15,12 +15,13 @@
 #     -f deploy/charts/overlays/values-generic.yaml
 #
 # Usage (Standalone split-plane installs):
-#   yq '.vesperControlPlane' deploy/charts/overlays/values-generic.yaml | \
+#   yq '.controlPlane' deploy/charts/overlays/values-generic.yaml | \
 #     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
-#   yq '.vesperRunner' deploy/charts/overlays/values-generic.yaml | \
+#   yq '.runner' deploy/charts/overlays/values-generic.yaml | \
 #     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
 
-vesperControlPlane:
+controlPlane:
+  enabled: true
   replicaCount: 1
 
   # MagicDNS HTTPS origin provisioned by the Tailscale Kubernetes Operator
@@ -99,9 +100,13 @@ vesperControlPlane:
       memory: "4Gi"
 
 # Plane 2: Zero-DB, Zero-Secret Bare-Metal `/dev/kvm` Compute Runner Pool
-# Never pass control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
-vesperRunner:
+# Never pass control-plane database, blob-store, or master secret-key env vars to `runner`.
+runner:
+  enabled: true
   replicaCount: 2
+
+  controlPlane:
+    serverUrl: "https://vesper.example-tailnet.ts.net"
 
   persistence:
     enabled: true

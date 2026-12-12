@@ -12,9 +12,9 @@ use axum::extract::ws::{
     CloseFrame as AxumCloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade,
 };
 use axum::extract::{Path, Query, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,8 @@ use vesper_customapps::dbstudio::{
 use vesper_db::identity::User;
 use vesper_harness::agentdef::Mode;
 use vesper_proto::error::ErrorCode;
+use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
+use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHttpResponse};
 
 use crate::error::{ApiError, json_response};
 use crate::{AppState, acting_user};
@@ -126,6 +128,14 @@ pub fn router() -> Router<AppState> {
         )
         // Custom Apps (non-OpenAPI: WS proxy + microVM lifecycle)
         .route("/api/v1/custom-apps/{slug}/ws", get(custom_app_ws))
+        .route(
+            "/api/v1/custom-apps/{slug}/proxy",
+            any(proxy_custom_app_root),
+        )
+        .route(
+            "/api/v1/custom-apps/{slug}/proxy/{*path}",
+            any(proxy_custom_app_path),
+        )
         .route("/api/v1/custom-apps/{slug}/vm", get(get_custom_app_vm))
         .route(
             "/api/v1/custom-apps/{slug}/vm/stop",
@@ -1371,12 +1381,402 @@ async fn stop_custom_app_hls_stream(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+const CUSTOM_APP_TUNNEL_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CUSTOM_APP_PROXY_BODY_BYTES: usize = 16 << 20;
+
+#[derive(Debug, Default, Deserialize)]
+struct CustomAppNodeQuery {
+    #[serde(default)]
+    node_id: Option<String>,
+}
+
+fn extract_customapp_capability_ports(capabilities: &[String]) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for cap in capabilities {
+        let lower = cap.trim().to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("customapp:port=")
+            && let Ok(port) = rest.trim().parse::<u16>()
+            && port > 0
+            && !ports.contains(&port)
+        {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+fn select_advertised_customapp_port(
+    capabilities: &[String],
+    header_port: Option<u16>,
+) -> Option<u16> {
+    let advertised = extract_customapp_capability_ports(capabilities);
+    match header_port {
+        Some(port) => advertised.contains(&port).then_some(port),
+        None => advertised.first().copied(),
+    }
+}
+
+async fn has_local_custom_app_vm(state: &AppState) -> bool {
+    state.custom_app_vm.read().await.is_some()
+}
+
+fn resolve_remote_customapp_node(
+    state: &AppState,
+    workspace_id: Uuid,
+    query_node_id: Option<&str>,
+    headers: &HeaderMap,
+) -> Option<(String, u16)> {
+    let requested_node = query_node_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-vesper-node-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let header_port = headers
+        .get("x-vesper-node-port")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&p| p > 0);
+
+    let connected = state.node_leases.connected_nodes(workspace_id);
+    if let Some(req_id) = requested_node {
+        let snap = connected.iter().find(|n| n.node_id == req_id)?;
+        if !state.node_tunnels.has_node(&snap.node_id) {
+            return None;
+        }
+        let port = select_advertised_customapp_port(&snap.capabilities, header_port)?;
+        return Some((snap.node_id.clone(), port));
+    }
+
+    connected.iter().find_map(|n| {
+        if !state.node_tunnels.has_node(&n.node_id) {
+            return None;
+        }
+        select_advertised_customapp_port(&n.capabilities, header_port)
+            .map(|p| (n.node_id.clone(), p))
+    })
+}
+
+fn is_hop_by_hop_customapp_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("keep-alive")
+        || name.eq_ignore_ascii_case("proxy-authenticate")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("te")
+        || name.eq_ignore_ascii_case("trailer")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("upgrade")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("x-vesper-node-id")
+        || name.eq_ignore_ascii_case("x-vesper-node-port")
+}
+
+fn map_customapp_tunnel_err(err: NodeTunnelError) -> ApiError {
+    match err {
+        NodeTunnelError::NodeNotConnected(_) | NodeTunnelError::NodeDisconnected(_) => {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Conflict,
+                err.to_string(),
+            )
+        }
+        NodeTunnelError::OpenTimeout { .. } => ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::Conflict,
+            err.to_string(),
+        ),
+        other => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            other.to_string(),
+        ),
+    }
+}
+
+fn customapp_tunnel_resp_to_axum(resp: TunnelHttpResponse) -> Response {
+    let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut out = Response::new(Body::from(resp.body));
+    *out.status_mut() = status;
+    for (name, val) in resp.headers {
+        if is_hop_by_hop_customapp_header(&name) {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            out.headers_mut().append(hn, hv);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_customapp_http_over_tunnel(
+    state: &AppState,
+    node_id: &str,
+    port: u16,
+    workload_id: Option<String>,
+    method: Method,
+    path_and_query: String,
+    headers: &HeaderMap,
+    body: Vec<u8>,
+) -> Handled {
+    let mut fwd_headers = Vec::new();
+    fwd_headers.push(("Host".to_owned(), format!("127.0.0.1:{port}")));
+    for (name, val) in headers {
+        let n = name.as_str();
+        if is_hop_by_hop_customapp_header(n) {
+            continue;
+        }
+        if let Ok(v) = val.to_str() {
+            fwd_headers.push((n.to_owned(), v.to_owned()));
+        }
+    }
+    let req = TunnelHttpRequest {
+        method: method.as_str().to_owned(),
+        path_and_query: path_and_query.clone(),
+        headers: fwd_headers,
+        body,
+    };
+    let open = TunnelOpen {
+        tunnel_id: format!("ca-http-{}", Uuid::now_v7()),
+        workload_id,
+        run_id: None,
+        protocol: TunnelProtocol::Http,
+        target_host: "127.0.0.1".to_owned(),
+        target_port: port,
+        path: Some(path_and_query),
+    };
+    let resp = state
+        .node_tunnels
+        .proxy_http(node_id, open, &req, CUSTOM_APP_TUNNEL_HTTP_TIMEOUT)
+        .await
+        .map_err(map_customapp_tunnel_err)?;
+    Ok(customapp_tunnel_resp_to_axum(resp))
+}
+
+async fn proxy_customapp_ws_over_tunnel(
+    state: &AppState,
+    node_id: &str,
+    port: u16,
+    workload_id: Option<String>,
+    path_and_query: String,
+    protocols: &[String],
+    ws: WebSocketUpgrade,
+) -> Handled {
+    let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");
+    let mut upstream_req = ws_url.into_client_request().map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("invalid custom app WebSocket URI: {e}"),
+        )
+    })?;
+    upstream_req
+        .headers_mut()
+        .insert(header::USER_AGENT, HeaderValue::from_static("Vesper"));
+    if !protocols.is_empty()
+        && let Ok(hv) = HeaderValue::from_str(&protocols.join(", "))
+    {
+        upstream_req
+            .headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, hv);
+    }
+
+    let open = TunnelOpen {
+        tunnel_id: format!("ca-ws-{}", Uuid::now_v7()),
+        workload_id,
+        run_id: None,
+        protocol: TunnelProtocol::WebSocket,
+        target_host: "127.0.0.1".to_owned(),
+        target_port: port,
+        path: Some(path_and_query),
+    };
+    let stream = state
+        .node_tunnels
+        .open_tunnel(node_id, open, CUSTOM_APP_WS_DIAL_TIMEOUT)
+        .await
+        .map_err(map_customapp_tunnel_err)?;
+
+    let (upstream, upstream_resp) = tokio::time::timeout(
+        CUSTOM_APP_WS_DIAL_TIMEOUT,
+        tokio_tungstenite::client_async(upstream_req, stream),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::Conflict,
+            "remote custom app WebSocket handshake timed out",
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("remote custom app WebSocket upgrade failed: {e}"),
+        )
+    })?;
+
+    let negotiated_proto = upstream_resp
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+
+    let mut upgrade = ws.max_message_size(MAX_CUSTOM_APP_WS_MESSAGE_BYTES);
+    if let Some(proto) = negotiated_proto {
+        upgrade = upgrade.protocols([proto]);
+    }
+    Ok(upgrade.on_upgrade(move |client| pump_custom_app_ws(client, upstream)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_custom_app_root(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ext: Extensions,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    body: Body,
+) -> Handled {
+    proxy_custom_app_inner(state, slug, "", method, uri, headers, ext, ws, body).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_custom_app_path(
+    State(state): State<AppState>,
+    Path((slug, subpath)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ext: Extensions,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    body: Body,
+) -> Handled {
+    proxy_custom_app_inner(state, slug, &subpath, method, uri, headers, ext, ws, body).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_custom_app_inner(
+    state: AppState,
+    slug: String,
+    subpath: &str,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ext: Extensions,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+    if has_local_custom_app_vm(&state).await {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "local custom app VM is active; remote node proxy is only used when local VM is disabled",
+        ));
+    }
+    let Some((node_id, port)) =
+        resolve_remote_customapp_node(&state, u.workspace_id, None, &headers)
+    else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Conflict,
+            "no connected workspace runner node advertises customapp:port",
+        ));
+    };
+
+    let clean_sub = subpath.trim_start_matches('/');
+    let base_path = if clean_sub.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{clean_sub}")
+    };
+    let path_and_query = match uri.query().filter(|q| !q.is_empty()) {
+        Some(q) => format!("{base_path}?{q}"),
+        None => base_path,
+    };
+
+    if let Ok(ws_upgrade) = ws {
+        let protocols = headers
+            .get(header::SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| parse_custom_app_ws_protocols(raw).ok())
+            .unwrap_or_default();
+        return proxy_customapp_ws_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            path_and_query,
+            &protocols,
+            ws_upgrade,
+        )
+        .await;
+    }
+
+    let req_bytes = to_bytes(body, MAX_CUSTOM_APP_PROXY_BODY_BYTES)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "custom app request body exceeds maximum size",
+            )
+        })?;
+    proxy_customapp_http_over_tunnel(
+        &state,
+        &node_id,
+        port,
+        Some(app_id.to_string()),
+        method,
+        path_and_query,
+        &headers,
+        req_bytes.to_vec(),
+    )
+    .await
+}
+
 async fn get_custom_app_nix_profile(
     State(state): State<AppState>,
+    Query(q): Query<CustomAppNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
+    if !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/custom-apps/{slug}/nix/profile"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_customapp_http_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            Method::GET,
+            pq,
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    }
     let st = custom_apps_service(&state)
         .nix_profile_status(u.workspace_id, u.id, &slug)
         .await
@@ -1386,10 +1786,34 @@ async fn get_custom_app_nix_profile(
 
 async fn sync_custom_app_nix_profile(
     State(state): State<AppState>,
+    Query(q): Query<CustomAppNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
+    if !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/custom-apps/{slug}/nix/sync"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_customapp_http_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            Method::POST,
+            pq,
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    }
     let st = custom_apps_service(&state)
         .sync_nix_profile(u.workspace_id, u.id, &slug)
         .await
@@ -1410,6 +1834,8 @@ struct CustomAppWsQuery {
     approved: bool,
     #[serde(default)]
     protocols: String,
+    #[serde(default)]
+    node_id: Option<String>,
 }
 
 fn parse_custom_app_ws_protocols(raw: &str) -> Result<Vec<String>, ApiError> {
@@ -1447,6 +1873,8 @@ fn parse_custom_app_ws_protocols(raw: &str) -> Result<Vec<String>, ApiError> {
 
 async fn custom_app_ws(
     State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
     Query(q): Query<CustomAppWsQuery>,
@@ -1457,6 +1885,53 @@ async fn custom_app_ws(
         .get(u.workspace_id, u.id, &slug)
         .await
         .map_err(ApiError::from)?;
+
+    let raw_url = q.url.trim();
+    let is_remote_node_ws_target = raw_url.is_empty()
+        || (raw_url.starts_with('/') && !raw_url.starts_with("//"))
+        || raw_url.starts_with("ws://127.0.0.1")
+        || raw_url.starts_with("ws://localhost");
+
+    if is_remote_node_ws_target
+        && !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let protocols = parse_custom_app_ws_protocols(&q.protocols)?;
+        let Ok(ws_upgrade) = ws else {
+            return Err(ApiError::new(
+                StatusCode::UPGRADE_REQUIRED,
+                ErrorCode::Invalid,
+                "WebSocket upgrade required",
+            ));
+        };
+        let target_pq = if raw_url.is_empty() {
+            uri.path_and_query().map_or_else(
+                || format!("/api/v1/custom-apps/{slug}/ws"),
+                |p| p.as_str().to_owned(),
+            )
+        } else if raw_url.starts_with('/') {
+            raw_url.to_owned()
+        } else if let Ok(parsed_ws) = url::Url::parse(raw_url) {
+            match parsed_ws.query() {
+                Some(qs) if !qs.is_empty() => format!("{}?{qs}", parsed_ws.path()),
+                _ => parsed_ws.path().to_owned(),
+            }
+        } else {
+            format!("/api/v1/custom-apps/{slug}/ws")
+        };
+
+        return proxy_customapp_ws_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app.summary.id.to_string()),
+            target_pq,
+            &protocols,
+            ws_upgrade,
+        )
+        .await;
+    }
 
     let mode = mode_for(&app.summary.capabilities, "app.ws:outbound");
     if mode == MODE_DENIED {
@@ -1619,12 +2094,10 @@ async fn custom_app_ws(
     Ok(upgrade.on_upgrade(move |client| pump_custom_app_ws(client, upstream)))
 }
 
-async fn pump_custom_app_ws(
-    client: WebSocket,
-    upstream: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) {
+async fn pump_custom_app_ws<S>(client: WebSocket, upstream: tokio_tungstenite::WebSocketStream<S>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (mut client_tx, mut client_rx) = client.split();
     let (mut upstream_tx, mut upstream_rx) = upstream.split();
 
@@ -1703,10 +2176,34 @@ async fn pump_custom_app_ws(
 
 async fn get_custom_app_vm(
     State(state): State<AppState>,
+    Query(q): Query<CustomAppNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
+    if !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/custom-apps/{slug}/vm"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_customapp_http_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            Method::GET,
+            pq,
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    }
     let st = custom_apps_service(&state)
         .app_vm_status(u.workspace_id, u.id, &slug)
         .await
@@ -1716,10 +2213,34 @@ async fn get_custom_app_vm(
 
 async fn stop_custom_app_vm(
     State(state): State<AppState>,
+    Query(q): Query<CustomAppNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
+    if !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/custom-apps/{slug}/vm/stop"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_customapp_http_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            Method::POST,
+            pq,
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    }
     let st = custom_apps_service(&state)
         .stop_app_vm(u.workspace_id, u.id, &slug)
         .await
@@ -1729,10 +2250,34 @@ async fn stop_custom_app_vm(
 
 async fn restart_custom_app_vm(
     State(state): State<AppState>,
+    Query(q): Query<CustomAppNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
+    if !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/custom-apps/{slug}/vm/restart"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_customapp_http_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            Method::POST,
+            pq,
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    }
     let st = custom_apps_service(&state)
         .restart_app_vm(u.workspace_id, u.id, &slug)
         .await
@@ -1742,10 +2287,34 @@ async fn restart_custom_app_vm(
 
 async fn custom_app_window_closed(
     State(state): State<AppState>,
+    Query(q): Query<CustomAppNodeQuery>,
+    uri: Uri,
+    headers: HeaderMap,
     ext: Extensions,
     Path(slug): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
+    if !has_local_custom_app_vm(&state).await
+        && let Some((node_id, port)) =
+            resolve_remote_customapp_node(&state, u.workspace_id, q.node_id.as_deref(), &headers)
+    {
+        let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
+        let pq = uri.path_and_query().map_or_else(
+            || format!("/api/v1/custom-apps/{slug}/vm/window-closed"),
+            |p| p.as_str().to_owned(),
+        );
+        return proxy_customapp_http_over_tunnel(
+            &state,
+            &node_id,
+            port,
+            Some(app_id.to_string()),
+            Method::POST,
+            pq,
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    }
     custom_apps_service(&state)
         .notify_app_window_closed(u.workspace_id, u.id, &slug)
         .await

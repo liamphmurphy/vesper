@@ -75,7 +75,7 @@ final class AvatarImages {
     private nonisolated static func openPCMStream(_ url: URL, conn: Connection, timeout: TimeInterval) async -> SpeechStreamOutcome {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpShouldHandleCookies = false
-        request.setValue("\(StackSession.cookieName)=\(conn.sessionToken)", forHTTPHeaderField: "Cookie")
+        APIClient(baseURL: conn.baseURL, auth: conn.auth).authorize(&request)
 
         let (chunks, continuation) = AsyncStream<Data>.makeStream()
         let delegate = PCMStreamDelegate(continuation: continuation)
@@ -128,7 +128,7 @@ final class AvatarImages {
     private nonisolated static func fetchResponse(_ url: URL, conn: Connection, maxBytes: Int, timeout: TimeInterval, type: String) async -> (data: Data, response: HTTPURLResponse)? {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpShouldHandleCookies = false
-        request.setValue("\(StackSession.cookieName)=\(conn.sessionToken)", forHTTPHeaderField: "Cookie")
+        APIClient(baseURL: conn.baseURL, auth: conn.auth).authorize(&request)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().hasPrefix(type),

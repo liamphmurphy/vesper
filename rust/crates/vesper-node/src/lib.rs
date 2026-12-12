@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod enroll;
 pub mod error;
 pub mod executor;
+pub mod git;
 pub mod link;
 
 #[cfg(test)]
@@ -20,8 +21,15 @@ pub use enroll::{
     load_node_credentials, request_node_drain, validate_node_token, wait_for_node_drained,
 };
 pub use error::NodeError;
+pub use executor::NodeSandboxMode;
+pub use git::{
+    DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,
+    ShadowCheckpointOutcome, SubagentWorktreeMergeOutcome, capture_and_push_shadow_checkpoint,
+    prepare_repo_checkouts, resolve_repo_target_dir,
+};
 pub use link::{
     BoxTurnFuture, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor, ProcessTurnExecutorConfig,
-    TurnExecutionContext, TurnExecutor, TurnSettlement, build_node_ws_url,
-    decode_tunnel_binary_frame, encode_tunnel_binary_frame, is_loopback_target_host,
+    TurnExecutionContext, TurnExecutor, TurnSettlement, WorkloadEntry, WorkloadRegistry,
+    build_node_ws_url, decode_tunnel_binary_frame, detect_host_power_state,
+    encode_tunnel_binary_frame, is_loopback_target_host,
 };

@@ -1,17 +1,20 @@
-//! Outbound WebSocket Node Link client (`NodeLinkClient`) for Zero-DB Plane 2
-//! compute nodes (`WS /api/v1/runner-nodes/ws`).
+//! Outbound WebSocket Node Link client (`NodeLinkClient`), dynamic AC/battery
+//! power probing (`detect_host_power_state`), and `WorkloadRegistry` for Zero-DB
+//! Plane 2 compute nodes (`WS /api/v1/runner-nodes/ws`).
 //!
 //! Handles `NodeHello` / `Welcome` handshake, periodic `Heartbeat` frames,
 //! `AssignTurn` task spawning with `CancelTurn` (`CancellationToken`) and
 //! `SteerTurn` channels, monotonic `batch_seq` `TurnEvents` buffering and
 //! automatic unacked batch replay across WebSocket reconnects, `TurnCheckpoint`
-//! and `TurnComplete` settlement, `DrainNode` graceful eviction, and multiplexed
-//! reverse loopback TCP tunnels (`TunnelOpen`, binary `TunnelDataHeader`, and
-//! `TunnelClose`).
+//! and `TurnComplete` settlement, non-blocking mid-turn `TurnJobRequest`
+//! execution, `ManageWorkload` lifecycle supervision via [`WorkloadRegistry`],
+//! `DrainNode` graceful eviction, and multiplexed reverse loopback TCP tunnels
+//! (`TunnelOpen`, binary `TunnelDataHeader`, and `TunnelClose`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -28,15 +31,293 @@ use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
 use vesper_proto::runner_node::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats,
     NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
-    ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, WorkloadState,
+    ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobRequest,
+    TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
 };
 
 use crate::enroll::{default_node_backends, detect_hostname, validate_node_token};
 use crate::error::NodeError;
 pub use crate::executor::{
-    BoxTurnFuture, ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutionContext,
-    TurnExecutor, TurnSettlement,
+    BoxTurnFuture, NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig,
+    TurnExecutionContext, TurnExecutor, TurnSettlement,
 };
+
+/// Parses Linux `/sys/class/power_supply` directory entries into [`NodePowerState`].
+#[must_use]
+pub(crate) fn probe_sysfs_power_supply(power_supply_dir: &Path) -> NodePowerState {
+    let Ok(entries) = std::fs::read_dir(power_supply_dir) else {
+        return NodePowerState::Unknown;
+    };
+
+    let mut saw_mains_online = false;
+    let mut saw_mains_offline = false;
+    let mut saw_battery_discharging = false;
+    let mut saw_battery_plugged = false;
+
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(supply_type_raw) = std::fs::read_to_string(dir.join("type")) else {
+            continue;
+        };
+        let supply_type = supply_type_raw.trim();
+        if supply_type.eq_ignore_ascii_case("Mains") {
+            if let Ok(online_raw) = std::fs::read_to_string(dir.join("online")) {
+                match online_raw.trim() {
+                    "1" => saw_mains_online = true,
+                    "0" => saw_mains_offline = true,
+                    _ => {}
+                }
+            }
+        } else if supply_type.eq_ignore_ascii_case("Battery")
+            && let Ok(status_raw) = std::fs::read_to_string(dir.join("status"))
+        {
+            let status = status_raw.trim();
+            if status.eq_ignore_ascii_case("Discharging") {
+                saw_battery_discharging = true;
+            } else if status.eq_ignore_ascii_case("Charging")
+                || status.eq_ignore_ascii_case("Full")
+                || status.eq_ignore_ascii_case("Not charging")
+            {
+                saw_battery_plugged = true;
+            }
+        }
+    }
+
+    if saw_mains_online {
+        NodePowerState::Ac
+    } else if saw_battery_discharging || saw_mains_offline {
+        NodePowerState::Battery
+    } else if saw_battery_plugged {
+        NodePowerState::Ac
+    } else {
+        NodePowerState::Unknown
+    }
+}
+
+/// Parses `pmset -g batt` stdout on macOS into [`NodePowerState`].
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn parse_pmset_batt_output(output: &str) -> NodePowerState {
+    if output.contains("Battery Power") {
+        NodePowerState::Battery
+    } else if output.contains("AC Power") {
+        NodePowerState::Ac
+    } else {
+        NodePowerState::Unknown
+    }
+}
+
+/// Dynamically probes the host's current AC/battery power state.
+///
+/// Checks `RUNNER_POWER_STATE` (`"ac"` / `"battery"` / `"unknown"`) first, then
+/// inspects `/sys/class/power_supply` on Linux or `pmset -g batt` on macOS,
+/// falling back to [`NodePowerState::Unknown`].
+#[must_use]
+pub fn detect_host_power_state() -> NodePowerState {
+    if let Ok(raw) = std::env::var("RUNNER_POWER_STATE") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ac" => return NodePowerState::Ac,
+            "battery" => return NodePowerState::Battery,
+            "unknown" => return NodePowerState::Unknown,
+            _ => {}
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        probe_sysfs_power_supply(Path::new("/sys/class/power_supply"))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        match std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                parse_pmset_batt_output(&txt)
+            }
+            _ => NodePowerState::Unknown,
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        NodePowerState::Unknown
+    }
+}
+
+/// Tracked runtime record for a managed auxiliary workload inside [`WorkloadRegistry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkloadEntry {
+    pub spec: WorkloadSpec,
+    pub state: WorkloadState,
+    pub endpoints: BTreeMap<String, String>,
+    pub message: Option<String>,
+}
+
+impl WorkloadEntry {
+    #[must_use]
+    pub fn to_status_frame(&self) -> ClientFrame {
+        ClientFrame::WorkloadStatus {
+            workload_id: self.spec.workload_id.clone(),
+            kind: self.spec.kind,
+            state: self.state,
+            endpoints: self.endpoints.clone(),
+            message: self.message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct WorkloadRegistryInner {
+    entries: BTreeMap<String, WorkloadEntry>,
+    registered_endpoints: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Thread-safe registry tracking active auxiliary workloads, lifecycle states,
+/// and exposed loopback endpoints on a compute node.
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadRegistry {
+    inner: Arc<RwLock<WorkloadRegistryInner>>,
+}
+
+impl WorkloadRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers or updates a named endpoint (e.g. `"http"` -> `"127.0.0.1:8080"` or
+    /// `"8080"` -> `"127.0.0.1:8080"`) for `workload_id`.
+    ///
+    /// If `workload_id` is already managed in the registry, updates its endpoints
+    /// in place and returns its updated [`ClientFrame::WorkloadStatus`]. If called
+    /// before `ManageWorkload(Start)` arrives, retains the endpoint mapping so it is
+    /// included when the workload starts.
+    pub fn register_workload_endpoint(
+        &self,
+        workload_id: &str,
+        name: impl Into<String>,
+        endpoint: impl Into<String>,
+    ) -> Option<ClientFrame> {
+        let id = workload_id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let endpoint_name = name.into();
+        let endpoint_val = endpoint.into();
+
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard
+            .registered_endpoints
+            .entry(id.to_string())
+            .or_default()
+            .insert(endpoint_name.clone(), endpoint_val.clone());
+
+        if let Some(entry) = guard.entries.get_mut(id) {
+            entry.endpoints.insert(endpoint_name, endpoint_val);
+            return Some(entry.to_status_frame());
+        }
+        None
+    }
+
+    /// Applies a [`WorkloadAction`] (`Start`, `Restart`, or `Stop`) for `spec`
+    /// and returns the resulting [`ClientFrame::WorkloadStatus`].
+    pub fn handle_manage_workload(
+        &self,
+        action: WorkloadAction,
+        spec: WorkloadSpec,
+    ) -> ClientFrame {
+        let id = spec.workload_id.trim().to_string();
+        if id.is_empty() {
+            return ClientFrame::WorkloadStatus {
+                workload_id: spec.workload_id,
+                kind: spec.kind,
+                state: WorkloadState::Failed,
+                endpoints: BTreeMap::new(),
+                message: Some("workload_id must not be empty".to_string()),
+            };
+        }
+
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        match action {
+            WorkloadAction::Start | WorkloadAction::Restart => {
+                let mut endpoints = guard
+                    .registered_endpoints
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default();
+
+                for &port in &spec.exposed_ports {
+                    if port > 0 {
+                        endpoints
+                            .entry(port.to_string())
+                            .or_insert_with(|| format!("127.0.0.1:{port}"));
+                    }
+                }
+                if let Some(cfg_port) = spec
+                    .config
+                    .get("port")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p > 0)
+                {
+                    endpoints
+                        .entry(cfg_port.to_string())
+                        .or_insert_with(|| format!("127.0.0.1:{cfg_port}"));
+                }
+
+                let msg = match action {
+                    WorkloadAction::Start => "workload started",
+                    WorkloadAction::Restart => "workload restarted",
+                    WorkloadAction::Stop => "workload stopped",
+                };
+                let entry = WorkloadEntry {
+                    spec,
+                    state: WorkloadState::Running,
+                    endpoints,
+                    message: Some(msg.to_string()),
+                };
+                let frame = entry.to_status_frame();
+                guard.entries.insert(id, entry);
+                frame
+            }
+            WorkloadAction::Stop => {
+                guard.registered_endpoints.remove(&id);
+                let entry = WorkloadEntry {
+                    spec,
+                    state: WorkloadState::Stopped,
+                    endpoints: BTreeMap::new(),
+                    message: Some("workload stopped".to_string()),
+                };
+                let frame = entry.to_status_frame();
+                guard.entries.insert(id, entry);
+                frame
+            }
+        }
+    }
+
+    /// Returns a snapshot of `workload_id` if present in the registry.
+    #[must_use]
+    pub fn get(&self, workload_id: &str) -> Option<WorkloadEntry> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.entries.get(workload_id.trim()).cloned()
+    }
+
+    /// Lists all workloads currently in `Starting` or `Running` state.
+    #[must_use]
+    pub fn list_active(&self) -> Vec<WorkloadEntry> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .entries
+            .values()
+            .filter(|e| matches!(e.state, WorkloadState::Starting | WorkloadState::Running))
+            .cloned()
+            .collect()
+    }
+}
 
 /// Encodes a [`TunnelDataHeader`] and binary payload slice into a single WebSocket
 /// binary frame (`[4-byte big-endian header JSON length][UTF-8 header JSON][payload]`).
@@ -305,6 +586,7 @@ enum InternalMsg {
         lease_id: String,
         result: Result<TurnSettlement, NodeError>,
     },
+    JobResult(TurnJobResult),
     TunnelText(ClientFrame),
     TunnelBinary(Vec<u8>),
     TunnelClosed {
@@ -395,15 +677,17 @@ impl SessionState {
             },
         };
 
-        self.pending_settlements
-            .push_back(ClientFrame::TurnCheckpoint {
-                turn_id: turn_id.clone(),
-                run_id: run_id.clone(),
-                lease_id: lease_id.clone(),
-                checkpoint_branch: settlement.checkpoint_branch.clone(),
-                commit_sha: settlement.commit_sha,
-                error: settlement.checkpoint_error,
-            });
+        if settlement.commit_sha.is_some() || settlement.checkpoint_error.is_some() {
+            self.pending_settlements
+                .push_back(ClientFrame::TurnCheckpoint {
+                    turn_id: turn_id.clone(),
+                    run_id: run_id.clone(),
+                    lease_id: lease_id.clone(),
+                    checkpoint_branch: settlement.checkpoint_branch.clone(),
+                    commit_sha: settlement.commit_sha,
+                    error: settlement.checkpoint_error,
+                });
+        }
         self.pending_settlements
             .push_back(ClientFrame::TurnComplete {
                 turn_id,
@@ -426,6 +710,7 @@ pub struct NodeLinkClient {
     config: NodeLinkConfig,
     ws_url: Url,
     executor: Arc<dyn TurnExecutor>,
+    workloads: WorkloadRegistry,
     drained_tx: watch::Sender<bool>,
     drained_rx: watch::Receiver<bool>,
     active_slots_tx: watch::Sender<u32>,
@@ -449,11 +734,45 @@ impl NodeLinkClient {
             config: cfg,
             ws_url,
             executor,
+            workloads: WorkloadRegistry::new(),
             drained_tx,
             drained_rx,
             active_slots_tx,
             active_slots_rx,
         })
+    }
+
+    #[must_use]
+    pub fn with_workload_registry(mut self, workloads: WorkloadRegistry) -> Self {
+        self.workloads = workloads;
+        self
+    }
+
+    /// Returns a reference to this node's [`WorkloadRegistry`].
+    #[must_use]
+    pub fn workloads(&self) -> &WorkloadRegistry {
+        &self.workloads
+    }
+
+    /// Registers or updates an exposed loopback endpoint on a managed workload.
+    pub fn register_workload_endpoint(
+        &self,
+        workload_id: &str,
+        name: impl Into<String>,
+        endpoint: impl Into<String>,
+    ) -> Option<ClientFrame> {
+        self.workloads
+            .register_workload_endpoint(workload_id, name, endpoint)
+    }
+
+    /// Applies a [`WorkloadAction`] (`Start`, `Restart`, or `Stop`) to this node's
+    /// [`WorkloadRegistry`] and returns the corresponding [`ClientFrame::WorkloadStatus`].
+    pub fn handle_manage_workload(
+        &self,
+        action: WorkloadAction,
+        spec: WorkloadSpec,
+    ) -> ClientFrame {
+        self.workloads.handle_manage_workload(action, spec)
     }
 
     /// Subscribes to drain completion (`true` once the node enters draining mode
@@ -473,6 +792,19 @@ impl NodeLinkClient {
     #[must_use]
     pub fn ws_url(&self) -> &Url {
         &self.ws_url
+    }
+
+    fn effective_power_state(&self) -> NodePowerState {
+        let has_env_override = std::env::var("RUNNER_POWER_STATE")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        if has_env_override || self.config.power_state == NodePowerState::Unknown {
+            let probed = detect_host_power_state();
+            if probed != NodePowerState::Unknown {
+                return probed;
+            }
+        }
+        self.config.power_state
     }
 
     /// Runs the outbound WebSocket Node Link loop with automatic reconnect and
@@ -572,7 +904,7 @@ impl NodeLinkClient {
             capabilities: self.config.capabilities.clone(),
             slot_limit: self.config.slot_limit,
             active_slots,
-            power_state: self.config.power_state,
+            power_state: self.effective_power_state(),
             ac_only: self.config.ac_only,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
             disk_stats: self.config.disk_stats.clone(),
@@ -653,7 +985,7 @@ impl NodeLinkClient {
             send_client_frame(&mut ws_write, &frame).await?;
         }
 
-        // Flush any TurnCheckpoint / TurnComplete settlements buffered while disconnected.
+        // Flush any TurnCheckpoint / TurnComplete / TurnJobResult settlements buffered while disconnected.
         flush_pending_settlements(&mut ws_write, state).await?;
 
         let hb_period = self
@@ -691,6 +1023,7 @@ impl NodeLinkClient {
                                     state,
                                     &mut tunnels,
                                     internal_tx,
+                                    shutdown,
                                     &mut ws_write,
                                 )
                                 .await?;
@@ -739,11 +1072,12 @@ impl NodeLinkClient {
             node_id: self.config.node_id.clone(),
             active_slots,
             slot_limit: self.config.slot_limit,
-            power_state: self.config.power_state,
+            power_state: self.effective_power_state(),
             ac_only: self.config.ac_only,
             disk_stats: self.config.disk_stats.clone(),
             running_turn_ids,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
+            capabilities: self.config.capabilities.clone(),
         }
     }
 
@@ -753,6 +1087,7 @@ impl NodeLinkClient {
         state: &mut SessionState,
         tunnels: &mut BTreeMap<String, ActiveTunnelHandle>,
         internal_tx: &mpsc::UnboundedSender<InternalMsg>,
+        session_cancel: &CancellationToken,
         ws_write: &mut S,
     ) -> Result<(), NodeError>
     where
@@ -813,14 +1148,8 @@ impl NodeLinkClient {
                 }
                 Ok(())
             }
-            ServerFrame::ManageWorkload { action: _, spec } => {
-                let status = ClientFrame::WorkloadStatus {
-                    workload_id: spec.workload_id,
-                    kind: spec.kind,
-                    state: WorkloadState::Failed,
-                    endpoints: BTreeMap::new(),
-                    message: Some("workload supervisor not enabled on this node".to_string()),
-                };
+            ServerFrame::ManageWorkload { action, spec } => {
+                let status = self.handle_manage_workload(action, spec);
                 send_client_frame(ws_write, &status).await
             }
             ServerFrame::DrainNode {
@@ -844,7 +1173,51 @@ impl NodeLinkClient {
                 }
                 Ok(())
             }
+            ServerFrame::TurnJobRequest(req) => {
+                self.spawn_turn_job(req, state, internal_tx, session_cancel);
+                Ok(())
+            }
         }
+    }
+
+    fn spawn_turn_job(
+        &self,
+        req: TurnJobRequest,
+        state: &SessionState,
+        internal_tx: &mpsc::UnboundedSender<InternalMsg>,
+        session_cancel: &CancellationToken,
+    ) {
+        let executor = Arc::clone(&self.executor);
+        let tx = internal_tx.clone();
+        let job_cancel = CancellationToken::new();
+
+        let shutdown_tok = session_cancel.clone();
+        let turn_tok = req
+            .turn_id
+            .as_deref()
+            .and_then(|tid| state.active_turns.get(tid))
+            .map(|h| h.cancel.clone());
+        let bridge_cancel = job_cancel.clone();
+        let cancel_watcher = tokio::spawn(async move {
+            match turn_tok {
+                Some(t_cancel) => {
+                    tokio::select! {
+                        () = shutdown_tok.cancelled() => bridge_cancel.cancel(),
+                        () = t_cancel.cancelled() => bridge_cancel.cancel(),
+                    }
+                }
+                None => {
+                    shutdown_tok.cancelled().await;
+                    bridge_cancel.cancel();
+                }
+            }
+        });
+
+        tokio::spawn(async move {
+            let res = executor.execute_turn_job(req, job_cancel).await;
+            cancel_watcher.abort();
+            let _ = tx.send(InternalMsg::JobResult(res));
+        });
     }
 
     async fn handle_assign_turn<S>(
@@ -872,7 +1245,7 @@ impl NodeLinkClient {
             return send_client_frame(ws_write, &reject).await;
         }
 
-        if self.config.ac_only && self.config.power_state == NodePowerState::Battery {
+        if self.config.ac_only && self.effective_power_state() == NodePowerState::Battery {
             let reject = ClientFrame::LeaseReject {
                 turn_id,
                 run_id,
@@ -1001,6 +1374,11 @@ fn drain_offline_internal_msgs(
             } => {
                 state.enqueue_turn_settlement(turn_id, run_id, lease_id, result);
             }
+            InternalMsg::JobResult(res) => {
+                state
+                    .pending_settlements
+                    .push_back(ClientFrame::TurnJobResult(res));
+            }
             InternalMsg::TunnelText(_)
             | InternalMsg::TunnelBinary(_)
             | InternalMsg::TunnelClosed { .. } => {}
@@ -1035,6 +1413,12 @@ where
             result,
         } => {
             state.enqueue_turn_settlement(turn_id, run_id, lease_id, result);
+            flush_pending_settlements(ws_write, state).await
+        }
+        InternalMsg::JobResult(res) => {
+            state
+                .pending_settlements
+                .push_back(ClientFrame::TurnJobResult(res));
             flush_pending_settlements(ws_write, state).await
         }
         InternalMsg::TunnelText(frame) => send_client_frame(ws_write, &frame).await,

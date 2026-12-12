@@ -1,12 +1,12 @@
 # Vesper Google Cloud GKE Production Overlay (`deploy/charts/overlays/values-gke.yaml`)
 #
 # Targets separated Two-Plane Vesper deployments on Google Kubernetes Engine (GKE):
-#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#   - Plane 1 (`controlPlane`): single-writer `vesper serve` backed by
 #     Cloud SQL for PostgreSQL 17 or AlloyDB (`existingSecret`), `premium-rwo`
 #     PD-SSD blob storage, GKE Workload Identity (`gkeServiceAccount`), and
 #     Kubernetes Gateway API `HTTPRoute` + `GCPBackendPolicy` (`timeoutSec: 3600`,
 #     overriding GKE's default 30s backend timeout for SSE and WebSockets).
-#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled onto
+#   - Plane 2 (`runner`): zero-DB, zero-secret compute pool scheduled onto
 #     GKE Standard node pools created with `--enable-nested-virtualization` (N2 / C3).
 #
 # GKE Autopilot vs. GKE Standard architecture note:
@@ -23,12 +23,13 @@
 #     -f deploy/charts/overlays/values-gke.yaml
 #
 # Usage (Standalone split-plane installs):
-#   yq '.vesperControlPlane' deploy/charts/overlays/values-gke.yaml | \
+#   yq '.controlPlane' deploy/charts/overlays/values-gke.yaml | \
 #     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
-#   yq '.vesperRunner' deploy/charts/overlays/values-gke.yaml | \
+#   yq '.runner' deploy/charts/overlays/values-gke.yaml | \
 #     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
 
-vesperControlPlane:
+controlPlane:
+  enabled: true
   replicaCount: 1
 
   publicUrl: "https://vesper.gke.example.com"
@@ -104,9 +105,13 @@ vesperControlPlane:
       memory: "4Gi"
 
 # Plane 2: Zero-DB, Zero-Secret Compute Runner Pool on GKE Standard (Nested Virt)
-# Never pass control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
-vesperRunner:
+# Never pass control-plane database, blob-store, or master secret-key env vars to `runner`.
+runner:
+  enabled: true
   replicaCount: 2
+
+  controlPlane:
+    serverUrl: "https://vesper.gke.example.com"
 
   serviceAccount:
     create: true

@@ -1,11 +1,11 @@
 # Vesper AWS EKS Production Overlay (`deploy/charts/overlays/values-eks.yaml`)
 #
 # Targets separated Two-Plane Vesper deployments on Amazon EKS:
-#   - Plane 1 (`vesperControlPlane`): single-writer `vesper serve` backed by
+#   - Plane 1 (`controlPlane`): single-writer `vesper serve` backed by
 #     Amazon RDS for PostgreSQL 17, `gp3` EBS ReadWriteOnce blob storage, AWS
 #     IAM Roles for Service Accounts (IRSA), and AWS Load Balancer Controller
 #     ALB HTTPS Ingress with `idle_timeout.timeout_seconds=3600` for SSE/WebSockets.
-#   - Plane 2 (`vesperRunner`): zero-DB, zero-secret compute pool scheduled onto
+#   - Plane 2 (`runner`): zero-DB, zero-secret compute pool scheduled onto
 #     Karpenter bare-metal (`c7g.metal` / `m7i.metal`) KVM nodes (with an optional
 #     secondary EC2 Spot `bwrap` pool profile below).
 #
@@ -15,12 +15,14 @@
 #     -f deploy/charts/overlays/values-eks.yaml
 #
 # Usage (Standalone split-plane installs):
-#   yq '.vesperControlPlane' deploy/charts/overlays/values-eks.yaml | \
+#   yq '.controlPlane' deploy/charts/overlays/values-eks.yaml | \
 #     helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
-#   yq '.vesperRunner' deploy/charts/overlays/values-eks.yaml | \
+#   yq '.runner' deploy/charts/overlays/values-eks.yaml | \
 #     helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
 
-vesperControlPlane:
+controlPlane:
+  enabled: true
+
   # Single-writer invariant: in-process realtime Hub, background workers, and RWO blob store.
   replicaCount: 1
 
@@ -93,9 +95,13 @@ vesperControlPlane:
 # Plane 2: Zero-DB, Zero-Secret Compute Runner Pool on EKS
 # Supply the one-time `vre_...` enrollment token via a pre-created Kubernetes Secret
 # (e.g., `vesper-runner-enrollment` synced from AWS Secrets Manager). Never pass
-# control-plane database, blob-store, or master secret-key env vars to `vesperRunner`.
-vesperRunner:
+# control-plane database, blob-store, or master secret-key env vars to `runner`.
+runner:
+  enabled: true
   replicaCount: 2
+
+  controlPlane:
+    serverUrl: "https://vesper.eks.example.com"
 
   serviceAccount:
     create: true

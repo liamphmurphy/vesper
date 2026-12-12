@@ -5,13 +5,14 @@
 //! [`CancellationToken`] and flips the shared [`watch::Sender<bool>`] shutdown
 //! signal, then joins cleanly within a bounded shutdown timeout.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio::sync::{mpsc, watch};
@@ -19,13 +20,20 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::blob;
+use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::githubpr::{self, ApprovalSyncer, GitHubPrError, Revealer};
-use vesper_proto::runner_node::NodeAdminState;
-use vesper_realtime::node_lease::NodeLeaseCoordinator;
+use vesper_harness::agentdef::{HARNESS_LOCAL, HARNESSES, Mode, Resolved};
+use vesper_proto::local_runner::{LocalPolicyMode, TurnOfferPayload};
+use vesper_proto::runner_node::{
+    NodePowerState, RepoCheckoutSpec, ServerFrame, TurnJobKind, TurnJobRequest,
+};
+use vesper_realtime::local_lease::{LeaseError, LocalLeaseCoordinator};
+use vesper_realtime::node_lease::{ConnectedNodeSnapshot, NodeLeaseCoordinator};
 use vesper_runner::agents::store::{
     CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
 };
+use vesper_runner::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 use vesper_runner::engine::chat_suggestions::{CHAT_SUGGESTION_ICONS, parse_chat_suggestions};
 use vesper_runner::engine::mail_triage::{
     MAIL_TRIAGE_BATCH_SIZE, MAIL_TRIAGE_STALE, MAX_TRIAGE_ATTEMPTS, build_mail_triage_prompt,
@@ -34,19 +42,37 @@ use vesper_runner::engine::mail_triage::{
 use vesper_runner::engine::runner_sweep::{
     STALE_CHAT_ATTACHMENT_AGE, STALE_LINK_PREVIEW_AGE, TEMPORARY_CHAT_TTL,
 };
-use vesper_runner::engine::turn_compiler::{CompileTurnInput, TurnCompiler};
+use vesper_runner::engine::turn_compiler::{
+    CompileTurnInput, TurnCompiler, format_mcp_url, normalize_backend,
+};
+use vesper_runner::prgates::config::parse_repo_config_json;
 use vesper_runner::runs::learning_advance::advance_learning_courses;
 use vesper_runner::runs::workflow::WorkflowEngine;
+use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::models::RunTurn;
+use vesper_runner::store::node_scheduler::{
+    NodeScheduleRequirements, claim_turn_for_eligible_node, release_node_turn_slot,
+    select_runner_node_for_turn,
+};
+use vesper_runner::store::pr_gates::claim_next_pr_gate_job;
+use vesper_runner::store::skill_mining::{
+    MAX_PENDING_AUTO_MINED, ProposeRequest, SkillMiningStore, build_extraction_prompt,
+    fingerprint_of, parse_extraction_response,
+};
+use vesper_runner::store::subagent_jobs::claim_next_subagent_job;
 use vesper_runner::store::{
-    chat as qc, chat_suggestions as qcs, mail as qmail, runner as qr, runs as qruns,
+    chat as qc, chat_suggestions as qcs, mail as qmail, repositories as qrepo, runner as qr,
+    runs as qruns,
 };
 
 const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const MAIL_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const SCHEDULE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const ORCHESTRATOR_POLL_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(not(test))]
 const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const NODE_TURN_CLAIM_TTL_SECS: i64 = 90;
 const CHAT_GC_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const LISTEN_BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -62,6 +88,7 @@ pub struct WorkerDeps {
     pub runs: Arc<vesper_runner::runs::Service>,
     pub pr_sync_interval_secs: i64,
     pub memory_consolidate_interval_secs: i64,
+    pub enable_local_disk_folder_sync: bool,
     pub cancel: CancellationToken,
 }
 
@@ -78,6 +105,8 @@ impl Revealer for SecretsRevealer {
         Box::pin(async move { self.0.reveal(ws, &name).await.map_err(GitHubPrError::from) })
     }
 }
+
+type SharedLocalLeases = Arc<StdRwLock<Option<Arc<LocalLeaseCoordinator>>>>;
 
 struct NodeDispatchContext {
     pool: PgPool,
@@ -101,6 +130,8 @@ pub struct AppWorkers {
     mail: Option<Arc<vesper_comms::mail::service::Service>>,
     push: Option<Arc<vesper_realtime::push::Service>>,
     node_dispatch: Option<NodeDispatchContext>,
+    local_leases_slot: SharedLocalLeases,
+    node_wake_tx: Option<watch::Sender<u64>>,
 }
 
 impl AppWorkers {
@@ -137,6 +168,7 @@ impl AppWorkers {
             let folder_sync = Arc::new(vesper_knowledge::wiki::FolderSyncService::new(sync_wiki));
             let loop_sync = Arc::clone(&folder_sync);
 
+            let enable_local_disk_folder_sync = deps.enable_local_disk_folder_sync;
             let vault_cancel = cancel.clone();
             let sync_cancel = cancel.clone();
             let handle = match std::thread::Builder::new()
@@ -147,10 +179,14 @@ impl AppWorkers {
                         .build()
                     {
                         Ok(rt) => rt.block_on(async move {
-                            tokio::join!(
-                                vault_wiki.run_vault_worker(vault_cancel),
-                                loop_sync.run_loop(sync_cancel),
-                            );
+                            if enable_local_disk_folder_sync {
+                                tokio::join!(
+                                    vault_wiki.run_vault_worker(vault_cancel),
+                                    loop_sync.run_loop(sync_cancel),
+                                );
+                            } else {
+                                vault_wiki.run_vault_worker(vault_cancel).await;
+                            }
                         }),
                         Err(err) => {
                             tracing::warn!(err = %err, "failed to build wiki workers runtime");
@@ -228,6 +264,8 @@ impl AppWorkers {
         }
 
         let (node_wake_tx, node_wake_rx) = watch::channel::<u64>(0);
+        let node_wake_tx_handle = node_wake_tx.clone();
+        let local_leases_slot: SharedLocalLeases = Arc::new(StdRwLock::new(None));
         let node_dispatch = NodeDispatchContext {
             pool: deps.pool.clone(),
             blobs: Arc::clone(&deps.blobs),
@@ -423,13 +461,31 @@ impl AppWorkers {
             mail: Some(mail_svc),
             push: Some(push_svc),
             node_dispatch: Some(node_dispatch),
+            local_leases_slot,
+            node_wake_tx: Some(node_wake_tx_handle),
         }
     }
 
-    /// Attaches a [`NodeLeaseCoordinator`] to `AppWorkers` (Wave 2 1.1b), spawning
-    /// the background control-plane dispatcher that queue-ifies pending
-    /// `mail_triage_queue`, `war_room`, and `chat_suggestions` items and compiles +
-    /// assigns queued turns onto connected runner nodes via [`TurnCompiler`].
+    /// Attaches a [`LocalLeaseCoordinator`] (`vesper-tui --local`) so `AppWorkers`
+    /// compiles and offers pending turns directly to attached local TUI sessions
+    /// and skips scheduling leased chats onto mesh compute nodes.
+    #[must_use]
+    pub fn with_local_leases(self, local_leases: Arc<LocalLeaseCoordinator>) -> Self {
+        if let Ok(mut guard) = self.local_leases_slot.write() {
+            *guard = Some(local_leases);
+        }
+        if let Some(tx) = &self.node_wake_tx {
+            tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
+        self
+    }
+
+    /// Attaches a [`NodeLeaseCoordinator`] to `AppWorkers` (Wave 2 1.1b / Track 2b),
+    /// spawning the background control-plane dispatcher that queue-ifies pending
+    /// `mail_triage_queue`, multi-phase `war_room`, `chat_suggestions`, and
+    /// `skill_mining_jobs` items, dispatches `local_leases` and mid-turn
+    /// `TurnJobRequest`s, and schedules turns onto connected runner nodes via
+    /// [`vesper_runner::store::node_scheduler`] + [`TurnCompiler`].
     #[must_use]
     pub fn with_node_leases(
         mut self,
@@ -440,6 +496,7 @@ impl AppWorkers {
             let compiler =
                 TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
                     .with_blobs(ctx.blobs, ctx.artifact_bucket);
+            let local_leases_slot = Arc::clone(&self.local_leases_slot);
             let cancel = self.cancel.clone();
             self.tasks.push((
                 "node-turn-dispatcher",
@@ -448,6 +505,7 @@ impl AppWorkers {
                         ctx.pool,
                         compiler,
                         leases,
+                        local_leases_slot,
                         NODE_DISPATCH_POLL_INTERVAL,
                         ctx.wake_rx,
                         cancel,
@@ -602,7 +660,16 @@ fn should_wake_node_dispatcher(channel: &str, payload: &str) -> bool {
     if channel == "vesper_work" {
         return matches!(
             payload,
-            "run" | "turn" | "scheduled_task" | "mail_triage" | "war_room" | "chat_suggestions"
+            "run"
+                | "turn"
+                | "scheduled_task"
+                | "mail_triage"
+                | "war_room"
+                | "chat_suggestions"
+                | "skill_mining"
+                | "subagent_job"
+                | "pr_gate_job"
+                | "push_request"
         );
     }
     if channel != "vesper_changes" {
@@ -618,7 +685,13 @@ fn should_wake_node_dispatcher(channel: &str, payload: &str) -> bool {
     };
     matches!(
         parsed.typ.as_str(),
-        "run.updated" | "chat.updated" | "approval.updated" | "war_room.updated" | "mail.updated"
+        "run.updated"
+            | "chat.updated"
+            | "approval.updated"
+            | "war_room.updated"
+            | "mail.updated"
+            | "skill_mining.updated"
+            | "push_request.updated"
     )
 }
 
@@ -629,70 +702,83 @@ async fn run_control_plane_listener(
     node_wake: watch::Sender<u64>,
     cancel: CancellationToken,
 ) {
-    let mut backoff = LISTEN_BACKOFF_MIN;
-    while !cancel.is_cancelled() {
-        let connected = tokio::select! {
-            () = cancel.cancelled() => return,
-            res = async {
-                let mut l = PgListener::connect_with(&pool).await?;
-                l.eager_reconnect(false);
-                l.listen_all(["vesper_changes", "vesper_work"]).await?;
-                Ok::<_, sqlx::Error>(l)
-            } => res,
-        };
-        match connected {
-            Ok(mut listener) => {
-                backoff = LISTEN_BACKOFF_MIN;
-                // Catch up on any state changes committed before LISTEN took effect
-                // or while reconnecting after a dropped connection.
-                signal(&schedule_wake);
-                signal(&orchestrator_wake);
-                node_wake.send_modify(|v| *v = v.wrapping_add(1));
-                loop {
-                    let next = tokio::select! {
-                        () = cancel.cancelled() => return,
-                        msg = listener.try_recv() => msg,
-                    };
-                    match next {
-                        Ok(Some(n)) => {
-                            let (sched, orch) =
-                                classify_control_plane_notify(n.channel(), n.payload());
-                            if sched {
-                                signal(&schedule_wake);
+    // Use a dedicated 1-connection pool so `PgListener` never permanently consumes a
+    // slot from the shared application `PgPool` on small vCPU hosts or test pools.
+    let listener_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .connect_lazy_with((*pool.connect_options()).clone());
+
+    async {
+        let mut backoff = LISTEN_BACKOFF_MIN;
+        while !cancel.is_cancelled() {
+            let connected = tokio::select! {
+                () = cancel.cancelled() => return,
+                res = async {
+                    let mut l = PgListener::connect_with(&listener_pool).await?;
+                    l.eager_reconnect(false);
+                    l.listen_all(["vesper_changes", "vesper_work"]).await?;
+                    Ok::<_, sqlx::Error>(l)
+                } => res,
+            };
+            match connected {
+                Ok(mut listener) => {
+                    backoff = LISTEN_BACKOFF_MIN;
+                    // Catch up on any state changes committed before LISTEN took effect
+                    // or while reconnecting after a dropped connection.
+                    signal(&schedule_wake);
+                    signal(&orchestrator_wake);
+                    node_wake.send_modify(|v| *v = v.wrapping_add(1));
+                    loop {
+                        let next = tokio::select! {
+                            () = cancel.cancelled() => return,
+                            msg = listener.try_recv() => msg,
+                        };
+                        match next {
+                            Ok(Some(n)) => {
+                                let (sched, orch) =
+                                    classify_control_plane_notify(n.channel(), n.payload());
+                                if sched {
+                                    signal(&schedule_wake);
+                                }
+                                if orch {
+                                    signal(&orchestrator_wake);
+                                }
+                                if should_wake_node_dispatcher(n.channel(), n.payload()) {
+                                    node_wake.send_modify(|v| *v = v.wrapping_add(1));
+                                }
                             }
-                            if orch {
-                                signal(&orchestrator_wake);
+                            Ok(None) => break,
+                            Err(err) => {
+                                if !cancel.is_cancelled() {
+                                    tracing::debug!(err = %err, "control-plane PgListener disconnected; reconnecting");
+                                }
+                                break;
                             }
-                            if should_wake_node_dispatcher(n.channel(), n.payload()) {
-                                node_wake.send_modify(|v| *v = v.wrapping_add(1));
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(err) => {
-                            if !cancel.is_cancelled() {
-                                tracing::debug!(err = %err, "control-plane PgListener disconnected; reconnecting");
-                            }
-                            break;
                         }
                     }
                 }
-            }
-            Err(err) => {
-                if !cancel.is_cancelled() {
-                    tracing::debug!(
-                        err = %err,
-                        backoff_secs = backoff.as_secs(),
-                        "control-plane PgListener connect failed; backing off"
-                    );
+                Err(err) => {
+                    if !cancel.is_cancelled() {
+                        tracing::debug!(
+                            err = %err,
+                            backoff_secs = backoff.as_secs(),
+                            "control-plane PgListener connect failed; backing off"
+                        );
+                    }
                 }
             }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(backoff) => {}
+            }
+            backoff = backoff.saturating_mul(2).min(LISTEN_BACKOFF_MAX);
         }
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            () = tokio::time::sleep(backoff) => {}
-        }
-        backoff = backoff.saturating_mul(2).min(LISTEN_BACKOFF_MAX);
     }
+    .await;
+
+    listener_pool.close().await;
 }
 
 async fn run_scheduled_worker(
@@ -975,17 +1061,46 @@ enum ControlPlaneJobMeta {
         workspace_id: Uuid,
         user_id: Uuid,
     },
+    WarRoomEntry {
+        session_id: Uuid,
+        workspace_id: Uuid,
+        user_id: Uuid,
+        phase: String,
+        pipeline_all: bool,
+        persona_id: Option<Uuid>,
+        persona_name: String,
+        persona_color: String,
+        persona_role: String,
+        target_entry_id: Option<Uuid>,
+        target_persona: String,
+        model_used: String,
+        batch_size: usize,
+    },
+    SkillMining {
+        job_id: Uuid,
+        workspace_id: Uuid,
+        chat_id: Option<Uuid>,
+        source_kind: String,
+        space_id: Option<Uuid>,
+        persona_id: Option<Uuid>,
+        run_id: Option<Uuid>,
+        turn_id: Option<Uuid>,
+        source_event_id: String,
+        trigger_summary: String,
+        model_used: String,
+    },
 }
 
 async fn run_node_dispatcher_worker(
     pool: PgPool,
     compiler: TurnCompiler,
     leases: Arc<NodeLeaseCoordinator>,
+    local_leases_slot: SharedLocalLeases,
     interval: Duration,
     mut wake_rx: watch::Receiver<u64>,
     cancel: CancellationToken,
 ) {
-    dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+    dispatch_node_work_once(&pool, &compiler, &leases, &local_leases_slot, &cancel).await;
     let mut ticker = delayed_ticker(interval);
     loop {
         tokio::select! {
@@ -997,7 +1112,7 @@ async fn run_node_dispatcher_worker(
                 }
             }
         }
-        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &local_leases_slot, &cancel).await;
     }
 }
 
@@ -1005,11 +1120,19 @@ async fn dispatch_node_work_once(
     pool: &PgPool,
     compiler: &TurnCompiler,
     leases: &NodeLeaseCoordinator,
+    local_leases_slot: &SharedLocalLeases,
     cancel: &CancellationToken,
 ) {
     if cancel.is_cancelled() {
         return;
     }
+
+    let local_leases = local_leases_slot.read().ok().and_then(|g| g.clone());
+    let excluded_run_ids = if let Some(ll) = &local_leases {
+        dispatch_local_lease_turns(pool, compiler, ll, cancel).await
+    } else {
+        Vec::new()
+    };
 
     settle_control_plane_background_runs(pool).await;
 
@@ -1018,14 +1141,20 @@ async fn dispatch_node_work_once(
         return;
     }
 
+    for snap in &connected {
+        sync_connected_node_to_db(pool, snap).await;
+    }
+
     let _ = qr::requeue_interrupted(pool, None).await;
     let _ = qr::requeue_starting(pool, None).await;
 
-    let mut active_workspaces = std::collections::HashSet::new();
+    let connected_ids: Vec<String> = connected.iter().map(|s| s.node_id.clone()).collect();
+    dispatch_mid_turn_jobs(pool, compiler, leases, &connected_ids, cancel).await;
+
+    let mut active_workspaces = HashSet::new();
     for snap in &connected {
         if snap.admin_state.is_schedulable_for_new_runs()
-            && !(snap.ac_only
-                && snap.power_state == vesper_proto::runner_node::NodePowerState::Battery)
+            && !(snap.ac_only && snap.power_state == NodePowerState::Battery)
             && snap.effective_active_slots() < snap.slot_limit
         {
             active_workspaces.insert(snap.workspace_id);
@@ -1033,21 +1162,623 @@ async fn dispatch_node_work_once(
     }
 
     let now = Utc::now();
-    for ws_id in active_workspaces {
+    for &ws_id in &active_workspaces {
         if cancel.is_cancelled() {
             return;
         }
         enqueue_due_mail_triage_for_workspace(pool, ws_id, now).await;
         enqueue_queued_war_room_for_workspace(pool, ws_id).await;
         enqueue_due_chat_suggestions_for_workspace(pool, ws_id, now).await;
+        enqueue_due_skill_mining_for_workspace(pool, ws_id).await;
     }
 
-    for node in connected {
+    for &ws_id in &active_workspaces {
         if cancel.is_cancelled() {
             return;
         }
-        dispatch_turns_for_node(pool, compiler, leases, &node.node_id, cancel).await;
+        promote_queued_runs_via_scheduler(pool, ws_id, &connected, &excluded_run_ids, cancel).await;
     }
+
+    dispatch_turns_via_scheduler(
+        pool,
+        compiler,
+        leases,
+        &connected_ids,
+        &excluded_run_ids,
+        cancel,
+    )
+    .await;
+}
+
+async fn dispatch_local_lease_turns(
+    pool: &PgPool,
+    compiler: &TurnCompiler,
+    local_leases: &LocalLeaseCoordinator,
+    cancel: &CancellationToken,
+) -> Vec<Uuid> {
+    for (_chat_id, orphaned_turns) in local_leases.reap_expired() {
+        for raw_tid in orphaned_turns {
+            if let Ok(tid) = Uuid::parse_str(raw_tid.trim()) {
+                requeue_claimed_turn(pool, tid).await;
+            }
+        }
+    }
+
+    let active_chats: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT c.id, r.id, r.workspace_id \
+         FROM chat_sessions c \
+         JOIN runs r ON r.id = c.current_run_id \
+         WHERE r.mode = 'managed' AND r.state IN ('queued', 'starting', 'running') \
+         LIMIT 128",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut excluded_run_ids = Vec::new();
+    let renew_expires = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
+
+    for (chat_id, run_id, workspace_id) in active_chats {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Some(snap) = local_leases.snapshot(chat_id) else {
+            continue;
+        };
+        excluded_run_ids.push(run_id);
+
+        if !snap.active_turns.is_empty() {
+            let active_uuids: Vec<Uuid> = snap
+                .active_turns
+                .iter()
+                .filter_map(|t| Uuid::parse_str(t.trim()).ok())
+                .collect();
+            if !active_uuids.is_empty() {
+                let _ = sqlx::query(
+                    "UPDATE run_turns SET execution_expires_at = $2 \
+                     WHERE id = ANY($1::uuid[]) AND status = 'running'",
+                )
+                .bind(&active_uuids)
+                .bind(renew_expires)
+                .execute(pool)
+                .await;
+            }
+        }
+
+        let _ = sqlx::query(
+            "UPDATE runs SET state = 'running', runner_id = $2, updated_at = now() \
+             WHERE id = $1 AND state = 'queued'",
+        )
+        .bind(run_id)
+        .bind(&snap.lease_id)
+        .execute(pool)
+        .await;
+
+        let exec_token = Uuid::now_v7();
+        let claimed_turn: Option<RunTurn> = sqlx::query_as(
+            "UPDATE run_turns \
+             SET status = 'running', \
+                 process_started_at = now(), \
+                 execution_token = $2, \
+                 execution_expires_at = $3 \
+             WHERE id = ( \
+                 SELECT t.id FROM run_turns t \
+                 WHERE t.run_id = $1 \
+                   AND t.status = 'pending' \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM run_turns b \
+                       WHERE b.run_id = t.run_id AND b.status = 'running' \
+                   ) \
+                 ORDER BY t.seq ASC \
+                 FOR UPDATE SKIP LOCKED \
+                 LIMIT 1 \
+             ) \
+             RETURNING id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, \
+                       status, process_started_at, log_key, usage, effort, effort_level, \
+                       effort_reasons, execution_token, execution_expires_at, spoken",
+        )
+        .bind(run_id)
+        .bind(exec_token)
+        .bind(renew_expires)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+
+        let Some(turn) = claimed_turn else {
+            continue;
+        };
+
+        let Some(run) = qruns::get_run(pool, run_id, workspace_id)
+            .await
+            .ok()
+            .flatten()
+        else {
+            requeue_claimed_turn(pool, turn.id).await;
+            continue;
+        };
+
+        let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &turn, Some(chat_id));
+        compile_in.policy_mode = LocalPolicyMode::InteractivePrompt;
+        let compiled = match compiler.compile(compile_in).await {
+            Ok(spec) => spec,
+            Err(AppError::Conflict { message, .. }) => {
+                fail_non_retryable_turn(pool, &run, turn.id, &message).await;
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %chat_id,
+                    %run_id,
+                    turn_id = %turn.id,
+                    %err,
+                    "failed to compile turn for local_leases runner; requeuing"
+                );
+                requeue_claimed_turn(pool, turn.id).await;
+                continue;
+            }
+        };
+
+        match local_leases
+            .offer_turn(chat_id, TurnOfferPayload::from(&compiled))
+            .await
+        {
+            Ok(()) | Err(LeaseError::TurnAlreadyClaimed(_)) => {}
+            Err(err) => {
+                tracing::warn!(
+                    %chat_id,
+                    %run_id,
+                    turn_id = %turn.id,
+                    %err,
+                    "failed to offer compiled turn to local_leases runner; requeuing"
+                );
+                requeue_claimed_turn(pool, turn.id).await;
+            }
+        }
+    }
+
+    excluded_run_ids
+}
+
+async fn sync_connected_node_to_db(pool: &PgPool, snap: &ConnectedNodeSnapshot) {
+    let os = if snap.os.trim().is_empty() {
+        std::env::consts::OS
+    } else {
+        snap.os.trim()
+    };
+    let arch = if snap.arch.trim().is_empty() {
+        std::env::consts::ARCH
+    } else {
+        snap.arch.trim()
+    };
+    let name = if snap.name.trim().is_empty() {
+        snap.node_id.as_str()
+    } else {
+        snap.name.trim()
+    };
+    let slot_limit = i32::try_from(snap.slot_limit).unwrap_or(i32::MAX);
+    let active_slots = i32::try_from(snap.effective_active_slots()).unwrap_or(i32::MAX);
+    let disk_stats = serde_json::to_value(&snap.disk_stats).unwrap_or_else(|_| json!({}));
+    let fallback_hash = vesper_core::auth::hash_secret(&format!(
+        "ephemeral-node-lease:{}:{}",
+        snap.workspace_id, snap.node_id
+    ));
+
+    let _ = sqlx::query(
+        "INSERT INTO runner_nodes ( \
+            id, workspace_id, name, hostname, os, arch, backends, capabilities, \
+            slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
+            disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at \
+         ) VALUES ( \
+            $1, $2, $3, $4, $5, $6, $7, $8, \
+            $9, $10, $11, $12, $13, $14, \
+            $15, $16, $17, now(), $18, NULL \
+         ) \
+         ON CONFLICT (id) DO UPDATE SET \
+            backends = EXCLUDED.backends, \
+            capabilities = EXCLUDED.capabilities, \
+            slot_limit = EXCLUDED.slot_limit, \
+            active_slots = EXCLUDED.active_slots, \
+            power_state = EXCLUDED.power_state, \
+            ac_only = EXCLUDED.ac_only, \
+            state = EXCLUDED.state, \
+            tailscale_addrs = EXCLUDED.tailscale_addrs, \
+            disk_stats = EXCLUDED.disk_stats, \
+            version = EXCLUDED.version, \
+            last_heartbeat_at = GREATEST( \
+                COALESCE(runner_nodes.last_heartbeat_at, EXCLUDED.last_heartbeat_at), \
+                EXCLUDED.last_heartbeat_at \
+            ) \
+         WHERE runner_nodes.workspace_id = EXCLUDED.workspace_id \
+           AND runner_nodes.revoked_at IS NULL",
+    )
+    .bind(&snap.node_id)
+    .bind(snap.workspace_id)
+    .bind(name)
+    .bind(snap.hostname.trim())
+    .bind(os)
+    .bind(arch)
+    .bind(&snap.backends)
+    .bind(&snap.capabilities)
+    .bind(slot_limit)
+    .bind(active_slots)
+    .bind(snap.power_state.as_str())
+    .bind(snap.ac_only)
+    .bind(snap.admin_state.as_str())
+    .bind(&snap.tailscale_addrs)
+    .bind(disk_stats)
+    .bind(snap.version.trim())
+    .bind(&fallback_hash[..])
+    .bind(snap.last_heartbeat_at)
+    .execute(pool)
+    .await;
+}
+
+async fn dispatch_mid_turn_jobs(
+    pool: &PgPool,
+    compiler: &TurnCompiler,
+    leases: &NodeLeaseCoordinator,
+    connected_ids: &[String],
+    cancel: &CancellationToken,
+) {
+    if connected_ids.is_empty() || cancel.is_cancelled() {
+        return;
+    }
+
+    // 1. Mid-turn `subagent_jobs WHERE status = 'queued'`
+    let subagent_runs: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT r.id, r.workspace_id, coalesce(r.assigned_node_id, r.runner_id) \
+         FROM subagent_jobs sj \
+         JOIN runs r ON r.id = sj.run_id \
+         WHERE sj.status = 'queued' \
+           AND coalesce(r.assigned_node_id, r.runner_id) = ANY($1::text[]) \
+         LIMIT 32",
+    )
+    .bind(connected_ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for (run_id, workspace_id, node_id) in subagent_runs {
+        if cancel.is_cancelled() || !leases.is_node_connected(&node_id) {
+            continue;
+        }
+        let Some(run) = qruns::get_run(pool, run_id, workspace_id)
+            .await
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let active_turn_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM run_turns WHERE run_id = $1 AND status = 'running' \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+
+        while let Ok(Some(job)) = claim_next_subagent_job(pool, run_id).await {
+            let backend = normalize_backend(&run.harness);
+            let model = (!job.model.trim().is_empty())
+                .then(|| job.model.clone())
+                .or_else(|| (!run.model.trim().is_empty()).then(|| run.model.clone()));
+            let effort = (!job.effort.trim().is_empty()).then(|| job.effort.clone());
+            let mcp_url = format_mcp_url(compiler.public_url());
+            let mcp_token = mint_run_mcp_token(
+                pool,
+                run.agent_id,
+                run.id,
+                run.dispatched_by_user_id,
+                &format!("subagent {}", job.id),
+            )
+            .await;
+            let resolved_spec =
+                serde_json::from_value::<Resolved>(run.resolved_spec.clone()).unwrap_or_default();
+            let scopes: Vec<String> = resolved_spec
+                .scopes
+                .iter()
+                .filter(|s| matches!(s.mode, Mode::Allowed))
+                .map(|s| s.scope.clone())
+                .collect();
+            let credentials = compiler
+                .broker()
+                .broker_for_turn(workspace_id, &backend, &[], None)
+                .await
+                .unwrap_or_default();
+            let system_append = (!job.role.trim().is_empty())
+                .then(|| format!("You are acting in the role: {}.", job.role.trim()));
+
+            let req = TurnJobRequest {
+                job_id: job.id.to_string(),
+                run_id: run_id.to_string(),
+                turn_id: active_turn_id.map(|t| t.to_string()),
+                kind: TurnJobKind::Subagent,
+                payload: json!({
+                    "prompt": job.prompt,
+                    "backend": backend,
+                    "model": model,
+                    "effort": effort,
+                    "isolated": job.isolated,
+                    "mcp_url": mcp_url,
+                    "mcp_token": mcp_token,
+                    "system_append": system_append,
+                    "scopes": scopes,
+                    "credentials": credentials,
+                }),
+            };
+            if leases
+                .send_server_frame(&node_id, ServerFrame::TurnJobRequest(req))
+                .await
+                .is_err()
+            {
+                let _ = sqlx::query(
+                    "UPDATE subagent_jobs SET status = 'queued', started_at = NULL \
+                     WHERE id = $1 AND status = 'running'",
+                )
+                .bind(job.id)
+                .execute(pool)
+                .await;
+                break;
+            }
+        }
+    }
+
+    // 2. Mid-turn `pr_gate_jobs WHERE status = 'queued'`
+    let gate_runs: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT r.id, coalesce(r.assigned_node_id, r.runner_id) \
+         FROM pr_gate_jobs pj \
+         JOIN runs r ON r.id = pj.run_id \
+         WHERE pj.status = 'queued' \
+           AND coalesce(r.assigned_node_id, r.runner_id) = ANY($1::text[]) \
+         LIMIT 32",
+    )
+    .bind(connected_ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for (run_id, node_id) in gate_runs {
+        if cancel.is_cancelled() || !leases.is_node_connected(&node_id) {
+            continue;
+        }
+        let active_turn_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM run_turns WHERE run_id = $1 AND status = 'running' \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+
+        while let Ok(Some(job)) = claim_next_pr_gate_job(pool, run_id).await {
+            let payload = build_pr_gate_job_payload(pool, &job.op, &job.params).await;
+            let req = TurnJobRequest {
+                job_id: job.id.to_string(),
+                run_id: run_id.to_string(),
+                turn_id: active_turn_id.map(|t| t.to_string()),
+                kind: TurnJobKind::PrGate,
+                payload,
+            };
+            if leases
+                .send_server_frame(&node_id, ServerFrame::TurnJobRequest(req))
+                .await
+                .is_err()
+            {
+                let _ = sqlx::query(
+                    "UPDATE pr_gate_jobs SET status = 'queued' WHERE id = $1 AND status = 'running'",
+                )
+                .bind(job.id)
+                .execute(pool)
+                .await;
+                break;
+            }
+        }
+    }
+
+    // 3. `push_requests` awaiting branch staging (`state = 'staging' AND staging_ref IS NULL`)
+    #[derive(sqlx::FromRow)]
+    struct StagingCandidateRow {
+        pr_id: Uuid,
+        workspace_id: Uuid,
+        chat_id: Uuid,
+        run_id: Uuid,
+        turn_id: Option<Uuid>,
+        repo_url: String,
+        branch: String,
+        node_id: String,
+    }
+
+    let staging_candidates: Vec<StagingCandidateRow> = sqlx::query_as(
+        "SELECT pr.id AS pr_id, pr.workspace_id, pr.chat_id, r.id AS run_id, pr.turn_id, \
+                pr.repo_url, pr.branch, coalesce(r.assigned_node_id, r.runner_id) AS node_id \
+         FROM push_requests pr \
+         JOIN chat_sessions cs ON cs.id = pr.chat_id \
+         JOIN runs r ON r.id = coalesce(pr.run_id, cs.current_run_id) \
+         WHERE pr.state = 'staging' \
+           AND pr.staging_ref IS NULL \
+           AND coalesce(r.assigned_node_id, r.runner_id) = ANY($1::text[]) \
+         ORDER BY pr.created_at ASC \
+         LIMIT 32",
+    )
+    .bind(connected_ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for StagingCandidateRow {
+        pr_id,
+        workspace_id,
+        chat_id,
+        run_id,
+        turn_id,
+        repo_url,
+        branch,
+        node_id,
+    } in staging_candidates
+    {
+        if cancel.is_cancelled() || !leases.is_node_connected(&node_id) {
+            continue;
+        }
+        let staging_ref = vesper_dev::pushreq::staging_branch(pr_id);
+        let claimed: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE push_requests \
+             SET staging_ref = $2 \
+             WHERE id = $1 AND state = 'staging' AND staging_ref IS NULL \
+             RETURNING id",
+        )
+        .bind(pr_id)
+        .bind(&staging_ref)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        if claimed.is_none() {
+            continue;
+        }
+
+        let repos = qrepo::chat_repositories(pool, chat_id)
+            .await
+            .unwrap_or_default();
+        let target_dir = repos
+            .iter()
+            .rfind(|r| r.repo_url == repo_url)
+            .map(|r| r.directory.trim().to_owned())
+            .filter(|d| !d.is_empty() && d != ".");
+
+        let repo_spec = RepoCheckoutSpec {
+            clone_url: repo_url.clone(),
+            ..RepoCheckoutSpec::default()
+        };
+        let credentials = compiler
+            .broker()
+            .broker_for_turn(workspace_id, "local", &[repo_spec], None)
+            .await
+            .unwrap_or_default();
+
+        let req = TurnJobRequest {
+            job_id: pr_id.to_string(),
+            run_id: run_id.to_string(),
+            turn_id: turn_id.map(|t| t.to_string()),
+            kind: TurnJobKind::PushStage,
+            payload: json!({
+                "branch": branch,
+                "remote": "origin",
+                "force": false,
+                "target_dir": target_dir,
+                "staging_ref": staging_ref,
+                "credentials": credentials,
+            }),
+        };
+        if leases
+            .send_server_frame(&node_id, ServerFrame::TurnJobRequest(req))
+            .await
+            .is_err()
+        {
+            let _ = sqlx::query(
+                "UPDATE push_requests SET staging_ref = NULL WHERE id = $1 AND state = 'staging'",
+            )
+            .bind(pr_id)
+            .execute(pool)
+            .await;
+        }
+    }
+}
+
+async fn mint_run_mcp_token(
+    pool: &PgPool,
+    agent_id: Uuid,
+    run_id: Uuid,
+    dispatched_by_user_id: Option<Uuid>,
+    label: &str,
+) -> Option<String> {
+    let mut conn = pool.acquire().await.ok()?;
+    let expires = Utc::now() + chrono::Duration::hours(24);
+    issue_token(
+        &mut conn,
+        agent_id,
+        TOKEN_KIND_RUN,
+        label,
+        Some(run_id),
+        dispatched_by_user_id,
+        Some(expires),
+    )
+    .await
+    .ok()
+    .map(|(tok, _)| tok)
+}
+
+async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> Value {
+    if let Some(checks) = params.get("checks").and_then(Value::as_array)
+        && !checks.is_empty()
+    {
+        return params.clone();
+    }
+    let clean_worktree = params
+        .get("clean_worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(op != "infer");
+    let base_dir = params
+        .get("directory")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && *d != ".");
+    let mut checks = Vec::new();
+
+    if let Some(repo) = params
+        .get("repository")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(uid_str) = params.get("user_id").and_then(Value::as_str)
+        && let Ok(uid) = Uuid::parse_str(uid_str.trim())
+        && let Ok(Some(pol)) = get_repository_push_policy(pool, uid, repo).await
+    {
+        let cfg = parse_repo_config_json(&pol.gate_config);
+        for (group, specs) in [
+            ("build", &cfg.commands.build),
+            ("lint", &cfg.commands.lint),
+            ("tests", &cfg.commands.tests),
+            ("codegen", &cfg.commands.codegen),
+        ] {
+            for (idx, cmd) in specs.iter().enumerate() {
+                let run_cmd = cmd.run.trim();
+                if run_cmd.is_empty() {
+                    continue;
+                }
+                let name = if cmd.name.trim().is_empty() {
+                    format!("{group}-{}", idx + 1)
+                } else {
+                    cmd.name.trim().to_owned()
+                };
+                let effective_dir = if !cmd.dir.trim().is_empty() && cmd.dir.trim() != "." {
+                    Some(cmd.dir.trim())
+                } else {
+                    base_dir
+                };
+                let command = match effective_dir {
+                    Some(d) => format!("cd {d} && {run_cmd}"),
+                    None => run_cmd.to_owned(),
+                };
+                let timeout_secs = u64::try_from(cmd.timeout_seconds).ok().filter(|&s| s > 0);
+                checks.push(json!({
+                    "name": name,
+                    "command": command,
+                    "timeout_secs": timeout_secs,
+                }));
+            }
+        }
+    }
+
+    json!({
+        "op": op,
+        "clean_worktree": clean_worktree,
+        "checks": checks,
+        "env": BTreeMap::<String, String>::new(),
+    })
 }
 
 async fn resolve_system_agent_id(pool: &PgPool, workspace_id: Uuid) -> Option<Uuid> {
@@ -1216,18 +1947,107 @@ async fn enqueue_due_mail_triage_for_workspace(
     }
 }
 
+#[derive(Debug, Clone)]
+struct WarRoomPanelist {
+    persona_id: Option<Uuid>,
+    name: String,
+    color: String,
+    role: String,
+    model: String,
+}
+
+async fn load_war_room_panelists(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    persona_ids: &[Uuid],
+    ephemeral_json: &Value,
+    default_model: &str,
+) -> Vec<WarRoomPanelist> {
+    let mut out = Vec::new();
+    if !persona_ids.is_empty() {
+        let rows: Vec<(Uuid, String, String, String, String)> = sqlx::query_as(
+            "SELECT id, name, color, tone, default_model \
+             FROM personas WHERE workspace_id = $1 AND id = ANY($2::uuid[])",
+        )
+        .bind(workspace_id)
+        .bind(persona_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        for (id, name, color, tone, p_model) in rows {
+            out.push(WarRoomPanelist {
+                persona_id: Some(id),
+                name,
+                color: if color.trim().is_empty() {
+                    "#6366f1".to_owned()
+                } else {
+                    color
+                },
+                role: tone,
+                model: if !p_model.trim().is_empty() {
+                    p_model
+                } else {
+                    default_model.to_owned()
+                },
+            });
+        }
+    }
+    if let Some(arr) = ephemeral_json.as_array() {
+        for item in arr {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(name) = name {
+                let color = item
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("#6366f1");
+                let role = item
+                    .get("role")
+                    .or_else(|| item.get("tone"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let model = item
+                    .get("model")
+                    .or_else(|| item.get("default_model"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(default_model);
+                out.push(WarRoomPanelist {
+                    persona_id: None,
+                    name: name.to_owned(),
+                    color: color.to_owned(),
+                    role: role.to_owned(),
+                    model: model.to_owned(),
+                });
+            }
+        }
+    }
+    out
+}
+
 async fn enqueue_queued_war_room_for_workspace(pool: &PgPool, workspace_id: Uuid) {
-    let row: Option<(Uuid, Uuid, String, String, String)> = sqlx::query_as(
-        "UPDATE war_room_sessions \
-         SET status = 'synthesizing', requested_phase = '', error_message = '', updated_at = now() \
-         WHERE id = ( \
-             SELECT id FROM war_room_sessions \
-             WHERE workspace_id = $1 AND status = 'queued' \
-             ORDER BY updated_at ASC \
-             FOR UPDATE SKIP LOCKED \
-             LIMIT 1 \
-         ) \
-         RETURNING id, user_id, title, prompt, context_summary",
+    type QueuedWarRoomRow = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Vec<Uuid>,
+        Value,
+        String,
+    );
+    let candidate: Option<QueuedWarRoomRow> = sqlx::query_as(
+        "SELECT id, user_id, title, prompt, context_summary, requested_phase, \
+                persona_ids, ephemeral_personas_json, default_model \
+         FROM war_room_sessions \
+         WHERE workspace_id = $1 AND status = 'queued' \
+         ORDER BY updated_at ASC \
+         LIMIT 1",
     )
     .bind(workspace_id)
     .fetch_optional(pool)
@@ -1235,43 +2055,388 @@ async fn enqueue_queued_war_room_for_workspace(pool: &PgPool, workspace_id: Uuid
     .ok()
     .flatten();
 
-    let Some((session_id, user_id, title, prompt, context_summary)) = row else {
+    let Some((
+        session_id,
+        user_id,
+        title,
+        prompt,
+        context_summary,
+        raw_phase,
+        persona_ids,
+        ephemeral_json,
+        default_model,
+    )) = candidate
+    else {
         return;
     };
 
-    let full_prompt = format!(
-        "Synthesize a structured War Room decision recommendation for: {title}\n\n\
-         Question:\n{prompt}\n\nContext:\n{context_summary}\n\n\
-         Provide a clear executive summary and recommended bet."
-    );
-    let meta = ControlPlaneJobMeta::WarRoom {
-        session_id,
-        workspace_id,
-        user_id,
-    };
-    let instructions =
-        "Provide a clear, concise executive War Room synthesis in Markdown. You have no tools.\n";
-    if enqueue_control_plane_job_run(
+    let panelists = load_war_room_panelists(
         pool,
         workspace_id,
-        Some(user_id),
-        vesper_harness::agentdef::HARNESSES[0],
-        "",
-        instructions,
-        &full_prompt,
+        &persona_ids,
+        &ephemeral_json,
+        default_model.trim(),
+    )
+    .await;
+
+    let phase_norm = raw_phase.trim().to_ascii_lowercase();
+    let (target_phase, pipeline_all) = match phase_norm.as_str() {
+        "blind" => ("blind", false),
+        "red_team" => ("red_team", false),
+        "red_team_all" => ("red_team", true),
+        "synthesize" => ("synthesize", false),
+        _ if panelists.is_empty() => ("synthesize", false),
+        _ => ("blind", true),
+    };
+
+    let next_status = match target_phase {
+        "blind" => "blind_running",
+        "red_team" => "red_team_running",
+        _ => "synthesizing",
+    };
+
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE war_room_sessions \
+         SET status = $2, requested_phase = '', error_message = '', updated_at = now() \
+         WHERE id = $1 AND status = 'queued' \
+         RETURNING id",
+    )
+    .bind(session_id)
+    .bind(next_status)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if claimed.is_none() {
+        return;
+    }
+
+    match target_phase {
+        "blind" => {
+            if pipeline_all {
+                let _ = sqlx::query("DELETE FROM war_room_entries WHERE session_id = $1")
+                    .bind(session_id)
+                    .execute(pool)
+                    .await;
+            } else {
+                let _ = sqlx::query(
+                    "DELETE FROM war_room_entries WHERE session_id = $1 AND phase = 'blind'",
+                )
+                .bind(session_id)
+                .execute(pool)
+                .await;
+            }
+            let batch_size = panelists.len();
+            let mut enqueued_any = false;
+            for p in panelists {
+                let blind_prompt = format!(
+                    "War Room Blind Position Paper for: {title}\n\
+                     Panelist: {} ({})\n\n\
+                     Question:\n{prompt}\n\nContext:\n{context_summary}\n\n\
+                     Provide your independent position, key assumptions, and primary risks in Markdown.",
+                    p.name, p.role
+                );
+                let meta = ControlPlaneJobMeta::WarRoomEntry {
+                    session_id,
+                    workspace_id,
+                    user_id,
+                    phase: "blind".to_owned(),
+                    pipeline_all,
+                    persona_id: p.persona_id,
+                    persona_name: p.name,
+                    persona_color: p.color,
+                    persona_role: p.role,
+                    target_entry_id: None,
+                    target_persona: String::new(),
+                    model_used: p.model.clone(),
+                    batch_size,
+                };
+                if enqueue_control_plane_job_run(
+                    pool,
+                    workspace_id,
+                    Some(user_id),
+                    HARNESSES[0],
+                    &p.model,
+                    "Write an independent War Room blind position paper in Markdown. You have no tools.\n",
+                    &blind_prompt,
+                    &meta,
+                )
+                .await
+                .is_some()
+                {
+                    enqueued_any = true;
+                }
+            }
+            if !enqueued_any {
+                let _ = sqlx::query(
+                    "UPDATE war_room_sessions \
+                     SET status = 'failed', error_message = 'failed to enqueue blind war room runs', updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(session_id)
+                .execute(pool)
+                .await;
+            }
+        }
+        "red_team" => {
+            let _ = sqlx::query(
+                "DELETE FROM war_room_entries WHERE session_id = $1 AND phase = 'red_team'",
+            )
+            .bind(session_id)
+            .execute(pool)
+            .await;
+
+            let blind_entries: Vec<(Uuid, String, String)> = sqlx::query_as(
+                "SELECT id, persona_name, body_markdown FROM war_room_entries \
+                 WHERE session_id = $1 AND phase = 'blind' ORDER BY created_at ASC",
+            )
+            .bind(session_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+            let active_panelists = if panelists.is_empty() {
+                blind_entries
+                    .iter()
+                    .map(|(_, name, _)| WarRoomPanelist {
+                        persona_id: None,
+                        name: name.clone(),
+                        color: "#6366f1".to_owned(),
+                        role: String::new(),
+                        model: default_model.trim().to_owned(),
+                    })
+                    .collect()
+            } else {
+                panelists
+            };
+
+            let batch_size = active_panelists.len();
+            let mut enqueued_any = false;
+            for (idx, p) in active_panelists.into_iter().enumerate() {
+                let target = if blind_entries.is_empty() {
+                    None
+                } else {
+                    Some(&blind_entries[(idx + 1) % blind_entries.len()])
+                };
+                let (target_id, target_name, target_body) = match target {
+                    Some((tid, tname, tbody)) => (Some(*tid), tname.clone(), tbody.as_str()),
+                    None => (None, String::new(), ""),
+                };
+                let rt_prompt = format!(
+                    "War Room Red-Team Cross-Examination for: {title}\n\
+                     Reviewer: {}\nTarget Position ({target_name}):\n{target_body}\n\n\
+                     Question:\n{prompt}\n\n\
+                     Stress-test the target position's assumptions, failure modes, and blind spots in Markdown.",
+                    p.name
+                );
+                let meta = ControlPlaneJobMeta::WarRoomEntry {
+                    session_id,
+                    workspace_id,
+                    user_id,
+                    phase: "red_team".to_owned(),
+                    pipeline_all,
+                    persona_id: p.persona_id,
+                    persona_name: p.name,
+                    persona_color: p.color,
+                    persona_role: p.role,
+                    target_entry_id: target_id,
+                    target_persona: target_name,
+                    model_used: p.model.clone(),
+                    batch_size,
+                };
+                if enqueue_control_plane_job_run(
+                    pool,
+                    workspace_id,
+                    Some(user_id),
+                    HARNESSES[0],
+                    &p.model,
+                    "Write an adversarial War Room red-team critique in Markdown. You have no tools.\n",
+                    &rt_prompt,
+                    &meta,
+                )
+                .await
+                .is_some()
+                {
+                    enqueued_any = true;
+                }
+            }
+            if !enqueued_any {
+                let _ = sqlx::query(
+                    "UPDATE war_room_sessions \
+                     SET status = 'failed', error_message = 'failed to enqueue red-team war room runs', updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(session_id)
+                .execute(pool)
+                .await;
+            }
+        }
+        _ => {
+            let entries: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT phase, persona_name, body_markdown FROM war_room_entries \
+                 WHERE session_id = $1 ORDER BY created_at ASC",
+            )
+            .bind(session_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            let mut deliberation_notes = String::new();
+            for (ephase, ename, ebody) in entries {
+                deliberation_notes.push_str(&format!("\n### [{ephase}] {ename}\n{ebody}\n"));
+            }
+
+            let full_prompt = format!(
+                "Synthesize a structured War Room decision recommendation for: {title}\n\n\
+                 Question:\n{prompt}\n\nContext:\n{context_summary}\n\
+                 Deliberation Entries:\n{deliberation_notes}\n\n\
+                 Provide a clear executive summary and recommended bet."
+            );
+            let meta = ControlPlaneJobMeta::WarRoom {
+                session_id,
+                workspace_id,
+                user_id,
+            };
+            let instructions = "Provide a clear, concise executive War Room synthesis in Markdown. You have no tools.\n";
+            if enqueue_control_plane_job_run(
+                pool,
+                workspace_id,
+                Some(user_id),
+                HARNESSES[0],
+                default_model.trim(),
+                instructions,
+                &full_prompt,
+                &meta,
+            )
+            .await
+            .is_none()
+            {
+                let _ = sqlx::query(
+                    "UPDATE war_room_sessions \
+                     SET status = 'failed', error_message = 'failed to enqueue war room run', updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(session_id)
+                .execute(pool)
+                .await;
+            }
+        }
+    }
+}
+
+async fn enqueue_due_skill_mining_for_workspace(pool: &PgPool, workspace_id: Uuid) {
+    let svc = SkillMiningStore::new(pool.clone());
+    let _ = svc.recover_stuck_mining_jobs().await;
+    let has_ws_job: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+            SELECT 1 FROM skill_mining_jobs \
+            WHERE workspace_id = $1 AND status = 'queued' AND run_after <= now() \
+         )",
+    )
+    .bind(workspace_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if !has_ws_job {
+        return;
+    }
+
+    let Ok(Some(job)) = svc.claim_next_mining_job().await else {
+        return;
+    };
+
+    if job.source_kind != "manual" {
+        match svc.count_pending_auto_mined(job.workspace_id).await {
+            Ok(pending) if pending >= MAX_PENDING_AUTO_MINED => {
+                let _ = svc
+                    .finish_mining_job(
+                        job.id,
+                        job.chat_id,
+                        "skipped",
+                        "pending_cap_reached",
+                        "",
+                        None,
+                    )
+                    .await;
+                return;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let _ = svc
+                    .finish_mining_job(
+                        job.id,
+                        job.chat_id,
+                        "failed",
+                        "",
+                        &format!("count pending proposals: {err}"),
+                        None,
+                    )
+                    .await;
+                return;
+            }
+        }
+    }
+
+    let active_skills = svc
+        .list_active_skills(job.workspace_id, "", "")
+        .await
+        .unwrap_or_default();
+    let rejected = svc
+        .recent_rejected(job.workspace_id, 12)
+        .await
+        .unwrap_or_default();
+    let (sys_prompt, user_prompt) =
+        build_extraction_prompt(&job, &active_skills, &rejected, job.local_only);
+
+    let harness = if job.local_only || job.harness == HARNESS_LOCAL {
+        HARNESS_LOCAL
+    } else if job.harness.trim().is_empty() {
+        HARNESSES[0]
+    } else {
+        job.harness.trim()
+    };
+    let model = job.model.trim();
+    let model_used = if model.is_empty() {
+        harness.to_owned()
+    } else {
+        format!("{harness}:{model}")
+    };
+
+    let meta = ControlPlaneJobMeta::SkillMining {
+        job_id: job.id,
+        workspace_id: job.workspace_id,
+        chat_id: job.chat_id,
+        source_kind: job.source_kind.clone(),
+        space_id: job.space_id,
+        persona_id: job.persona_id,
+        run_id: job.run_id,
+        turn_id: job.turn_id,
+        source_event_id: job.source_event_id.clone(),
+        trigger_summary: job.payload.trigger_summary.clone(),
+        model_used,
+    };
+    if enqueue_control_plane_job_run(
+        pool,
+        job.workspace_id,
+        None,
+        harness,
+        model,
+        &sys_prompt,
+        &user_prompt,
         &meta,
     )
     .await
     .is_none()
     {
-        let _ = sqlx::query(
-            "UPDATE war_room_sessions \
-             SET status = 'failed', error_message = 'failed to enqueue war room run', updated_at = now() \
-             WHERE id = $1",
-        )
-        .bind(session_id)
-        .execute(pool)
-        .await;
+        let _ = svc
+            .finish_mining_job(
+                job.id,
+                job.chat_id,
+                "failed",
+                "",
+                "failed to enqueue skill mining run",
+                None,
+            )
+            .await;
     }
 }
 
@@ -1482,6 +2647,266 @@ async fn settle_control_plane_background_runs(pool: &PgPool) {
                         .await;
                     }
                 }
+                ControlPlaneJobMeta::WarRoomEntry {
+                    session_id,
+                    workspace_id,
+                    user_id,
+                    phase,
+                    pipeline_all,
+                    persona_id,
+                    persona_name,
+                    persona_color,
+                    persona_role,
+                    target_entry_id,
+                    target_persona,
+                    model_used,
+                    batch_size,
+                } => {
+                    if state == "completed" {
+                        let body = outcome.unwrap_or_default();
+                        let summary: String = body
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(200)
+                            .collect();
+                        let _ = sqlx::query(
+                            "INSERT INTO war_room_entries ( \
+                                session_id, workspace_id, persona_id, persona_name, persona_color, \
+                                persona_role, phase, target_entry_id, target_persona, stance, \
+                                confidence_pct, summary, body_markdown, model_used \
+                             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'analysis', 75, $10, $11, $12)",
+                        )
+                        .bind(session_id)
+                        .bind(workspace_id)
+                        .bind(persona_id)
+                        .bind(&persona_name)
+                        .bind(&persona_color)
+                        .bind(&persona_role)
+                        .bind(&phase)
+                        .bind(target_entry_id)
+                        .bind(&target_persona)
+                        .bind(&summary)
+                        .bind(&body)
+                        .bind(&model_used)
+                        .execute(pool)
+                        .await;
+
+                        let recorded: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM war_room_entries WHERE session_id = $1 AND phase = $2",
+                        )
+                        .bind(session_id)
+                        .bind(&phase)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap_or(0);
+                        let expected = i64::try_from(batch_size.max(1)).unwrap_or(1);
+                        if recorded >= expected {
+                            if pipeline_all {
+                                let next_phase = if phase == "blind" {
+                                    "red_team_all"
+                                } else {
+                                    "synthesize"
+                                };
+                                let _ = sqlx::query(
+                                    "UPDATE war_room_sessions \
+                                     SET status = 'queued', requested_phase = $4, updated_at = now() \
+                                     WHERE id = $1 AND workspace_id = $2 AND user_id = $3 \
+                                       AND status IN ('blind_running', 'red_team_running')",
+                                )
+                                .bind(session_id)
+                                .bind(workspace_id)
+                                .bind(user_id)
+                                .bind(next_phase)
+                                .execute(pool)
+                                .await;
+                            } else {
+                                let _ = sqlx::query(
+                                    "UPDATE war_room_sessions \
+                                     SET status = 'draft', requested_phase = '', updated_at = now() \
+                                     WHERE id = $1 AND workspace_id = $2 AND user_id = $3 \
+                                       AND status IN ('blind_running', 'red_team_running')",
+                                )
+                                .bind(session_id)
+                                .bind(workspace_id)
+                                .bind(user_id)
+                                .execute(pool)
+                                .await;
+                            }
+                        }
+                    } else {
+                        let err_msg =
+                            outcome.unwrap_or_else(|| format!("War Room {phase} phase failed"));
+                        let _ = sqlx::query(
+                            "UPDATE war_room_sessions \
+                             SET status = 'failed', error_message = $4, updated_at = now() \
+                             WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+                        )
+                        .bind(session_id)
+                        .bind(workspace_id)
+                        .bind(user_id)
+                        .bind(err_msg)
+                        .execute(pool)
+                        .await;
+                    }
+                }
+                ControlPlaneJobMeta::SkillMining {
+                    job_id,
+                    workspace_id,
+                    chat_id,
+                    source_kind,
+                    space_id,
+                    persona_id,
+                    run_id: source_run_id,
+                    turn_id: source_turn_id,
+                    source_event_id,
+                    trigger_summary,
+                    model_used,
+                } => {
+                    let svc = SkillMiningStore::new(pool.clone());
+                    if state != "completed" {
+                        let err_msg =
+                            outcome.unwrap_or_else(|| format!("skill mining run {state}"));
+                        let _ = svc
+                            .finish_mining_job(job_id, chat_id, "failed", "", &err_msg, None)
+                            .await;
+                    } else if let Some(raw_txt) = outcome.as_deref() {
+                        match parse_extraction_response(raw_txt) {
+                            Ok(extracted) if extracted.action == "skip" => {
+                                let _ = svc
+                                    .finish_mining_job(
+                                        job_id,
+                                        chat_id,
+                                        "skipped",
+                                        &extracted.skip_reason,
+                                        "",
+                                        None,
+                                    )
+                                    .await;
+                            }
+                            Ok(extracted) => {
+                                let (scope, target_id) = match extracted.scope.as_str() {
+                                    "space" => match space_id {
+                                        Some(sid) if !sid.is_nil() => {
+                                            ("space".to_owned(), sid.to_string())
+                                        }
+                                        _ => ("workspace".to_owned(), String::new()),
+                                    },
+                                    "persona" => match persona_id {
+                                        Some(pid) if !pid.is_nil() => {
+                                            ("persona".to_owned(), pid.to_string())
+                                        }
+                                        _ => ("workspace".to_owned(), String::new()),
+                                    },
+                                    _ => ("workspace".to_owned(), String::new()),
+                                };
+                                let fp = fingerprint_of(&scope, &target_id, &extracted.name);
+                                let rejected_before = if source_kind != "manual" {
+                                    svc.has_rejected_fingerprint(workspace_id, &fp)
+                                        .await
+                                        .unwrap_or(false)
+                                } else {
+                                    false
+                                };
+                                if rejected_before {
+                                    let _ = svc
+                                        .finish_mining_job(
+                                            job_id,
+                                            chat_id,
+                                            "skipped",
+                                            "previously_rejected",
+                                            "",
+                                            None,
+                                        )
+                                        .await;
+                                } else {
+                                    let active_count = svc
+                                        .list_active_skills(workspace_id, "", "")
+                                        .await
+                                        .map(|v| v.len())
+                                        .unwrap_or(0);
+                                    let evidence = if extracted.evidence_summary.is_empty() {
+                                        trigger_summary
+                                    } else {
+                                        extracted.evidence_summary
+                                    };
+                                    match svc
+                                        .propose(ProposeRequest {
+                                            workspace_id,
+                                            chat_id,
+                                            kind: "auto_mined".into(),
+                                            scope,
+                                            target_id,
+                                            name: extracted.name,
+                                            description: extracted.description,
+                                            body: extracted.body,
+                                            rationale: extracted.rationale,
+                                            replaces_skill: extracted.replaces_skill,
+                                            resolved_skill_count: active_count,
+                                            source_kind,
+                                            source_run_id,
+                                            source_turn_id,
+                                            source_event_id,
+                                            evidence_summary: evidence,
+                                            fingerprint: fp,
+                                            model_used,
+                                        })
+                                        .await
+                                    {
+                                        Ok(prop) => {
+                                            let _ = svc
+                                                .finish_mining_job(
+                                                    job_id,
+                                                    chat_id,
+                                                    "proposed",
+                                                    "",
+                                                    "",
+                                                    Some(prop.id),
+                                                )
+                                                .await;
+                                        }
+                                        Err(err) => {
+                                            let _ = svc
+                                                .finish_mining_job(
+                                                    job_id,
+                                                    chat_id,
+                                                    "failed",
+                                                    "",
+                                                    &err.to_string(),
+                                                    None,
+                                                )
+                                                .await;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let _ = svc
+                                    .finish_mining_job(
+                                        job_id,
+                                        chat_id,
+                                        "failed",
+                                        "",
+                                        &err.to_string(),
+                                        None,
+                                    )
+                                    .await;
+                            }
+                        }
+                    } else {
+                        let _ = svc
+                            .finish_mining_job(
+                                job_id,
+                                chat_id,
+                                "failed",
+                                "",
+                                "empty skill mining output",
+                                None,
+                            )
+                            .await;
+                    }
+                }
             }
         }
         let _ = sqlx::query(
@@ -1494,236 +2919,213 @@ async fn settle_control_plane_background_runs(pool: &PgPool) {
     }
 }
 
-async fn dispatch_turns_for_node(
+async fn promote_queued_runs_via_scheduler(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    connected: &[ConnectedNodeSnapshot],
+    excluded_run_ids: &[Uuid],
+    cancel: &CancellationToken,
+) {
+    let candidates: Vec<(Uuid, String, Value)> = sqlx::query_as(
+        "SELECT r.id, r.harness, r.resolved_spec \
+         FROM runs r \
+         WHERE r.workspace_id = $1 \
+           AND r.state = 'queued' \
+           AND r.mode = 'managed' \
+           AND ( \
+               r.purpose IN ('chat', 'space_coordinator') \
+               OR ( \
+                   SELECT count(*) FROM runs o \
+                   WHERE o.agent_id = r.agent_id \
+                     AND o.purpose NOT IN ('chat', 'space_coordinator') \
+                     AND o.state IN ('starting', 'running') \
+               ) < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1) \
+           ) \
+         ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at \
+         LIMIT 16",
+    )
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for (run_id, harness, resolved_spec) in candidates {
+        if cancel.is_cancelled() {
+            return;
+        }
+        if excluded_run_ids.contains(&run_id) {
+            continue;
+        }
+        let allowed_for_harness: Vec<String> = connected
+            .iter()
+            .filter(|s| s.workspace_id == workspace_id && s.supports_backend(&harness))
+            .map(|s| s.node_id.clone())
+            .collect();
+        if allowed_for_harness.is_empty() {
+            continue;
+        }
+
+        let mut reqs = NodeScheduleRequirements::new()
+            .with_allowed_node_ids(allowed_for_harness)
+            .merged_with_resolved_spec(&resolved_spec);
+        if harness.trim() == HARNESS_LOCAL
+            && reqs.required_capabilities.is_empty()
+            && let Some(cap) = resolved_spec
+                .get("inference_capability")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            reqs.required_capabilities.push(cap.to_owned());
+        }
+
+        let Ok(Some(decision)) = select_runner_node_for_turn(pool, run_id, &reqs).await else {
+            continue;
+        };
+
+        let promoted: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE runs \
+             SET state = 'running', runner_id = $2, assigned_node_id = $2, updated_at = now() \
+             WHERE id = $1 AND state = 'queued' \
+             RETURNING id",
+        )
+        .bind(run_id)
+        .bind(&decision.node.id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        if promoted.is_none() {
+            continue;
+        }
+
+        let _ = sqlx::query(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             SELECT $1, 1, 'start', coalesce(resolved_spec->>'prompt', ''), 'pending' \
+             FROM runs \
+             WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM run_turns WHERE run_id = $1)",
+        )
+        .bind(run_id)
+        .execute(pool)
+        .await;
+
+        let _ = qruns::add_run_event(
+            pool,
+            run_id,
+            "lifecycle",
+            &json!({"state": "running", "mode": "managed", "node_id": decision.node.id}),
+        )
+        .await;
+    }
+}
+
+async fn dispatch_turns_via_scheduler(
     pool: &PgPool,
     compiler: &TurnCompiler,
     leases: &NodeLeaseCoordinator,
-    node_id: &str,
+    connected_ids: &[String],
+    excluded_run_ids: &[Uuid],
     cancel: &CancellationToken,
 ) {
+    let mut local_exclusions = excluded_run_ids.to_vec();
+
     while !cancel.is_cancelled() {
-        let Some(live) = leases.connected_node(node_id) else {
-            return;
-        };
-        if !live.admin_state.is_eligible_for_warm_turns()
-            || (live.ac_only
-                && live.power_state == vesper_proto::runner_node::NodePowerState::Battery)
-            || live.effective_active_slots() >= live.slot_limit
-        {
-            return;
-        }
+        let exec_token = Uuid::now_v7();
+        let exec_expires_at = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
+        let reqs = NodeScheduleRequirements::new()
+            .with_allowed_node_ids(connected_ids.iter().cloned())
+            .with_excluded_run_ids(local_exclusions.iter().copied());
 
-        let mut claimed_turn = claim_pending_turn_for_workspace_node(
+        let claimed = match claim_turn_for_eligible_node(
             pool,
-            live.workspace_id,
-            node_id,
-            live.admin_state,
+            &reqs,
+            Some(exec_token),
+            Some(exec_expires_at),
         )
-        .await;
-
-        if claimed_turn.is_none()
-            && live.admin_state.is_schedulable_for_new_runs()
-            && promote_queued_run_for_node(pool, live.workspace_id, node_id)
-                .await
-                .is_some()
+        .await
         {
-            claimed_turn = claim_pending_turn_for_workspace_node(
-                pool,
-                live.workspace_id,
-                node_id,
-                live.admin_state,
-            )
-            .await;
-        }
+            Ok(Some(c)) => c,
+            _ => return,
+        };
 
-        let Some(turn) = claimed_turn else {
+        let node_id = claimed.decision.node.id.clone();
+        let Some(live) = leases.connected_node(&node_id) else {
+            requeue_claimed_turn(pool, claimed.turn.id).await;
+            let _ = release_node_turn_slot(pool, &node_id).await;
             return;
         };
 
-        let run = match qruns::get_run(pool, turn.run_id, live.workspace_id).await {
+        let run = match qruns::get_run(pool, claimed.turn.run_id, claimed.workspace_id).await {
             Ok(Some(r)) => r,
             _ => {
-                requeue_claimed_turn(pool, turn.id).await;
+                requeue_claimed_turn(pool, claimed.turn.id).await;
+                let _ = release_node_turn_slot(pool, &node_id).await;
                 return;
             }
         };
 
         if !live.supports_backend(&run.harness) {
-            requeue_claimed_turn(pool, turn.id).await;
+            requeue_claimed_turn(pool, claimed.turn.id).await;
+            let _ = release_node_turn_slot(pool, &node_id).await;
             let _ = qr::set_run_assigned_node(pool, run.id, None).await;
-            return;
+            local_exclusions.push(run.id);
+            continue;
         }
 
-        let compiled = match compiler
-            .compile(CompileTurnInput::from_run_and_turn(&run, &turn, None))
-            .await
-        {
+        let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &claimed.turn, None);
+        compile_in.hydrate_from_checkpoint_override =
+            Some(claimed.decision.hydrate_from_checkpoint);
+
+        let compiled = match compiler.compile(compile_in).await {
             Ok(spec) => spec,
+            Err(AppError::Conflict { message, .. }) => {
+                fail_non_retryable_turn(pool, &run, claimed.turn.id, &message).await;
+                let _ = release_node_turn_slot(pool, &node_id).await;
+                continue;
+            }
             Err(err) => {
                 tracing::warn!(
                     node_id = %node_id,
                     run_id = %run.id,
-                    turn_id = %turn.id,
+                    turn_id = %claimed.turn.id,
                     %err,
                     "failed to compile turn for runner node; requeuing"
                 );
-                requeue_claimed_turn(pool, turn.id).await;
+                requeue_claimed_turn(pool, claimed.turn.id).await;
+                let _ = release_node_turn_slot(pool, &node_id).await;
                 return;
             }
         };
 
         if let Err(err) = leases
-            .assign_turn(node_id, compiled, leases.lease_ttl_secs())
+            .assign_turn(&node_id, compiled, leases.lease_ttl_secs())
             .await
         {
             tracing::warn!(
                 node_id = %node_id,
                 run_id = %run.id,
-                turn_id = %turn.id,
+                turn_id = %claimed.turn.id,
                 %err,
                 "failed to assign compiled turn to runner node; requeuing"
             );
-            requeue_claimed_turn(pool, turn.id).await;
+            requeue_claimed_turn(pool, claimed.turn.id).await;
+            let _ = release_node_turn_slot(pool, &node_id).await;
             return;
         }
     }
 }
 
-async fn promote_queued_run_for_node(
+async fn fail_non_retryable_turn(
     pool: &PgPool,
-    workspace_id: Uuid,
-    node_id: &str,
-) -> Option<Uuid> {
-    let run_id: Uuid = sqlx::query_scalar(
-        "UPDATE runs \
-         SET state = 'running', runner_id = $2, assigned_node_id = $2, updated_at = now() \
-         WHERE id = ( \
-             SELECT r.id FROM runs r \
-             WHERE r.workspace_id = $1 \
-               AND r.state = 'queued' \
-               AND r.mode = 'managed' \
-               AND ( \
-                   r.purpose IN ('chat', 'space_coordinator') \
-                   OR ( \
-                       SELECT count(*) FROM runs o \
-                       WHERE o.agent_id = r.agent_id \
-                         AND o.purpose NOT IN ('chat', 'space_coordinator') \
-                         AND o.state IN ('starting', 'running') \
-                   ) < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1) \
-               ) \
-             ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at \
-             FOR UPDATE SKIP LOCKED \
-             LIMIT 1 \
-         ) \
-         RETURNING id",
-    )
-    .bind(workspace_id)
-    .bind(node_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()?;
-
-    let _ = sqlx::query(
-        "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
-         SELECT $1, 1, 'start', coalesce(resolved_spec->>'prompt', ''), 'pending' \
-         FROM runs \
-         WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM run_turns WHERE run_id = $1)",
-    )
-    .bind(run_id)
-    .execute(pool)
-    .await;
-
-    let _ = qruns::add_run_event(
-        pool,
-        run_id,
-        "lifecycle",
-        &json!({"state": "running", "mode": "managed", "node_id": node_id}),
-    )
-    .await;
-
-    Some(run_id)
-}
-
-async fn claim_pending_turn_for_workspace_node(
-    pool: &PgPool,
-    workspace_id: Uuid,
-    node_id: &str,
-    admin_state: NodeAdminState,
-) -> Option<RunTurn> {
-    let allow_unassigned = admin_state.is_schedulable_for_new_runs();
-    let exec_token = Uuid::now_v7();
-    let exec_expires_at = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
-
-    sqlx::query_as::<_, RunTurn>(
-        "WITH candidate AS ( \
-            SELECT t.id, t.run_id \
-            FROM run_turns t \
-            JOIN runs r ON r.id = t.run_id \
-            WHERE r.workspace_id = $1 \
-              AND t.status = 'pending' \
-              AND r.mode = 'managed' \
-              AND r.state = 'running' \
-              AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now()) \
-              AND NOT EXISTS ( \
-                  SELECT 1 FROM run_turns b \
-                  WHERE b.run_id = t.run_id \
-                    AND (b.status = 'running' OR b.execution_expires_at > now()) \
-              ) \
-              AND ( \
-                  coalesce(r.assigned_node_id, r.runner_id) = $2 \
-                  OR ( \
-                      $3::bool \
-                      AND ( \
-                          coalesce(r.assigned_node_id, r.runner_id) IS NULL \
-                          OR NOT EXISTS ( \
-                              SELECT 1 FROM runner_nodes nd \
-                              WHERE nd.id = coalesce(r.assigned_node_id, r.runner_id) \
-                                AND nd.revoked_at IS NULL \
-                                AND nd.state <> 'draining' \
-                                AND NOT (nd.ac_only AND nd.power_state = 'battery') \
-                                AND nd.last_heartbeat_at > now() - interval '45 seconds' \
-                          ) \
-                      ) \
-                  ) \
-              ) \
-            ORDER BY (coalesce(r.assigned_node_id, r.runner_id) = $2) DESC, t.seq ASC \
-            FOR UPDATE OF t, r SKIP LOCKED \
-            LIMIT 1 \
-        ), \
-        claimed AS ( \
-            UPDATE run_turns t \
-            SET status = 'running', \
-                process_started_at = now(), \
-                execution_token = $4, \
-                execution_expires_at = $5 \
-            FROM candidate c \
-            WHERE t.id = c.id AND t.status = 'pending' \
-            RETURNING t.id, t.run_id, t.seq, t.trigger, t.input_message, t.started_at, \
-                      t.ended_at, t.exit_code, t.status, t.process_started_at, t.log_key, \
-                      t.usage, t.effort, t.effort_level, t.effort_reasons, \
-                      t.execution_token, t.execution_expires_at, t.spoken \
-        ), \
-        rebound AS ( \
-            UPDATE runs r \
-            SET runner_id = $2, assigned_node_id = $2 \
-            FROM claimed c \
-            WHERE r.id = c.run_id \
-        ) \
-        SELECT id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, \
-               status, process_started_at, log_key, usage, effort, effort_level, \
-               effort_reasons, execution_token, execution_expires_at, spoken \
-        FROM claimed",
-    )
-    .bind(workspace_id)
-    .bind(node_id)
-    .bind(allow_unassigned)
-    .bind(exec_token)
-    .bind(exec_expires_at)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    run: &vesper_runner::store::models::Run,
+    turn_id: Uuid,
+    reason: &str,
+) {
+    let _ = qr::finish_turn(pool, turn_id, Some(1), None, &json!({})).await;
+    let _ = qruns::set_run_state(pool, run.id, "failed", None, Some(reason)).await;
+    if let Ok(Some(chat)) = qruns::chat_session_of_run(pool, run.id).await {
+        let _ = qc::set_chat_run_state(pool, chat.id, Some(run.id), "idle").await;
+    }
 }
 
 async fn requeue_claimed_turn(pool: &PgPool, turn_id: Uuid) {
@@ -1796,6 +3198,8 @@ mod tests {
             mail: None,
             push: None,
             node_dispatch: None,
+            local_leases_slot: Arc::new(StdRwLock::new(None)),
+            node_wake_tx: None,
         };
 
         let started = Instant::now();
@@ -1830,6 +3234,8 @@ mod tests {
             mail: None,
             push: None,
             node_dispatch: None,
+            local_leases_slot: Arc::new(StdRwLock::new(None)),
+            node_wake_tx: None,
         };
 
         let started = Instant::now();
@@ -1869,6 +3275,8 @@ mod tests {
             mail: None,
             push: Some(push_svc),
             node_dispatch: None,
+            local_leases_slot: Arc::new(StdRwLock::new(None)),
+            node_wake_tx: None,
         };
         assert!(workers.push().is_some());
 
@@ -2095,6 +3503,7 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
+            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await;
@@ -2433,6 +3842,7 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
+            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await
@@ -2456,7 +3866,7 @@ mod tests {
             .await
             .expect("send chat message");
 
-        let assigned = tokio::time::timeout(Duration::from_secs(5), node_handle.rx.recv())
+        let assigned = tokio::time::timeout(Duration::from_secs(15), node_handle.rx.recv())
             .await
             .expect("timed out waiting for AssignTurn")
             .expect("node channel closed");
@@ -2478,6 +3888,226 @@ mod tests {
                 );
             }
             other => panic!("expected AssignTurn, got {other:?}"),
+        }
+
+        bg_cancel.cancel();
+        workers.stop().await;
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn app_workers_dispatches_local_leases_and_mid_turn_job_requests() {
+        use vesper_core::auth::hash_password;
+        use vesper_core::config::BlobConfig;
+        use vesper_db::testdb;
+        use vesper_proto::local_runner::ServerFrame as LocalServerFrame;
+        use vesper_proto::runner_node::{
+            NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame, TurnJobKind,
+        };
+        use vesper_realtime::local_lease::LocalRunnerInfo;
+        use vesper_realtime::node_lease::NodeRegistration;
+        use vesper_runner::store::subagent_jobs::{CreateSubagentJobParams, create_subagent_job};
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+            .await
+            .expect("seed database");
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact_bucket = "artifacts".to_owned();
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec![artifact_bucket.clone(), "run-logs".to_owned()],
+            artifact_bucket: artifact_bucket.clone(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+
+        let runs = Arc::new(vesper_http::runs_service(
+            pool.clone(),
+            Arc::clone(&blobs),
+            |_| {},
+        ));
+
+        let local_leases = Arc::new(LocalLeaseCoordinator::default());
+        let node_leases = Arc::new(NodeLeaseCoordinator::new());
+        let mut node_handle = node_leases
+            .register_node(NodeRegistration {
+                node_id: "node-midturn-1".into(),
+                workspace_id: me.workspace_id,
+                name: "Midturn Test Node".into(),
+                hostname: "midturn.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: Vec::new(),
+                slot_limit: 4,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: "0.2.0".into(),
+                running_turn_ids: Vec::new(),
+            })
+            .expect("register node");
+
+        let bg_cancel = CancellationToken::new();
+        let workers = AppWorkers::start(WorkerDeps {
+            pool: pool.clone(),
+            blobs: Arc::clone(&blobs),
+            artifact_bucket,
+            data_dir: dir.path().join("data"),
+            secret_box: None,
+            runs: Arc::clone(&runs),
+            pr_sync_interval_secs: 0,
+            memory_consolidate_interval_secs: 0,
+            enable_local_disk_folder_sync: false,
+            cancel: bg_cancel.clone(),
+        })
+        .await
+        .with_local_leases(Arc::clone(&local_leases))
+        .with_node_leases(Arc::clone(&node_leases), "http://127.0.0.1:8000".into());
+
+        // 1. Attach a `vesper-tui --local` lease to `tui_chat`: its turn MUST be offered over
+        // `local_leases` (and NOT scheduled onto `node-midturn-1`).
+        let tui_chat = runs
+            .start_chat(
+                me.workspace_id,
+                me.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Local TUI Leased Chat".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start tui chat");
+        let mut tui_lease = local_leases
+            .register(
+                tui_chat.id,
+                LocalRunnerInfo {
+                    runner_id: "tui-local-1".into(),
+                    cwd: "/workspace".into(),
+                    git_root: None,
+                    hostname: "laptop".into(),
+                    backends: vec!["claude-code".into()],
+                },
+            )
+            .expect("register local lease");
+
+        let mut tui_msg = vesper_runner::runs::chat::ChatMessageInput::default();
+        tui_msg.body = "Hello local TUI!".into();
+        runs.post_chat_message(me.workspace_id, me.id, tui_chat.id, tui_msg)
+            .await
+            .expect("post tui chat message");
+
+        let local_offer = tokio::time::timeout(Duration::from_secs(15), tui_lease.rx.recv())
+            .await
+            .expect("timed out waiting for local TurnOffer")
+            .expect("local lease rx closed");
+        match local_offer {
+            LocalServerFrame::TurnOffer(offer) => {
+                assert!(offer.prompt.contains("Hello local TUI!"));
+                assert_eq!(offer.mcp_url.as_deref(), Some("http://127.0.0.1:8000/mcp"));
+                assert!(
+                    offer
+                        .mcp_token
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("vsp_"))
+                );
+            }
+            other => panic!("expected LocalServerFrame::TurnOffer, got {other:?}"),
+        }
+
+        // 2. Start a mesh chat assigned to `node-midturn-1`, then enqueue a mid-turn `subagent_jobs`
+        // row and verify `ServerFrame::TurnJobRequest(Subagent)` is dispatched to `node-midturn-1`.
+        let mesh_chat = runs
+            .start_chat(
+                me.workspace_id,
+                me.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Mesh Job Chat".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start mesh chat");
+        let mut mesh_msg = vesper_runner::runs::chat::ChatMessageInput::default();
+        mesh_msg.body = "Start parent turn".into();
+        runs.post_chat_message(me.workspace_id, me.id, mesh_chat.id, mesh_msg)
+            .await
+            .expect("post mesh chat message");
+
+        let first_mesh_frame = tokio::time::timeout(Duration::from_secs(15), node_handle.rx.recv())
+            .await
+            .expect("timed out waiting for mesh AssignTurn")
+            .expect("mesh rx closed");
+        let parent_run_id = match first_mesh_frame {
+            ServerFrame::AssignTurn { spec, .. } => {
+                assert_eq!(
+                    spec.chat_id.as_deref(),
+                    Some(mesh_chat.id.to_string().as_str()),
+                    "mesh node must receive mesh_chat and never steal tui_chat"
+                );
+                Uuid::parse_str(&spec.run_id).expect("parse run_id")
+            }
+            other => panic!("expected AssignTurn, got {other:?}"),
+        };
+
+        let sub_job = create_subagent_job(
+            &pool,
+            &CreateSubagentJobParams {
+                run_id: parent_run_id,
+                agent_type: "explorer".into(),
+                role: "Codebase Explorer".into(),
+                prompt: "Inspect module layout".into(),
+                tier: "fast".into(),
+                model: "claude-haiku-4-5".into(),
+                effort: "low".into(),
+                requested_tier: "fast".into(),
+                reason: "test".into(),
+                batch_id: None,
+                isolated: true,
+            },
+        )
+        .await
+        .expect("create subagent job")
+        .expect("subagent job row");
+
+        let job_frame = tokio::time::timeout(Duration::from_secs(15), node_handle.rx.recv())
+            .await
+            .expect("timed out waiting for TurnJobRequest")
+            .expect("mesh rx closed");
+        match job_frame {
+            ServerFrame::TurnJobRequest(req) => {
+                assert_eq!(req.job_id, sub_job.id.to_string());
+                assert_eq!(req.run_id, parent_run_id.to_string());
+                assert_eq!(req.kind, TurnJobKind::Subagent);
+                assert_eq!(
+                    req.payload.get("prompt").and_then(Value::as_str),
+                    Some("Inspect module layout")
+                );
+                assert_eq!(
+                    req.payload.get("isolated").and_then(Value::as_bool),
+                    Some(true)
+                );
+                assert!(
+                    req.payload
+                        .get("mcp_token")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.starts_with("vsp_"))
+                );
+            }
+            other => panic!("expected TurnJobRequest, got {other:?}"),
         }
 
         bg_cancel.cancel();

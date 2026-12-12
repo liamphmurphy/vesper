@@ -40,8 +40,11 @@ impl Default for PoolSettings {
         let cpus = std::thread::available_parallelism()
             .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
+        // Reserve headroom above Vesper's long-lived `PgListener` tasks (`Hub::listen`,
+        // `push::Dispatcher`, `vault_jobs`, `Runner`) so 1–4 vCPU containers and VMs
+        // always keep free connections for concurrent HTTP requests and workers.
         Self {
-            max_conns: cpus.max(4),
+            max_conns: cpus.max(8),
             min_conns: DEFAULT_MIN_CONNS,
             max_conn_lifetime: DEFAULT_MAX_CONN_LIFETIME,
             max_conn_idle_time: DEFAULT_MAX_CONN_IDLE_TIME,

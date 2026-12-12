@@ -28,7 +28,8 @@ use vesper_db::runner_nodes::{
 };
 use vesper_proto::error::ErrorCode;
 use vesper_proto::runner_node::{
-    ClientFrame, NodeAdminState, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, ServerFrame,
+    ClientFrame, NodeAdminState, NodePowerState, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH,
+    ServerFrame, TurnJobKind, TurnJobResult,
 };
 use vesper_realtime::companion::{authenticate_device_token, is_owner_device_platform};
 use vesper_realtime::node_lease::{
@@ -624,6 +625,7 @@ async fn handle_delete_runner_node(
         )
         .await;
     let orphaned = state.node_leases.unregister_node(node_id);
+    state.node_tunnels.drop_node_tunnels(node_id);
     requeue_orphaned_turns(&state.pool, &orphaned).await;
 
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -729,6 +731,14 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
     let node_id = handle.node_id;
     let mut outbound_rx = handle.rx;
 
+    let (tunnel_ctrl_tx, mut tunnel_ctrl_rx) = tokio::sync::mpsc::channel::<ServerFrame>(128);
+    let (tunnel_bin_tx, mut tunnel_bin_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(
+        vesper_realtime::node_tunnel::DEFAULT_TUNNEL_CHANNEL_CAPACITY,
+    );
+    state
+        .node_tunnels
+        .register_node(node_id.clone(), tunnel_ctrl_tx, tunnel_bin_tx);
+
     loop {
         tokio::select! {
             maybe_out = outbound_rx.recv() => {
@@ -737,6 +747,16 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
                     break;
                 };
                 if send_server_frame(&mut ws_tx, &frame).await.is_err() {
+                    break;
+                }
+            }
+            Some(ctrl_frame) = tunnel_ctrl_rx.recv() => {
+                if send_server_frame(&mut ws_tx, &ctrl_frame).await.is_err() {
+                    break;
+                }
+            }
+            Some(bin_frame) = tunnel_bin_rx.recv() => {
+                if ws_tx.send(Message::Binary(bin_frame.into())).await.is_err() {
                     break;
                 }
             }
@@ -750,11 +770,14 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
                     }
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Binary(bytes))) => {
-                        tracing::debug!(
-                            node_id = %node_id,
-                            len = bytes.len(),
-                            "received binary tunnel frame from runner node"
-                        );
+                        if let Err(err) = state.node_tunnels.handle_inbound_data_async(&bytes).await {
+                            tracing::debug!(
+                                node_id = %node_id,
+                                len = bytes.len(),
+                                %err,
+                                "ignored binary tunnel frame from runner node"
+                            );
+                        }
                     }
                     Some(Ok(Message::Text(text))) => {
                         if !handle_node_text_frame(&mut ws_tx, &node_id, &state, text.as_str()).await {
@@ -769,6 +792,9 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
     let orphaned = state
         .node_leases
         .unregister_connection(&node_id, connection_id);
+    if !state.node_leases.is_node_connected(&node_id) {
+        state.node_tunnels.drop_node_tunnels(&node_id);
+    }
     if !orphaned.is_empty() {
         tracing::warn!(
             node_id = %node_id,
@@ -913,6 +939,7 @@ async fn handle_node_text_frame(
             disk_stats,
             running_turn_ids,
             tailscale_addrs,
+            capabilities,
         } => {
             let db_update = NodeHeartbeatUpdate {
                 active_slots: i32::try_from(active_slots).unwrap_or(i32::MAX),
@@ -920,18 +947,20 @@ async fn handle_node_text_frame(
                 power_state: Some(power_state.as_str().to_owned()),
                 ac_only: None,
                 backends: None,
-                capabilities: None,
+                capabilities: (!capabilities.is_empty()).then(|| capabilities.clone()),
                 tailscale_addrs: (!tailscale_addrs.is_empty()).then(|| tailscale_addrs.clone()),
                 disk_stats: serde_json::to_value(&disk_stats).ok(),
                 version: None,
             };
+            let mut db_ac_only: Option<bool> = None;
             match record_node_heartbeat(&state.pool, authed_node_id, &db_update).await {
                 Ok(Some(fresh_row)) => {
+                    db_ac_only = Some(fresh_row.ac_only);
                     let db_state = NodeAdminState::from_str(&fresh_row.state).ok();
                     state.node_leases.update_node_policy(
                         authed_node_id,
                         db_state,
-                        Some(fresh_row.ac_only),
+                        Some(fresh_row.ac_only || ac_only),
                     );
                 }
                 Ok(None) => {
@@ -943,21 +972,49 @@ async fn handle_node_text_frame(
                 }
             }
 
+            let effective_ac_only = db_ac_only.unwrap_or(ac_only) || ac_only;
+            let turns_to_evict = if effective_ac_only && power_state == NodePowerState::Battery {
+                running_turn_ids.clone()
+            } else {
+                Vec::new()
+            };
+
             renew_running_turn_ttls(&state.pool, &running_turn_ids).await;
 
-            match state.node_leases.handle_heartbeat(NodeHeartbeatInput {
+            let ack = match state.node_leases.handle_heartbeat(NodeHeartbeatInput {
                 node_id: authed_node_id.to_owned(),
                 active_slots,
                 slot_limit,
                 power_state,
-                ac_only,
+                ac_only: effective_ac_only,
                 disk_stats,
                 running_turn_ids,
                 tailscale_addrs,
+                capabilities,
             }) {
-                Ok(ack) => send_server_frame(ws_tx, &ack).await.is_ok(),
-                Err(_) => false,
+                Ok(ack) => ack,
+                Err(_) => return false,
+            };
+
+            if send_server_frame(ws_tx, &ack).await.is_err() {
+                return false;
             }
+
+            for raw_tid in turns_to_evict {
+                let tid = raw_tid.trim();
+                if tid.is_empty() {
+                    continue;
+                }
+                let cancel = ServerFrame::CancelTurn {
+                    turn_id: tid.to_owned(),
+                    lease_id: String::new(),
+                    reason: Some("ac_only_battery_pause".to_owned()),
+                };
+                if send_server_frame(ws_tx, &cancel).await.is_err() {
+                    return false;
+                }
+            }
+            true
         }
         ClientFrame::LeaseAccept {
             turn_id,
@@ -1009,6 +1066,11 @@ async fn handle_node_text_frame(
                     tracing::warn!(node_id = %authed_node_id, %turn_id, %err, "lease_reject ignored");
                 }
             }
+            let _ = vesper_runner::store::node_scheduler::release_node_turn_slot(
+                &state.pool,
+                authed_node_id,
+            )
+            .await;
             true
         }
         ClientFrame::TurnEvents {
@@ -1087,6 +1149,11 @@ async fn handle_node_text_frame(
                     tracing::warn!(node_id = %authed_node_id, %err, "turn_complete ignored");
                 }
             }
+            let _ = vesper_runner::store::node_scheduler::release_node_turn_slot(
+                &state.pool,
+                authed_node_id,
+            )
+            .await;
             true
         }
         ClientFrame::WorkloadStatus {
@@ -1109,23 +1176,144 @@ async fn handle_node_text_frame(
             accepted,
             error,
         } => {
-            tracing::debug!(
-                node_id = %authed_node_id,
-                %tunnel_id,
-                accepted,
-                ?error,
-                "runner node tunnel_open_ack"
-            );
+            let _ = state
+                .node_tunnels
+                .handle_open_ack(&tunnel_id, accepted, error);
             true
         }
         ClientFrame::TunnelClose(close) => {
-            tracing::debug!(
-                node_id = %authed_node_id,
-                tunnel_id = %close.tunnel_id,
-                reason = ?close.reason,
-                "runner node tunnel_close"
-            );
+            let _ = state.node_tunnels.handle_close(close);
             true
+        }
+        ClientFrame::TurnJobResult(res) => {
+            settle_turn_job_result(&state.pool, &res).await;
+            true
+        }
+    }
+}
+
+async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
+    let Ok(job_uuid) = Uuid::parse_str(res.job_id.trim()) else {
+        tracing::warn!(job_id = %res.job_id, kind = ?res.kind, "ignoring TurnJobResult with non-UUID job_id");
+        return;
+    };
+
+    match res.kind {
+        TurnJobKind::Subagent => {
+            if res.ok {
+                let result_text = res
+                    .result
+                    .get("result_text")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let input_tokens = res
+                    .result
+                    .get("input_tokens")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                let output_tokens = res
+                    .result
+                    .get("output_tokens")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                let cost_usd = res
+                    .result
+                    .get("cost_usd")
+                    .and_then(serde_json::Value::as_f64);
+                let _ = sqlx::query(
+                    "UPDATE subagent_jobs \
+                     SET status = 'completed', \
+                         result_text = $2, \
+                         input_tokens = $3, \
+                         output_tokens = $4, \
+                         cost_usd = $5, \
+                         completed_at = now() \
+                     WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
+                )
+                .bind(job_uuid)
+                .bind(result_text)
+                .bind(input_tokens)
+                .bind(output_tokens)
+                .bind(cost_usd)
+                .execute(pool)
+                .await;
+            } else {
+                let err_msg = res.error.as_deref().unwrap_or("subagent job failed");
+                let _ = sqlx::query(
+                    "UPDATE subagent_jobs \
+                     SET status = 'failed', \
+                         error = $2, \
+                         completed_at = now() \
+                     WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
+                )
+                .bind(job_uuid)
+                .bind(err_msg)
+                .execute(pool)
+                .await;
+            }
+        }
+        TurnJobKind::PrGate => {
+            if res.ok {
+                let _ = sqlx::query(
+                    "UPDATE pr_gate_jobs \
+                     SET status = 'completed', \
+                         result = $2, \
+                         completed_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(job_uuid)
+                .bind(&res.result)
+                .execute(pool)
+                .await;
+            } else {
+                let err_msg = res.error.as_deref().unwrap_or("pr gate job failed");
+                let result_opt = (!res.result.is_null()).then_some(&res.result);
+                let _ = sqlx::query(
+                    "UPDATE pr_gate_jobs \
+                     SET status = 'failed', \
+                         result = $2, \
+                         error = $3, \
+                         completed_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(job_uuid)
+                .bind(result_opt)
+                .bind(err_msg)
+                .execute(pool)
+                .await;
+            }
+        }
+        TurnJobKind::PushStage => {
+            if res.ok {
+                let head_sha = res
+                    .result
+                    .get("head_sha")
+                    .or_else(|| res.result.get("commit_sha"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let _ = sqlx::query(
+                    "UPDATE push_requests \
+                     SET head_sha = coalesce(nullif($2, ''), head_sha), \
+                         state = CASE WHEN state = 'staging' THEN 'pending' ELSE state END \
+                     WHERE id = $1",
+                )
+                .bind(job_uuid)
+                .bind(head_sha)
+                .execute(pool)
+                .await;
+            } else {
+                let err_msg = res.error.as_deref().unwrap_or("push stage failed");
+                let _ = sqlx::query(
+                    "UPDATE push_requests \
+                     SET error = $2, \
+                         state = CASE WHEN state = 'staging' THEN 'failed' ELSE state END \
+                     WHERE id = $1",
+                )
+                .bind(job_uuid)
+                .bind(err_msg)
+                .execute(pool)
+                .await;
+            }
         }
     }
 }
@@ -1794,6 +1982,408 @@ mod tests {
             .unwrap();
         assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
         assert!(!env.state.node_leases.is_node_connected("node-studio-1"));
+
+        server_task.abort();
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn reverse_tunnel_http_proxy_battery_eviction_and_turn_job_settlement() {
+        use vesper_proto::runner_node::{TunnelClose, TunnelDataHeader};
+        use vesper_realtime::node_tunnel::TunnelDataHeaderExt as _;
+
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+
+        // Mint enrollment token & enroll a laptop node with `ac_only: true`.
+        let mint_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enrollment-tokens")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"label":"MacBook Pro"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mint_resp.status(), StatusCode::CREATED);
+        let minted: MintEnrollmentTokenResponse =
+            serde_json::from_slice(&to_bytes(mint_resp.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+
+        let enroll_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enroll")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "enrollment_token": minted.enrollment_token,
+                            "node_id": "node-laptop-1",
+                            "name": "MacBook M3",
+                            "hostname": "laptop.local",
+                            "os": "macos",
+                            "arch": "aarch64",
+                            "backends": ["claude-code"],
+                            "capabilities": ["desktop:port=9100", "customapp:port=9200"],
+                            "slot_limit": 2,
+                            "power_state": "ac",
+                            "ac_only": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(enroll_resp.status(), StatusCode::CREATED);
+        let enrolled: EnrollNodeResponse =
+            serde_json::from_slice(&to_bytes(enroll_resp.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let app_for_server = env.app.clone();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_for_server).await;
+        });
+
+        let mut ws_req = format!("ws://{addr}{RUNNER_NODE_WS_PATH}")
+            .into_client_request()
+            .unwrap();
+        ws_req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", enrolled.node_token).parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(ws_req).await.unwrap();
+
+        let hello = ClientFrame::NodeHello {
+            protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+            node_id: "node-laptop-1".into(),
+            name: "MacBook M3".into(),
+            hostname: "laptop.local".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: vec!["claude-code".into()],
+            capabilities: vec!["desktop:port=9100".into(), "customapp:port=9200".into()],
+            slot_limit: 2,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: true,
+            tailscale_addrs: vec![],
+            disk_stats: NodeDiskStats::default(),
+            version: "0.2.0".into(),
+        };
+        ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::Welcome { ref node_id, .. } if node_id == "node-laptop-1"
+        ));
+        assert!(env.state.node_tunnels.has_node("node-laptop-1"));
+
+        // 1. Battery Heartbeat on `ac_only` node emits `CancelTurn` for each running turn!
+        let hb_battery = ClientFrame::Heartbeat {
+            node_id: "node-laptop-1".into(),
+            active_slots: 1,
+            slot_limit: 2,
+            power_state: NodePowerState::Battery,
+            ac_only: true,
+            disk_stats: NodeDiskStats::default(),
+            running_turn_ids: vec!["turn-battery-1".into()],
+            tailscale_addrs: vec![],
+            capabilities: vec![],
+        };
+        ws.send(WsMsg::Text(
+            serde_json::to_string(&hb_battery).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::HeartbeatAck { ac_only: true, .. }
+        ));
+        assert_eq!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::CancelTurn {
+                turn_id: "turn-battery-1".into(),
+                lease_id: String::new(),
+                reason: Some("ac_only_battery_pause".into()),
+            }
+        );
+
+        // 2. TurnJobResult settles subagent_jobs, pr_gate_jobs, and push_requests in Postgres!
+        let agent = create_agent(
+            &env.db.pool,
+            &CreateAgentParams {
+                workspace_id: env.user.workspace_id,
+                name: "JobWorker".into(),
+                handle: "job-worker".into(),
+                color_index: 2,
+                role: "Worker".into(),
+                specialty: "Jobs".into(),
+                model: "claude-sonnet-4-6".into(),
+                status: "idle".into(),
+                kind: None,
+            },
+        )
+        .await
+        .unwrap();
+        let run = qruns::create_run(
+            &env.db.pool,
+            &qruns::CreateRunParams {
+                workspace_id: env.user.workspace_id,
+                agent_id: agent.id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: json!({}),
+                definition_version_id: None,
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4-6".into(),
+                purpose: "chat".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let chat_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, effort) \
+             VALUES ($1, 'Tunnel Chat', $2, $3, 'claude-code', 'claude-sonnet-4-6', 'high') RETURNING id",
+        )
+        .bind(env.user.workspace_id)
+        .bind(env.user.id)
+        .bind(agent.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+
+        let subagent_job_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO subagent_jobs (run_id, agent_type, role, prompt, status) \
+             VALUES ($1, 'explorer', 'Researcher', 'Inspect tunnels', 'running') RETURNING id",
+        )
+        .bind(run.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+
+        let pr_gate_job_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO pr_gate_jobs (run_id, op, status) \
+             VALUES ($1, 'run', 'running') RETURNING id",
+        )
+        .bind(run.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+
+        let push_req_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO push_requests (id, workspace_id, user_id, chat_id, run_id, agent_id, \
+             repo_url, branch, base_branch, head_sha, staging_ref, title, body, draft, state) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'https://github.com/acme/repo.git', 'feat/tun', \
+                     'main', 'oldsha00', 'refs/vesper/stage/1', 'Tunnel PR', '', false, 'pending')",
+        )
+        .bind(push_req_id)
+        .bind(env.user.workspace_id)
+        .bind(env.user.id)
+        .bind(chat_id)
+        .bind(run.id)
+        .bind(agent.id)
+        .execute(&env.db.pool)
+        .await
+        .unwrap();
+
+        for job_frame in [
+            ClientFrame::TurnJobResult(TurnJobResult {
+                job_id: subagent_job_id.to_string(),
+                run_id: run.id.to_string(),
+                kind: TurnJobKind::Subagent,
+                ok: true,
+                result: json!({
+                    "result_text": "Found 3 tunnel endpoints",
+                    "input_tokens": 140,
+                    "output_tokens": 60,
+                    "cost_usd": 0.0042
+                }),
+                error: None,
+            }),
+            ClientFrame::TurnJobResult(TurnJobResult {
+                job_id: pr_gate_job_id.to_string(),
+                run_id: run.id.to_string(),
+                kind: TurnJobKind::PrGate,
+                ok: true,
+                result: json!({"passed": true, "checks": []}),
+                error: None,
+            }),
+            ClientFrame::TurnJobResult(TurnJobResult {
+                job_id: push_req_id.to_string(),
+                run_id: run.id.to_string(),
+                kind: TurnJobKind::PushStage,
+                ok: true,
+                result: json!({"head_sha": "deadbeef42"}),
+                error: None,
+            }),
+        ] {
+            ws.send(WsMsg::Text(
+                serde_json::to_string(&job_frame).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+        }
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let (sa_status, sa_text, sa_in): (String, String, i64) = sqlx::query_as(
+                    "SELECT status, result_text, input_tokens FROM subagent_jobs WHERE id = $1",
+                )
+                .bind(subagent_job_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+                let gate_status: String =
+                    sqlx::query_scalar("SELECT status FROM pr_gate_jobs WHERE id = $1")
+                        .bind(pr_gate_job_id)
+                        .fetch_one(&env.db.pool)
+                        .await
+                        .unwrap();
+                let (head_sha, push_state): (Option<String>, String) =
+                    sqlx::query_as("SELECT head_sha, state FROM push_requests WHERE id = $1")
+                        .bind(push_req_id)
+                        .fetch_one(&env.db.pool)
+                        .await
+                        .unwrap();
+
+                if sa_status == "completed"
+                    && gate_status == "completed"
+                    && head_sha.as_deref() == Some("deadbeef42")
+                    && push_state == "pending"
+                {
+                    assert_eq!(sa_text, "Found 3 tunnel endpoints");
+                    assert_eq!(sa_in, 140);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // 3. Reverse-tunnel HTTP proxy end-to-end over `/api/v1/runner-nodes/ws` via Playground proxy route!
+        sqlx::query(
+            "INSERT INTO playgrounds (workspace_id, user_id, chat_id, run_id, spec, state, runner_id, port) \
+             VALUES ($1, $2, $3, $4, '{}'::jsonb, 'running', 'node-laptop-1', 8085)",
+        )
+        .bind(env.user.workspace_id)
+        .bind(env.user.id)
+        .bind(chat_id)
+        .bind(run.id)
+        .execute(&env.db.pool)
+        .await
+        .unwrap();
+
+        let app_for_proxy = env.app.clone();
+        let proxy_fut = tokio::spawn(async move {
+            app_for_proxy
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(format!(
+                            "/api/v1/chats/{chat_id}/playground/proxy/api/hello?ping=1"
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+
+        // Node receives ServerFrame::TunnelOpen, replies TunnelOpenAck, reads HTTP request binary frame,
+        // and sends HTTP/1.1 200 OK binary response frame back over the WS!
+        let tunnel_id = match read_ws_frame(&mut ws).await {
+            ServerFrame::TunnelOpen(open) => {
+                assert_eq!(open.target_host, "127.0.0.1");
+                assert_eq!(open.target_port, 8085);
+                open.tunnel_id
+            }
+            other => panic!("expected TunnelOpen, got {other:?}"),
+        };
+        let ack = ClientFrame::TunnelOpenAck {
+            tunnel_id: tunnel_id.clone(),
+            accepted: true,
+            error: None,
+        };
+        ws.send(WsMsg::Text(serde_json::to_string(&ack).unwrap().into()))
+            .await
+            .unwrap();
+
+        let req_bin = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let WsMsg::Binary(b) = msg {
+                break b;
+            }
+        };
+        let (req_hdr, req_payload) = TunnelDataHeader::decode(&req_bin).unwrap();
+        assert_eq!(req_hdr.tunnel_id, tunnel_id);
+        let req_str = std::str::from_utf8(req_payload).unwrap();
+        assert!(req_str.starts_with("GET /api/hello?ping=1 HTTP/1.1\r\n"));
+
+        let raw_http_resp =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"proxied\":true}";
+        // Content-Length is 16 bytes for `{"proxied":true}`
+        let body_json = br#"{"proxied":true}"#;
+        let http_wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body_json.len()
+        );
+        let mut full_resp = http_wire.into_bytes();
+        full_resp.extend_from_slice(body_json);
+        let _ = raw_http_resp;
+
+        let resp_bin = TunnelDataHeader {
+            tunnel_id: tunnel_id.clone(),
+            seq: 0,
+            byte_len: u32::try_from(full_resp.len()).unwrap(),
+            eof: true,
+        }
+        .encode(&full_resp)
+        .unwrap();
+        ws.send(WsMsg::Binary(resp_bin.into())).await.unwrap();
+        ws.send(WsMsg::Text(
+            serde_json::to_string(&ClientFrame::TunnelClose(TunnelClose {
+                tunnel_id,
+                reason: Some("eof".into()),
+            }))
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let proxy_resp = proxy_fut.await.unwrap();
+        assert_eq!(proxy_resp.status(), StatusCode::OK);
+        let proxy_body = to_bytes(proxy_resp.into_body(), 4096).await.unwrap();
+        assert_eq!(proxy_body.as_ref(), br#"{"proxied":true}"#);
+
+        // Disconnecting WS drops node tunnels cleanly.
+        ws.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while env.state.node_tunnels.has_node("node-laptop-1") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
 
         server_task.abort();
         env.db.close().await;

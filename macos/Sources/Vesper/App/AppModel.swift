@@ -3,9 +3,37 @@ import Observation
 import VesperCore
 
 /// A signed-in connection to the Vesper server the windows load pages from.
-struct Connection: Equatable {
+struct Connection: Sendable, Equatable {
     var baseURL: URL
-    var sessionToken: String
+    var auth: APIAuth
+    var profileId: String?
+
+    var sessionToken: String { auth.rawToken }
+
+    init(baseURL: URL, auth: APIAuth, profileId: String? = nil) {
+        self.baseURL = baseURL
+        self.auth = auth
+        self.profileId = profileId
+    }
+
+    init(baseURL: URL, sessionToken: String, profileId: String? = nil) {
+        self.baseURL = baseURL
+        self.auth = Self.resolveAuth(for: sessionToken)
+        self.profileId = profileId
+    }
+
+    static func resolveAuth(for sessionToken: String) -> APIAuth {
+        if sessionToken.hasPrefix("vcd_") || sessionToken.hasPrefix("vcmp_") {
+            return .bearer(sessionToken)
+        }
+        return .cookie(sessionToken)
+    }
+}
+
+struct RemoteBootTarget: Equatable {
+    let profile: ServerProfile
+    let endpointURL: URL
+    let token: String
 }
 
 /// App-wide state: the stack, the connection, the open windows and the closed-tab stack.
@@ -15,8 +43,17 @@ final class AppModel {
     let dataDirectory: URL
     /// nil in the dev bypass (VESPER_DEV_BASE_URL + VESPER_DEV_SESSION_TOKEN).
     private(set) var stack: StackController?
-    /// nil until the stack is ready and signed in.
+    /// nil until the stack is ready and signed in (or a remote server profile is activated).
     private(set) var connection: Connection?
+    /// Non-nil while connected to a `.remoteServer` or `.pairedCompanion` profile instead of the embedded local Mac stack.
+    private(set) var activeRemoteProfile: ServerProfile?
+
+    var isUsingRemoteProfile: Bool { activeRemoteProfile != nil }
+
+    @ObservationIgnored var profilesController: MacServerProfilesController = .shared
+    @ObservationIgnored var openWindowsAutomatically = true
+    @ObservationIgnored var startStackOverride: (@MainActor () async -> StackSession?)?
+    @ObservationIgnored var stopStackOverride: (@MainActor () async -> Void)?
 
     @ObservationIgnored private(set) var windows: [MainWindowController] = []
     @ObservationIgnored private var closedTabs = ClosedTabStack()
@@ -53,8 +90,11 @@ final class AppModel {
             if let layout { self?.applyLayout(layout) }
         }
         if let stack {
-            track({ stack.session }, apply: { [weak self] session in
-                self?.setConnection(session.map { Connection(baseURL: $0.baseURL, sessionToken: $0.sessionToken) })
+            track({ [weak self] () -> (StackSession?, Bool) in
+                (stack.session, self?.activeRemoteProfile != nil)
+            }, apply: { [weak self] session, usingRemote in
+                guard let self, !usingRemote else { return }
+                self.setConnection(session.map { Connection(baseURL: $0.baseURL, sessionToken: $0.sessionToken, profileId: "local") })
             })
         }
     }
@@ -94,27 +134,162 @@ final class AppModel {
         return true
     }
 
-    // MARK: Connection
+    // MARK: Connection & Server Profiles
+
+    /// Checks whether the saved active profile in `MacServerProfilesController` is a remote or paired
+    /// profile with both a valid endpoint URL and a Keychain bearer token, so launch can skip starting
+    /// the local embedded Postgres + microVM stack.
+    func resolveRemoteBootTarget() -> RemoteBootTarget? {
+        let profileStore = profilesController.store(dataDirectory: dataDirectory)
+        guard let active = profileStore.activeProfile,
+              active.kind == .remoteServer || active.kind == .pairedCompanion,
+              let endpointURL = MacServerProfilesController.resolveBootEndpointURL(for: active),
+              let token = profilesController.loadBearerToken(for: active.id, dataDirectory: dataDirectory),
+              !token.isEmpty
+        else {
+            return nil
+        }
+        return RemoteBootTarget(profile: active, endpointURL: endpointURL, token: token)
+    }
+
+    /// Boots against the saved active server profile: activates the remote profile without booting
+    /// the embedded stack when eligible, otherwise starts the embedded local stack.
+    /// Returns `true` when booted directly into a remote profile.
+    @discardableResult
+    func bootSavedProfileOrStartStack() async -> Bool {
+        if let remote = resolveRemoteBootTarget() {
+            vlog("boot: active remote profile \(remote.profile.id) (\(remote.endpointURL.absoluteString)); skipping embedded stack")
+            await activateRemoteProfile(
+                remote.profile,
+                endpointURL: remote.endpointURL,
+                token: remote.token,
+                stopEmbeddedStack: false
+            )
+            return true
+        }
+        if let override = startStackOverride {
+            if let session = await override() {
+                setConnection(Connection(baseURL: session.baseURL, sessionToken: session.sessionToken, profileId: "local"))
+            }
+        } else {
+            await stack?.start()
+        }
+        return false
+    }
+
+    func updateActiveRemoteProfileMetadata(_ updated: ServerProfile) {
+        if activeRemoteProfile?.id == updated.id {
+            activeRemoteProfile = updated
+        }
+    }
+
+    /// Switches back to the embedded local Mac stack: stops any contributed runner, boots the local
+    /// `StackController` if it is not running yet, and repoints `connection` + `QueryStore` to `"local"`.
+    func activateEmbeddedProfile() async {
+        await system.contributedRunnerSupervisor.stop()
+        activeRemoteProfile = nil
+
+        let profileStore = profilesController.store(dataDirectory: dataDirectory)
+        if let embedded = profileStore.profiles.first(where: { $0.kind == .embeddedMac }) {
+            _ = try? profileStore.selectProfile(id: embedded.id)
+        }
+
+        AppStateFile.update(dataDirectory: dataDirectory) { state in
+            state["activeServerProfileId"] = "local"
+        }
+
+        let resolvedSession: StackSession?
+        if let override = startStackOverride {
+            resolvedSession = await override()
+        } else {
+            if stack?.session == nil {
+                await stack?.start()
+            }
+            resolvedSession = stack?.session
+        }
+
+        let nextConn = resolvedSession.map {
+            Connection(baseURL: $0.baseURL, sessionToken: $0.sessionToken, profileId: "local")
+        }
+        setConnection(nextConn)
+
+        if let nextConn {
+            let localClient = APIClient(baseURL: nextConn.baseURL, auth: nextConn.auth)
+            profileStore.activateConnection(
+                client: localClient,
+                endpointURL: nextConn.baseURL,
+                transport: .local,
+                namespace: "local"
+            )
+        }
+    }
+
+    /// Switches the Mac app to a remote or paired server profile, optionally stopping the embedded
+    /// local stack, repointing `connection` + `QueryStore` namespace, and reconciling any contributed
+    /// local runner.
+    func activateRemoteProfile(
+        _ profile: CrServerProfile,
+        endpointURL: URL,
+        token: String,
+        stopEmbeddedStack: Bool = true
+    ) async {
+        activeRemoteProfile = profile
+
+        if stopEmbeddedStack {
+            if let override = stopStackOverride {
+                await override()
+            } else {
+                await stack?.stop()
+            }
+        }
+
+        let profileStore = profilesController.store(dataDirectory: dataDirectory)
+        _ = try? profileStore.upsertProfile(profile, setActive: true)
+
+        AppStateFile.update(dataDirectory: dataDirectory) { state in
+            state["activeServerProfileId"] = profile.id
+        }
+
+        let nextConn = Connection(baseURL: endpointURL, sessionToken: token, profileId: profile.id)
+        setConnection(nextConn)
+
+        let remoteClient = makeRemoteAPIClient(
+            baseURL: endpointURL,
+            auth: nextConn.auth,
+            tlsPin: profile.tlsPinSha256
+        )
+        profileStore.activateConnection(
+            client: remoteClient,
+            endpointURL: endpointURL,
+            transport: MacServerProfilesController.inferredTransport(for: endpointURL),
+            namespace: profile.id
+        )
+
+        await system.reconcileContributedRunner(profile: profile)
+    }
 
     private func setConnection(_ new: Connection?) {
         guard new != connection else { return }
         connection = new
         AvatarImages.shared.connection = new
         aux.quickLook.connection = new
+        system.syncConnection(new)
         guard let new else { return }
+        let shouldOpenWindows = openWindowsAutomatically
         Task {
             await installCookieIfNeeded(new)
             aux.commandPalette.connect(new)
             aux.connectCustomAppWindows(new)
             for window in windows { window.connect(new) }
-            if windows.isEmpty { restoreOrOpenFirstWindow() }
+            if shouldOpenWindows && windows.isEmpty { restoreOrOpenFirstWindow() }
         }
     }
 
     func installCookieIfNeeded(_ conn: Connection) async {
+        guard case .cookie(let token) = conn.auth else { return }
         guard cookieInstalledFor != conn else { return }
         cookieInstalledFor = conn
-        await WebViewFactory.installSessionCookie(baseURL: conn.baseURL, token: conn.sessionToken)
+        await WebViewFactory.installSessionCookie(baseURL: conn.baseURL, token: token)
     }
 
     // MARK: Windows

@@ -164,7 +164,7 @@ final class QuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPa
 
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
-        request.setValue("\(StackSession.cookieName)=\(conn.sessionToken)", forHTTPHeaderField: "Cookie")
+        APIClient(baseURL: conn.baseURL, auth: conn.auth).authorize(&request)
 
         do {
             let (data, response) = try await URLSession.shared.data(

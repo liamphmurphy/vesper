@@ -12,7 +12,7 @@ Vesper separates stateful control-plane authority from untrusted agent compute e
 | --- | --- | --- |
 | `vesper-control-plane` | `oci://ghcr.io/liamphmurphy/charts/vesper-control-plane` | **Plane 1 (`vesper serve`)**: REST API, MCP endpoint (`/mcp`), SSE stream (`/events`), runner WebSocket hub (`/api/v1/runner-nodes/ws`), background workers, and `BLOB_DIR` PVC. **Strictly single-writer (`replicaCount: 1`, `Recreate` rollout)** backed by PostgreSQL 17 and a `ReadWriteOnce` volume. |
 | `vesper-runner` | `oci://ghcr.io/liamphmurphy/charts/vesper-runner` | **Plane 2 (`vesper runner`)**: **Zero-DB, Zero-Secret** compute runner pool. Connects outbound over HTTPS/WSS to Plane 1 using a revocable `vrn_…` credential redeemed from a one-time `vre_…` enrollment code. Scales horizontally (`1..N` replicas across multiple node pools). Never receives `DATABASE_URL`, `BLOB_DIR`, or `SECRETS_KEY`. |
-| `vesper` (Umbrella) | `oci://ghcr.io/liamphmurphy/charts/vesper` | Composes `vesper-control-plane` (`vesperControlPlane:`) and `vesper-runner` (`vesperRunner:`) into a single Helm release while allowing either plane to be toggled independently for multi-cluster topologies. |
+| `vesper` (Umbrella) | `oci://ghcr.io/liamphmurphy/charts/vesper` | Composes `vesper-control-plane` (`controlPlane:`) and `vesper-runner` (`runner:`) into a single Helm release while allowing either plane to be toggled independently for multi-cluster topologies. |
 
 ### Provider Overlays (`deploy/charts/overlays/`)
 
@@ -23,13 +23,13 @@ Pre-built production overlays configure cloud Workload Identity, RWO storage cla
 - `deploy/charts/overlays/values-aks.yaml` — Microsoft Azure AKS (Azure Database for PostgreSQL Flexible Server, Entra Workload ID, NGINX / Application Gateway for Containers, `managed-csi-premium`, Dv5/Ev5 nested-virt KVM)
 - `deploy/charts/overlays/values-generic.yaml` — Bare-metal / homelab / `k3s` / Talos / NixOS (CloudNativePG or bundled PostgreSQL 17, Tailscale Kubernetes Operator + NGINX option, `local-path` / Ceph RBD, host `/dev/kvm`)
 
-All overlays target the umbrella structure (`vesperControlPlane:` + `vesperRunner:`). For **split-plane or multi-cluster installs**, extract either subtree with `yq`:
+All overlays target the umbrella structure (`controlPlane:` + `runner:`). For **split-plane or multi-cluster installs**, extract either subtree with `yq`:
 
 ```bash
-yq '.vesperControlPlane' deploy/charts/overlays/values-eks.yaml | \
+yq '.controlPlane' deploy/charts/overlays/values-eks.yaml | \
   helm upgrade --install vesper-cp oci://ghcr.io/liamphmurphy/charts/vesper-control-plane -n vesper -f -
 
-yq '.vesperRunner' deploy/charts/overlays/values-eks.yaml | \
+yq '.runner' deploy/charts/overlays/values-eks.yaml | \
   helm upgrade --install vesper-runner oci://ghcr.io/liamphmurphy/charts/vesper-runner -n vesper-runners -f -
 ```
 
@@ -83,10 +83,10 @@ ENROLL_TOKEN="$(curl -fsS -X POST https://vesper.example.com/api/v1/runner-nodes
   -d '{"label":"k8s-kvm-pool"}' | jq -r '.token // .enrollment_token')"
 
 kubectl -n vesper create secret generic vesper-runner-enrollment \
-  --from-literal=RUNNER_ENROLL_TOKEN="${ENROLL_TOKEN}"
+  --from-literal=enroll-token="${ENROLL_TOKEN}"
 ```
 
-On first boot, `vesper-runner-entrypoint.sh` redeems `RUNNER_ENROLL_TOKEN` (strictly via environment variable, never CLI `argv`), persists the long-lived `vrn_…` bearer key to `${RUNNER_DATA_DIR}/node.key` (`0600`), scrubs `RUNNER_ENROLL_TOKEN` from memory, and starts `vesper runner`.
+On first boot, `vesper-runner-entrypoint.sh` reads `RUNNER_ENROLL_TOKEN_FILE` (or `RUNNER_ENROLL_TOKEN` via environment variable, never CLI `argv`), persists the long-lived `vrn_…` bearer key to `${RUNNER_DATA_DIR}/node.key` (`0600`), scrubs `RUNNER_ENROLL_TOKEN` from memory, and starts `vesper runner`.
 
 ---
 
@@ -103,8 +103,9 @@ On first boot, `vesper-runner-entrypoint.sh` redeems `RUNNER_ENROLL_TOKEN` (stri
 helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
   --namespace vesper \
   -f deploy/charts/overlays/values-eks.yaml \
-  --set vesperControlPlane.publicUrl=https://vesper.eks.yourdomain.com \
-  --set vesperControlPlane.ingress.host=vesper.eks.yourdomain.com
+  --set controlPlane.publicUrl=https://vesper.eks.yourdomain.com \
+  --set controlPlane.ingress.host=vesper.eks.yourdomain.com \
+  --set runner.controlPlane.serverUrl=https://vesper.eks.yourdomain.com
 ```
 
 ### 3.2 Google Cloud GKE (`values-gke.yaml`)
@@ -120,7 +121,8 @@ helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
 helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
   --namespace vesper \
   -f deploy/charts/overlays/values-gke.yaml \
-  --set vesperControlPlane.publicUrl=https://vesper.gke.yourdomain.com
+  --set controlPlane.publicUrl=https://vesper.gke.yourdomain.com \
+  --set runner.controlPlane.serverUrl=https://vesper.gke.yourdomain.com
 ```
 
 ### 3.3 Microsoft Azure AKS (`values-aks.yaml`)
@@ -134,8 +136,9 @@ helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
 helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
   --namespace vesper \
   -f deploy/charts/overlays/values-aks.yaml \
-  --set vesperControlPlane.publicUrl=https://vesper.aks.yourdomain.com \
-  --set vesperControlPlane.ingress.host=vesper.aks.yourdomain.com
+  --set controlPlane.publicUrl=https://vesper.aks.yourdomain.com \
+  --set controlPlane.ingress.host=vesper.aks.yourdomain.com \
+  --set runner.controlPlane.serverUrl=https://vesper.aks.yourdomain.com
 ```
 
 ### 3.4 Generic / Bare-Metal / Homelab Kubernetes (`values-generic.yaml`)
@@ -149,7 +152,8 @@ helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
 helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
   --namespace vesper \
   -f deploy/charts/overlays/values-generic.yaml \
-  --set vesperControlPlane.publicUrl=https://vesper.your-tailnet.ts.net
+  --set controlPlane.publicUrl=https://vesper.your-tailnet.ts.net \
+  --set runner.controlPlane.serverUrl=https://vesper.your-tailnet.ts.net
 ```
 
 ---
@@ -274,5 +278,5 @@ ENROLL_CODE="$(curl -fsS -X POST http://localhost:8000/api/v1/runner-nodes/enrol
   -d '{"label":"kind-local"}' | jq -r '.token // .enrollment_token')"
 
 kubectl -n vesper-local create secret generic vesper-runner-enroll \
-  --from-literal=RUNNER_ENROLL_TOKEN="${ENROLL_CODE}"
+  --from-literal=enroll-token="${ENROLL_CODE}"
 ```

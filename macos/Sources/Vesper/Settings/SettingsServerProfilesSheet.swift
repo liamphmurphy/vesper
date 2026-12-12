@@ -1,36 +1,101 @@
 import AppKit
+import Security
 import SwiftUI
 import VesperCore
 
 // MARK: - Shared macOS Server Profile Store & Keychain Token Vault
 
+protocol ProfileKeychainVault: Sendable {
+    func read(service: String, account: String) throws -> Data?
+    func write(service: String, account: String, data: Data) throws
+    func delete(service: String, account: String)
+}
+
+struct SystemProfileKeychainVault: ProfileKeychainVault {
+    func read(service: String, account: String) throws -> Data? {
+        try SystemKeychain().read(service: service, account: account)
+    }
+
+    func write(service: String, account: String, data: Data) throws {
+        try SystemKeychain().write(service: service, account: account, data: data)
+    }
+
+    func delete(service: String, account: String) {
+        let dpQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        _ = SecItemDelete(dpQuery as CFDictionary)
+
+        let legacyQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        _ = SecItemDelete(legacyQuery as CFDictionary)
+    }
+}
+
 @MainActor
 final class MacServerProfilesController {
     static let shared = MacServerProfilesController()
 
-    private static let keychainService = "com.vesper.desktop.server-profiles"
-    private var cachedStores: [String: VesperStore] = [:]
-    private var scratchTokens: [String: String] = [:]
+    static let keychainService = "com.vesper.desktop.server-profiles"
+    static let legacyMigrateAccountPrefix = "server-profile-token:"
 
-    private init() {}
+    private let keychain: any ProfileKeychainVault
+    private let isScratchRunOverride: Bool?
+    private var cachedStores: [String: VesperStore] = [:]
+    private var scratchTokensByDir: [String: [String: String]] = [:]
+
+    init(
+        keychain: any ProfileKeychainVault = SystemProfileKeychainVault(),
+        isScratchRunOverride: Bool? = nil
+    ) {
+        self.keychain = keychain
+        self.isScratchRunOverride = isScratchRunOverride
+    }
+
+    private var isScratchRun: Bool {
+        isScratchRunOverride ?? AuxWindows.isScratchRun
+    }
+
+    func store(dataDirectory: URL) -> VesperStore {
+        store(dataDirectory: dataDirectory, fallbackEmbeddedURL: nil)
+    }
 
     func store(for aux: AuxWindows) -> VesperStore {
         let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
-        let cacheDir = baseDir.appendingPathComponent("cache", isDirectory: true)
+        return store(
+            dataDirectory: baseDir,
+            fallbackEmbeddedURL: aux.connection?.baseURL.absoluteString
+        )
+    }
+
+    private func store(dataDirectory: URL, fallbackEmbeddedURL: String?) -> VesperStore {
+        let cacheDir = dataDirectory.standardizedFileURL.appendingPathComponent("cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let key = cacheDir.path
         if let existing = cachedStores[key] {
-            seedEmbeddedProfileIfNeeded(in: existing, aux: aux)
+            existing.refreshState()
+            seedEmbeddedProfileIfNeeded(in: existing, fallbackURL: fallbackEmbeddedURL)
             return existing
         }
         let created = VesperStore(storageDirectory: cacheDir, namespace: "local")
-        seedEmbeddedProfileIfNeeded(in: created, aux: aux)
+        seedEmbeddedProfileIfNeeded(in: created, fallbackURL: fallbackEmbeddedURL)
         cachedStores[key] = created
         return created
     }
 
     func seedEmbeddedProfileIfNeeded(in store: VesperStore, aux: AuxWindows) {
-        let fallbackURL = aux.connection?.baseURL.absoluteString ?? "http://127.0.0.1:8000"
-        let embeddedURL = crIsLoopbackUrl(rawUrl: fallbackURL) ? fallbackURL : "http://127.0.0.1:8000"
+        seedEmbeddedProfileIfNeeded(in: store, fallbackURL: aux.connection?.baseURL.absoluteString)
+    }
+
+    func seedEmbeddedProfileIfNeeded(in store: VesperStore, fallbackURL: String?) {
+        let candidate = fallbackURL ?? "http://127.0.0.1:8000"
+        let embeddedURL = crIsLoopbackUrl(rawUrl: candidate) ? candidate : "http://127.0.0.1:8000"
         if !store.profiles.contains(where: { $0.kind == .embeddedMac }) {
             let embedded = crProfileEmbeddedDefault(baseUrl: embeddedURL)
             let shouldActivate = store.activeProfile == nil
@@ -39,13 +104,19 @@ final class MacServerProfilesController {
     }
 
     func saveBearerToken(_ token: String, for profileId: String, aux: AuxWindows) throws {
+        let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
+        try saveBearerToken(token, for: profileId, dataDirectory: baseDir)
+    }
+
+    func saveBearerToken(_ token: String, for profileId: String, dataDirectory: URL) throws {
         guard !token.isEmpty else { return }
-        if AuxWindows.isScratchRun {
-            scratchTokens[profileId] = token
-            persistScratchTokens(aux: aux)
+        if isScratchRun {
+            var tokens = loadScratchTokens(dataDirectory: dataDirectory)
+            tokens[profileId] = token
+            persistScratchTokens(tokens, dataDirectory: dataDirectory)
             return
         }
-        try SystemKeychain().write(
+        try keychain.write(
             service: Self.keychainService,
             account: profileId,
             data: Data(token.utf8)
@@ -53,43 +124,112 @@ final class MacServerProfilesController {
     }
 
     func loadBearerToken(for profileId: String, aux: AuxWindows) -> String? {
-        if AuxWindows.isScratchRun {
-            loadScratchTokensIfNeeded(aux: aux)
-            return scratchTokens[profileId]
-        }
-        guard let data = try? SystemKeychain().read(service: Self.keychainService, account: profileId),
-              let token = String(data: data, encoding: .utf8),
-              !token.isEmpty
-        else {
-            return nil
-        }
-        return token
+        let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
+        return loadBearerToken(for: profileId, dataDirectory: baseDir)
     }
 
-    private func scratchFileURL(aux: AuxWindows) -> URL {
+    func loadBearerToken(for profileId: String, dataDirectory: URL) -> String? {
+        if isScratchRun {
+            return loadScratchTokens(dataDirectory: dataDirectory)[profileId]
+        }
+        if let data = try? keychain.read(service: Self.keychainService, account: profileId),
+           let token = String(data: data, encoding: .utf8),
+           !token.isEmpty
+        {
+            return token
+        }
+        // Fallback to Keychain entries written by the Instance Migration cutover wizard.
+        let fallbackAccount = "\(Self.legacyMigrateAccountPrefix)\(profileId)"
+        if let data = try? keychain.read(service: SecretsKeyStore.service, account: fallbackAccount),
+           let token = String(data: data, encoding: .utf8),
+           !token.isEmpty
+        {
+            return token
+        }
+        return nil
+    }
+
+    func deleteBearerToken(for profileId: String, aux: AuxWindows) {
         let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
-        return baseDir
+        deleteBearerToken(for: profileId, dataDirectory: baseDir)
+    }
+
+    func deleteBearerToken(for profileId: String, dataDirectory: URL) {
+        if isScratchRun {
+            var tokens = loadScratchTokens(dataDirectory: dataDirectory)
+            tokens.removeValue(forKey: profileId)
+            persistScratchTokens(tokens, dataDirectory: dataDirectory)
+            return
+        }
+        keychain.delete(service: Self.keychainService, account: profileId)
+        keychain.delete(
+            service: SecretsKeyStore.service,
+            account: "\(Self.legacyMigrateAccountPrefix)\(profileId)"
+        )
+    }
+
+    static func resolveBootEndpointURL(for profile: ServerProfile) -> URL? {
+        let candidates = crCandidateEndpointsForProfile(profile: profile, bonjourLanHosts: [])
+        for candidate in candidates {
+            if let url = URL(string: candidate.url),
+               let scheme = url.scheme, !scheme.isEmpty,
+               let host = url.host, !host.isEmpty
+            {
+                return url
+            }
+        }
+        let trimmed = profile.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty,
+           let url = URL(string: trimmed),
+           let scheme = url.scheme, !scheme.isEmpty,
+           let host = url.host, !host.isEmpty
+        {
+            return url
+        }
+        return nil
+    }
+
+    static func inferredTransport(for url: URL) -> ServerTransportKind {
+        let host = url.host?.lowercased() ?? ""
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+            return .local
+        }
+        if host.hasSuffix(".ts.net") || host.hasPrefix("100.") {
+            return .tailscale
+        }
+        return .remote
+    }
+
+    private func scratchFileURL(dataDirectory: URL) -> URL {
+        dataDirectory.standardizedFileURL
             .appendingPathComponent("cache", isDirectory: true)
             .appendingPathComponent("profile-tokens-scratch.json", isDirectory: false)
     }
 
-    private func loadScratchTokensIfNeeded(aux: AuxWindows) {
-        guard scratchTokens.isEmpty else { return }
-        let url = scratchFileURL(aux: aux)
+    private func loadScratchTokens(dataDirectory: URL) -> [String: String] {
+        let key = dataDirectory.standardizedFileURL.path
+        if let cached = scratchTokensByDir[key] {
+            return cached
+        }
+        let url = scratchFileURL(dataDirectory: dataDirectory)
         if let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data)
         {
-            scratchTokens = decoded
+            scratchTokensByDir[key] = decoded
+            return decoded
         }
+        return [:]
     }
 
-    private func persistScratchTokens(aux: AuxWindows) {
-        let url = scratchFileURL(aux: aux)
+    private func persistScratchTokens(_ tokens: [String: String], dataDirectory: URL) {
+        let key = dataDirectory.standardizedFileURL.path
+        scratchTokensByDir[key] = tokens
+        let url = scratchFileURL(dataDirectory: dataDirectory)
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        if let data = try? JSONEncoder().encode(scratchTokens) {
+        if let data = try? JSONEncoder().encode(tokens) {
             try? data.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
@@ -224,6 +364,30 @@ struct SettingsServerProfilesSection: View {
                             }
                         )
                     )
+                    if let runnerStatus = aux.app?.system.contributedRunnerSupervisor.status,
+                       aux.app?.system.contributedRunnerSupervisor.activeProfileId == profile.id
+                    {
+                        switch runnerStatus {
+                        case .pausedOnBattery:
+                            Text("Paused on battery power — resumes automatically when connected to AC.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        case .enrolling:
+                            Text("Enrolling local runner with \(profile.name)…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        case .running(let pid):
+                            Text("Local runner connected (PID \(pid)).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        case .error(let err):
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        case .stopped:
+                            EmptyView()
+                        }
+                    }
                 }
             }
         }
@@ -325,6 +489,12 @@ struct SettingsServerProfilesSection: View {
             try crValidateProfile(profile: updated)
             let isCurrent = vesperStore.activeProfile?.id == profile.id
             _ = try vesperStore.upsertProfile(updated, setActive: isCurrent)
+            if isCurrent {
+                aux.app?.updateActiveRemoteProfileMetadata(updated)
+                Task { @MainActor in
+                    await aux.app?.system.updateContributedRunnerSettings(profile: updated)
+                }
+            }
             statusMessage = contribute
                 ? "Local runner contribution enabled\(acOnly ? " (AC power only)" : "")."
                 : "Local runner contribution paused for \(profile.name)."
@@ -338,14 +508,17 @@ struct SettingsServerProfilesSection: View {
         busyProfileId = profile.id
         errorMessage = nil
         statusMessage = nil
+        let previousProfileId = vesperStore.activeProfile?.id ?? aux.app?.connection?.profileId
 
         Task { @MainActor in
             defer { busyProfileId = nil }
             do {
-                let selected = try vesperStore.selectProfile(id: profile.id)
-                if selected.kind == .embeddedMac {
-                    if let conn = aux.connection {
-                        let localClient = APIClient(baseURL: conn.baseURL, sessionToken: conn.sessionToken)
+                if profile.kind == .embeddedMac {
+                    _ = try vesperStore.selectProfile(id: profile.id)
+                    if let app = aux.app {
+                        await app.activateEmbeddedProfile()
+                    } else if let conn = aux.connection {
+                        let localClient = APIClient(baseURL: conn.baseURL, auth: conn.auth)
                         vesperStore.activateConnection(
                             client: localClient,
                             endpointURL: conn.baseURL,
@@ -357,8 +530,7 @@ struct SettingsServerProfilesSection: View {
                     return
                 }
 
-                let candidates = crCandidateEndpointsForProfile(profile: selected, bonjourLanHosts: [])
-                guard let token = MacServerProfilesController.shared.loadBearerToken(for: selected.id, aux: aux),
+                guard let token = MacServerProfilesController.shared.loadBearerToken(for: profile.id, aux: aux),
                       !token.isEmpty
                 else {
                     throw NSError(
@@ -368,11 +540,12 @@ struct SettingsServerProfilesSection: View {
                     )
                 }
 
+                let candidates = crCandidateEndpointsForProfile(profile: profile, bonjourLanHosts: [])
                 var connectedCandidate: ServerEndpointCandidate?
                 var connectedClient: APIClient?
                 for candidate in candidates {
                     guard let candidateURL = URL(string: candidate.url) else { continue }
-                    let client = makeRemoteAPIClient(baseURL: candidateURL, token: token, tlsPin: selected.tlsPinSha256)
+                    let client = makeRemoteAPIClient(baseURL: candidateURL, token: token, tlsPin: profile.tlsPinSha256)
                     if (try? await client.request("GET", "/api/v1/health", timeout: 6)) != nil {
                         connectedCandidate = candidate
                         connectedClient = client
@@ -384,6 +557,10 @@ struct SettingsServerProfilesSection: View {
                    let client = connectedClient,
                    let endpointURL = URL(string: candidate.url)
                 {
+                    let selected = try vesperStore.selectProfile(id: profile.id)
+                    if let app = aux.app {
+                        await app.activateRemoteProfile(selected, endpointURL: endpointURL, token: token)
+                    }
                     vesperStore.activateConnection(
                         client: client,
                         endpointURL: endpointURL,
@@ -392,10 +569,15 @@ struct SettingsServerProfilesSection: View {
                     )
                     statusMessage = "Connected to \(selected.name) via \(candidate.url)."
                 } else {
-                    vesperStore.markUnreachable("Couldn't reach \(selected.name) on any configured endpoint.")
-                    statusMessage = "Selected \(selected.name) (currently offline; will retry failover endpoints)."
+                    if let prev = previousProfileId, vesperStore.activeProfile?.id != prev {
+                        _ = try? vesperStore.selectProfile(id: prev)
+                    }
+                    errorMessage = "Couldn't reach \(profile.name) on any configured endpoint; kept current server active."
                 }
             } catch {
+                if let prev = previousProfileId, vesperStore.activeProfile?.id != prev {
+                    _ = try? vesperStore.selectProfile(id: prev)
+                }
                 errorMessage = settingsErrorText(error)
             }
         }
@@ -407,9 +589,23 @@ struct SettingsServerProfilesSection: View {
             message: "Local conversations and Knowledge on the remote server remain intact.",
             confirmLabel: "Remove"
         ) else { return }
+        let wasActive = vesperStore.activeProfile?.id == profile.id
+            || aux.app?.activeRemoteProfile?.id == profile.id
+            || aux.app?.connection?.profileId == profile.id
         do {
             _ = try vesperStore.removeProfile(id: profile.id)
-            statusMessage = "Removed profile “\(profile.name)”."
+            MacServerProfilesController.shared.deleteBearerToken(for: profile.id, aux: aux)
+            if wasActive {
+                if let embedded = vesperStore.profiles.first(where: { $0.kind == .embeddedMac }) {
+                    _ = try? vesperStore.selectProfile(id: embedded.id)
+                }
+                Task { @MainActor in
+                    await aux.app?.activateEmbeddedProfile()
+                }
+                statusMessage = "Removed profile “\(profile.name)” and switched back to Embedded Local Mac."
+            } else {
+                statusMessage = "Removed profile “\(profile.name)”."
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -756,16 +952,11 @@ private struct SettingsAddRemoteServerSheet: View {
             )
             profile.updatedAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
 
-            try crValidateProfile(profile: profile)
-            try MacServerProfilesController.shared.saveBearerToken(exchanged.deviceToken, for: profile.id, aux: aux)
-            _ = try vesperStore.upsertProfile(profile, setActive: true)
-
-            let authedClient = APIClient(baseURL: url, auth: .bearer(exchanged.deviceToken))
-            vesperStore.activateConnection(
-                client: authedClient,
+            try await finalizeAddedProfile(
+                profile,
                 endpointURL: url,
-                transport: usesTailscaleHost(normalizedServerURL) ? .tailscale : .remote,
-                namespace: profile.id
+                token: exchanged.deviceToken,
+                transport: usesTailscaleHost(normalizedServerURL) ? .tailscale : .remote
             )
             onAdded(profile)
             dismiss()
@@ -856,16 +1047,11 @@ private struct SettingsAddRemoteServerSheet: View {
                         )
                         profile.updatedAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
 
-                        try crValidateProfile(profile: profile)
-                        try MacServerProfilesController.shared.saveBearerToken(token, for: profile.id, aux: aux)
-                        _ = try vesperStore.upsertProfile(profile, setActive: true)
-
-                        let authedClient = APIClient(baseURL: baseURL, auth: .bearer(token))
-                        vesperStore.activateConnection(
-                            client: authedClient,
+                        try await finalizeAddedProfile(
+                            profile,
                             endpointURL: baseURL,
-                            transport: usesTailscaleHost(rawBaseURL) ? .tailscale : .remote,
-                            namespace: profile.id
+                            token: token,
+                            transport: usesTailscaleHost(rawBaseURL) ? .tailscale : .remote
                         )
                         onAdded(profile)
                         dismiss()
@@ -958,20 +1144,11 @@ private struct SettingsAddRemoteServerSheet: View {
                 profile.runnerAcOnly = contributeLocalRunner ? runnerAcOnly : true
                 profile.updatedAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
 
-                try crValidateProfile(profile: profile)
-                try MacServerProfilesController.shared.saveBearerToken(redeemed.deviceToken, for: profile.id, aux: aux)
-                _ = try vesperStore.upsertProfile(profile, setActive: true)
-
-                let authedClient = makeRemoteAPIClient(
-                    baseURL: endpointURL,
-                    token: redeemed.deviceToken,
-                    tlsPin: profile.tlsPinSha256
-                )
-                vesperStore.activateConnection(
-                    client: authedClient,
+                try await finalizeAddedProfile(
+                    profile,
                     endpointURL: endpointURL,
-                    transport: winningCandidate.transport,
-                    namespace: profile.id
+                    token: redeemed.deviceToken,
+                    transport: winningCandidate.transport
                 )
                 onAdded(profile)
                 dismiss()
@@ -1004,16 +1181,11 @@ private struct SettingsAddRemoteServerSheet: View {
                 )
                 profile.updatedAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
 
-                try crValidateProfile(profile: profile)
-                try MacServerProfilesController.shared.saveBearerToken(redeemed.deviceToken, for: profile.id, aux: aux)
-                _ = try vesperStore.upsertProfile(profile, setActive: true)
-
-                let authedClient = APIClient(baseURL: url, auth: .bearer(redeemed.deviceToken))
-                vesperStore.activateConnection(
-                    client: authedClient,
+                try await finalizeAddedProfile(
+                    profile,
                     endpointURL: url,
-                    transport: usesTailscaleHost(normalizedServerURL) ? .tailscale : .remote,
-                    namespace: profile.id
+                    token: redeemed.deviceToken,
+                    transport: usesTailscaleHost(normalizedServerURL) ? .tailscale : .remote
                 )
                 onAdded(profile)
                 dismiss()
@@ -1021,6 +1193,32 @@ private struct SettingsAddRemoteServerSheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func finalizeAddedProfile(
+        _ profile: ServerProfile,
+        endpointURL: URL,
+        token: String,
+        transport: ServerTransportKind
+    ) async throws {
+        try crValidateProfile(profile: profile)
+        try MacServerProfilesController.shared.saveBearerToken(token, for: profile.id, aux: aux)
+        _ = try vesperStore.upsertProfile(profile, setActive: true)
+
+        let authedClient = makeRemoteAPIClient(
+            baseURL: endpointURL,
+            token: token,
+            tlsPin: profile.tlsPinSha256
+        )
+        if let app = aux.app {
+            await app.activateRemoteProfile(profile, endpointURL: endpointURL, token: token)
+        }
+        vesperStore.activateConnection(
+            client: authedClient,
+            endpointURL: endpointURL,
+            transport: transport,
+            namespace: profile.id
+        )
     }
 
     private func cancelPairingPoll() {
@@ -1034,7 +1232,11 @@ private struct SettingsAddRemoteServerSheet: View {
     }
 }
 
-private func makeRemoteAPIClient(baseURL: URL, token: String, tlsPin: String?) -> APIClient {
+func makeRemoteAPIClient(baseURL: URL, token: String, tlsPin: String?) -> APIClient {
+    makeRemoteAPIClient(baseURL: baseURL, auth: Connection.resolveAuth(for: token), tlsPin: tlsPin)
+}
+
+func makeRemoteAPIClient(baseURL: URL, auth: APIAuth, tlsPin: String?) -> APIClient {
     if let pin = tlsPin, !pin.isEmpty {
         let timeouts = ccCompConnectionSessionTimeouts()
         let pinnedSession = CompanionTLSPinning.makePinnedSession(
@@ -1044,9 +1246,9 @@ private func makeRemoteAPIClient(baseURL: URL, token: String, tlsPin: String?) -
         )
         return APIClient(
             baseURL: baseURL,
-            auth: .bearer(token),
+            auth: auth,
             transport: APIClient.transport(session: pinnedSession)
         )
     }
-    return APIClient(baseURL: baseURL, auth: .bearer(token))
+    return APIClient(baseURL: baseURL, auth: auth)
 }

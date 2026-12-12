@@ -371,26 +371,9 @@ jobs:
 
           helm dependency update deploy/charts/vesper
 
-          # Detect optional required runner values (enrollment existingSecret / serverUrl)
-          # in deploy/charts/vesper-runner/values.yaml so umbrella lint/template succeeds.
-          runner_extra_args=()
-          runner_vals="deploy/charts/vesper-runner/values.yaml"
-          if yq -e '.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.enrollment.existingSecret=vesper-runner-enroll)
-          elif yq -e '.auth | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.auth.existingSecret=vesper-runner-enroll)
-          elif yq -e '.controlPlane | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.controlPlane.existingSecret=vesper-runner-enroll)
-          elif yq -e '.runner.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.runner.enrollment.existingSecret=vesper-runner-enroll)
-          fi
-          if yq -e 'has("serverUrl") and (.serverUrl == "")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.serverUrl=https://vesper.example.com)
-          elif yq -e '(.controlPlane | has("url")) and (.controlPlane.url == "")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.controlPlane.url=https://vesper.example.com)
-          elif yq -e '(.runner | has("serverUrl")) and (.runner.serverUrl == "")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_extra_args+=(--set vesperRunner.runner.serverUrl=https://vesper.example.com)
-          fi
+          runner_extra_args=(
+            --set runner.enrollment.existingSecret=vesper-runner-enroll
+          )
 
           for overlay in \
             deploy/charts/overlays/values-eks.yaml \
@@ -399,10 +382,16 @@ jobs:
             deploy/charts/overlays/values-generic.yaml; do
             echo "==> Validating overlay ${overlay}"
             cp_tmp="$(mktemp)"
-            yq '.vesperControlPlane' "${overlay}" > "${cp_tmp}"
+            yq '.controlPlane' "${overlay}" > "${cp_tmp}"
             helm lint deploy/charts/vesper-control-plane -f "${cp_tmp}"
             helm template vesper-cp deploy/charts/vesper-control-plane -f "${cp_tmp}" >/dev/null
             rm -f "${cp_tmp}"
+
+            rn_tmp="$(mktemp)"
+            yq '.runner' "${overlay}" > "${rn_tmp}"
+            helm lint deploy/charts/vesper-runner -f "${rn_tmp}" --set enrollment.existingSecret=vesper-runner-enroll
+            helm template vesper-rn deploy/charts/vesper-runner -f "${rn_tmp}" --set enrollment.existingSecret=vesper-runner-enroll >/dev/null
+            rm -f "${rn_tmp}"
 
             helm lint deploy/charts/vesper -f "${overlay}" "${runner_extra_args[@]}"
             helm template vesper deploy/charts/vesper -f "${overlay}" "${runner_extra_args[@]}" >/dev/null
@@ -504,50 +493,23 @@ jobs:
           fi
 
           kubectl -n "${ns}" create secret generic vesper-runner-enroll \
+            --from-literal=enroll-token="${enroll_token}" \
             --from-literal=RUNNER_ENROLL_TOKEN="${enroll_token}" \
             --from-literal=ENROLL_TOKEN="${enroll_token}" \
             --from-literal=token="${enroll_token}"
 
           cp_cluster_url="http://${cp_svc}.${ns}.svc.cluster.local:8000"
-          runner_vals="deploy/charts/vesper-runner/values.yaml"
           runner_args=(
             --set image.repository=vesper-runner
             --set image.tag=kind
             --set image.pullPolicy=Never
             --set replicaCount=1
+            --set runner.profile=bwrap
+            --set "controlPlane.serverUrl=${cp_cluster_url}"
+            --set enrollment.existingSecret=vesper-runner-enroll
+            --set enrollment.secretKey=enroll-token
+            --set persistence.size=1Gi
           )
-          # Configure RUNNER_BACKEND=fake (or bwrap) and disable KVM device plugin in kind.
-          if yq -e 'has("backend")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set backend=fake)
-          elif yq -e '.runner | has("backend")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set runner.backend=fake)
-          elif yq -e '.config | has("backend")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set config.backend=fake)
-          fi
-          if yq -e '.kvm | has("enabled")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set kvm.enabled=false)
-          elif yq -e '.runner.kvm | has("enabled")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set runner.kvm.enabled=false)
-          fi
-          if yq -e 'has("serverUrl")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set "serverUrl=${cp_cluster_url}")
-          elif yq -e '.controlPlane | has("url")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set "controlPlane.url=${cp_cluster_url}")
-          elif yq -e '.runner | has("serverUrl")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set "runner.serverUrl=${cp_cluster_url}")
-          fi
-          if yq -e '.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set enrollment.existingSecret=vesper-runner-enroll)
-          elif yq -e '.auth | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set auth.existingSecret=vesper-runner-enroll)
-          elif yq -e '.controlPlane | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set controlPlane.existingSecret=vesper-runner-enroll)
-          elif yq -e '.runner.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set runner.enrollment.existingSecret=vesper-runner-enroll)
-          fi
-          if yq -e '.persistence | has("size")' "${runner_vals}" >/dev/null 2>&1; then
-            runner_args+=(--set persistence.size=1Gi)
-          fi
 
           helm upgrade --install vesper-runner deploy/charts/vesper-runner \
             --namespace "${ns}" \
