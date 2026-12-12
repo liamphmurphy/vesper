@@ -1,0 +1,340 @@
+name: Release OCI Containers
+
+# Builds, smoke-tests, and (on v* tags) publishes multi-arch linux/amd64,linux/arm64
+# OCI container images for the separated Two-Plane Vesper deployment:
+#   - ghcr.io/<owner>/vesper         (Plane 1: Control Plane)
+#   - ghcr.io/<owner>/vesper-runner  (Plane 2: Zero-DB Execution Plane)
+# Published multi-arch manifests are signed keyless via Sigstore Cosign OIDC.
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - ".dockerignore"
+      - "deploy/docker/**"
+      - ".github/workflows/release-containers.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version label for manual builds (push/sign runs only on v* tag refs)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-containers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  packaging-checks:
+    name: Packaging & entrypoint invariants
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run container packaging self-test
+        run: ./deploy/docker/test-packaging.sh
+
+  smoke:
+    name: Buildx & live read-only smoke test
+    needs: packaging-checks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build vesper control-plane image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper.Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: vesper:smoke
+          cache-from: type=gha,scope=oci-vesper-linux-arm64
+          cache-to: type=gha,mode=max,scope=oci-vesper-linux-arm64
+
+      - name: Build vesper-runner execution-plane image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper-runner.Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: vesper-runner:smoke
+          cache-from: type=gha,scope=oci-vesper-runner-linux-arm64
+          cache-to: type=gha,mode=max,scope=oci-vesper-runner-linux-arm64
+
+      - name: Verify non-root UID, Zero-DB runner isolation, migrate, and /api/v1/health
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          net_name="vesper-smoke-net"
+          pg_name="vesper-smoke-pg"
+          api_name="vesper-smoke-api"
+          blob_dir="$(mktemp -d)"
+          chmod 0777 "${blob_dir}"
+
+          cleanup() {
+            docker logs "${api_name}" 2>&1 | tail -n 50 || true
+            docker rm -f "${api_name}" "${pg_name}" >/dev/null 2>&1 || true
+            docker network rm "${net_name}" >/dev/null 2>&1 || true
+            rm -rf "${blob_dir}" || true
+          }
+          trap cleanup EXIT
+
+          # 1. Verify non-root UID/GID 65532:65532 and VMM runtime linking on both images
+          test "$(docker run --rm --entrypoint id vesper:smoke -u)" = "65532"
+          test "$(docker run --rm --entrypoint id vesper:smoke -g)" = "65532"
+          test "$(docker run --rm --entrypoint id vesper-runner:smoke -u)" = "65532"
+          test "$(docker run --rm --entrypoint id vesper-runner:smoke -g)" = "65532"
+          docker run --rm --entrypoint /usr/libexec/virtiofsd vesper-runner:smoke --version
+          docker run --rm --entrypoint /usr/local/bin/cloud-hypervisor vesper-runner:smoke --version
+          docker run --rm --entrypoint /usr/local/bin/firecracker vesper-runner:smoke --version
+          docker run --rm --entrypoint bwrap vesper-runner:smoke --version
+
+          # 2. Verify Zero-DB / Zero-Secret enforcement inside vesper-runner image
+          if docker run --rm --read-only --tmpfs /tmp -e SECRETS_KEY=leaked vesper-runner:smoke >/dev/null 2>&1; then
+            echo "ERROR: vesper-runner unexpectedly accepted SECRETS_KEY" >&2
+            exit 1
+          fi
+          if docker run --rm --read-only --tmpfs /tmp -e DATABASE_URL=postgres://vesper:vesper@localhost:5432/vesper vesper-runner:smoke >/dev/null 2>&1; then
+            echo "ERROR: vesper-runner unexpectedly accepted DATABASE_URL" >&2
+            exit 1
+          fi
+
+          # 3. Boot Postgres 17 + run `vesper migrate` + boot read-only `vesper serve`
+          docker network create "${net_name}"
+          docker run -d \
+            --name "${pg_name}" \
+            --network "${net_name}" \
+            -e POSTGRES_USER=vesper \
+            -e POSTGRES_PASSWORD=vesper \
+            -e POSTGRES_DB=vesper \
+            postgres:17-alpine
+
+          for _ in $(seq 1 30); do
+            if docker exec "${pg_name}" pg_isready -U vesper -d vesper >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "${pg_name}" pg_isready -U vesper -d vesper
+
+          db_url="postgres://vesper:vesper@${pg_name}:5432/vesper?sslmode=disable"
+
+          docker run --rm \
+            --network "${net_name}" \
+            --read-only \
+            --tmpfs /tmp \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -e DATABASE_URL="${db_url}" \
+            vesper:smoke migrate
+
+          docker run -d \
+            --name "${api_name}" \
+            --network "${net_name}" \
+            --read-only \
+            --tmpfs /tmp \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -v "${blob_dir}:/var/lib/vesper/blobs" \
+            -p 127.0.0.1:18000:8000 \
+            -e DATABASE_URL="${db_url}" \
+            -e PUBLIC_URL="https://vesper.smoke.example" \
+            vesper:smoke
+
+          healthy=0
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18000/api/v1/health >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "${healthy}" -ne 1 ]]; then
+            echo "ERROR: vesper control-plane failed GET /api/v1/health check" >&2
+            exit 1
+          fi
+
+          test "$(docker exec "${api_name}" id -u)" = "65532"
+          docker exec "${api_name}" /usr/local/bin/vesper healthcheck
+          curl -fsS http://127.0.0.1:18000/api/v1/health
+
+  build-digest:
+    name: Build ${{ matrix.image }} (${{ matrix.platform }})
+    needs: [packaging-checks, smoke]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - vesper
+          - vesper-runner
+        include:
+          - platform: linux/amd64
+            arch_slug: amd64
+            os: ubuntu-24.04
+          - platform: linux/arm64
+            arch_slug: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Normalize GHCR repository name
+        id: repo
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          owner_lc="$(printf '%s' "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${owner_lc}/${IMAGE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.image }} by digest (${{ matrix.platform }})
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/${{ matrix.image }}.Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ steps.repo.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=oci-${{ matrix.image }}-${{ matrix.arch_slug }}
+          cache-to: type=gha,mode=max,scope=oci-${{ matrix.image }}-${{ matrix.arch_slug }}
+
+      - name: Export image digest artifact
+        run: |
+          mkdir -p /tmp/digests/${{ matrix.image }}
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${{ matrix.image }}/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch_slug }}
+          path: /tmp/digests/${{ matrix.image }}/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-manifests:
+    name: Publish & Cosign multi-arch manifests (linux/amd64,linux/arm64)
+    needs: build-digest
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - vesper
+          - vesper-runner
+    steps:
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v4
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests/${{ matrix.image }}
+          pattern: digests-${{ matrix.image }}-*
+          merge-multiple: true
+
+      - name: Normalize GHCR image reference
+        id: repo
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          # Publishes ghcr.io/${{ github.repository_owner }}/vesper and vesper-runner (lowercased per OCI spec).
+          owner_lc="$(printf '%s' "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${owner_lc}/${IMAGE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Extract OCI metadata tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.repo.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ github.ref_name }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and inspect multi-arch manifest list (linux/amd64,linux/arm64)
+        id: manifest
+        env:
+          IMAGE_NAME: ${{ steps.repo.outputs.name }}
+          TAGS_NEWLINE: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          cd "/tmp/digests/${{ matrix.image }}"
+
+          tag_args=()
+          while IFS= read -r tag; do
+            [[ -z "${tag}" ]] && continue
+            tag_args+=(-t "${tag}")
+          done <<< "${TAGS_NEWLINE}"
+
+          digest_refs=()
+          for sha_file in *; do
+            [[ -f "${sha_file}" ]] || continue
+            digest_refs+=("${IMAGE_NAME}@sha256:${sha_file}")
+          done
+          if [[ "${#digest_refs[@]}" -ne 2 ]]; then
+            echo "ERROR: expected 2 architecture digests (linux/amd64,linux/arm64), got ${#digest_refs[@]}" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create "${tag_args[@]}" "${digest_refs[@]}"
+
+          primary_tag="${IMAGE_NAME}:${GITHUB_REF_NAME}"
+          inspect_out="$(docker buildx imagetools inspect "${primary_tag}")"
+          printf '%s\n' "${inspect_out}"
+          grep -q "linux/amd64" <<< "${inspect_out}"
+          grep -q "linux/arm64" <<< "${inspect_out}"
+
+          manifest_digest="$(awk '/^Digest:/ { print $2; exit }' <<< "${inspect_out}")"
+          if [[ ! "${manifest_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: failed to parse merged manifest digest from imagetools inspect" >&2
+            exit 1
+          fi
+          echo "digest=${manifest_digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign multi-arch OCI manifest keyless with Cosign
+        env:
+          IMAGE_NAME: ${{ steps.repo.outputs.name }}
+          MANIFEST_DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          cosign sign --yes "${IMAGE_NAME}@${MANIFEST_DIGEST}"
