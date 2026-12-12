@@ -32,6 +32,7 @@ const NON_OPENAPI_AUTH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/auth/setup"),
     ("POST", "/auth/login"),
     ("POST", "/auth/password"),
+    ("POST", "/auth/device-token"),
 ];
 
 fn openapi_yaml_path() -> PathBuf {

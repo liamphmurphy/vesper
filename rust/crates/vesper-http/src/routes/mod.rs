@@ -25,6 +25,7 @@ pub mod multipart_form;
 pub mod mux_extras;
 pub mod palette_search;
 pub mod personas_workflows;
+pub mod runner_blobs;
 pub mod secrets_backup;
 pub mod sessions_research;
 pub mod sheets_ext;
@@ -59,6 +60,7 @@ pub fn router() -> Router<AppState> {
         .merge(memory_search::router())
         .merge(github_prs::router())
         .merge(mux_extras::router())
+        .merge(runner_blobs::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered across all Phase 3a

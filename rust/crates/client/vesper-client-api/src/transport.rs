@@ -108,6 +108,18 @@ impl ApiTransportClient {
         body: Option<Vec<u8>>,
         timeout_secs: f64,
     ) -> Result<Vec<u8>, ApiTransportError> {
+        self.request_raw_with_headers(method, path, &[], body, timeout_secs)
+            .await
+    }
+
+    pub async fn request_raw_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        extra_headers: &[ApiHeaderPair],
+        body: Option<Vec<u8>>,
+        timeout_secs: f64,
+    ) -> Result<Vec<u8>, ApiTransportError> {
         let url = api_build_url(self.base_url.clone(), path.to_string()).map_err(|_| {
             ApiTransportError::InvalidPath {
                 path: path.to_string(),
@@ -126,6 +138,7 @@ impl ApiTransportClient {
         if let Some(auth) = &self.auth {
             headers.push(api_auth_header(auth.clone()));
         }
+        headers.extend_from_slice(extra_headers);
         let response = self
             .transport
             .execute(ApiHttpRequest {

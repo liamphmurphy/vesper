@@ -17,6 +17,8 @@ pub const AUTH_SETUP_PATH: &str = "/api/v1/auth/setup";
 pub const AUTH_LOGIN_PATH: &str = "/api/v1/auth/login";
 /// Changes the owner's username and password (behind the session check).
 pub const AUTH_PASSWORD_PATH: &str = "/api/v1/auth/password";
+/// Exchanges owner credentials directly for a revocable `vcd_` device token.
+pub const AUTH_DEVICE_TOKEN_PATH: &str = "/api/v1/auth/device-token";
 
 /// Password length bounds, in Unicode scalar values (Go counts runes).
 pub const MIN_PASSWORD_LEN: usize = 8;
@@ -60,6 +62,42 @@ impl fmt::Debug for AuthCredentials {
             .field("password", &"<redacted>")
             .finish()
     }
+}
+
+/// Request body for `POST /api/v1/auth/device-token`, exchanging owner
+/// credentials directly for a revocable `vcd_` device token.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AuthDeviceTokenRequest {
+    #[serde(default)]
+    pub login: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub platform: String,
+}
+
+impl fmt::Debug for AuthDeviceTokenRequest {
+    // Keep passwords out of logs and panic messages.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthDeviceTokenRequest")
+            .field("login", &self.login)
+            .field("password", &"<redacted>")
+            .field("device_name", &self.device_name)
+            .field("platform", &self.platform)
+            .finish()
+    }
+}
+
+/// Response body for `POST /api/v1/auth/device-token`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AuthDeviceTokenResponse {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub device_token: String,
+    pub login: String,
 }
 
 #[cfg(test)]
@@ -115,5 +153,54 @@ mod tests {
             password: "s3cret-value".to_owned(),
         };
         assert!(!format!("{c:?}").contains("s3cret-value"));
+    }
+
+    #[test]
+    fn device_token_request_and_response_round_trip() {
+        let req = AuthDeviceTokenRequest {
+            login: "liam".to_owned(),
+            password: "correct horse".to_owned(),
+            device_name: "Studio Mac".to_owned(),
+            platform: "macos-owner".to_owned(),
+        };
+        let encoded_req = serde_json::to_string(&req).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AuthDeviceTokenRequest>(&encoded_req).unwrap(),
+            req
+        );
+
+        let partial: AuthDeviceTokenRequest =
+            serde_json::from_str(r#"{"login":"liam","extra":true}"#).unwrap();
+        assert_eq!(partial.login, "liam");
+        assert_eq!(partial.password, "");
+        assert_eq!(partial.device_name, "");
+        assert_eq!(partial.platform, "");
+
+        let resp = AuthDeviceTokenResponse {
+            device_id: "01950000-0000-7000-8000-000000000001".to_owned(),
+            device_name: "Studio Mac".to_owned(),
+            platform: "macos-owner".to_owned(),
+            device_token: "vcd_abc123".to_owned(),
+            login: "liam".to_owned(),
+        };
+        let encoded_resp = serde_json::to_string(&resp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AuthDeviceTokenResponse>(&encoded_resp).unwrap(),
+            resp
+        );
+    }
+
+    #[test]
+    fn device_token_request_debug_redacts_password() {
+        let req = AuthDeviceTokenRequest {
+            login: "owner".to_owned(),
+            password: "top-secret-password".to_owned(),
+            device_name: "Vesper Mac".to_owned(),
+            platform: "macos-owner".to_owned(),
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("top-secret-password"));
+        assert!(dbg.contains("<redacted>"));
+        assert!(dbg.contains("Vesper Mac"));
     }
 }

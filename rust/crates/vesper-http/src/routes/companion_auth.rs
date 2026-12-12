@@ -25,7 +25,8 @@ use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS
 use vesper_proto::error::ErrorCode;
 use vesper_realtime::companion::{
     BONJOUR_SERVICE_TYPE, CompanionDevice, CompanionError, PairingPayload, discover_network,
-    encode_pairing_uri, mint_device_token, new_pairing_code, redeem_pairing_code,
+    encode_pairing_uri, is_owner_device_platform, mint_device_token, new_pairing_code,
+    redeem_pairing_code,
 };
 use vesper_realtime::push::{
     Alert, ApnsClient, CATEGORY_INFO, DEFAULT_BUNDLE_ID, DeviceTarget, ENV_PRODUCTION, PushError,
@@ -250,7 +251,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn is_companion_auth(ext: &Extensions) -> bool {
-    ext.get::<CompanionAuth>().is_some()
+    ext.get::<CompanionAuth>().is_some_and(|c| !c.owner_scope)
 }
 
 fn companion_device_id(ext: &Extensions) -> Option<Uuid> {
@@ -446,16 +447,23 @@ async fn handle_cli_auth_start(
         .await?
         .unwrap_or_default();
 
-    let mut device_name = input.device_name.trim().to_owned();
-    if device_name.is_empty() {
-        device_name = "vesper-tui".to_owned();
-    }
-    device_name = truncate_utf8_bytes(&device_name, 80).to_owned();
-
     let platform = match input.platform.trim().to_lowercase().as_str() {
         "cli" => "cli".to_owned(),
+        "tui" => "tui".to_owned(),
+        "macos-owner" => "macos-owner".to_owned(),
+        "desktop-owner" => "desktop-owner".to_owned(),
         _ => "tui".to_owned(),
     };
+
+    let mut device_name = input.device_name.trim().to_owned();
+    if device_name.is_empty() {
+        device_name = if is_owner_device_platform(&platform) {
+            "Vesper Mac".to_owned()
+        } else {
+            "vesper-tui".to_owned()
+        };
+    }
+    device_name = truncate_utf8_bytes(&device_name, 80).to_owned();
 
     let session_id = random_secret().map_err(|e| ApiError::internal("cli auth token", e))?;
     let poll_token = random_secret().map_err(|e| ApiError::internal("cli auth token", e))?;
@@ -649,8 +657,29 @@ async fn handle_cli_auth_verify_page(
 
     let escaped_code: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
     let escaped_csrf = html_escape(&csrf);
+    let owner_access = is_owner_device_platform(&platform);
+    let (title, prompt) = if owner_access {
+        (
+            "Approve Vesper desktop owner access",
+            format!(
+                "<p>Approve full desktop owner access for <strong>{}</strong> (<code>{}</code>)? \
+                 Grants full remote profile access including secrets, runner settings, and folder syncs.</p>",
+                html_escape(&device_name),
+                html_escape(&platform),
+            ),
+        )
+    } else {
+        (
+            "Approve Vesper CLI sign-in",
+            format!(
+                "<p>Approve terminal sign-in for <strong>{}</strong> (<code>{}</code>)?</p>",
+                html_escape(&device_name),
+                html_escape(&platform),
+            ),
+        )
+    };
     let body = format!(
-        r#"<p>Approve terminal sign-in for <strong>{}</strong> (<code>{}</code>)?</p>
+        r#"{prompt}
 <form method="POST" action="{CLI_AUTH_VERIFY_PREFIX}{escaped_code}/approve" style="display:inline-block;margin-right:12px;">
   <input type="hidden" name="csrf" value="{escaped_csrf}" />
   <button type="submit" style="padding:8px 18px;font-weight:600;cursor:pointer;">Approve</button>
@@ -659,13 +688,8 @@ async fn handle_cli_auth_verify_page(
   <input type="hidden" name="csrf" value="{escaped_csrf}" />
   <button type="submit" style="padding:8px 18px;cursor:pointer;">Deny</button>
 </form>"#,
-        html_escape(&device_name),
-        html_escape(&platform),
     );
-    html_response(
-        StatusCode::OK,
-        cli_auth_html("Approve Vesper CLI sign-in", &body),
-    )
+    html_response(StatusCode::OK, cli_auth_html(title, &body))
 }
 
 async fn handle_cli_auth_approve(
@@ -806,16 +830,21 @@ async fn handle_cli_auth_decision(
         }
     }
 
-    html_response(
-        StatusCode::OK,
-        cli_auth_html(
-            "Approved",
-            &format!(
-                "Signed in <strong>{}</strong>. You can close this tab and return to your terminal.",
-                html_escape(&device_name)
-            ),
-        ),
-    )
+    let approved_msg = if is_owner_device_platform(&platform) {
+        format!(
+            "Approved full desktop owner access for <strong>{}</strong> (<code>{}</code>) — \
+             grants full remote profile access including secrets, runner settings, and folder syncs. \
+             You can close this tab and return to Vesper.",
+            html_escape(&device_name),
+            html_escape(&platform),
+        )
+    } else {
+        format!(
+            "Signed in <strong>{}</strong>. You can close this tab and return to your terminal.",
+            html_escape(&device_name)
+        )
+    };
+    html_response(StatusCode::OK, cli_auth_html("Approved", &approved_msg))
 }
 
 // ---------------------------------------------------------------------------

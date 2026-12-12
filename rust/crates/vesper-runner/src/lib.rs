@@ -23,6 +23,7 @@ pub use vesper_core::pageview;
 pub mod personas;
 pub mod policy;
 pub mod prgates;
+pub mod remote_blobs;
 pub mod repositories;
 pub mod runs;
 pub mod schedule;

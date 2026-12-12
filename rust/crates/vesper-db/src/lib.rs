@@ -17,6 +17,7 @@ pub mod migrate;
 pub mod models;
 pub mod pool;
 mod readonly;
+pub mod runner_nodes;
 pub mod secrets;
 pub mod seed;
 #[cfg(feature = "testdb")]

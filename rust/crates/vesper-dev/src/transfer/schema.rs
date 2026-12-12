@@ -27,6 +27,14 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "runner registrations: a runner on the new machine registers itself",
     ),
     (
+        "runner_enrollment_tokens",
+        "one-time runner node enrollment tokens scoped to pairing a compute node",
+    ),
+    (
+        "runner_nodes",
+        "enrolled compute runner node registrations and machine-local credentials: nodes re-enroll with the target control plane",
+    ),
+    (
         "playgrounds",
         "live playground stacks, tied to a runner and ports on the old machine",
     ),

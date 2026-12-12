@@ -19,14 +19,17 @@ use tokio::sync::Mutex;
 use vesper_core::auth::{check_password, hash_password, hash_secret};
 use vesper_db::identity::{self, User};
 use vesper_proto::auth::{
-    AuthCredentials, AuthStatus, FIELD_LOGIN, FIELD_PASSWORD, MAX_AUTH_BODY, MAX_PASSWORD_LEN,
-    MIN_PASSWORD_LEN,
+    AuthCredentials, AuthDeviceTokenRequest, AuthDeviceTokenResponse, AuthStatus, FIELD_LOGIN,
+    FIELD_PASSWORD, MAX_AUTH_BODY, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN,
 };
 use vesper_proto::error::ErrorCode;
+use vesper_realtime::companion::{
+    authenticate_device_token, is_owner_device_platform, mint_device_token,
+};
 
 use crate::AppState;
 use crate::error::{ApiError, go_encode};
-use crate::middleware::{cross_origin_refused, cross_origin_write};
+use crate::middleware::{companion_bearer_token, cross_origin_refused, cross_origin_write};
 use crate::session::{new_session, session_cookie, session_token, valid_session};
 use crate::signin::SIGN_IN_MESSAGE;
 
@@ -55,7 +58,10 @@ pub(crate) async fn status(
     let u = acting_user(user)?;
     let signed_in = has_session(&s, &headers)
         .await
-        .map_err(|e| ApiError::internal("auth status", e))?;
+        .map_err(|e| ApiError::internal("auth status", e))?
+        || has_owner_device_token(&s, &headers)
+            .await
+            .map_err(|e| ApiError::internal("auth status", e))?;
     Ok(auth_status(&u, signed_in, None))
 }
 
@@ -147,6 +153,91 @@ pub(crate) async fn login(
     Ok(auth_status(&u, true, Some(cookie)))
 }
 
+/// Trades the owner's username and password for a revocable `vcd_` device
+/// token (`POST /api/v1/auth/device-token`).
+pub(crate) async fn device_token(
+    State(s): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    user: Option<axum::Extension<User>>,
+    body: Body,
+) -> Handled {
+    if cross_origin_write(&method, &headers) {
+        return Err(cross_origin_refused());
+    }
+    let u = acting_user(user)?;
+    let req = decode_device_token_request(body)
+        .await
+        .ok_or_else(bad_body)?;
+    let wait = s.logins.wait(Instant::now()).await;
+    if !wait.is_zero() {
+        let mut err = ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::Unauthenticated,
+            "Too many failed sign-ins. Wait a few minutes, or change the password in the Vesper app (Settings → Sign-in).",
+        )
+        .into_response();
+        err.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(wait.as_secs().saturating_add(1)),
+        );
+        return Ok(err);
+    }
+    let ok = s
+        .logins
+        .check(&u, normalize_login(&req.login), req.password)
+        .await
+        .map_err(|e| ApiError::internal("check password", e))?;
+    if !ok {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            "That username and password don't match.",
+        ));
+    }
+
+    let platform = match req.platform.trim().to_ascii_lowercase().as_str() {
+        "desktop-owner" => "desktop-owner",
+        "cli" => "cli",
+        "tui" => "tui",
+        _ => "macos-owner",
+    };
+    let trimmed_name = req.device_name.trim();
+    let device_name = if trimmed_name.is_empty() {
+        if matches!(platform, "cli" | "tui") {
+            "vesper-tui"
+        } else {
+            "Vesper Mac"
+        }
+    } else {
+        trimmed_name
+    };
+
+    let (dev, token) = mint_device_token(&s.pool, u.id, device_name, platform)
+        .await
+        .map_err(|e| ApiError::internal("mint owner device token", e))?;
+    let out = AuthDeviceTokenResponse {
+        device_id: dev.id.to_string(),
+        device_name: dev.name,
+        platform: dev.platform,
+        device_token: token,
+        login: u.login.unwrap_or_default(),
+    };
+    let encoded = go_encode(&out).map_err(|e| ApiError::internal("encode device token", e))?;
+    Ok((
+        StatusCode::CREATED,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        encoded,
+    )
+        .into_response())
+}
+
 /// Changes the owner's username and password. It sits behind the session
 /// check, so the caller is signed in; every other browser session is signed
 /// out with the old password, and the caller's own keeps working.
@@ -186,6 +277,15 @@ async fn has_session(s: &AppState, headers: &HeaderMap) -> Result<bool, sqlx::Er
         return Ok(true);
     }
     valid_session(&s.pool, &session_token(headers)).await
+}
+
+/// Whether the request carries an active owner-scoped `Bearer vcd_…` token.
+async fn has_owner_device_token(s: &AppState, headers: &HeaderMap) -> Result<bool, sqlx::Error> {
+    let Some(token) = companion_bearer_token(headers) else {
+        return Ok(false);
+    };
+    let dev = authenticate_device_token(&s.pool, &token).await?;
+    Ok(dev.is_some_and(|d| is_owner_device_platform(&d.platform)))
 }
 
 async fn start_session(s: &AppState, headers: &HeaderMap) -> Result<HeaderValue, ApiError> {
@@ -273,12 +373,7 @@ async fn read_credentials(body: Body) -> Result<AuthCredentials, ApiError> {
     Ok(c)
 }
 
-/// Decodes credentials the way Go's `json.NewDecoder(MaxBytesReader(body,
-/// 4 KiB)).Decode` does: the first JSON value in the first 4 KiB (anything
-/// after it is ignored), `null` as empty credentials, keys matched
-/// case-insensitively and null fields left empty. `None` when Go's decode
-/// would fail.
-async fn decode_credentials(body: Body) -> Option<AuthCredentials> {
+async fn read_bounded_json_value(body: Body) -> Option<Value> {
     let mut buf = Vec::new();
     let mut stream = body.into_data_stream();
     while buf.len() < MAX_AUTH_BODY {
@@ -289,10 +384,19 @@ async fn decode_credentials(body: Body) -> Option<AuthCredentials> {
         }
     }
     buf.truncate(MAX_AUTH_BODY);
-    let value = serde_json::Deserializer::from_slice(&buf)
+    serde_json::Deserializer::from_slice(&buf)
         .into_iter::<Value>()
         .next()?
-        .ok()?;
+        .ok()
+}
+
+/// Decodes credentials the way Go's `json.NewDecoder(MaxBytesReader(body,
+/// 4 KiB)).Decode` does: the first JSON value in the first 4 KiB (anything
+/// after it is ignored), `null` as empty credentials, keys matched
+/// case-insensitively and null fields left empty. `None` when Go's decode
+/// would fail.
+async fn decode_credentials(body: Body) -> Option<AuthCredentials> {
+    let value = read_bounded_json_value(body).await?;
     let mut creds = AuthCredentials::default();
     match value {
         Value::Null => {}
@@ -315,6 +419,36 @@ async fn decode_credentials(body: Body) -> Option<AuthCredentials> {
         _ => return None,
     }
     Some(creds)
+}
+
+async fn decode_device_token_request(body: Body) -> Option<AuthDeviceTokenRequest> {
+    let value = read_bounded_json_value(body).await?;
+    let mut req = AuthDeviceTokenRequest::default();
+    match value {
+        Value::Null => {}
+        Value::Object(fields) => {
+            for (key, v) in fields {
+                let slot = if key.eq_ignore_ascii_case("login") {
+                    &mut req.login
+                } else if key.eq_ignore_ascii_case("password") {
+                    &mut req.password
+                } else if key.eq_ignore_ascii_case("device_name") {
+                    &mut req.device_name
+                } else if key.eq_ignore_ascii_case("platform") {
+                    &mut req.platform
+                } else {
+                    continue;
+                };
+                match v {
+                    Value::String(s) => *slot = s,
+                    Value::Null => {}
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(req)
 }
 
 /// Throttles password guesses. Requests arrive through the web proxy, so
@@ -421,5 +555,29 @@ mod tests {
         assert!(constant_time_eq(b"liam", b"liam"));
         assert!(!constant_time_eq(b"liam", b"lian"));
         assert!(!constant_time_eq(b"liam", b"lia"));
+    }
+
+    #[tokio::test]
+    async fn decodes_device_token_request() {
+        let req = decode_device_token_request(Body::from(
+            r#"{"login":"liam","password":"secret","device_name":"Studio Mac","platform":"desktop-owner"}"#,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(req.login, "liam");
+        assert_eq!(req.password, "secret");
+        assert_eq!(req.device_name, "Studio Mac");
+        assert_eq!(req.platform, "desktop-owner");
+
+        assert!(
+            decode_device_token_request(Body::from("not json"))
+                .await
+                .is_none()
+        );
+        assert!(
+            decode_device_token_request(Body::from(r#"{"device_name":123}"#))
+                .await
+                .is_none()
+        );
     }
 }

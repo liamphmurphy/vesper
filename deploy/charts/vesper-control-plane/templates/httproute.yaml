@@ -1,0 +1,115 @@
+{{- include "vesper-control-plane.validate" . -}}
+{{- if .Values.gateway.enabled -}}
+{{- $fullName := include "vesper-control-plane.fullname" . -}}
+{{- $svcPort := int .Values.service.port -}}
+{{- $timeout := int (.Values.gateway.timeoutSeconds | default 3600) -}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+  {{- with .Values.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.gateway.parentRefs }}
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.gateway.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    # Long-lived unbuffered SSE (/events) and WebSocket upgrade routes
+    # (/api/v1/runner-nodes/connect, /api/v1/chats/*/dev/ws,
+    # /api/v1/chats/*/local-runner, /api/v1/desktops/*/stream).
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /events
+        - path:
+            type: PathPrefix
+            value: /api/v1/runner-nodes/connect
+        - path:
+            type: PathPrefix
+            value: /api/v1/chats
+        - path:
+            type: PathPrefix
+            value: /api/v1/desktops
+      {{- if .Values.gateway.forceHttpsHeader }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Forwarded-Proto
+                value: https
+      {{- end }}
+      timeouts:
+        request: {{ printf "%ds" $timeout | quote }}
+        backendRequest: {{ printf "%ds" $timeout | quote }}
+      backendRefs:
+        - name: {{ $fullName }}
+          port: {{ $svcPort }}
+    # Streaming large blob and instance backup import uploads
+    # (/api/v1/runner-nodes/blobs/* and /api/v1/instance/import/*).
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/v1/runner-nodes/blobs
+        - path:
+            type: PathPrefix
+            value: /api/v1/instance/import
+      {{- if .Values.gateway.forceHttpsHeader }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Forwarded-Proto
+                value: https
+      {{- end }}
+      timeouts:
+        request: {{ printf "%ds" $timeout | quote }}
+        backendRequest: {{ printf "%ds" $timeout | quote }}
+      backendRefs:
+        - name: {{ $fullName }}
+          port: {{ $svcPort }}
+    # General REST API and MCP routes.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      {{- if .Values.gateway.forceHttpsHeader }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Forwarded-Proto
+                value: https
+      {{- end }}
+      backendRefs:
+        - name: {{ $fullName }}
+          port: {{ $svcPort }}
+{{- if .Values.gateway.gkeBackendPolicy.enabled }}
+---
+# GKE Gateway Load Balancers enforce a 30s backend timeout unless overridden via
+# GCPBackendPolicy; >= 3600s keeps SSE (/events) and runner/desktop WebSockets alive.
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: {{ $fullName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+spec:
+  default:
+    timeoutSec: {{ int (.Values.gateway.gkeBackendPolicy.timeoutSec | default 3600) }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ $fullName }}
+{{- end }}
+{{- end }}

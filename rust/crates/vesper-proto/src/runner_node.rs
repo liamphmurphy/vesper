@@ -1,0 +1,1169 @@
+//! Wire protocol for the Three-Plane Architecture compute runner channel
+//! (`vesper serve` Control Plane <-> `vesper runner` Compute Node over
+//! outbound WebSocket `WS /api/v1/runner-nodes/ws`).
+//!
+//! Pure Layer-0 `serde` types only — no `uuid`, `chrono`, `tokio`, `sqlx`, or
+//! FFI dependencies so `vesper-client`, `vesper-transport`, `vesper-realtime`,
+//! `vesper-http`, `vesper-runner`, and `vesper-tui` share a single compiled
+//! protocol contract.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use crate::local_runner::{
+    LocalPolicyDecision, LocalPolicyMode, LocalTurnEvent, LocalTurnUsage, TurnOfferPayload,
+};
+
+/// Compatibility alias for [`LocalPolicyMode`] across runner node consumers.
+pub type RunnerPolicyMode = LocalPolicyMode;
+/// Compatibility alias for [`LocalPolicyDecision`] across runner node consumers.
+pub type RunnerPolicyDecision = LocalPolicyDecision;
+/// Compatibility alias for [`LocalTurnEvent`] across runner node consumers.
+pub type RunnerTurnEvent = LocalTurnEvent;
+/// Compatibility alias for [`LocalTurnUsage`] across runner node consumers.
+pub type RunnerTurnUsage = LocalTurnUsage;
+
+/// Current wire protocol version spoken between control plane and compute nodes.
+pub const RUNNER_NODE_PROTOCOL_VERSION: u32 = 1;
+
+/// Prefix for single-use runner node enrollment codes (`vre_…`).
+pub const RUNNER_ENROLL_PREFIX: &str = "vre_";
+
+/// Prefix for long-lived revocable runner node bearer credentials (`vrn_…`).
+pub const RUNNER_TOKEN_PREFIX: &str = "vrn_";
+
+/// HTTP route path for redeeming a `vre_…` enrollment code into a `vrn_…` credential.
+pub const RUNNER_NODE_ENROLL_PATH: &str = "/api/v1/runner-nodes/enroll";
+
+/// Outbound WebSocket route path connected by enrolled compute nodes.
+pub const RUNNER_NODE_WS_PATH: &str = "/api/v1/runner-nodes/ws";
+
+/// Default node lease / liveness TTL in seconds.
+pub const DEFAULT_NODE_LEASE_TTL_SECS: u64 = 45;
+
+/// Default node heartbeat interval in seconds.
+pub const DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS: u64 = 15;
+
+/// Host power supply state reported by a compute node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodePowerState {
+    Ac,
+    Battery,
+    #[default]
+    Unknown,
+}
+
+impl NodePowerState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ac => "ac",
+            Self::Battery => "battery",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for NodePowerState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for NodePowerState {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "ac" => Ok(Self::Ac),
+            "battery" => Ok(Self::Battery),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid node power state: expected 'ac', 'battery', or 'unknown'"),
+        }
+    }
+}
+
+/// Administrative scheduling state of an enrolled compute node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeAdminState {
+    /// Accepts new runs and warm continuation turns.
+    #[default]
+    Active,
+    /// Accepts no new runs, but continues warm turns already bound to this node.
+    Cordoned,
+    /// Evicting work: accepts neither new runs nor warm turns, allowing failover.
+    Draining,
+}
+
+impl NodeAdminState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Cordoned => "cordoned",
+            Self::Draining => "draining",
+        }
+    }
+
+    /// Whether the scheduler may place newly queued runs on this node.
+    pub const fn is_schedulable_for_new_runs(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// Whether warm chat turns already bound to this node stay sticky to it.
+    pub const fn is_eligible_for_warm_turns(self) -> bool {
+        !matches!(self, Self::Draining)
+    }
+}
+
+impl fmt::Display for NodeAdminState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for NodeAdminState {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "active" => Ok(Self::Active),
+            "cordoned" => Ok(Self::Cordoned),
+            "draining" => Ok(Self::Draining),
+            _ => Err("invalid node admin state: expected 'active', 'cordoned', or 'draining'"),
+        }
+    }
+}
+
+/// Local storage telemetry reported in node hello and heartbeat frames.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeDiskStats {
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub available_bytes: u64,
+    #[serde(default)]
+    pub cache_bytes: u64,
+    #[serde(default)]
+    pub workspace_bytes: u64,
+}
+
+/// Materialized instruction, skill, or context file written into the run workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesFileSpec {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+/// Content-addressed attachment metadata prepared by the control plane for a turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentDigest {
+    pub attachment_id: String,
+    pub filename: String,
+    pub disk_path: String,
+    pub content_type: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+}
+
+/// Git repository checkout instructions prepared for a turn workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoCheckoutSpec {
+    pub repo_id: String,
+    pub name: String,
+    pub clone_url: String,
+    pub target_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_branch: Option<String>,
+    #[serde(default)]
+    pub writable: bool,
+}
+
+/// Ephemeral turn-scoped credentials decrypted on the control plane and
+/// delivered in memory to the assigned compute node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedCredentialBundle {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_hosts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_author_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_author_email: Option<String>,
+}
+
+/// Self-contained turn execution specification sent in [`ServerFrame::AssignTurn`]
+/// so compute nodes execute turns without direct Postgres access.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedTurnSpec {
+    pub turn_id: String,
+    pub run_id: String,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub seq: i32,
+    pub backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_append: Option<String>,
+    #[serde(default)]
+    pub hydrate_from_checkpoint: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_files: Vec<RulesFileSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_digests: Vec<AttachmentDigest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_checkouts: Vec<RepoCheckoutSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub credentials: PreparedCredentialBundle,
+    #[serde(default)]
+    pub policy_mode: LocalPolicyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+impl PreparedTurnSpec {
+    /// Upgrades a local-runner [`TurnOfferPayload`] into a [`PreparedTurnSpec`].
+    pub fn from_turn_offer(
+        offer: TurnOfferPayload,
+        workspace_id: impl Into<String>,
+        seq: i32,
+    ) -> Self {
+        Self {
+            turn_id: offer.turn_id,
+            run_id: offer.run_id,
+            workspace_id: workspace_id.into(),
+            seq,
+            backend: offer.backend,
+            model: offer.model,
+            prompt: offer.prompt,
+            system_append: offer.system_append,
+            resume_session_id: offer.resume_session_id,
+            mcp_url: offer.mcp_url,
+            mcp_token: offer.mcp_token,
+            scopes: offer.scopes,
+            policy_mode: offer.policy_mode,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<TurnOfferPayload> for PreparedTurnSpec {
+    fn from(offer: TurnOfferPayload) -> Self {
+        Self::from_turn_offer(offer, String::new(), 1)
+    }
+}
+
+impl From<&PreparedTurnSpec> for TurnOfferPayload {
+    fn from(spec: &PreparedTurnSpec) -> Self {
+        Self {
+            turn_id: spec.turn_id.clone(),
+            run_id: spec.run_id.clone(),
+            backend: spec.backend.clone(),
+            model: spec.model.clone(),
+            prompt: spec.prompt.clone(),
+            system_append: spec.system_append.clone(),
+            mcp_url: spec.mcp_url.clone(),
+            mcp_token: spec.mcp_token.clone(),
+            scopes: spec.scopes.clone(),
+            resume_session_id: spec.resume_session_id.clone(),
+            policy_mode: spec.policy_mode,
+        }
+    }
+}
+
+impl From<PreparedTurnSpec> for TurnOfferPayload {
+    fn from(spec: PreparedTurnSpec) -> Self {
+        Self {
+            turn_id: spec.turn_id,
+            run_id: spec.run_id,
+            backend: spec.backend,
+            model: spec.model,
+            prompt: spec.prompt,
+            system_append: spec.system_append,
+            mcp_url: spec.mcp_url,
+            mcp_token: spec.mcp_token,
+            scopes: spec.scopes,
+            resume_session_id: spec.resume_session_id,
+            policy_mode: spec.policy_mode,
+        }
+    }
+}
+
+/// Sequence-numbered turn event item streamed in [`ClientFrame::TurnEvents`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnEventItem {
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    pub event: LocalTurnEvent,
+}
+
+impl TurnEventItem {
+    pub fn new(seq: u64, event: LocalTurnEvent) -> Self {
+        Self {
+            seq,
+            timestamp: None,
+            event,
+        }
+    }
+}
+
+impl From<(u64, LocalTurnEvent)> for TurnEventItem {
+    fn from((seq, event): (u64, LocalTurnEvent)) -> Self {
+        Self::new(seq, event)
+    }
+}
+
+impl From<TurnEventItem> for LocalTurnEvent {
+    fn from(item: TurnEventItem) -> Self {
+        item.event
+    }
+}
+
+/// Long-lived auxiliary workload hosted on a compute node alongside turn workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadKind {
+    Playground,
+    DevSession,
+    DesktopVm,
+    CustomApp,
+    TestEnvironment,
+}
+
+/// Lifecycle command issued by the control plane in [`ServerFrame::ManageWorkload`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadAction {
+    #[default]
+    Start,
+    Stop,
+    Restart,
+}
+
+/// Runtime state of a compute-node workload reported in [`ClientFrame::WorkloadStatus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadState {
+    #[default]
+    Starting,
+    Running,
+    Stopping,
+    Stopped,
+    Failed,
+}
+
+/// Specification for starting or managing a workload on a compute node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkloadSpec {
+    pub workload_id: String,
+    pub workspace_id: String,
+    pub kind: WorkloadKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub config: Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exposed_ports: Vec<u16>,
+}
+
+/// Multiplexed reverse-tunnel transport protocol over a compute node connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelProtocol {
+    #[default]
+    Tcp,
+    Http,
+    WebSocket,
+    Pty,
+}
+
+/// Request from the control plane to open a multiplexed stream to a node-local port/service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelOpen {
+    pub tunnel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub protocol: TunnelProtocol,
+    pub target_host: String,
+    pub target_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Header preceding binary payload bytes on a multiplexed tunnel data frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelDataHeader {
+    pub tunnel_id: String,
+    pub seq: u64,
+    pub byte_len: u32,
+    #[serde(default)]
+    pub eof: bool,
+}
+
+/// Notification closing an open tunnel stream from either side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelClose {
+    pub tunnel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Frames sent from a compute runner node (`vesper runner`) to `vesper serve`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientFrame {
+    NodeHello {
+        protocol_version: u32,
+        node_id: String,
+        name: String,
+        #[serde(default)]
+        hostname: String,
+        os: String,
+        arch: String,
+        #[serde(default)]
+        backends: Vec<String>,
+        #[serde(default)]
+        capabilities: Vec<String>,
+        slot_limit: u32,
+        #[serde(default)]
+        active_slots: u32,
+        #[serde(default)]
+        power_state: NodePowerState,
+        #[serde(default)]
+        ac_only: bool,
+        #[serde(default)]
+        tailscale_addrs: Vec<String>,
+        #[serde(default)]
+        disk_stats: NodeDiskStats,
+        #[serde(default)]
+        version: String,
+    },
+    Heartbeat {
+        node_id: String,
+        active_slots: u32,
+        slot_limit: u32,
+        #[serde(default)]
+        power_state: NodePowerState,
+        #[serde(default)]
+        ac_only: bool,
+        #[serde(default)]
+        disk_stats: NodeDiskStats,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        running_turn_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tailscale_addrs: Vec<String>,
+    },
+    LeaseAccept {
+        turn_id: String,
+        run_id: String,
+        lease_id: String,
+    },
+    LeaseReject {
+        turn_id: String,
+        run_id: String,
+        lease_id: String,
+        reason: String,
+        #[serde(default)]
+        retryable: bool,
+    },
+    TurnEvents {
+        turn_id: String,
+        lease_id: String,
+        batch_seq: u64,
+        items: Vec<TurnEventItem>,
+    },
+    TurnCheckpoint {
+        turn_id: String,
+        run_id: String,
+        lease_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint_branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit_sha: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    TurnComplete {
+        turn_id: String,
+        run_id: String,
+        lease_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        #[serde(default)]
+        usage: LocalTurnUsage,
+        #[serde(default)]
+        final_text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint_branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    WorkloadStatus {
+        workload_id: String,
+        kind: WorkloadKind,
+        state: WorkloadState,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        endpoints: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    TunnelOpenAck {
+        tunnel_id: String,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    TunnelClose(TunnelClose),
+}
+
+impl ClientFrame {
+    /// Converts a compatible [`crate::local_runner::ClientFrame`] into a compute-node [`ClientFrame`].
+    pub fn from_local_runner(
+        frame: crate::local_runner::ClientFrame,
+        run_id: impl Into<String>,
+    ) -> Option<Self> {
+        let run_id = run_id.into();
+        match frame {
+            crate::local_runner::ClientFrame::Register {
+                runner_id,
+                hostname,
+                backends,
+                ..
+            } => Some(Self::NodeHello {
+                protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                node_id: runner_id.clone(),
+                name: runner_id,
+                hostname,
+                os: String::new(),
+                arch: String::new(),
+                backends,
+                capabilities: vec!["local_tui".into()],
+                slot_limit: 1,
+                active_slots: 0,
+                power_state: NodePowerState::Unknown,
+                ac_only: false,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: String::new(),
+            }),
+            crate::local_runner::ClientFrame::Heartbeat { lease_id } => Some(Self::Heartbeat {
+                node_id: lease_id,
+                active_slots: 0,
+                slot_limit: 1,
+                power_state: NodePowerState::Unknown,
+                ac_only: false,
+                disk_stats: NodeDiskStats::default(),
+                running_turn_ids: Vec::new(),
+                tailscale_addrs: Vec::new(),
+            }),
+            crate::local_runner::ClientFrame::TurnAccept { turn_id, lease_id } => {
+                Some(Self::LeaseAccept {
+                    turn_id,
+                    run_id,
+                    lease_id,
+                })
+            }
+            crate::local_runner::ClientFrame::TurnReject {
+                turn_id,
+                lease_id,
+                reason,
+            } => Some(Self::LeaseReject {
+                turn_id,
+                run_id,
+                lease_id,
+                reason,
+                retryable: false,
+            }),
+            crate::local_runner::ClientFrame::TurnEvents {
+                turn_id,
+                lease_id,
+                seq,
+                events,
+            } => {
+                let base = seq.saturating_mul(1000);
+                let items = events
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, ev)| TurnEventItem::new(base.saturating_add(idx as u64), ev))
+                    .collect();
+                Some(Self::TurnEvents {
+                    turn_id,
+                    lease_id,
+                    batch_seq: seq,
+                    items,
+                })
+            }
+            crate::local_runner::ClientFrame::TurnComplete {
+                turn_id,
+                lease_id,
+                session_id,
+                usage,
+                final_text,
+                error,
+            } => Some(Self::TurnComplete {
+                turn_id,
+                run_id,
+                lease_id,
+                session_id,
+                exit_code: Some(if error.is_some() { 1 } else { 0 }),
+                usage,
+                final_text,
+                checkpoint_branch: None,
+                error,
+            }),
+            crate::local_runner::ClientFrame::PolicyDecision { .. } => None,
+        }
+    }
+}
+
+/// Frames sent from `vesper serve` Control Plane to a compute runner node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerFrame {
+    Welcome {
+        protocol_version: u32,
+        node_id: String,
+        workspace_id: String,
+        admin_state: NodeAdminState,
+        heartbeat_interval_secs: u64,
+        lease_ttl_secs: u64,
+        server_time: String,
+    },
+    HeartbeatAck {
+        admin_state: NodeAdminState,
+        #[serde(default)]
+        ac_only: bool,
+        lease_ttl_secs: u64,
+        server_time: String,
+    },
+    AssignTurn {
+        lease_id: String,
+        lease_ttl_secs: u64,
+        spec: Box<PreparedTurnSpec>,
+    },
+    TurnEventsAck {
+        turn_id: String,
+        batch_seq: u64,
+        accepted: bool,
+    },
+    SteerTurn {
+        turn_id: String,
+        lease_id: String,
+        message: String,
+    },
+    CancelTurn {
+        turn_id: String,
+        lease_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    ManageWorkload {
+        action: WorkloadAction,
+        spec: WorkloadSpec,
+    },
+    DrainNode {
+        admin_state: NodeAdminState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grace_period_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    TunnelOpen(TunnelOpen),
+    TunnelClose(TunnelClose),
+}
+
+impl ServerFrame {
+    /// Projects turn-oriented control-plane frames onto [`crate::local_runner::ServerFrame`].
+    pub fn to_local_runner(&self) -> Option<crate::local_runner::ServerFrame> {
+        match self {
+            Self::AssignTurn { spec, .. } => Some(crate::local_runner::ServerFrame::TurnOffer(
+                TurnOfferPayload::from(spec.as_ref()),
+            )),
+            Self::TurnEventsAck {
+                turn_id,
+                batch_seq,
+                accepted,
+            } => Some(crate::local_runner::ServerFrame::TurnEventsAck {
+                turn_id: turn_id.clone(),
+                seq: *batch_seq,
+                accepted: *accepted,
+            }),
+            Self::SteerTurn {
+                turn_id, message, ..
+            } => Some(crate::local_runner::ServerFrame::Steer {
+                turn_id: turn_id.clone(),
+                message: message.clone(),
+            }),
+            Self::CancelTurn { turn_id, .. } => Some(crate::local_runner::ServerFrame::Interrupt {
+                turn_id: turn_id.clone(),
+            }),
+            Self::Welcome { .. }
+            | Self::HeartbeatAck { .. }
+            | Self::ManageWorkload { .. }
+            | Self::DrainNode { .. }
+            | Self::TunnelOpen(_)
+            | Self::TunnelClose(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_and_state_enums_round_trip() {
+        assert_eq!(RUNNER_NODE_PROTOCOL_VERSION, 1);
+        assert_eq!(RUNNER_ENROLL_PREFIX, "vre_");
+        assert_eq!(RUNNER_TOKEN_PREFIX, "vrn_");
+
+        for (power, expected) in [
+            (NodePowerState::Ac, "ac"),
+            (NodePowerState::Battery, "battery"),
+            (NodePowerState::Unknown, "unknown"),
+        ] {
+            let json = serde_json::to_string(&power).unwrap();
+            assert_eq!(json, format!("\"{expected}\""));
+            assert_eq!(
+                serde_json::from_str::<NodePowerState>(&json).unwrap(),
+                power
+            );
+            assert_eq!(NodePowerState::from_str(expected).unwrap(), power);
+            assert_eq!(power.to_string(), expected);
+        }
+
+        for (state, expected, new_runs, warm_turns) in [
+            (NodeAdminState::Active, "active", true, true),
+            (NodeAdminState::Cordoned, "cordoned", false, true),
+            (NodeAdminState::Draining, "draining", false, false),
+        ] {
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, format!("\"{expected}\""));
+            assert_eq!(
+                serde_json::from_str::<NodeAdminState>(&json).unwrap(),
+                state
+            );
+            assert_eq!(NodeAdminState::from_str(expected).unwrap(), state);
+            assert_eq!(state.is_schedulable_for_new_runs(), new_runs);
+            assert_eq!(state.is_eligible_for_warm_turns(), warm_turns);
+        }
+    }
+
+    #[test]
+    fn golden_client_frames_round_trip() {
+        let mut endpoints = BTreeMap::new();
+        endpoints.insert("http".into(), "http://127.0.0.1:8080".into());
+
+        let frames = vec![
+            ClientFrame::NodeHello {
+                protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                node_id: "mac-studio-1".into(),
+                name: "Mac Studio".into(),
+                hostname: "studio.local".into(),
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                backends: vec!["microvm".into(), "local".into()],
+                capabilities: vec!["apple_hv".into(), "desktop_vm".into()],
+                slot_limit: 4,
+                active_slots: 1,
+                power_state: NodePowerState::Ac,
+                ac_only: true,
+                tailscale_addrs: vec!["100.64.0.10".into()],
+                disk_stats: NodeDiskStats {
+                    total_bytes: 1_000_000_000_000,
+                    available_bytes: 600_000_000_000,
+                    cache_bytes: 25_000_000_000,
+                    workspace_bytes: 12_000_000_000,
+                },
+                version: "0.1.0".into(),
+            },
+            ClientFrame::Heartbeat {
+                node_id: "mac-studio-1".into(),
+                active_slots: 2,
+                slot_limit: 4,
+                power_state: NodePowerState::Battery,
+                ac_only: true,
+                disk_stats: NodeDiskStats {
+                    total_bytes: 1_000_000_000_000,
+                    available_bytes: 590_000_000_000,
+                    cache_bytes: 25_000_000_000,
+                    workspace_bytes: 14_000_000_000,
+                },
+                running_turn_ids: vec!["turn-1".into(), "turn-2".into()],
+                tailscale_addrs: vec!["100.64.0.10".into()],
+            },
+            ClientFrame::LeaseAccept {
+                turn_id: "turn-1".into(),
+                run_id: "run-1".into(),
+                lease_id: "lease-1".into(),
+            },
+            ClientFrame::LeaseReject {
+                turn_id: "turn-2".into(),
+                run_id: "run-2".into(),
+                lease_id: "lease-2".into(),
+                reason: "node running on battery with ac_only policy".into(),
+                retryable: true,
+            },
+            ClientFrame::TurnEvents {
+                turn_id: "turn-1".into(),
+                lease_id: "lease-1".into(),
+                batch_seq: 3,
+                items: vec![
+                    TurnEventItem {
+                        seq: 10,
+                        timestamp: Some("2026-12-12T02:46:31Z".into()),
+                        event: LocalTurnEvent::TextDelta {
+                            delta: "Inspecting workspace".into(),
+                        },
+                    },
+                    TurnEventItem::from((
+                        11,
+                        LocalTurnEvent::ToolCall {
+                            call_id: "call-1".into(),
+                            tool: "shell".into(),
+                            input: serde_json::json!({"cmd": "cargo test"}),
+                        },
+                    )),
+                ],
+            },
+            ClientFrame::TurnCheckpoint {
+                turn_id: "turn-1".into(),
+                run_id: "run-1".into(),
+                lease_id: "lease-1".into(),
+                checkpoint_branch: Some("vesper/checkpoints/run-1".into()),
+                commit_sha: Some("deadbeef".into()),
+                error: None,
+            },
+            ClientFrame::TurnComplete {
+                turn_id: "turn-1".into(),
+                run_id: "run-1".into(),
+                lease_id: "lease-1".into(),
+                session_id: Some("sess-42".into()),
+                exit_code: Some(0),
+                usage: LocalTurnUsage {
+                    input_tokens: 1200,
+                    output_tokens: 340,
+                    cache_read_tokens: 800,
+                    cache_write_tokens: 100,
+                    cost_usd: 0.014,
+                },
+                final_text: "All checks green.".into(),
+                checkpoint_branch: Some("vesper/checkpoints/run-1".into()),
+                error: None,
+            },
+            ClientFrame::WorkloadStatus {
+                workload_id: "wl-1".into(),
+                kind: WorkloadKind::Playground,
+                state: WorkloadState::Running,
+                endpoints,
+                message: Some("healthy".into()),
+            },
+            ClientFrame::TunnelOpenAck {
+                tunnel_id: "tun-1".into(),
+                accepted: true,
+                error: None,
+            },
+            ClientFrame::TunnelClose(TunnelClose {
+                tunnel_id: "tun-1".into(),
+                reason: Some("eof".into()),
+            }),
+        ];
+
+        let expected_tags = [
+            "node_hello",
+            "heartbeat",
+            "lease_accept",
+            "lease_reject",
+            "turn_events",
+            "turn_checkpoint",
+            "turn_complete",
+            "workload_status",
+            "tunnel_open_ack",
+            "tunnel_close",
+        ];
+
+        for (frame, tag) in frames.iter().zip(expected_tags) {
+            let raw = serde_json::to_string(frame).unwrap();
+            assert!(
+                raw.contains(&format!("\"type\":\"{tag}\"")),
+                "missing tag {tag} in {raw}"
+            );
+            let decoded: ClientFrame = serde_json::from_str(&raw).unwrap();
+            assert_eq!(&decoded, frame);
+        }
+    }
+
+    #[test]
+    fn golden_server_frames_and_prepared_turn_spec_round_trip() {
+        let mut turn_env = BTreeMap::new();
+        turn_env.insert("RUST_LOG".into(), "info".into());
+
+        let mut cred_env = BTreeMap::new();
+        cred_env.insert("GITHUB_TOKEN".into(), "ghs_ephemeral".into());
+        let mut cred_files = BTreeMap::new();
+        cred_files.insert(".vesper-run/auth/profile.json".into(), "{}".into());
+
+        let spec = PreparedTurnSpec {
+            turn_id: "turn-9".into(),
+            run_id: "run-9".into(),
+            workspace_id: "ws-1".into(),
+            chat_id: Some("chat-1".into()),
+            seq: 2,
+            backend: "microvm".into(),
+            model: Some("model-pro".into()),
+            effort: Some("high".into()),
+            prompt: "Continue Turn 2 from checkpoint".into(),
+            system_append: Some("Stay concise.".into()),
+            hydrate_from_checkpoint: true,
+            checkpoint_branch: Some("vesper/checkpoints/run-9".into()),
+            resume_session_id: Some("sess-9".into()),
+            rules_files: vec![RulesFileSpec {
+                path: "AGENTS.md".into(),
+                content: "# Workspace Rules\n".into(),
+                executable: false,
+            }],
+            attachment_digests: vec![AttachmentDigest {
+                attachment_id: "att-1".into(),
+                filename: "diagram.png".into(),
+                disk_path: ".vesper-run/attachments/diagram.png".into(),
+                content_type: "image/png".into(),
+                size_bytes: 4096,
+                sha256: "0123456789abcdef".into(),
+                download_url: Some("https://cp.example/blobs/att-1".into()),
+            }],
+            repo_checkouts: vec![RepoCheckoutSpec {
+                repo_id: "repo-1".into(),
+                name: "vesper".into(),
+                clone_url: "git@github.com:org/vesper.git".into(),
+                target_dir: "vesper".into(),
+                default_branch: Some("main".into()),
+                checkout_ref: Some("feat/three-plane".into()),
+                checkpoint_branch: Some("vesper/checkpoints/run-9".into()),
+                writable: true,
+            }],
+            mcp_url: Some("https://cp.example/mcp".into()),
+            mcp_token: Some("mcp_turn_token".into()),
+            scopes: vec!["chat".into(), "repo:write".into()],
+            env: turn_env,
+            credentials: PreparedCredentialBundle {
+                env: cred_env,
+                files: cred_files,
+                ssh_private_key: Some("mock-ssh-key-material-for-serde-test".into()),
+                known_hosts: Some("github.com ssh-ed25519 AAAA...".into()),
+                git_author_name: Some("Ada Lovelace".into()),
+                git_author_email: Some("ada@example.com".into()),
+            },
+            policy_mode: LocalPolicyMode::VmAuto,
+            timeout_secs: Some(1800),
+        };
+
+        let mut wl_env = BTreeMap::new();
+        wl_env.insert("PORT".into(), "8000".into());
+
+        let frames = vec![
+            ServerFrame::Welcome {
+                protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                node_id: "mac-studio-1".into(),
+                workspace_id: "ws-1".into(),
+                admin_state: NodeAdminState::Active,
+                heartbeat_interval_secs: DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS,
+                lease_ttl_secs: DEFAULT_NODE_LEASE_TTL_SECS,
+                server_time: "2026-12-12T02:46:31Z".into(),
+            },
+            ServerFrame::HeartbeatAck {
+                admin_state: NodeAdminState::Cordoned,
+                ac_only: true,
+                lease_ttl_secs: DEFAULT_NODE_LEASE_TTL_SECS,
+                server_time: "2026-12-12T02:46:46Z".into(),
+            },
+            ServerFrame::AssignTurn {
+                lease_id: "lease-9".into(),
+                lease_ttl_secs: DEFAULT_NODE_LEASE_TTL_SECS,
+                spec: Box::new(spec.clone()),
+            },
+            ServerFrame::TurnEventsAck {
+                turn_id: "turn-9".into(),
+                batch_seq: 4,
+                accepted: true,
+            },
+            ServerFrame::SteerTurn {
+                turn_id: "turn-9".into(),
+                lease_id: "lease-9".into(),
+                message: "Focus on sticky turn affinity.".into(),
+            },
+            ServerFrame::CancelTurn {
+                turn_id: "turn-9".into(),
+                lease_id: "lease-9".into(),
+                reason: Some("user interrupted".into()),
+            },
+            ServerFrame::ManageWorkload {
+                action: WorkloadAction::Start,
+                spec: WorkloadSpec {
+                    workload_id: "wl-1".into(),
+                    workspace_id: "ws-1".into(),
+                    kind: WorkloadKind::DevSession,
+                    run_id: Some("run-9".into()),
+                    config: serde_json::json!({"shell": "/bin/zsh"}),
+                    env: wl_env,
+                    exposed_ports: vec![8000, 5173],
+                },
+            },
+            ServerFrame::DrainNode {
+                admin_state: NodeAdminState::Draining,
+                grace_period_secs: Some(120),
+                reason: Some("host reboot".into()),
+            },
+            ServerFrame::TunnelOpen(TunnelOpen {
+                tunnel_id: "tun-7".into(),
+                workload_id: Some("wl-1".into()),
+                run_id: Some("run-9".into()),
+                protocol: TunnelProtocol::WebSocket,
+                target_host: "127.0.0.1".into(),
+                target_port: 8000,
+                path: Some("/events".into()),
+            }),
+            ServerFrame::TunnelClose(TunnelClose {
+                tunnel_id: "tun-7".into(),
+                reason: Some("client disconnected".into()),
+            }),
+        ];
+
+        let expected_tags = [
+            "welcome",
+            "heartbeat_ack",
+            "assign_turn",
+            "turn_events_ack",
+            "steer_turn",
+            "cancel_turn",
+            "manage_workload",
+            "drain_node",
+            "tunnel_open",
+            "tunnel_close",
+        ];
+
+        for (frame, tag) in frames.iter().zip(expected_tags) {
+            let raw = serde_json::to_string(frame).unwrap();
+            assert!(
+                raw.contains(&format!("\"type\":\"{tag}\"")),
+                "missing tag {tag} in {raw}"
+            );
+            let decoded: ServerFrame = serde_json::from_str(&raw).unwrap();
+            assert_eq!(&decoded, frame);
+        }
+
+        let data_hdr = TunnelDataHeader {
+            tunnel_id: "tun-7".into(),
+            seq: 42,
+            byte_len: 1024,
+            eof: false,
+        };
+        let hdr_raw = serde_json::to_string(&data_hdr).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TunnelDataHeader>(&hdr_raw).unwrap(),
+            data_hdr
+        );
+    }
+
+    #[test]
+    fn local_runner_compatibility_conversions() {
+        let offer = TurnOfferPayload {
+            turn_id: "t-100".into(),
+            run_id: "r-100".into(),
+            backend: "local".into(),
+            model: Some("model-fast".into()),
+            prompt: "Run unit tests".into(),
+            system_append: Some("Be brief".into()),
+            mcp_url: Some("http://localhost:8000/mcp".into()),
+            mcp_token: Some("tok_123".into()),
+            scopes: vec!["chat".into()],
+            resume_session_id: Some("sess-100".into()),
+            policy_mode: LocalPolicyMode::InteractivePrompt,
+        };
+
+        let prepared = PreparedTurnSpec::from_turn_offer(offer.clone(), "ws-42", 3);
+        assert_eq!(prepared.workspace_id, "ws-42");
+        assert_eq!(prepared.seq, 3);
+        assert!(!prepared.hydrate_from_checkpoint);
+
+        let round_trip_offer = TurnOfferPayload::from(&prepared);
+        assert_eq!(round_trip_offer, offer);
+
+        let assign = ServerFrame::AssignTurn {
+            lease_id: "l-100".into(),
+            lease_ttl_secs: 45,
+            spec: Box::new(prepared),
+        };
+        assert_eq!(
+            assign.to_local_runner(),
+            Some(crate::local_runner::ServerFrame::TurnOffer(offer))
+        );
+
+        let local_events = crate::local_runner::ClientFrame::TurnEvents {
+            turn_id: "t-100".into(),
+            lease_id: "l-100".into(),
+            seq: 2,
+            events: vec![LocalTurnEvent::TextDelta { delta: "ok".into() }],
+        };
+        let node_events = ClientFrame::from_local_runner(local_events, "r-100").unwrap();
+        match node_events {
+            ClientFrame::TurnEvents {
+                turn_id,
+                lease_id,
+                batch_seq,
+                items,
+            } => {
+                assert_eq!(turn_id, "t-100");
+                assert_eq!(lease_id, "l-100");
+                assert_eq!(batch_seq, 2);
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].seq, 2000);
+            }
+            other => panic!("unexpected converted frame: {other:?}"),
+        }
+    }
+}

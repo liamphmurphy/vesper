@@ -688,6 +688,167 @@ async fn companion_bearer_tokens() {
     f.db.close().await;
 }
 
+#[tokio::test]
+async fn owner_device_token_exchange_scope_and_revocation() {
+    let Some(mut f) = fixture(true).await else {
+        return;
+    };
+    assert!(!f.state.companion_enabled);
+
+    assert_eq!(
+        post(&f.app(), "/api/v1/auth/setup", OWNER_CREDS, None, &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // Wrong password -> 401 Unauthorized.
+    let bad = post(
+        &f.app(),
+        "/api/v1/auth/device-token",
+        r#"{"login":"liam","password":"wrong password","device_name":"Studio Mac"}"#,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+
+    // Cross-origin write -> 403 Forbidden.
+    let xorigin = post(
+        &f.app(),
+        "/api/v1/auth/device-token",
+        OWNER_CREDS,
+        None,
+        &[("Sec-Fetch-Site", "cross-site")],
+    )
+    .await;
+    assert_eq!(xorigin.status(), StatusCode::FORBIDDEN);
+
+    // Valid credentials -> 201 Created with vcd_... token and default "macos-owner" platform.
+    let minted_resp = post(
+        &f.app(),
+        "/api/v1/auth/device-token",
+        r#"{"login":"  LIAM ","password":"correct horse","device_name":"Studio Mac"}"#,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(minted_resp.status(), StatusCode::CREATED);
+    assert_eq!(minted_resp.headers()[header::CACHE_CONTROL], "no-store");
+    let minted = body_json(minted_resp).await;
+    let device_id = minted["device_id"].as_str().unwrap().to_owned();
+    let device_token = minted["device_token"].as_str().unwrap().to_owned();
+    assert!(device_token.starts_with("vcd_"));
+    assert_eq!(minted["device_name"], "Studio Mac");
+    assert_eq!(minted["platform"], "macos-owner");
+    assert_eq!(minted["login"], "liam");
+
+    let auth_header = format!("Bearer {device_token}");
+
+    // Works even when companion_enabled == false:
+    // 1. GET /api/v1/auth/status reports signed_in: true with owner login.
+    let st_resp = send(
+        &f.app(),
+        request(
+            Method::GET,
+            "/api/v1/auth/status",
+            None,
+            &[("Authorization", &auth_header)],
+        ),
+    )
+    .await;
+    assert_eq!(st_resp.status(), StatusCode::OK);
+    let st = body_json(st_resp).await;
+    assert_eq!(st["signed_in"], true);
+    assert_eq!(st["login"], "liam");
+
+    // 2. Reaches owner-only routes (/api/v1/secrets and /api/v1/companion/devices) without 403.
+    let secrets_resp = send(
+        &f.app(),
+        request(
+            Method::GET,
+            "/api/v1/secrets",
+            None,
+            &[("Authorization", &auth_header)],
+        ),
+    )
+    .await;
+    assert_eq!(secrets_resp.status(), StatusCode::OK);
+
+    let devices_resp = send(
+        &f.app(),
+        request(
+            Method::GET,
+            "/api/v1/companion/devices",
+            None,
+            &[("Authorization", &auth_header)],
+        ),
+    )
+    .await;
+    assert_eq!(devices_resp.status(), StatusCode::OK);
+    let devices_json = body_json(devices_resp).await;
+    assert_eq!(devices_json["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(devices_json["devices"][0]["id"], device_id);
+    assert_eq!(devices_json["devices"][0]["platform"], "macos-owner");
+
+    // 3. Still refused with 403 on browser-session-only POST /api/v1/auth/password.
+    let pw_resp = send(
+        &f.app(),
+        request(
+            Method::POST,
+            "/api/v1/auth/password",
+            Some(r#"{"login":"liam","password":"new horse battery"}"#),
+            &[("Authorization", &auth_header)],
+        ),
+    )
+    .await;
+    assert_eq!(pw_resp.status(), StatusCode::FORBIDDEN);
+
+    // 4. Enable companion listener so revoked tokens return 401 (rather than companion-disabled 403),
+    //    verify owner token can revoke devices, and immediately returns 401 afterwards.
+    f.state.companion_enabled = true;
+    let revoke_resp = send(
+        &f.app(),
+        request(
+            Method::DELETE,
+            &format!("/api/v1/companion/devices/{device_id}"),
+            None,
+            &[("Authorization", &auth_header)],
+        ),
+    )
+    .await;
+    assert_eq!(revoke_resp.status(), StatusCode::NO_CONTENT);
+
+    let after_revoke = send(
+        &f.app(),
+        request(
+            Method::GET,
+            "/api/v1/companion/devices",
+            None,
+            &[("Authorization", &auth_header)],
+        ),
+    )
+    .await;
+    assert_eq!(after_revoke.status(), StatusCode::UNAUTHORIZED);
+
+    let st_after = body_json(
+        send(
+            &f.app(),
+            request(
+                Method::GET,
+                "/api/v1/auth/status",
+                None,
+                &[("Authorization", &auth_header)],
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_after["signed_in"], false);
+
+    f.db.close().await;
+}
+
 struct Down;
 
 impl Pinger for Down {

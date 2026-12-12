@@ -249,7 +249,7 @@ async fn queue_turns_and_leases() {
     let t1 = e.turn(run, 1, "pending").await;
     assert!(has_pending_turn(db, run).await.unwrap());
     let tt = Uuid::now_v7();
-    let turn = claim_pending_turn(db, Some(tt), Some(later))
+    let turn = claim_pending_turn(db, Some("r1"), Some(tt), Some(later))
         .await
         .unwrap()
         .unwrap();
@@ -257,7 +257,7 @@ async fn queue_turns_and_leases() {
     assert_eq!(turn.status, "running");
     assert!(!has_pending_turn(db, run).await.unwrap());
     assert!(
-        claim_pending_turn(db, Some(tt), Some(later))
+        claim_pending_turn(db, Some("r1"), Some(tt), Some(later))
             .await
             .unwrap()
             .is_none()
@@ -285,7 +285,7 @@ async fn queue_turns_and_leases() {
     assert_eq!(t.execution_token, None);
     assert!(get_turn(db, Uuid::nil()).await.unwrap().is_none());
 
-    claim_pending_turn(db, Some(tt), Some(later))
+    claim_pending_turn(db, Some("r1"), Some(tt), Some(later))
         .await
         .unwrap()
         .unwrap();
@@ -921,4 +921,155 @@ async fn sign_in_queries_follow_one_sign_in_to_its_end() {
     .await
     .unwrap();
     assert!(claim_sign_in(db, "r1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn claim_pending_turn_enforces_sticky_node_affinity_and_failover() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+    let later = Utc::now() + Duration::minutes(5);
+
+    // Enroll two healthy compute nodes: node-a and node-b.
+    for (id, name, hash_seed) in [
+        ("node-a", "Node A", "tok_node_a"),
+        ("node-b", "Node B", "tok_node_b"),
+    ] {
+        sqlx::query(
+            "INSERT INTO runner_nodes (
+                id, workspace_id, name, os, arch, slot_limit, active_slots,
+                power_state, ac_only, state, token_hash, last_heartbeat_at
+             ) VALUES ($1, $2, $3, 'macos', 'aarch64', 4, 0, 'ac', false, 'active', $4, now())",
+        )
+        .bind(id)
+        .bind(e.ws)
+        .bind(name)
+        .bind(&vesper_db::runner_nodes::hash_runner_token(hash_seed)[..])
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    // Create a running warm chat owned by healthy node-a with Turn 1 done and Turn 2 pending.
+    let run = e.run("running", "chat").await;
+    sqlx::query("UPDATE runs SET runner_id = 'node-a', assigned_node_id = 'node-a' WHERE id = $1")
+        .bind(run)
+        .execute(db)
+        .await
+        .unwrap();
+    let _t1 = e.turn(run, 1, "done").await;
+    let t2 = e.turn(run, 2, "pending").await;
+
+    // (a) node-b (and anonymous None) CANNOT steal Turn 2 while node-a is healthy.
+    assert!(
+        claim_pending_turn(db, Some("node-b"), Some(Uuid::now_v7()), Some(later))
+            .await
+            .unwrap()
+            .is_none(),
+        "node-b must not steal Turn 2 from healthy node-a"
+    );
+    assert!(
+        claim_pending_turn(db, None, Some(Uuid::now_v7()), Some(later))
+            .await
+            .unwrap()
+            .is_none(),
+        "unidentified caller must not steal Turn 2 from healthy node-a"
+    );
+
+    // (b) node-a CAN claim Turn 2.
+    let tok_a = Uuid::now_v7();
+    let claimed_by_a = claim_pending_turn(db, Some("node-a"), Some(tok_a), Some(later))
+        .await
+        .unwrap()
+        .expect("healthy owning node-a must claim Turn 2");
+    assert_eq!(claimed_by_a.id, t2);
+    release_turn_execution(db, t2, Some(tok_a)).await.unwrap();
+    finish_turn(db, t2, Some(0), None, &json!({}))
+        .await
+        .unwrap();
+
+    // (c1) Stale heartbeat (>45s): Turn 3 fails over cleanly to node-b and rebinds ownership.
+    let t3 = e.turn(run, 3, "pending").await;
+    sqlx::query(
+        "UPDATE runner_nodes SET last_heartbeat_at = now() - interval '46 seconds' WHERE id = 'node-a'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let tok_b3 = Uuid::now_v7();
+    let claimed_by_b = claim_pending_turn(db, Some("node-b"), Some(tok_b3), Some(later))
+        .await
+        .unwrap()
+        .expect("node-b must fail over Turn 3 once node-a heartbeat is >45s stale");
+    assert_eq!(claimed_by_b.id, t3);
+    let rebound = lock_run_no_wait(db, run).await.unwrap().unwrap();
+    assert_eq!(rebound.assigned_node_id.as_deref(), Some("node-b"));
+    assert_eq!(rebound.runner_id.as_deref(), Some("node-b"));
+    release_turn_execution(db, t3, Some(tok_b3)).await.unwrap();
+    finish_turn(db, t3, Some(0), None, &json!({}))
+        .await
+        .unwrap();
+
+    // Restore node-a heartbeat; while node-b is healthy owner, node-a cannot steal Turn 4.
+    sqlx::query("UPDATE runner_nodes SET last_heartbeat_at = now() WHERE id = 'node-a'")
+        .execute(db)
+        .await
+        .unwrap();
+    let t4 = e.turn(run, 4, "pending").await;
+    assert!(
+        claim_pending_turn(db, Some("node-a"), Some(Uuid::now_v7()), Some(later))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // (c2) Draining owner: once node-b enters 'draining', node-b cannot claim Turn 4 and node-a fails over.
+    sqlx::query("UPDATE runner_nodes SET state = 'draining' WHERE id = 'node-b'")
+        .execute(db)
+        .await
+        .unwrap();
+    assert!(
+        claim_pending_turn(db, Some("node-b"), Some(Uuid::now_v7()), Some(later))
+            .await
+            .unwrap()
+            .is_none(),
+        "draining node-b must not claim new pending turns"
+    );
+    let tok_a4 = Uuid::now_v7();
+    let claimed_t4 = claim_pending_turn(db, Some("node-a"), Some(tok_a4), Some(later))
+        .await
+        .unwrap()
+        .expect("node-a must claim Turn 4 when owning node-b is draining");
+    assert_eq!(claimed_t4.id, t4);
+    release_turn_execution(db, t4, Some(tok_a4)).await.unwrap();
+    finish_turn(db, t4, Some(0), None, &json!({}))
+        .await
+        .unwrap();
+
+    // (c3) Battery-paused owner (ac_only = true AND power_state = 'battery'): fails over to active node-b.
+    sqlx::query(
+        "UPDATE runner_nodes SET state = 'active', last_heartbeat_at = now() WHERE id = 'node-b'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE runner_nodes SET ac_only = true, power_state = 'battery' WHERE id = 'node-a'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let t5 = e.turn(run, 5, "pending").await;
+    assert!(
+        claim_pending_turn(db, Some("node-a"), Some(Uuid::now_v7()), Some(later))
+            .await
+            .unwrap()
+            .is_none(),
+        "battery-paused node-a must not claim pending turns"
+    );
+    let tok_b5 = Uuid::now_v7();
+    let claimed_t5 = claim_pending_turn(db, Some("node-b"), Some(tok_b5), Some(later))
+        .await
+        .unwrap()
+        .expect("node-b must claim Turn 5 when owning node-a is ac_only on battery");
+    assert_eq!(claimed_t5.id, t5);
 }
