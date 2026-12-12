@@ -911,7 +911,7 @@ final class MeetingAudioCaptureEngine {
 
     private func updateMicLevel(_ level: Float, gen: Int) {
         guard gen == generation, isRecording else { return }
-        micLevel = max(level, micLevel * 0.78)
+        micLevel = wbMeetingSmoothMicLevel(currentLevel: micLevel, newLevel: level)
     }
 
     private func refreshDetectedSpeakerClusters(gen: Int) {
@@ -946,24 +946,28 @@ final class MeetingAudioCaptureEngine {
         toMs: Int64,
         newLabel: String
     ) {
-        let padMs: Int64 = 250
-        let low = min(fromMs, toMs) - padMs
-        let high = max(fromMs, toMs) + padMs
-        var changed = false
-
-        for idx in liveSegments.indices {
+        let wbSource: WbCaptureChannelSource = source == .mic ? .mic : .remote
+        let refs = liveSegments.map { seg in
+            WbTranscriptSegmentRef(
+                id: seg.id,
+                startMs: seg.startMs,
+                endMs: seg.endMs,
+                speaker: seg.speaker,
+                source: segmentSources[seg.id].map { $0 == .mic ? .mic : .remote }
+            )
+        }
+        let plan = wbMeetingPlanRelabelSegments(
+            segments: refs,
+            source: wbSource,
+            fromMs: fromMs,
+            toMs: toMs,
+            newLabel: newLabel
+        )
+        guard plan.changed else { return }
+        for rawIdx in plan.relabelIndices {
+            let idx = Int(rawIdx)
+            guard liveSegments.indices.contains(idx) else { continue }
             let seg = liveSegments[idx]
-            if let recordedSource = segmentSources[seg.id], recordedSource != source {
-                continue
-            }
-            if source == .remote, seg.speaker.caseInsensitiveCompare("Me") == .orderedSame {
-                continue
-            }
-            if OnDeviceSpeakerDiarizer.isOverlapLabel(seg.speaker) {
-                continue
-            }
-            guard seg.endMs >= low && seg.startMs <= high else { continue }
-            guard seg.speaker != newLabel else { continue }
             liveSegments[idx] = RecordingTranscriptSegment(
                 id: seg.id,
                 startMs: seg.startMs,
@@ -971,12 +975,8 @@ final class MeetingAudioCaptureEngine {
                 speaker: newLabel,
                 text: seg.text
             )
-            changed = true
         }
-
-        if changed {
-            onRelabelSegments?(liveSegments)
-        }
+        onRelabelSegments?(liveSegments)
     }
 
     /// Ingests a partial or finalized transcript result from either the mic or remote channel,
@@ -995,8 +995,9 @@ final class MeetingAudioCaptureEngine {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let normalizedStart = max(0, startMs)
-        let normalizedEnd = max(normalizedStart, endMs)
+        let normalized = wbMeetingNormalizeSegmentTimestamps(startMs: startMs, endMs: endMs)
+        let normalizedStart = normalized.startMs
+        let normalizedEnd = normalized.endMs
         let isDualChannel = channelState.withLock { $0.systemAudioActive }
 
         if !isFinal {
@@ -1160,15 +1161,7 @@ final class MeetingAudioCaptureEngine {
     }
 
     private static func mimeType(for url: URL) -> String {
-        switch url.pathExtension.lowercased() {
-        case "m4a", "mp4": return "audio/mp4"
-        case "wav": return "audio/wav"
-        case "mp3": return "audio/mpeg"
-        case "ogg": return "audio/ogg"
-        case "webm": return "audio/webm"
-        case "aac": return "audio/aac"
-        default: return "audio/mp4"
-        }
+        wbMeetingAudioMimeType(extension: url.pathExtension)
     }
 
     // MARK: - Off the Main Actor (Audio Thread Helpers)
@@ -1269,8 +1262,7 @@ final class MeetingAudioCaptureEngine {
 
     /// Maps linear RMS amplitude from roughly -50...0 dBFS into 0...1.
     private nonisolated static func rmsLoudness(linearRMS rms: Float) -> Float {
-        guard rms > 0 else { return 0 }
-        return min(1, max(0, (20 * log10(rms) + 50) / 50))
+        wbMeetingRmsLoudness(linearRms: rms)
     }
 }
 
@@ -1397,7 +1389,7 @@ final class DualChannelAudioFileMixer: @unchecked Sendable {
         let rate = format.sampleRate > 0 ? format.sampleRate : 48_000
         self.targetSampleRate = rate
         // Keep at most ~2 seconds of queued remote audio to prevent drift or unbounded growth.
-        self.maxQueuedRemoteSamples = max(16_000, Int((rate * 2.0).rounded()))
+        self.maxQueuedRemoteSamples = Int(wbMeetingMaxQueuedRemoteSamples(sampleRate: rate))
     }
 
     /// Queues a ScreenCaptureKit system audio buffer to be mixed into the recorded file.
@@ -1469,26 +1461,22 @@ final class DualChannelAudioFileMixer: @unchecked Sendable {
         }
 
         out.frameLength = micBuffer.frameLength
-        let mixCount = min(frameCount, remoteMono.count)
         for ch in 0..<channelCount {
             let src = srcChannels[ch]
             let dst = dstChannels[ch]
-            for i in 0..<mixCount {
-                dst[i] = softLimit(src[i] + remoteMono[i])
-            }
-            if mixCount < frameCount {
-                dst.advanced(by: mixCount).update(from: src.advanced(by: mixCount), count: frameCount - mixCount)
+            let micSlice = Array(UnsafeBufferPointer(start: src, count: frameCount))
+            let mixed = wbMeetingMixMonoChannel(micSamples: micSlice, remoteMono: remoteMono)
+            mixed.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    dst.update(from: base, count: min(frameCount, buf.count))
+                }
             }
         }
         return out
     }
 
     static func softLimit(_ sample: Float) -> Float {
-        let absVal = abs(sample)
-        if absVal <= 0.95 {
-            return sample
-        }
-        return tanh(sample)
+        wbMeetingSoftLimit(sample: sample)
     }
 
     func close() {
