@@ -1,13 +1,1650 @@
 //! Plane 1 `NodeLeaseCoordinator`: manages outbound runner node WebSocket links,
 //! turn assignment leases, monotonic `TurnEvents` deduplication, steering/cancel,
 //! and turn settlement.
+//!
+//! Lock discipline: `NodeLeaseCoordinator` uses an internal `std::sync::Mutex`
+//! for fast synchronous state transitions and **never** holds a `MutexGuard`
+//! across an `.await` point.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use serde_json::value::RawValue;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
+use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
+use vesper_proto::runner_node::{
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS, NodeAdminState,
+    NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, ServerFrame,
+    TurnEventItem,
+};
+
+use crate::hub::Hub;
+
+const SERVER_CHANNEL_CAPACITY: usize = 128;
+
+/// Errors returned by [`NodeLeaseCoordinator`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NodeLeaseError {
+    #[error("runner node {0} is not connected")]
+    NodeNotConnected(String),
+    #[error("runner node {0} is draining and cannot accept turns")]
+    NodeDraining(String),
+    #[error("runner node {0} is paused on battery power (ac_only)")]
+    NodeOnBattery(String),
+    #[error("runner node {0} has no free execution slots")]
+    NoCapacity(String),
+    #[error("runner node channel closed for {0}")]
+    ChannelClosed(String),
+    #[error("turn {0} is already assigned to an active lease")]
+    TurnAlreadyAssigned(String),
+    #[error("turn {0} has no active node lease")]
+    UnknownTurn(String),
+    #[error("lease {lease_id} does not match active lease for turn {turn_id}")]
+    InvalidLease { turn_id: String, lease_id: String },
+    #[error("invalid node hello frame: {0}")]
+    InvalidHello(String),
+}
+
+/// Metadata supplied when registering a connected runner node after `NodeHello`.
+#[derive(Debug, Clone)]
+pub struct NodeRegistration {
+    pub node_id: String,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub backends: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub slot_limit: u32,
+    pub active_slots: u32,
+    pub power_state: NodePowerState,
+    pub ac_only: bool,
+    pub admin_state: NodeAdminState,
+    pub tailscale_addrs: Vec<String>,
+    pub disk_stats: NodeDiskStats,
+    pub version: String,
+    pub running_turn_ids: Vec<String>,
+}
+
+impl NodeRegistration {
+    /// Constructs a [`NodeRegistration`] from a [`ClientFrame::NodeHello`] frame
+    /// combined with the authenticated DB node's `workspace_id` and `admin_state`.
+    pub fn from_hello(
+        workspace_id: Uuid,
+        admin_state: NodeAdminState,
+        db_ac_only: bool,
+        frame: &ClientFrame,
+    ) -> Result<Self, NodeLeaseError> {
+        match frame {
+            ClientFrame::NodeHello {
+                protocol_version,
+                node_id,
+                name,
+                hostname,
+                os,
+                arch,
+                backends,
+                capabilities,
+                slot_limit,
+                active_slots,
+                power_state,
+                ac_only,
+                tailscale_addrs,
+                disk_stats,
+                version,
+            } => {
+                if *protocol_version != RUNNER_NODE_PROTOCOL_VERSION {
+                    return Err(NodeLeaseError::InvalidHello(format!(
+                        "unsupported protocol_version {protocol_version} (expected {RUNNER_NODE_PROTOCOL_VERSION})"
+                    )));
+                }
+                let trimmed_id = node_id.trim();
+                if trimmed_id.is_empty() {
+                    return Err(NodeLeaseError::InvalidHello(
+                        "node_id must not be empty".to_owned(),
+                    ));
+                }
+                Ok(Self {
+                    node_id: trimmed_id.to_owned(),
+                    workspace_id,
+                    name: if name.trim().is_empty() {
+                        trimmed_id.to_owned()
+                    } else {
+                        name.trim().to_owned()
+                    },
+                    hostname: hostname.trim().to_owned(),
+                    os: os.trim().to_owned(),
+                    arch: arch.trim().to_owned(),
+                    backends: backends.clone(),
+                    capabilities: capabilities.clone(),
+                    slot_limit: *slot_limit,
+                    active_slots: *active_slots,
+                    power_state: *power_state,
+                    ac_only: *ac_only || db_ac_only,
+                    admin_state,
+                    tailscale_addrs: tailscale_addrs.clone(),
+                    disk_stats: disk_stats.clone(),
+                    version: version.trim().to_owned(),
+                    running_turn_ids: Vec::new(),
+                })
+            }
+            _ => Err(NodeLeaseError::InvalidHello(
+                "expected node_hello as first client frame".to_owned(),
+            )),
+        }
+    }
+}
+
+/// Active turn orphaned by a node disconnect or missing from `running_turn_ids` on reconnect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanedNodeTurn {
+    pub node_id: String,
+    pub turn_id: String,
+    pub run_id: String,
+    pub chat_id: Option<String>,
+    pub lease_id: String,
+}
+
+/// Handle returned to the WebSocket connection loop upon `register_node`.
+pub struct NodeConnectionHandle {
+    pub connection_id: u64,
+    pub node_id: String,
+    pub welcome: ServerFrame,
+    pub rx: mpsc::Receiver<ServerFrame>,
+    pub orphaned_turns: Vec<OrphanedNodeTurn>,
+}
+
+/// Read-only snapshot of a connected compute node's live telemetry and lease state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedNodeSnapshot {
+    pub node_id: String,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub backends: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub slot_limit: u32,
+    pub active_slots: u32,
+    pub leased_turns: usize,
+    pub power_state: NodePowerState,
+    pub ac_only: bool,
+    pub admin_state: NodeAdminState,
+    pub tailscale_addrs: Vec<String>,
+    pub disk_stats: NodeDiskStats,
+    pub version: String,
+    pub last_heartbeat_at: DateTime<Utc>,
+}
+
+impl ConnectedNodeSnapshot {
+    /// Effective active slot count combining reported `active_slots` and control-plane leased turns.
+    #[must_use]
+    pub fn effective_active_slots(&self) -> u32 {
+        let leased = u32::try_from(self.leased_turns).unwrap_or(u32::MAX);
+        self.active_slots.max(leased)
+    }
+
+    /// Whether this connected node can currently accept a newly scheduled turn for `backend`.
+    #[must_use]
+    pub fn can_accept_turn(&self, backend: &str, is_warm_continuation: bool) -> bool {
+        let state_ok = if is_warm_continuation {
+            self.admin_state.is_eligible_for_warm_turns()
+        } else {
+            self.admin_state.is_schedulable_for_new_runs()
+        };
+        if !state_ok {
+            return false;
+        }
+        if self.ac_only && self.power_state == NodePowerState::Battery {
+            return false;
+        }
+        if self.effective_active_slots() >= self.slot_limit {
+            return false;
+        }
+        self.supports_backend(backend)
+    }
+
+    /// Reports whether `backend` is supported by this node's advertised `backends`
+    /// or `capabilities` (an empty `backends` list accepts any harness).
+    #[must_use]
+    pub fn supports_backend(&self, backend: &str) -> bool {
+        let target = canonical_harness(backend);
+        if target.is_empty() || self.backends.is_empty() {
+            return true;
+        }
+        // Nodes may advertise either harness names (`claude-code`, `codex`, `antigravity`)
+        // or isolation drivers (`microvm`, `local`, `fake`). If none of the advertised
+        // entries are harness names, treat the node as harness-agnostic unless capabilities filter it.
+        let advertises_harnesses = self.backends.iter().any(|b| is_known_harness(b));
+        if !advertises_harnesses {
+            return true;
+        }
+        self.backends.iter().any(|b| canonical_harness(b) == target)
+    }
+}
+
+fn canonical_harness(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude_code" | "claude-code" => "claude-code",
+        "codex" => "codex",
+        "agy" | "antigravity" => "antigravity",
+        "local" => "local",
+        _ => "",
+    }
+}
+
+fn is_known_harness(raw: &str) -> bool {
+    !canonical_harness(raw).is_empty()
+}
+
+/// Telemetry supplied on [`ClientFrame::Heartbeat`].
+#[derive(Debug, Clone)]
+pub struct NodeHeartbeatInput {
+    pub node_id: String,
+    pub active_slots: u32,
+    pub slot_limit: u32,
+    pub power_state: NodePowerState,
+    pub ac_only: bool,
+    pub disk_stats: NodeDiskStats,
+    pub running_turn_ids: Vec<String>,
+    pub tailscale_addrs: Vec<String>,
+}
+
+/// Outcome returned when a node rejects an assigned turn lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedNodeTurn {
+    pub node_id: String,
+    pub turn_id: String,
+    pub run_id: String,
+    pub chat_id: Option<String>,
+    pub lease_id: String,
+    pub reason: String,
+    pub retryable: bool,
+}
+
+/// Checkpoint update reported by a compute node via [`ClientFrame::TurnCheckpoint`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeTurnCheckpoint {
+    pub node_id: String,
+    pub turn_id: String,
+    pub run_id: String,
+    pub lease_id: String,
+    pub checkpoint_branch: Option<String>,
+    pub commit_sha: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Input payload from [`ClientFrame::TurnComplete`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompleteNodeTurnInput {
+    pub node_id: String,
+    pub turn_id: String,
+    pub run_id: String,
+    pub lease_id: String,
+    pub session_id: Option<String>,
+    pub exit_code: Option<i32>,
+    pub usage: LocalTurnUsage,
+    pub final_text: String,
+    pub checkpoint_branch: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Settled turn outcome returned by [`NodeLeaseCoordinator::handle_turn_complete`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletedNodeTurn {
+    pub node_id: String,
+    pub workspace_id: Uuid,
+    pub turn_id: String,
+    pub run_id: String,
+    pub chat_id: Option<String>,
+    pub lease_id: String,
+    pub session_id: Option<String>,
+    pub exit_code: Option<i32>,
+    pub usage: LocalTurnUsage,
+    pub final_text: String,
+    pub checkpoint_branch: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+struct ConnectedNodeEntry {
+    connection_id: u64,
+    node_id: String,
+    workspace_id: Uuid,
+    name: String,
+    hostname: String,
+    os: String,
+    arch: String,
+    backends: Vec<String>,
+    capabilities: Vec<String>,
+    slot_limit: u32,
+    active_slots: u32,
+    power_state: NodePowerState,
+    ac_only: bool,
+    /// When set via `PATCH /api/v1/runner-nodes/{id}`, overrides node-reported `ac_only`.
+    policy_ac_only: Option<bool>,
+    admin_state: NodeAdminState,
+    tailscale_addrs: Vec<String>,
+    disk_stats: NodeDiskStats,
+    version: String,
+    last_heartbeat_at: DateTime<Utc>,
+    tx: mpsc::Sender<ServerFrame>,
+    leased_turns: HashSet<String>,
+}
+
+impl ConnectedNodeEntry {
+    fn snapshot(&self) -> ConnectedNodeSnapshot {
+        ConnectedNodeSnapshot {
+            node_id: self.node_id.clone(),
+            workspace_id: self.workspace_id,
+            name: self.name.clone(),
+            hostname: self.hostname.clone(),
+            os: self.os.clone(),
+            arch: self.arch.clone(),
+            backends: self.backends.clone(),
+            capabilities: self.capabilities.clone(),
+            slot_limit: self.slot_limit,
+            active_slots: self.active_slots,
+            leased_turns: self.leased_turns.len(),
+            power_state: self.power_state,
+            ac_only: self.policy_ac_only.unwrap_or(self.ac_only),
+            admin_state: self.admin_state,
+            tailscale_addrs: self.tailscale_addrs.clone(),
+            disk_stats: self.disk_stats.clone(),
+            version: self.version.clone(),
+            last_heartbeat_at: self.last_heartbeat_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ActiveTurnLease {
+    turn_id: String,
+    run_id: String,
+    chat_id: Option<String>,
+    workspace_id: Uuid,
+    node_id: String,
+    lease_id: String,
+    accepted: bool,
+    last_acked_batch_seq: u64,
+    lease_ttl_secs: u64,
+}
 
 #[derive(Debug, Default)]
-pub struct NodeLeaseCoordinator;
+struct State {
+    nodes: HashMap<String, ConnectedNodeEntry>,
+    /// Active turn leases keyed by `turn_id`.
+    leases: HashMap<String, ActiveTurnLease>,
+}
+
+/// Thread-safe Plane 1 coordinator for connected Plane 2 compute runner nodes.
+#[derive(Debug, Clone)]
+pub struct NodeLeaseCoordinator {
+    state: Arc<Mutex<State>>,
+    next_conn_id: Arc<AtomicU64>,
+    heartbeat_interval: Duration,
+    lease_ttl: Duration,
+}
+
+impl Default for NodeLeaseCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl NodeLeaseCoordinator {
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::with_timings(
+            Duration::from_secs(DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS),
+            Duration::from_secs(DEFAULT_NODE_LEASE_TTL_SECS),
+        )
+    }
+
+    #[must_use]
+    pub fn with_timings(heartbeat_interval: Duration, lease_ttl: Duration) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State::default())),
+            next_conn_id: Arc::new(AtomicU64::new(1)),
+            heartbeat_interval,
+            lease_ttl,
+        }
+    }
+
+    #[must_use]
+    pub fn heartbeat_interval_secs(&self) -> u64 {
+        self.heartbeat_interval.as_secs().max(1)
+    }
+
+    #[must_use]
+    pub fn lease_ttl_secs(&self) -> u64 {
+        self.lease_ttl.as_secs().max(1)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Registers (or reconnects) a compute node on `NodeHello`, reconciling any
+    /// `running_turn_ids` and returning the `ServerFrame::Welcome` frame and outbound receiver.
+    pub fn register_node(
+        &self,
+        reg: NodeRegistration,
+    ) -> Result<NodeConnectionHandle, NodeLeaseError> {
+        let node_id = reg.node_id.trim().to_owned();
+        if node_id.is_empty() {
+            return Err(NodeLeaseError::InvalidHello(
+                "node_id must not be empty".to_owned(),
+            ));
+        }
+
+        let now = Utc::now();
+        let connection_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel(SERVER_CHANNEL_CAPACITY);
+        let running_set: HashSet<String> = reg
+            .running_turn_ids
+            .into_iter()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let mut orphaned_turns = Vec::new();
+        let mut kept_turns = HashSet::new();
+
+        {
+            let mut guard = self.lock();
+            if let Some(old_entry) = guard.nodes.remove(&node_id) {
+                for old_turn_id in old_entry.leased_turns {
+                    if running_set.contains(&old_turn_id) {
+                        kept_turns.insert(old_turn_id);
+                    } else if let Some(removed_lease) = guard.leases.remove(&old_turn_id) {
+                        orphaned_turns.push(OrphanedNodeTurn {
+                            node_id: node_id.clone(),
+                            turn_id: removed_lease.turn_id,
+                            run_id: removed_lease.run_id,
+                            chat_id: removed_lease.chat_id,
+                            lease_id: removed_lease.lease_id,
+                        });
+                    }
+                }
+            }
+
+            // Reconcile any reported `running_turn_ids` not previously tracked in memory
+            // (e.g. after a control-plane process restart).
+            for turn_id in &running_set {
+                if !guard.leases.contains_key(turn_id) {
+                    let lease_id = format!("reconciled_{turn_id}");
+                    guard.leases.insert(
+                        turn_id.clone(),
+                        ActiveTurnLease {
+                            turn_id: turn_id.clone(),
+                            run_id: String::new(),
+                            chat_id: None,
+                            workspace_id: reg.workspace_id,
+                            node_id: node_id.clone(),
+                            lease_id,
+                            accepted: true,
+                            last_acked_batch_seq: 0,
+                            lease_ttl_secs: self.lease_ttl_secs(),
+                        },
+                    );
+                }
+                if guard
+                    .leases
+                    .get(turn_id)
+                    .is_some_and(|l| l.node_id == node_id)
+                {
+                    kept_turns.insert(turn_id.clone());
+                }
+            }
+
+            guard.nodes.insert(
+                node_id.clone(),
+                ConnectedNodeEntry {
+                    connection_id,
+                    node_id: node_id.clone(),
+                    workspace_id: reg.workspace_id,
+                    name: reg.name,
+                    hostname: reg.hostname,
+                    os: reg.os,
+                    arch: reg.arch,
+                    backends: reg.backends,
+                    capabilities: reg.capabilities,
+                    slot_limit: reg.slot_limit,
+                    active_slots: reg.active_slots,
+                    power_state: reg.power_state,
+                    ac_only: reg.ac_only,
+                    policy_ac_only: None,
+                    admin_state: reg.admin_state,
+                    tailscale_addrs: reg.tailscale_addrs,
+                    disk_stats: reg.disk_stats,
+                    version: reg.version,
+                    last_heartbeat_at: now,
+                    tx,
+                    leased_turns: kept_turns,
+                },
+            );
+        }
+
+        let welcome = ServerFrame::Welcome {
+            protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+            node_id: node_id.clone(),
+            workspace_id: reg.workspace_id.to_string(),
+            admin_state: reg.admin_state,
+            heartbeat_interval_secs: self.heartbeat_interval_secs(),
+            lease_ttl_secs: self.lease_ttl_secs(),
+            server_time: format_rfc3339(now),
+        };
+
+        Ok(NodeConnectionHandle {
+            connection_id,
+            node_id,
+            welcome,
+            rx,
+            orphaned_turns,
+        })
+    }
+
+    /// Unregisters a connected node unconditionally, releasing and returning all
+    /// in-flight turns bound to it.
+    pub fn unregister_node(&self, node_id: &str) -> Vec<OrphanedNodeTurn> {
+        let mut guard = self.lock();
+        let Some(entry) = guard.nodes.remove(node_id) else {
+            return Vec::new();
+        };
+        release_entry_turns(&mut guard, entry)
+    }
+
+    /// Unregisters a specific WebSocket connection generation (`connection_id`),
+    /// leaving a newer replacement session intact if the node already reconnected.
+    pub fn unregister_connection(
+        &self,
+        node_id: &str,
+        connection_id: u64,
+    ) -> Vec<OrphanedNodeTurn> {
+        let mut guard = self.lock();
+        let matches_gen = guard
+            .nodes
+            .get(node_id)
+            .is_some_and(|e| e.connection_id == connection_id);
+        if !matches_gen {
+            return Vec::new();
+        }
+        let Some(entry) = guard.nodes.remove(node_id) else {
+            return Vec::new();
+        };
+        release_entry_turns(&mut guard, entry)
+    }
+
+    /// Processes a [`ClientFrame::Heartbeat`] and returns [`ServerFrame::HeartbeatAck`].
+    pub fn handle_heartbeat(&self, hb: NodeHeartbeatInput) -> Result<ServerFrame, NodeLeaseError> {
+        let now = Utc::now();
+        let ttl = self.lease_ttl_secs();
+        let mut guard = self.lock();
+        let Some(entry) = guard.nodes.get_mut(&hb.node_id) else {
+            return Err(NodeLeaseError::NodeNotConnected(hb.node_id));
+        };
+        entry.active_slots = hb.active_slots;
+        entry.slot_limit = hb.slot_limit;
+        entry.power_state = hb.power_state;
+        entry.ac_only = hb.ac_only;
+        entry.disk_stats = hb.disk_stats;
+        if !hb.tailscale_addrs.is_empty() {
+            entry.tailscale_addrs = hb.tailscale_addrs;
+        }
+        entry.last_heartbeat_at = now;
+        let effective_ac_only = entry.policy_ac_only.unwrap_or(entry.ac_only);
+        let admin_state = entry.admin_state;
+        let ws_id = entry.workspace_id;
+
+        for turn_id in hb.running_turn_ids {
+            let trimmed = turn_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !guard.leases.contains_key(trimmed) {
+                guard.leases.insert(
+                    trimmed.to_owned(),
+                    ActiveTurnLease {
+                        turn_id: trimmed.to_owned(),
+                        run_id: String::new(),
+                        chat_id: None,
+                        workspace_id: ws_id,
+                        node_id: hb.node_id.clone(),
+                        lease_id: format!("reconciled_{trimmed}"),
+                        accepted: true,
+                        last_acked_batch_seq: 0,
+                        lease_ttl_secs: ttl,
+                    },
+                );
+                if let Some(node_entry) = guard.nodes.get_mut(&hb.node_id) {
+                    node_entry.leased_turns.insert(trimmed.to_owned());
+                }
+            }
+        }
+
+        Ok(ServerFrame::HeartbeatAck {
+            admin_state,
+            ac_only: effective_ac_only,
+            lease_ttl_secs: ttl,
+            server_time: format_rfc3339(now),
+        })
+    }
+
+    /// Updates cached admin state / power policy on a connected node in memory.
+    pub fn update_node_policy(
+        &self,
+        node_id: &str,
+        admin_state: Option<NodeAdminState>,
+        ac_only: Option<bool>,
+    ) {
+        let mut guard = self.lock();
+        if let Some(entry) = guard.nodes.get_mut(node_id) {
+            if let Some(st) = admin_state {
+                entry.admin_state = st;
+            }
+            if let Some(ac) = ac_only {
+                entry.policy_ac_only = Some(ac);
+                entry.ac_only = ac;
+            }
+        }
+    }
+
+    /// Lists live connected nodes in `workspace_id`, ordered by `node_id`.
+    #[must_use]
+    pub fn connected_nodes(&self, workspace_id: Uuid) -> Vec<ConnectedNodeSnapshot> {
+        let mut out: Vec<ConnectedNodeSnapshot> = {
+            let guard = self.lock();
+            guard
+                .nodes
+                .values()
+                .filter(|e| e.workspace_id == workspace_id)
+                .map(ConnectedNodeEntry::snapshot)
+                .collect()
+        };
+        out.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        out
+    }
+
+    /// Lists all live connected nodes across all workspaces, ordered by `node_id`.
+    #[must_use]
+    pub fn all_connected_nodes(&self) -> Vec<ConnectedNodeSnapshot> {
+        let mut out: Vec<ConnectedNodeSnapshot> = {
+            let guard = self.lock();
+            guard
+                .nodes
+                .values()
+                .map(ConnectedNodeEntry::snapshot)
+                .collect()
+        };
+        out.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        out
+    }
+
+    /// Returns a live snapshot of `node_id` if currently connected.
+    #[must_use]
+    pub fn connected_node(&self, node_id: &str) -> Option<ConnectedNodeSnapshot> {
+        let guard = self.lock();
+        guard.nodes.get(node_id).map(ConnectedNodeEntry::snapshot)
+    }
+
+    /// Reports whether `node_id` currently has an active WebSocket session.
+    #[must_use]
+    pub fn is_node_connected(&self, node_id: &str) -> bool {
+        let guard = self.lock();
+        guard.nodes.contains_key(node_id)
+    }
+
+    /// Reports whether `turn_id` is currently leased to a connected node.
+    #[must_use]
+    pub fn is_turn_assigned(&self, turn_id: &str) -> bool {
+        let guard = self.lock();
+        guard.leases.contains_key(turn_id)
+    }
+
+    /// Assigns a compiled [`PreparedTurnSpec`] to `node_id`, recording the lease
+    /// and pushing [`ServerFrame::AssignTurn`] without holding any lock across `.await`.
+    pub async fn assign_turn(
+        &self,
+        node_id: &str,
+        spec: PreparedTurnSpec,
+        lease_ttl_secs: u64,
+    ) -> Result<String, NodeLeaseError> {
+        let ttl = if lease_ttl_secs == 0 {
+            self.lease_ttl_secs()
+        } else {
+            lease_ttl_secs
+        };
+        let turn_id = spec.turn_id.trim().to_owned();
+        if turn_id.is_empty() {
+            return Err(NodeLeaseError::UnknownTurn(String::new()));
+        }
+        let lease_id = format!("nlease_{}", Uuid::now_v7());
+
+        let tx = {
+            let mut guard = self.lock();
+            if guard.leases.contains_key(&turn_id) {
+                return Err(NodeLeaseError::TurnAlreadyAssigned(turn_id));
+            }
+            let Some(entry) = guard.nodes.get_mut(node_id) else {
+                return Err(NodeLeaseError::NodeNotConnected(node_id.to_owned()));
+            };
+            if matches!(entry.admin_state, NodeAdminState::Draining) {
+                return Err(NodeLeaseError::NodeDraining(node_id.to_owned()));
+            }
+            let effective_ac_only = entry.policy_ac_only.unwrap_or(entry.ac_only);
+            if effective_ac_only && entry.power_state == NodePowerState::Battery {
+                return Err(NodeLeaseError::NodeOnBattery(node_id.to_owned()));
+            }
+            let current_leased = u32::try_from(entry.leased_turns.len()).unwrap_or(u32::MAX);
+            if entry.active_slots.max(current_leased) >= entry.slot_limit {
+                return Err(NodeLeaseError::NoCapacity(node_id.to_owned()));
+            }
+
+            let ws_id = Uuid::parse_str(&spec.workspace_id).unwrap_or(entry.workspace_id);
+            entry.leased_turns.insert(turn_id.clone());
+            let tx = entry.tx.clone();
+            guard.leases.insert(
+                turn_id.clone(),
+                ActiveTurnLease {
+                    turn_id: turn_id.clone(),
+                    run_id: spec.run_id.clone(),
+                    chat_id: spec.chat_id.clone(),
+                    workspace_id: ws_id,
+                    node_id: node_id.to_owned(),
+                    lease_id: lease_id.clone(),
+                    accepted: false,
+                    last_acked_batch_seq: 0,
+                    lease_ttl_secs: ttl,
+                },
+            );
+            tx
+        };
+
+        let frame = ServerFrame::AssignTurn {
+            lease_id: lease_id.clone(),
+            lease_ttl_secs: ttl,
+            spec: Box::new(spec),
+        };
+        if tx.send(frame).await.is_err() {
+            let mut guard = self.lock();
+            guard.leases.remove(&turn_id);
+            if let Some(entry) = guard.nodes.get_mut(node_id) {
+                entry.leased_turns.remove(&turn_id);
+            }
+            return Err(NodeLeaseError::ChannelClosed(node_id.to_owned()));
+        }
+
+        Ok(lease_id)
+    }
+
+    /// Marks an assigned turn lease accepted by `node_id`.
+    pub fn handle_lease_accept(
+        &self,
+        node_id: &str,
+        turn_id: &str,
+        run_id: &str,
+        lease_id: &str,
+    ) -> Result<(), NodeLeaseError> {
+        let mut guard = self.lock();
+        let Some(lease) = guard.leases.get_mut(turn_id) else {
+            return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
+        };
+        if lease.node_id != node_id || lease.lease_id != lease_id {
+            return Err(NodeLeaseError::InvalidLease {
+                turn_id: turn_id.to_owned(),
+                lease_id: lease_id.to_owned(),
+            });
+        }
+        lease.accepted = true;
+        if lease.run_id.is_empty() && !run_id.trim().is_empty() {
+            lease.run_id = run_id.trim().to_owned();
+        }
+        let _ = lease.lease_ttl_secs;
+        if let Some(node) = guard.nodes.get_mut(node_id) {
+            node.last_heartbeat_at = Utc::now();
+        }
+        Ok(())
+    }
+
+    /// Releases an assigned turn lease rejected by `node_id` and returns [`RejectedNodeTurn`]
+    /// so the control plane can requeue or fail the turn.
+    pub fn handle_lease_reject(
+        &self,
+        node_id: &str,
+        turn_id: &str,
+        run_id: &str,
+        lease_id: &str,
+        reason: String,
+        retryable: bool,
+    ) -> Result<RejectedNodeTurn, NodeLeaseError> {
+        let mut guard = self.lock();
+        let valid = match guard.leases.get(turn_id) {
+            Some(l) => l.node_id == node_id && l.lease_id == lease_id,
+            None => return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned())),
+        };
+        if !valid {
+            return Err(NodeLeaseError::InvalidLease {
+                turn_id: turn_id.to_owned(),
+                lease_id: lease_id.to_owned(),
+            });
+        }
+        let Some(removed) = guard.leases.remove(turn_id) else {
+            return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
+        };
+        if let Some(node) = guard.nodes.get_mut(node_id) {
+            node.leased_turns.remove(turn_id);
+        }
+        let effective_run_id = if removed.run_id.is_empty() {
+            run_id.to_owned()
+        } else {
+            removed.run_id
+        };
+        Ok(RejectedNodeTurn {
+            node_id: node_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            run_id: effective_run_id,
+            chat_id: removed.chat_id,
+            lease_id: removed.lease_id,
+            reason,
+            retryable,
+        })
+    }
+
+    /// Deduplicates monotonic `batch_seq` batches idempotently, publishes newly
+    /// accepted `chat.delta` / `run.event` frames immediately via [`Hub::publish_ephemeral`],
+    /// and returns [`ServerFrame::TurnEventsAck`].
+    pub fn handle_turn_events(
+        &self,
+        hub: &Hub,
+        turn_id: &str,
+        lease_id: &str,
+        batch_seq: u64,
+        items: &[TurnEventItem],
+    ) -> ServerFrame {
+        enum BatchDecision {
+            InvalidLease,
+            DuplicateAck,
+            Publish {
+                run_id: String,
+                chat_id: Option<String>,
+            },
+        }
+
+        let decision = {
+            let mut guard = self.lock();
+            match guard.leases.get_mut(turn_id) {
+                None => BatchDecision::InvalidLease,
+                Some(lease) if lease.lease_id != lease_id => BatchDecision::InvalidLease,
+                Some(lease) => {
+                    let node_id = lease.node_id.clone();
+                    let decision = if batch_seq == 0 || batch_seq <= lease.last_acked_batch_seq {
+                        BatchDecision::DuplicateAck
+                    } else {
+                        lease.last_acked_batch_seq = batch_seq;
+                        lease.accepted = true;
+                        BatchDecision::Publish {
+                            run_id: lease.run_id.clone(),
+                            chat_id: lease.chat_id.clone(),
+                        }
+                    };
+                    if let Some(node) = guard.nodes.get_mut(&node_id) {
+                        node.last_heartbeat_at = Utc::now();
+                    }
+                    decision
+                }
+            }
+        };
+
+        match decision {
+            BatchDecision::InvalidLease => ServerFrame::TurnEventsAck {
+                turn_id: turn_id.to_owned(),
+                batch_seq,
+                accepted: false,
+            },
+            BatchDecision::DuplicateAck => ServerFrame::TurnEventsAck {
+                turn_id: turn_id.to_owned(),
+                batch_seq,
+                accepted: true,
+            },
+            BatchDecision::Publish { run_id, chat_id } => {
+                publish_turn_event_items(
+                    hub,
+                    turn_id,
+                    &run_id,
+                    chat_id.as_deref(),
+                    batch_seq,
+                    items,
+                );
+                ServerFrame::TurnEventsAck {
+                    turn_id: turn_id.to_owned(),
+                    batch_seq,
+                    accepted: true,
+                }
+            }
+        }
+    }
+
+    /// Routes a mid-turn [`ServerFrame::SteerTurn`] message to the node executing `turn_id`.
+    pub async fn steer_turn(&self, turn_id: &str, message: String) -> Result<(), NodeLeaseError> {
+        let (node_id, lease_id, tx) = self.turn_channel(turn_id)?;
+        tx.send(ServerFrame::SteerTurn {
+            turn_id: turn_id.to_owned(),
+            lease_id,
+            message,
+        })
+        .await
+        .map_err(|_| NodeLeaseError::ChannelClosed(node_id))
+    }
+
+    /// Routes a [`ServerFrame::CancelTurn`] request to the node executing `turn_id`.
+    pub async fn cancel_turn(
+        &self,
+        turn_id: &str,
+        reason: Option<String>,
+    ) -> Result<(), NodeLeaseError> {
+        let (node_id, lease_id, tx) = self.turn_channel(turn_id)?;
+        tx.send(ServerFrame::CancelTurn {
+            turn_id: turn_id.to_owned(),
+            lease_id,
+            reason,
+        })
+        .await
+        .map_err(|_| NodeLeaseError::ChannelClosed(node_id))
+    }
+
+    fn turn_channel(
+        &self,
+        turn_id: &str,
+    ) -> Result<(String, String, mpsc::Sender<ServerFrame>), NodeLeaseError> {
+        let guard = self.lock();
+        let Some(lease) = guard.leases.get(turn_id) else {
+            return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
+        };
+        let Some(node) = guard.nodes.get(&lease.node_id) else {
+            return Err(NodeLeaseError::NodeNotConnected(lease.node_id.clone()));
+        };
+        Ok((
+            lease.node_id.clone(),
+            lease.lease_id.clone(),
+            node.tx.clone(),
+        ))
+    }
+
+    /// Records a [`ClientFrame::TurnCheckpoint`] update for an active lease.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_turn_checkpoint(
+        &self,
+        node_id: &str,
+        turn_id: &str,
+        run_id: &str,
+        lease_id: &str,
+        checkpoint_branch: Option<String>,
+        commit_sha: Option<String>,
+        error: Option<String>,
+    ) -> Result<NodeTurnCheckpoint, NodeLeaseError> {
+        let effective_run_id = {
+            let mut guard = self.lock();
+            let Some(lease) = guard.leases.get_mut(turn_id) else {
+                return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
+            };
+            if lease.node_id != node_id || lease.lease_id != lease_id {
+                return Err(NodeLeaseError::InvalidLease {
+                    turn_id: turn_id.to_owned(),
+                    lease_id: lease_id.to_owned(),
+                });
+            }
+            if lease.run_id.is_empty() && !run_id.trim().is_empty() {
+                lease.run_id = run_id.trim().to_owned();
+            }
+            let resolved_run_id = lease.run_id.clone();
+            if let Some(node) = guard.nodes.get_mut(node_id) {
+                node.last_heartbeat_at = Utc::now();
+            }
+            resolved_run_id
+        };
+
+        Ok(NodeTurnCheckpoint {
+            node_id: node_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            run_id: effective_run_id,
+            lease_id: lease_id.to_owned(),
+            checkpoint_branch,
+            commit_sha,
+            error,
+        })
+    }
+
+    /// Settles an active turn lease on [`ClientFrame::TurnComplete`], freeing its
+    /// slot on the node, broadcasting terminal completion on `hub` (when provided),
+    /// and returning [`CompletedNodeTurn`].
+    pub fn handle_turn_complete(
+        &self,
+        hub: Option<&Hub>,
+        input: CompleteNodeTurnInput,
+    ) -> Result<CompletedNodeTurn, NodeLeaseError> {
+        let removed = {
+            let mut guard = self.lock();
+            let valid = match guard.leases.get(&input.turn_id) {
+                Some(l) => l.node_id == input.node_id && l.lease_id == input.lease_id,
+                None => return Err(NodeLeaseError::UnknownTurn(input.turn_id)),
+            };
+            if !valid {
+                return Err(NodeLeaseError::InvalidLease {
+                    turn_id: input.turn_id,
+                    lease_id: input.lease_id,
+                });
+            }
+            let Some(removed) = guard.leases.remove(&input.turn_id) else {
+                return Err(NodeLeaseError::UnknownTurn(input.turn_id));
+            };
+            if let Some(node) = guard.nodes.get_mut(&input.node_id) {
+                node.leased_turns.remove(&input.turn_id);
+                node.active_slots = node.active_slots.saturating_sub(1);
+                node.last_heartbeat_at = Utc::now();
+            }
+            removed
+        };
+
+        let effective_run_id = if removed.run_id.is_empty() {
+            input.run_id
+        } else {
+            removed.run_id
+        };
+
+        if let Some(hub) = hub {
+            let chat_str = removed.chat_id.clone().unwrap_or_default();
+            let delta_ids = if chat_str.is_empty() {
+                vec![effective_run_id.clone()]
+            } else {
+                vec![chat_str.clone()]
+            };
+            hub.publish_ephemeral(&ChatDeltaEvent {
+                r#type: CHAT_DELTA_TYPE.to_owned(),
+                ids: delta_ids,
+                chat_id: chat_str.clone(),
+                run_id: effective_run_id.clone(),
+                turn_id: input.turn_id.clone(),
+                seq: 0,
+                delta: String::new(),
+                reset: false,
+                done: true,
+            });
+            let body = json!({
+                "turn_id": input.turn_id,
+                "session_id": input.session_id,
+                "exit_code": input.exit_code,
+                "usage": input.usage,
+                "final_text": input.final_text,
+                "checkpoint_branch": input.checkpoint_branch,
+                "error": input.error,
+            });
+            if let Ok(raw_str) = serde_json::to_string(&body)
+                && let Ok(payload) = RawValue::from_string(raw_str)
+            {
+                let run_id_for_ev = if effective_run_id.is_empty() {
+                    input.turn_id.clone()
+                } else {
+                    effective_run_id.clone()
+                };
+                hub.publish_ephemeral(&RunEventPush {
+                    r#type: RUN_EVENT_TYPE.to_owned(),
+                    ids: vec![run_id_for_ev.clone()],
+                    run_id: run_id_for_ev,
+                    chat_id: chat_str,
+                    event_type: "runner_node_turn_complete".to_owned(),
+                    at: format_rfc3339_micros(Utc::now()),
+                    payload,
+                });
+            }
+        }
+
+        Ok(CompletedNodeTurn {
+            node_id: input.node_id,
+            workspace_id: removed.workspace_id,
+            turn_id: input.turn_id,
+            run_id: effective_run_id,
+            chat_id: removed.chat_id,
+            lease_id: input.lease_id,
+            session_id: input.session_id,
+            exit_code: input.exit_code,
+            usage: input.usage,
+            final_text: input.final_text,
+            checkpoint_branch: input.checkpoint_branch,
+            error: input.error,
+        })
+    }
+
+    /// Updates `node_id`'s cached `admin_state` and pushes [`ServerFrame::DrainNode`].
+    pub async fn send_drain(
+        &self,
+        node_id: &str,
+        admin_state: NodeAdminState,
+        grace_period_secs: Option<u64>,
+        reason: Option<String>,
+    ) -> Result<(), NodeLeaseError> {
+        let tx = {
+            let mut guard = self.lock();
+            let Some(entry) = guard.nodes.get_mut(node_id) else {
+                return Err(NodeLeaseError::NodeNotConnected(node_id.to_owned()));
+            };
+            entry.admin_state = admin_state;
+            entry.tx.clone()
+        };
+        tx.send(ServerFrame::DrainNode {
+            admin_state,
+            grace_period_secs,
+            reason,
+        })
+        .await
+        .map_err(|_| NodeLeaseError::ChannelClosed(node_id.to_owned()))
+    }
+
+    /// Pushes an arbitrary [`ServerFrame`] (such as `TunnelOpen`, `TunnelClose`,
+    /// or `ManageWorkload`) to a connected runner node.
+    pub async fn send_server_frame(
+        &self,
+        node_id: &str,
+        frame: ServerFrame,
+    ) -> Result<(), NodeLeaseError> {
+        let tx = {
+            let guard = self.lock();
+            let Some(entry) = guard.nodes.get(node_id) else {
+                return Err(NodeLeaseError::NodeNotConnected(node_id.to_owned()));
+            };
+            entry.tx.clone()
+        };
+        tx.send(frame)
+            .await
+            .map_err(|_| NodeLeaseError::ChannelClosed(node_id.to_owned()))
+    }
+}
+
+fn release_entry_turns(guard: &mut State, entry: ConnectedNodeEntry) -> Vec<OrphanedNodeTurn> {
+    let mut orphaned = Vec::with_capacity(entry.leased_turns.len());
+    for turn_id in entry.leased_turns {
+        if let Some(removed) = guard.leases.remove(&turn_id) {
+            orphaned.push(OrphanedNodeTurn {
+                node_id: entry.node_id.clone(),
+                turn_id: removed.turn_id,
+                run_id: removed.run_id,
+                chat_id: removed.chat_id,
+                lease_id: removed.lease_id,
+            });
+        }
+    }
+    orphaned.sort_by(|a, b| a.turn_id.cmp(&b.turn_id));
+    orphaned
+}
+
+fn publish_turn_event_items(
+    hub: &Hub,
+    turn_id: &str,
+    run_id: &str,
+    chat_id: Option<&str>,
+    batch_seq: u64,
+    items: &[TurnEventItem],
+) {
+    let chat_str = chat_id.unwrap_or_default().to_owned();
+    let effective_run_id = if run_id.is_empty() {
+        turn_id.to_owned()
+    } else {
+        run_id.to_owned()
+    };
+    let now_rfc = format_rfc3339_micros(Utc::now());
+
+    for item in items {
+        let seq_val = if item.seq > 0 { item.seq } else { batch_seq };
+        match &item.event {
+            LocalTurnEvent::TextDelta { delta } => {
+                let ids = if chat_str.is_empty() {
+                    vec![effective_run_id.clone()]
+                } else {
+                    vec![chat_str.clone()]
+                };
+                hub.publish_ephemeral(&ChatDeltaEvent {
+                    r#type: CHAT_DELTA_TYPE.to_owned(),
+                    ids,
+                    chat_id: chat_str.clone(),
+                    run_id: effective_run_id.clone(),
+                    turn_id: turn_id.to_owned(),
+                    seq: i64::try_from(seq_val).unwrap_or(i64::MAX),
+                    delta: delta.clone(),
+                    reset: false,
+                    done: false,
+                });
+            }
+            other => {
+                let event_type = match other {
+                    LocalTurnEvent::Lifecycle { .. } => "lifecycle",
+                    LocalTurnEvent::ThinkingDelta { .. } => "thinking",
+                    LocalTurnEvent::ToolCall { .. } => "tool_call",
+                    LocalTurnEvent::ToolResult { .. } => "tool_result",
+                    LocalTurnEvent::PlanUpdate { .. } => "plan_update",
+                    LocalTurnEvent::Usage { .. } => "usage",
+                    LocalTurnEvent::ApprovalRequired { .. } => "approval_required",
+                    LocalTurnEvent::Error { .. } => "error",
+                    LocalTurnEvent::TextDelta { .. } => "text_delta",
+                };
+                let raw_str = serde_json::to_string(other).unwrap_or_else(|_| "{}".to_owned());
+                if let Ok(payload) = RawValue::from_string(raw_str) {
+                    hub.publish_ephemeral(&RunEventPush {
+                        r#type: RUN_EVENT_TYPE.to_owned(),
+                        ids: vec![effective_run_id.clone()],
+                        run_id: effective_run_id.clone(),
+                        chat_id: chat_str.clone(),
+                        event_type: event_type.to_owned(),
+                        at: item.timestamp.clone().unwrap_or_else(|| now_rfc.clone()),
+                        payload,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn format_rfc3339(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn format_rfc3339_micros(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
+
+    fn sample_reg(node_id: &str, ws_id: Uuid) -> NodeRegistration {
+        NodeRegistration {
+            node_id: node_id.into(),
+            workspace_id: ws_id,
+            name: "Studio M2 Ultra".into(),
+            hostname: "studio.local".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: vec!["claude-code".into(), "codex".into()],
+            capabilities: vec!["apple_hv".into()],
+            slot_limit: 2,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: true,
+            admin_state: NodeAdminState::Active,
+            tailscale_addrs: vec!["100.64.0.10".into()],
+            disk_stats: NodeDiskStats {
+                total_bytes: 1_000_000,
+                available_bytes: 750_000,
+                cache_bytes: 50_000,
+                workspace_bytes: 20_000,
+            },
+            version: "0.2.0".into(),
+            running_turn_ids: Vec::new(),
+        }
+    }
+
+    fn sample_spec(turn_id: &str, run_id: &str, ws_id: Uuid, chat_id: Uuid) -> PreparedTurnSpec {
+        PreparedTurnSpec {
+            turn_id: turn_id.into(),
+            run_id: run_id.into(),
+            workspace_id: ws_id.to_string(),
+            chat_id: Some(chat_id.to_string()),
+            seq: 1,
+            backend: "claude-code".into(),
+            prompt: "Run tests".into(),
+            ..PreparedTurnSpec::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn register_heartbeat_assign_dedup_events_steer_cancel_and_complete() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let hub = Hub::new();
+        let mut sub = hub.subscribe().unwrap();
+        let first_sse = sub.next().await.unwrap();
+        assert!(first_sse.contains("\"reset\""));
+
+        // 1. Register node -> Welcome frame & connected snapshot.
+        let mut handle = coord.register_node(sample_reg("node-1", ws_id)).unwrap();
+        assert!(coord.is_node_connected("node-1"));
+        assert!(matches!(
+            handle.welcome,
+            ServerFrame::Welcome {
+                protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                ref node_id,
+                admin_state: NodeAdminState::Active,
+                ..
+            } if node_id == "node-1"
+        ));
+        assert_eq!(coord.connected_nodes(ws_id).len(), 1);
+
+        // 2. Heartbeat updates telemetry and returns HeartbeatAck.
+        let hb_ack = coord
+            .handle_heartbeat(NodeHeartbeatInput {
+                node_id: "node-1".into(),
+                active_slots: 0,
+                slot_limit: 2,
+                power_state: NodePowerState::Ac,
+                ac_only: true,
+                disk_stats: NodeDiskStats {
+                    available_bytes: 700_000,
+                    ..NodeDiskStats::default()
+                },
+                running_turn_ids: Vec::new(),
+                tailscale_addrs: vec!["100.64.0.10".into()],
+            })
+            .unwrap();
+        assert!(matches!(
+            hb_ack,
+            ServerFrame::HeartbeatAck {
+                admin_state: NodeAdminState::Active,
+                ac_only: true,
+                ..
+            }
+        ));
+
+        // 3. Assign turn -> delivers AssignTurn frame.
+        let spec = sample_spec("turn-1", "run-1", ws_id, chat_id);
+        let lease_id = coord.assign_turn("node-1", spec.clone(), 45).await.unwrap();
+        let assigned_frame = handle.rx.recv().await.unwrap();
+        assert_eq!(
+            assigned_frame,
+            ServerFrame::AssignTurn {
+                lease_id: lease_id.clone(),
+                lease_ttl_secs: 45,
+                spec: Box::new(spec),
+            }
+        );
+
+        // Duplicate assignment of same turn_id fails.
+        assert_eq!(
+            coord
+                .assign_turn("node-1", sample_spec("turn-1", "run-1", ws_id, chat_id), 45)
+                .await
+                .err(),
+            Some(NodeLeaseError::TurnAlreadyAssigned("turn-1".into()))
+        );
+
+        coord
+            .handle_lease_accept("node-1", "turn-1", "run-1", &lease_id)
+            .unwrap();
+
+        // 4. Monotonic TurnEvents batch_seq deduplication:
+        // batch_seq=1 publishes to Hub; duplicate batch_seq=1 acks idempotently WITHOUT re-publishing!
+        let items = vec![
+            TurnEventItem::new(
+                1,
+                LocalTurnEvent::TextDelta {
+                    delta: "Hello mesh".into(),
+                },
+            ),
+            TurnEventItem::new(
+                2,
+                LocalTurnEvent::ToolCall {
+                    call_id: "c1".into(),
+                    tool: "Bash".into(),
+                    input: json!({"command": "cargo test"}),
+                },
+            ),
+        ];
+        let ack1 = coord.handle_turn_events(&hub, "turn-1", &lease_id, 1, &items);
+        assert_eq!(
+            ack1,
+            ServerFrame::TurnEventsAck {
+                turn_id: "turn-1".into(),
+                batch_seq: 1,
+                accepted: true,
+            }
+        );
+        let sse_delta = sub.next().await.unwrap();
+        assert!(sse_delta.contains("\"chat.delta\""));
+        assert!(sse_delta.contains("Hello mesh"));
+        let sse_tool = sub.next().await.unwrap();
+        assert!(sse_tool.contains("\"run.event\""));
+        assert!(sse_tool.contains("\"tool_call\""));
+
+        // Replay batch_seq=1 -> still acked with accepted=true, zero extra SSE frames!
+        let ack_dup = coord.handle_turn_events(&hub, "turn-1", &lease_id, 1, &items);
+        assert_eq!(
+            ack_dup,
+            ServerFrame::TurnEventsAck {
+                turn_id: "turn-1".into(),
+                batch_seq: 1,
+                accepted: true,
+            }
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), sub.next())
+                .await
+                .is_err(),
+            "duplicate batch_seq must not publish duplicate SSE events"
+        );
+
+        // Wrong lease_id is rejected with accepted=false.
+        let ack_bad = coord.handle_turn_events(&hub, "turn-1", "wrong-lease", 2, &items);
+        assert_eq!(
+            ack_bad,
+            ServerFrame::TurnEventsAck {
+                turn_id: "turn-1".into(),
+                batch_seq: 2,
+                accepted: false,
+            }
+        );
+
+        // 5. Steer, Cancel, Drain, and raw ServerFrame routing.
+        coord
+            .steer_turn("turn-1", "Check edge cases".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.rx.recv().await.unwrap(),
+            ServerFrame::SteerTurn {
+                turn_id: "turn-1".into(),
+                lease_id: lease_id.clone(),
+                message: "Check edge cases".into(),
+            }
+        );
+
+        coord
+            .cancel_turn("turn-1", Some("user cancelled".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.rx.recv().await.unwrap(),
+            ServerFrame::CancelTurn {
+                turn_id: "turn-1".into(),
+                lease_id: lease_id.clone(),
+                reason: Some("user cancelled".into()),
+            }
+        );
+
+        coord
+            .send_server_frame(
+                "node-1",
+                ServerFrame::TunnelOpen(TunnelOpen {
+                    tunnel_id: "tun-1".into(),
+                    workload_id: None,
+                    run_id: Some("run-1".into()),
+                    protocol: TunnelProtocol::Http,
+                    target_host: "127.0.0.1".into(),
+                    target_port: 8080,
+                    path: Some("/".into()),
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            handle.rx.recv().await.unwrap(),
+            ServerFrame::TunnelOpen(_)
+        ));
+
+        // 6. Checkpoint and TurnComplete settle and free the slot.
+        let cp = coord
+            .handle_turn_checkpoint(
+                "node-1",
+                "turn-1",
+                "run-1",
+                &lease_id,
+                Some("vesper/cp/run-1".into()),
+                Some("deadbeef".into()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(cp.checkpoint_branch.as_deref(), Some("vesper/cp/run-1"));
+
+        let settled = coord
+            .handle_turn_complete(
+                Some(&hub),
+                CompleteNodeTurnInput {
+                    node_id: "node-1".into(),
+                    turn_id: "turn-1".into(),
+                    run_id: "run-1".into(),
+                    lease_id: lease_id.clone(),
+                    session_id: Some("sess-99".into()),
+                    exit_code: Some(0),
+                    usage: LocalTurnUsage {
+                        input_tokens: 100,
+                        output_tokens: 50,
+                        ..LocalTurnUsage::default()
+                    },
+                    final_text: "All tests pass.".into(),
+                    checkpoint_branch: Some("vesper/cp/run-1".into()),
+                    error: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(settled.final_text, "All tests pass.");
+        assert_eq!(coord.connected_node("node-1").unwrap().leased_turns, 0);
+    }
+
+    #[tokio::test]
+    async fn lease_reject_and_disconnect_cleanup_report_orphaned_turns() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+
+        let handle = coord.register_node(sample_reg("node-2", ws_id)).unwrap();
+        let lease_a = coord
+            .assign_turn("node-2", sample_spec("turn-a", "run-a", ws_id, chat_id), 30)
+            .await
+            .unwrap();
+        let lease_b = coord
+            .assign_turn("node-2", sample_spec("turn-b", "run-b", ws_id, chat_id), 30)
+            .await
+            .unwrap();
+
+        // Slot limit is 2, so a 3rd turn is rejected with NoCapacity.
+        assert_eq!(
+            coord
+                .assign_turn("node-2", sample_spec("turn-c", "run-c", ws_id, chat_id), 30)
+                .await
+                .err(),
+            Some(NodeLeaseError::NoCapacity("node-2".into()))
+        );
+
+        // Rejecting turn-a frees its slot and returns rejection metadata.
+        let rejected = coord
+            .handle_lease_reject(
+                "node-2",
+                "turn-a",
+                "run-a",
+                &lease_a,
+                "battery low".into(),
+                true,
+            )
+            .unwrap();
+        assert!(rejected.retryable);
+        assert_eq!(rejected.turn_id, "turn-a");
+        assert_eq!(coord.connected_node("node-2").unwrap().leased_turns, 1);
+
+        // Drain transitions node state to Draining and blocks new assignments.
+        coord
+            .send_drain(
+                "node-2",
+                NodeAdminState::Draining,
+                Some(30),
+                Some("maintenance".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            coord
+                .assign_turn("node-2", sample_spec("turn-c", "run-c", ws_id, chat_id), 30)
+                .await
+                .err(),
+            Some(NodeLeaseError::NodeDraining("node-2".into()))
+        );
+
+        // Disconnect returns remaining in-flight turn-b as orphaned.
+        let orphaned = coord.unregister_connection("node-2", handle.connection_id);
+        assert_eq!(
+            orphaned,
+            vec![OrphanedNodeTurn {
+                node_id: "node-2".into(),
+                turn_id: "turn-b".into(),
+                run_id: "run-b".into(),
+                chat_id: Some(chat_id.to_string()),
+                lease_id: lease_b,
+            }]
+        );
+        assert!(!coord.is_node_connected("node-2"));
+    }
+
+    #[tokio::test]
+    async fn reconnect_reconciles_running_turn_ids_and_ignores_stale_disconnect() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+
+        let h1 = coord.register_node(sample_reg("node-r", ws_id)).unwrap();
+        let _lease1 = coord
+            .assign_turn(
+                "node-r",
+                sample_spec("turn-keep", "run-1", ws_id, chat_id),
+                45,
+            )
+            .await
+            .unwrap();
+        let lease_drop = coord
+            .assign_turn(
+                "node-r",
+                sample_spec("turn-lost", "run-2", ws_id, chat_id),
+                45,
+            )
+            .await
+            .unwrap();
+
+        // Reconnect reporting only `turn-keep` still running.
+        let mut reconnect_reg = sample_reg("node-r", ws_id);
+        reconnect_reg.running_turn_ids = vec!["turn-keep".into()];
+        let h2 = coord.register_node(reconnect_reg).unwrap();
+        assert_eq!(h2.orphaned_turns.len(), 1);
+        assert_eq!(h2.orphaned_turns[0].turn_id, "turn-lost");
+        assert_eq!(h2.orphaned_turns[0].lease_id, lease_drop);
+        assert!(coord.is_turn_assigned("turn-keep"));
+        assert!(!coord.is_turn_assigned("turn-lost"));
+
+        // Stale connection h1 closing after h2 registered must not evict h2!
+        assert!(
+            coord
+                .unregister_connection("node-r", h1.connection_id)
+                .is_empty()
+        );
+        assert!(coord.is_node_connected("node-r"));
+        assert!(coord.is_turn_assigned("turn-keep"));
     }
 }
