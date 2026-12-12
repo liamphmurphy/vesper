@@ -80,19 +80,12 @@ public struct CalendarProposal: Codable, Sendable, Equatable, Hashable, Identifi
 
 public struct CalendarProposalListResponse: Codable, Sendable, Equatable, Hashable {
     public var proposals: [CalendarProposal]
-
-    public init(proposals: [CalendarProposal] = []) {
-        self.proposals = proposals
-    }
-
+    public init(proposals: [CalendarProposal] = []) { self.proposals = proposals }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         proposals = try c.decodeIfPresent([CalendarProposal].self, forKey: .proposals) ?? []
     }
-
-    enum CodingKeys: String, CodingKey {
-        case proposals
-    }
+    enum CodingKeys: String, CodingKey { case proposals }
 }
 
 public struct CalendarApproveProposalResponse: Codable, Sendable, Equatable, Hashable {
@@ -100,25 +93,10 @@ public struct CalendarApproveProposalResponse: Codable, Sendable, Equatable, Has
     public var event: CalendarEvent?
     public var reminder: CalendarReminder?
 
-    enum CodingKeys: String, CodingKey {
-        case proposal, event, reminder
-    }
-
-    public init(
-        proposal: CalendarProposal,
-        event: CalendarEvent? = nil,
-        reminder: CalendarReminder? = nil
-    ) {
+    public init(proposal: CalendarProposal, event: CalendarEvent? = nil, reminder: CalendarReminder? = nil) {
         self.proposal = proposal
         self.event = event
         self.reminder = reminder
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        proposal = try c.decode(CalendarProposal.self, forKey: .proposal)
-        event = try c.decodeIfPresent(CalendarEvent.self, forKey: .event)
-        reminder = try c.decodeIfPresent(CalendarReminder.self, forKey: .reminder)
     }
 }
 
@@ -126,10 +104,7 @@ public struct CalendarBatchApproveProposalsResponse: Codable, Sendable, Equatabl
     public var approved: [CalendarApproveProposalResponse]
     public var failed: [CalendarBatchProposalError]
 
-    public init(
-        approved: [CalendarApproveProposalResponse] = [],
-        failed: [CalendarBatchProposalError] = []
-    ) {
+    public init(approved: [CalendarApproveProposalResponse] = [], failed: [CalendarBatchProposalError] = []) {
         self.approved = approved
         self.failed = failed
     }
@@ -153,254 +128,131 @@ extension CalendarWritebackAck {
     }
 }
 
-// MARK: - API Request Builders
+// MARK: - API Request Builders (REST services ported to Rust `apiCalendar*`)
 
 public enum CalendarAPI {
     public static let invalidation = QueryInvalidation(prefixes: [["calendar"]])
 
     // --- Sources ---
 
-    /// GET /api/v1/calendar/sources
-    public static func listSources() -> APIRequest<CalendarSourceListResponse> {
-        APIRequest.get("/calendar/sources")
-    }
+    public static func listSources() -> APIRequest<CalendarSourceListResponse> { .get("/calendar/sources") }
 
-    /// POST /api/v1/calendar/sources
     public static func upsertSource(
-        id: String? = nil,
-        kind: String,
-        name: String,
-        caldavUrl: String? = nil,
-        username: String? = nil,
-        password: String? = nil,
-        color: String? = nil,
-        enabled: Bool? = nil
+        id: String? = nil, kind: String, name: String, caldavUrl: String? = nil,
+        username: String? = nil, password: String? = nil, color: String? = nil, enabled: Bool? = nil
     ) -> APIRequest<CalendarSource> {
-        APIRequest.post(
-            "/calendar/sources",
-            body: .json(
-                UpsertCalendarSourceBody(
-                    id: id,
-                    kind: kind,
-                    name: name,
-                    caldavUrl: caldavUrl,
-                    username: username,
-                    password: password,
-                    color: color,
-                    enabled: enabled
-                )
-            )
-        )
+        .post("/calendar/sources", body: .json(UpsertCalendarSourceBody(
+            id: id, kind: kind, name: name, caldavUrl: caldavUrl,
+            username: username, password: password, color: color, enabled: enabled
+        )))
     }
 
-    /// DELETE /api/v1/calendar/sources/{id} (204 No Content)
     public static func deleteSource(id: String) -> APIRequest<APIEmpty> {
-        APIRequest.delete("/calendar/sources/\(APIPath.escape(id))", template: "/calendar/sources/{id}", decode: .empty)
+        .delete("/calendar/sources/\(APIPath.escape(id))", template: "/calendar/sources/{id}", decode: .empty)
     }
 
-    /// POST /api/v1/calendar/sources/{id}/sync
-    public static func syncCalDAVSource(
-        id: String,
-        start: String? = nil,
-        end: String? = nil
-    ) -> APIRequest<CalendarSyncResult> {
-        let body: APIRequestBody? = (start != nil || end != nil)
-            ? .json(SyncCalDAVSourceBody(start: start, end: end))
-            : nil
-        return APIRequest.post(
-            "/calendar/sources/\(APIPath.escape(id))/sync",
-            template: "/calendar/sources/{id}/sync",
-            body: body
-        )
+    public static func syncCalDAVSource(id: String, start: String? = nil, end: String? = nil) -> APIRequest<CalendarSyncResult> {
+        let body: APIRequestBody? = (start != nil || end != nil) ? .json(SyncCalDAVSourceBody(start: start, end: end)) : nil
+        return .post("/calendar/sources/\(APIPath.escape(id))/sync", template: "/calendar/sources/{id}/sync", body: body)
     }
 
     // --- EventKit Bridge Sync ---
 
-    /// POST /api/v1/calendar/sync/eventkit
     public static func syncEventKit(_ payload: EventKitSyncRequest) -> APIRequest<EventKitSyncResponse> {
-        APIRequest.post("/calendar/sync/eventkit", body: .json(payload))
+        .post("/calendar/sync/eventkit", body: .json(payload))
     }
 
-    /// POST /api/v1/calendar/sync/eventkit/writebacks/ack
     public static func ackEventKitWritebacks(_ body: CalendarWritebackAckBody) -> APIRequest<CalendarWritebackAckResponse> {
-        APIRequest.post("/calendar/sync/eventkit/writebacks/ack", body: .json(body))
+        .post("/calendar/sync/eventkit/writebacks/ack", body: .json(body))
     }
 
     // --- Events ---
 
-    /// GET /api/v1/calendar/events
     public static func listEvents(
-        start: String? = nil,
-        end: String? = nil,
-        calendarName: String? = nil,
-        query: String? = nil,
-        limit: Int? = nil
+        start: String? = nil, end: String? = nil, calendarName: String? = nil, query: String? = nil, limit: Int? = nil
     ) -> APIRequest<CalendarEventListResponse> {
-        APIRequest.get(
-            "/calendar/events",
-            query: APIQuery.items(
-                ("start", start),
-                ("end", end),
-                ("calendar_name", calendarName),
-                ("q", query),
-                ("limit", limit)
-            )
-        )
+        .get("/calendar/events", query: APIQuery.items(
+            ("start", start), ("end", end), ("calendar_name", calendarName), ("q", query), ("limit", limit)
+        ))
     }
 
-    /// POST /api/v1/calendar/events
+    public static func createEvent(body: CreateCalendarEventBody) -> APIRequest<CalendarEvent> {
+        .post("/calendar/events", body: .json(body))
+    }
+
     public static func createEvent(
-        body: CreateCalendarEventBody
+        title: String, startAt: String, endAt: String, allDay: Bool = false,
+        calendarName: String? = nil, calendarColor: String? = nil, location: String? = nil,
+        locationTitle: String? = nil, locationLat: Double? = nil, locationLng: Double? = nil,
+        notes: String? = nil, url: String? = nil, timezone: String? = nil, attendees: [CalendarAttendee]? = nil
     ) -> APIRequest<CalendarEvent> {
-        APIRequest.post("/calendar/events", body: .json(body))
+        createEvent(body: CreateCalendarEventBody(
+            calendarName: calendarName, calendarColor: calendarColor, title: title, notes: notes,
+            location: location, locationTitle: locationTitle, locationLat: locationLat, locationLng: locationLng,
+            url: url, startAt: startAt, endAt: endAt, allDay: allDay, timezone: timezone, attendees: attendees
+        ))
     }
 
-    /// POST /api/v1/calendar/events
-    public static func createEvent(
-        title: String,
-        startAt: String,
-        endAt: String,
-        allDay: Bool = false,
-        calendarName: String? = nil,
-        calendarColor: String? = nil,
-        location: String? = nil,
-        locationTitle: String? = nil,
-        locationLat: Double? = nil,
-        locationLng: Double? = nil,
-        notes: String? = nil,
-        url: String? = nil,
-        timezone: String? = nil,
-        attendees: [CalendarAttendee]? = nil
-    ) -> APIRequest<CalendarEvent> {
-        APIRequest.post(
-            "/calendar/events",
-            body: .json(
-                CreateCalendarEventBody(
-                    calendarName: calendarName,
-                    calendarColor: calendarColor,
-                    title: title,
-                    notes: notes,
-                    location: location,
-                    locationTitle: locationTitle,
-                    locationLat: locationLat,
-                    locationLng: locationLng,
-                    url: url,
-                    startAt: startAt,
-                    endAt: endAt,
-                    allDay: allDay,
-                    timezone: timezone,
-                    attendees: attendees
-                )
-            )
-        )
+    public static func updateEvent(id: String, body: UpdateCalendarEventBody) -> APIRequest<CalendarEvent> {
+        .patch("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", body: .json(body))
     }
 
-    /// PATCH /api/v1/calendar/events/{id}
-    public static func updateEvent(
-        id: String,
-        body: UpdateCalendarEventBody
-    ) -> APIRequest<CalendarEvent> {
-        APIRequest.patch("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", body: .json(body))
-    }
-
-    /// DELETE /api/v1/calendar/events/{id} (204 No Content)
     public static func deleteEvent(id: String) -> APIRequest<APIEmpty> {
-        APIRequest.delete("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", decode: .empty)
+        .delete("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", decode: .empty)
     }
 
     // --- Reminders ---
 
-    /// POST /api/v1/calendar/reminders
-    public static func createReminder(
-        body: CreateCalendarReminderBody
-    ) -> APIRequest<CalendarReminder> {
-        APIRequest.post("/calendar/reminders", body: .json(body))
+    public static func createReminder(body: CreateCalendarReminderBody) -> APIRequest<CalendarReminder> {
+        .post("/calendar/reminders", body: .json(body))
     }
 
-    /// PATCH /api/v1/calendar/reminders/{id}
+    public static func updateReminder(id: String, body: UpdateCalendarReminderBody) -> APIRequest<CalendarReminder> {
+        .patch("/calendar/reminders/\(APIPath.escape(id))", template: "/calendar/reminders/{id}", body: .json(body))
+    }
+
     public static func updateReminder(
-        id: String,
-        body: UpdateCalendarReminderBody
+        id: String, completed: Bool? = nil, title: String? = nil, dueAt: String? = nil,
+        notes: String? = nil, listName: String? = nil, priority: Int? = nil, clearDue: Bool? = nil
     ) -> APIRequest<CalendarReminder> {
-        APIRequest.patch(
-            "/calendar/reminders/\(APIPath.escape(id))",
-            template: "/calendar/reminders/{id}",
-            body: .json(body)
-        )
+        updateReminder(id: id, body: UpdateCalendarReminderBody(
+            listName: listName, title: title, notes: notes, dueAt: dueAt,
+            clearDue: clearDue, priority: priority, completed: completed
+        ))
     }
 
-    /// PATCH /api/v1/calendar/reminders/{id}
-    public static func updateReminder(
-        id: String,
-        completed: Bool? = nil,
-        title: String? = nil,
-        dueAt: String? = nil,
-        notes: String? = nil,
-        listName: String? = nil,
-        priority: Int? = nil,
-        clearDue: Bool? = nil
-    ) -> APIRequest<CalendarReminder> {
-        APIRequest.patch(
-            "/calendar/reminders/\(APIPath.escape(id))",
-            template: "/calendar/reminders/{id}",
-            body: .json(
-                UpdateCalendarReminderBody(
-                    listName: listName,
-                    title: title,
-                    notes: notes,
-                    dueAt: dueAt,
-                    clearDue: clearDue,
-                    priority: priority,
-                    completed: completed
-                )
-            )
-        )
-    }
-
-    /// DELETE /api/v1/calendar/reminders/{id} (204 No Content)
     public static func deleteReminder(id: String) -> APIRequest<APIEmpty> {
-        APIRequest.delete("/calendar/reminders/\(APIPath.escape(id))", template: "/calendar/reminders/{id}", decode: .empty)
+        .delete("/calendar/reminders/\(APIPath.escape(id))", template: "/calendar/reminders/{id}", decode: .empty)
     }
 
-    // --- Saved Places (Offline Queue replay) ---
+    // --- Saved Places ---
 
-    /// POST /api/v1/calendar/places
     public static func upsertPlace(_ body: UpsertSavedPlaceBody) -> APIRequest<SavedPlace> {
         .post("/calendar/places", body: .json(body))
     }
 
-    /// DELETE /api/v1/calendar/places/{id}
     public static func deletePlace(id: String) -> APIRequest<APIEmpty> {
         .delete("/calendar/places/\(APIPath.escape(id))", template: "/calendar/places/{id}", decode: .empty)
     }
 
     // --- Proposals ---
 
-    /// GET /api/v1/calendar/proposals
     public static func listProposals(
-        status: String? = nil,
-        limit: Int? = nil,
-        sessionId: String? = nil
+        status: String? = nil, limit: Int? = nil, sessionId: String? = nil
     ) -> APIRequest<CalendarProposalListResponse> {
-        APIRequest.get(
-            "/calendar/proposals",
-            query: APIQuery.items(("status", status), ("limit", limit), ("session_id", sessionId))
-        )
+        .get("/calendar/proposals", query: APIQuery.items(("status", status), ("limit", limit), ("session_id", sessionId)))
     }
 
-    /// POST /api/v1/calendar/proposals/approve-batch
     public static func approveProposalsBatch(ids: [String]) -> APIRequest<CalendarBatchApproveProposalsResponse> {
-        APIRequest.post("/calendar/proposals/approve-batch", body: .json(CalendarBatchApproveProposalsBody(ids: ids)))
+        .post("/calendar/proposals/approve-batch", body: .json(CalendarBatchApproveProposalsBody(ids: ids)))
     }
 
-    /// POST /api/v1/calendar/proposals/{id}/approve
     public static func approveProposal(id: String) -> APIRequest<CalendarApproveProposalResponse> {
-        APIRequest.post("/calendar/proposals/\(APIPath.escape(id))/approve", template: "/calendar/proposals/{id}/approve")
+        .post("/calendar/proposals/\(APIPath.escape(id))/approve", template: "/calendar/proposals/{id}/approve")
     }
 
-    /// POST /api/v1/calendar/proposals/{id}/reject
     public static func rejectProposal(id: String) -> APIRequest<CalendarProposal> {
-        APIRequest.post("/calendar/proposals/\(APIPath.escape(id))/reject", template: "/calendar/proposals/{id}/reject")
+        .post("/calendar/proposals/\(APIPath.escape(id))/reject", template: "/calendar/proposals/{id}/reject")
     }
 }
 
