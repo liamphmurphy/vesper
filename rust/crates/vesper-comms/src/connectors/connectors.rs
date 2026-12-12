@@ -579,6 +579,7 @@ impl Service {
                         ws,
                         user,
                         input.host_device_id.as_deref(),
+                        None,
                         &input.source_type,
                         &spec,
                         bundle_sha.as_deref(),
@@ -1070,6 +1071,7 @@ impl Service {
                         c.workspace_id,
                         c.user_id,
                         non_empty(&c.host_device_id),
+                        Some((c.id, &c.slug)),
                         &c.source_type,
                         &spec,
                         bundle_sha,
@@ -1172,6 +1174,10 @@ impl Service {
             }
             KIND_DESKTOP_STDIO => {
                 let spec = parse_launch_spec(c);
+                let active_bundle = self.load_active_bundle_files(c).await?;
+                let bundle_arg = active_bundle
+                    .as_ref()
+                    .map(|(sha, files)| (sha.as_str(), files));
                 let (res, host_info) = self
                     .desktop_bridge
                     .call_tool(
@@ -1182,6 +1188,7 @@ impl Service {
                         &c.slug,
                         &c.source_type,
                         &spec,
+                        bundle_arg,
                         tool,
                         args,
                     )
@@ -1717,6 +1724,10 @@ impl Service {
             }
             KIND_DESKTOP_STDIO => {
                 let spec = parse_launch_spec(c);
+                let active_bundle = self.load_active_bundle_files(c).await?;
+                let bundle_arg = active_bundle
+                    .as_ref()
+                    .map(|(sha, files)| (sha.as_str(), files));
                 let val = self
                     .desktop_bridge
                     .restart(
@@ -1726,6 +1737,7 @@ impl Service {
                         c.id,
                         &c.source_type,
                         &spec,
+                        bundle_arg,
                     )
                     .await?;
                 let state = val

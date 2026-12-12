@@ -386,23 +386,32 @@ impl DesktopPluginBridge {
 
     // ---- Typed RPC helpers ----
 
+    /// Lists a plugin's tools on the desktop host. `connector` is the saved
+    /// connector's `(id, slug)`: the host then reuses its running process and
+    /// keeps the bundle where later launches look for it. `None` probes an
+    /// unsaved spec in a throwaway process.
     #[allow(clippy::too_many_arguments)]
     pub async fn probe(
         &self,
         ws: Uuid,
         user: Uuid,
         preferred_device_id: Option<&str>,
+        connector: Option<(Uuid, &str)>,
         source_type: &str,
         spec: &LaunchSpec,
         bundle_sha256: Option<&str>,
         bundle_files: Option<&BTreeMap<String, String>>,
     ) -> Result<(Vec<Tool>, ConnectedHostInfo), AppError> {
-        let payload = json!({
+        let mut payload = json!({
             "source_type": source_type,
             "launch_spec": spec,
             "bundle_sha256": bundle_sha256.unwrap_or(""),
             "bundle_files": bundle_files,
         });
+        if let Some((connector_id, slug)) = connector {
+            payload["connector_id"] = json!(connector_id.to_string());
+            payload["slug"] = json!(slug);
+        }
         let (val, host) = self
             .send_rpc_with_host(
                 ws,
@@ -417,6 +426,9 @@ impl DesktopPluginBridge {
         Ok((tools, host))
     }
 
+    /// Calls a tool on the desktop host. `bundle` is the active `(sha256, files)`
+    /// for scripted bundles, so a host that has to launch the plugin (after a
+    /// relaunch, or one that never received this version) can write it first.
     #[allow(clippy::too_many_arguments)]
     pub async fn call_tool(
         &self,
@@ -427,6 +439,7 @@ impl DesktopPluginBridge {
         slug: &str,
         source_type: &str,
         spec: &LaunchSpec,
+        bundle: Option<(&str, &BTreeMap<String, String>)>,
         tool: &str,
         args: Value,
     ) -> Result<(CallToolResult, ConnectedHostInfo), AppError> {
@@ -435,6 +448,8 @@ impl DesktopPluginBridge {
             "slug": slug,
             "source_type": source_type,
             "launch_spec": spec,
+            "bundle_sha256": bundle.map_or("", |(sha, _)| sha),
+            "bundle_files": bundle.map(|(_, files)| files),
             "tool": tool,
             "arguments": args,
         });
@@ -470,6 +485,8 @@ impl DesktopPluginBridge {
         .await
     }
 
+    /// Restarts a plugin on the desktop host. `bundle` is as for [`Self::call_tool`].
+    #[allow(clippy::too_many_arguments)]
     pub async fn restart(
         &self,
         ws: Uuid,
@@ -478,6 +495,7 @@ impl DesktopPluginBridge {
         connector_id: Uuid,
         source_type: &str,
         spec: &LaunchSpec,
+        bundle: Option<(&str, &BTreeMap<String, String>)>,
     ) -> Result<Value, AppError> {
         self.send_rpc(
             ws,
@@ -488,6 +506,8 @@ impl DesktopPluginBridge {
                 "connector_id": connector_id.to_string(),
                 "source_type": source_type,
                 "launch_spec": spec,
+                "bundle_sha256": bundle.map_or("", |(sha, _)| sha),
+                "bundle_files": bundle.map(|(_, files)| files),
             }),
             CONTROL_RPC_TIMEOUT,
         )
@@ -746,6 +766,7 @@ mod tests {
                 "xcode",
                 "local_binary",
                 &LaunchSpec::default(),
+                None,
                 "build",
                 json!({"scheme": "App"}),
             )

@@ -8,7 +8,7 @@
 //! until the caller drops them (for example under `tokio::select!` with the
 //! shutdown signal).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -235,6 +235,44 @@ pub struct Service {
     throttled: AtomicBool,
     caches: RwLock<HashMap<Uuid, WsCache>>,
     load_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    query_vectors: Mutex<QueryVectorCache>,
+}
+
+/// An embedded search query: the normalized vector and the model that made it.
+type QueryVector = Option<(Vec<f32>, String)>;
+
+/// How many recent query embeddings [`Service::embed_query`] keeps. One ⌘K
+/// keystroke searches up to nine kinds with the same text, and a person
+/// flipping type chips or backspacing repeats recent texts, so a small
+/// window catches nearly all repeats.
+const QUERY_VECTOR_CACHE_LEN: usize = 64;
+
+/// Recent query embeddings keyed by embedder generation and text. Each slot
+/// is a `OnceCell`, so concurrent searches for the same text share a single
+/// embed instead of racing to compute it; a failed embed leaves the cell
+/// empty for the next caller to retry.
+#[derive(Default)]
+struct QueryVectorCache {
+    cells: HashMap<(u64, String), Arc<tokio::sync::OnceCell<QueryVector>>>,
+    order: VecDeque<(u64, String)>,
+}
+
+impl QueryVectorCache {
+    fn cell(&mut self, generation: u64, text: &str) -> Arc<tokio::sync::OnceCell<QueryVector>> {
+        let key = (generation, text.to_owned());
+        if let Some(cell) = self.cells.get(&key) {
+            return cell.clone();
+        }
+        while self.order.len() >= QUERY_VECTOR_CACHE_LEN {
+            if let Some(old) = self.order.pop_front() {
+                self.cells.remove(&old);
+            }
+        }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        self.cells.insert(key.clone(), cell.clone());
+        self.order.push_back(key);
+        cell
+    }
 }
 
 /// Mutable state of one [`Service::index_workspace`] pass.
@@ -344,6 +382,7 @@ impl Service {
             throttled: AtomicBool::new(false),
             caches: RwLock::new(HashMap::new()),
             load_locks: Mutex::new(HashMap::new()),
+            query_vectors: Mutex::new(QueryVectorCache::default()),
         }
     }
 
@@ -896,16 +935,32 @@ impl Service {
     // -------------------------------------------------------------------------
 
     /// Embeds a search query with the active embedder (asymmetrically when it
-    /// supports that). `None` for blank text or an empty vector.
-    pub(crate) async fn embed_query(
-        &self,
-        text: &str,
-    ) -> Result<Option<(Vec<f32>, String)>, AppError> {
+    /// supports that). `None` for blank text or an empty vector. Recent
+    /// queries are cached per embedder generation, and concurrent callers
+    /// with the same text share one embed.
+    pub(crate) async fn embed_query(&self, text: &str) -> Result<QueryVector, AppError> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(None);
         }
-        let (emb, _) = self.active_embedder();
+        let (emb, generation) = self.active_embedder();
+        let cell = {
+            let mut cache = match self.query_vectors.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            cache.cell(generation, text)
+        };
+        let vector = cell
+            .get_or_try_init(|| Self::embed_query_uncached(emb, text))
+            .await?;
+        Ok(vector.clone())
+    }
+
+    async fn embed_query_uncached(
+        emb: Arc<dyn Embedder>,
+        text: &str,
+    ) -> Result<QueryVector, AppError> {
         let vec = if let Some(fut) = emb.embed_query(text) {
             fut.await?
         } else {
