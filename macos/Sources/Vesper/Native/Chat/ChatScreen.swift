@@ -57,8 +57,7 @@ final class ChatScreenModel {
     var forceShowCode = false
     var workbenchInitialMode: ChatInspectorLogic.WorkbenchMode? = nil
     var startingPlayground = false
-    var steppingIntoRun = false
-    var handingBackDevSession = false
+    var openingInDesktop = false
     var stoppingChatId: String? = nil
     var submittingChatId: String? = nil
     var mutatingScheduleTaskId: String? = nil
@@ -191,10 +190,6 @@ struct ChatScreen: View {
         chatId.map { API.getChat(id: $0) }
     }
 
-    private var devSessionRequest: APIRequest<API.ChatDevSession>? {
-        chatId.map { API.getChatDevSession(id: $0) }
-    }
-
     var body: some View {
         let store = context.store
         let boot = store.entry(Self.bootRequest).data
@@ -207,7 +202,6 @@ struct ChatScreen: View {
         let repositories = store.entry(Self.repositoriesRequest).data ?? []
         let promptTemplates = store.entry(Self.promptTemplatesRequest).data?.templates ?? []
         let session = sessionRequest.flatMap { store.entry($0).data }
-        let devSession = devSessionRequest.flatMap { store.entry($0).data }
         let activePersona = resolvedPersona(session: session, personas: personas)
         let messagesEntry = messagesRequest.map { store.entry($0) }
         let messages = messagesEntry?.data?.messages ?? []
@@ -244,7 +238,6 @@ struct ChatScreen: View {
             } else {
                 headerBar(
                     session: session,
-                    devSession: devSession,
                     personas: personas,
                     activePersona: activePersona,
                     messages: messages,
@@ -297,10 +290,6 @@ struct ChatScreen: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
-                        if let chatId, let devSession,
-                           DevTerminalLogic.isChatSessionActive(devSession) || devSession.state == .error {
-                            stepIntoRunBanner(chatId: chatId, devSession: devSession)
-                        }
                         if let chatId {
                             let allSteers = store.entry(API.listChatSteers(id: chatId)).data?.steers ?? []
                             let pendingSteers = ChatInspectorLogic.pendingSteers(from: allSteers)
@@ -501,24 +490,6 @@ struct ChatScreen: View {
             applyInspectorQuery(query, canvases: currentCanvases())
         }
         .task(id: watchKey(session: session, liveSince: liveSince)) { watch(session: session, liveSince: liveSince) }
-        .task(id: "\(chatId ?? "")|\(devSession?.state.rawValue ?? "")|\(devSession?.action?.value?.rawValue ?? "")|\(windowVisible && AppPowerState.shared.isActive)") {
-            guard windowVisible && AppPowerState.shared.isActive,
-                  let devReq = devSessionRequest,
-                  let devSession else { return }
-            if DevTerminalLogic.isChatSessionBusy(devSession) {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    if Task.isCancelled { return }
-                    _ = await context.store.refetch(devReq)
-                }
-            } else if devSession.state == .attached {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(5))
-                    if Task.isCancelled { return }
-                    _ = await context.store.refetch(devReq)
-                }
-            }
-        }
         .task(id: windowVisible && AppPowerState.shared.isActive) {
             // Usage readings land in the background with no SSE event, so keep the composer's
             // harness usage popover fresh only while Chat is visible and Vesper is active.
@@ -1030,7 +1001,6 @@ struct ChatScreen: View {
         if let sessionRequest { track(sessionRequest) }
         if let messagesRequest { track(messagesRequest) }
         if let chatId { track(API.listChatSteers(id: chatId)) }
-        if let devSessionRequest { track(devSessionRequest) }
         if session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty {
             track(ChatTurnActivity.liveEventsRequest(runId: runId, since: liveSince))
         }

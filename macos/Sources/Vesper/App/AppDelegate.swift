@@ -460,9 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let controller = app.keyController else { return false }
             return controller.isFindBarVisible && controller.hasFindQuery
         case #selector(openCommandPalette(_:)), #selector(openQuickSwitcher(_:)), #selector(openScopedCommandPalette(_:)), #selector(focusSearch(_:)):
-            guard let controller = app.keyController, controller.kind == .vesper else { return false }
-            let route = controller.state.route
-            return route != "/dev" && route?.hasPrefix("/dev/") != true
+            return app.keyController?.kind == .vesper
         case #selector(nextTab(_:)), #selector(previousTab(_:)):
             if let c = compactController { return c.tabs.list.count > 1 }
             return (tabs()?.windows.count ?? 0) > 1

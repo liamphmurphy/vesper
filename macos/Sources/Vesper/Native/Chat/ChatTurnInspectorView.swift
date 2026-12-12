@@ -23,7 +23,7 @@ struct ChatTurnInspectorView: View {
     var onOpenDesign: (String) -> Void = { _ in }
     var onOpenCanvas: (String) -> Void = { _ in }
     var onOpenRollback: () -> Void = {}
-    var onStepIntoRun: (() -> Void)? = nil
+    var onOpenInDesktop: (() -> Void)? = nil
     var onOpenPlaygroundURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// A `run_script` call to expand and scroll to ("Open in Inspector" on a script step).
     var focusScriptId: String? = nil
@@ -195,28 +195,27 @@ struct ChatTurnInspectorView: View {
 
             transcriptExportMenu(p: p)
 
-            if let onStepIntoRun, chat?.currentRunId != nil, chat?.archived != true {
-                Button(action: onStepIntoRun) {
+            if let onOpenInDesktop,
+               let session = chat,
+               session.archived != true,
+               ChatScreen.hasDesktopRepositoryOrBranch(session) {
+                Button(action: onOpenInDesktop) {
                     HStack(spacing: 4) {
-                        Image(systemName: "terminal")
+                        Image(systemName: "desktopcomputer")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("/dev")
-                            .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                        Text("Open in Desktop")
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+                    .foregroundStyle(p.text)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(
-                        theme.swiftUIColor("state-done", fallback: .green).opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(theme.swiftUIColor("state-done", fallback: .green).opacity(0.45), lineWidth: 1)
-                    )
+                    .background(p.surface, in: Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Step Into Run: attach /dev (tmux terminal) directly to this run's microVM (⌘⇧D)")
+                .help("Open this chat\u{2019}s repository branch in a Desktop VM")
             }
         }
         .padding(.horizontal, 12)

@@ -1405,8 +1405,6 @@ pub struct ApiHomeActiveRun {
     #[serde(default = "default_running")]
     pub state: String,
     #[serde(default)]
-    pub step_into_run_available: bool,
-    #[serde(default)]
     pub updated_at: String,
 }
 

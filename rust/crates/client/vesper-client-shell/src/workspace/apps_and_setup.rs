@@ -350,12 +350,7 @@ mod tests {
 
         let opted = sh_ws_apps_visible_secondary_tools(
             false,
-            vec![
-                "/prs".into(),
-                "/http".into(),
-                "/mission".into(),
-                "/dev".into(),
-            ],
+            vec!["/prs".into(), "/http".into(), "/mission".into()],
         );
         let opted_hrefs: Vec<&str> = opted.iter().map(|t| t.href.as_str()).collect();
         assert_eq!(opted_hrefs, vec!["/prs", "/http"]);
