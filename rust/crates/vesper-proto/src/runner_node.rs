@@ -443,6 +443,41 @@ pub struct TunnelDataHeader {
     pub eof: bool,
 }
 
+/// Kind of mid-turn node task requested by Plane 1 over [`ServerFrame::TurnJobRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnJobKind {
+    Subagent,
+    PrGate,
+    PushStage,
+}
+
+/// Request from Plane 1 asking the compute node holding `run_id`'s workspace
+/// to execute an in-turn subagent, PR quality gate run, or branch push stage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnJobRequest {
+    pub job_id: String,
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    pub kind: TurnJobKind,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// Response from a compute node settling a [`TurnJobRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnJobResult {
+    pub job_id: String,
+    pub run_id: String,
+    pub kind: TurnJobKind,
+    pub ok: bool,
+    #[serde(default)]
+    pub result: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Notification closing an open tunnel stream from either side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelClose {
@@ -495,6 +530,8 @@ pub enum ClientFrame {
         running_turn_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tailscale_addrs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
     },
     LeaseAccept {
         turn_id: String,
@@ -559,6 +596,7 @@ pub enum ClientFrame {
         error: Option<String>,
     },
     TunnelClose(TunnelClose),
+    TurnJobResult(TurnJobResult),
 }
 
 impl ClientFrame {
@@ -600,6 +638,7 @@ impl ClientFrame {
                 disk_stats: NodeDiskStats::default(),
                 running_turn_ids: Vec::new(),
                 tailscale_addrs: Vec::new(),
+                capabilities: Vec::new(),
             }),
             crate::local_runner::ClientFrame::TurnAccept { turn_id, lease_id } => {
                 Some(Self::LeaseAccept {
@@ -715,6 +754,7 @@ pub enum ServerFrame {
     },
     TunnelOpen(TunnelOpen),
     TunnelClose(TunnelClose),
+    TurnJobRequest(TurnJobRequest),
 }
 
 impl ServerFrame {
@@ -747,7 +787,8 @@ impl ServerFrame {
             | Self::ManageWorkload { .. }
             | Self::DrainNode { .. }
             | Self::TunnelOpen(_)
-            | Self::TunnelClose(_) => None,
+            | Self::TunnelClose(_)
+            | Self::TurnJobRequest(_) => None,
         }
     }
 }
@@ -836,6 +877,7 @@ mod tests {
                 },
                 running_turn_ids: vec!["turn-1".into(), "turn-2".into()],
                 tailscale_addrs: vec!["100.64.0.10".into()],
+                capabilities: Vec::new(),
             },
             ClientFrame::LeaseAccept {
                 turn_id: "turn-1".into(),

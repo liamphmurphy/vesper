@@ -171,6 +171,10 @@ pub struct Config {
     pub git_cache_max_bytes: Option<u64>,
     /// Max age for unreferenced bare git mirrors (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`).
     pub git_cache_max_age: Option<Duration>,
+    /// When `true`, managed run/turn claiming is delegated to `NodeLeaseCoordinator`
+    /// over the loopback/mesh Node Link while auxiliary host jobs (`playgrounds`,
+    /// `sign_ins`, `model_listings`, `usage_checks`, `vm_dependencies`, etc.) continue.
+    pub disable_direct_turn_claims: bool,
 }
 
 impl Config {
@@ -1048,80 +1052,82 @@ impl Runner {
         Box::pin(self.tick_vm_dependencies(ctx)).await;
         Box::pin(self.tick_runner_cache_jobs(ctx)).await;
         Box::pin(self.tick_war_rooms(ctx)).await;
-        while self.slot() {
-            let token = Uuid::new_v4();
-            let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
-            let claimed = control(
-                ctx,
-                qr::claim_queued_run(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
-            )
-            .await;
-            let run = match claimed {
-                Ok(Some(run)) => run,
-                Ok(None) => {
-                    self.unslot();
-                    break;
-                }
-                Err(err) => {
-                    self.unslot();
-                    if !ctx.is_cancelled() {
-                        tracing::error!(%err, "claim run");
-                    }
-                    break;
-                }
-            };
-            self.wg.add();
-            let r = Arc::clone(self);
-            let ctx = ctx.clone();
-            tokio::spawn(async move {
-                let (id, token, expires) = (run.id, run.execution_token, run.execution_expires_at);
-                let w = Arc::clone(&r);
-                Box::pin(r.execute(&ctx, id, false, token, expires, |ctx| {
-                    Box::pin(async move {
-                        w.start(&ctx, run).await;
-                    })
-                }))
+        if !self.cfg.disable_direct_turn_claims {
+            while self.slot() {
+                let token = Uuid::new_v4();
+                let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
+                let claimed = control(
+                    ctx,
+                    qr::claim_queued_run(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
+                )
                 .await;
-                r.release();
-            });
-        }
-        while self.slot() {
-            let token = Uuid::new_v4();
-            let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
-            let claimed = control(
-                ctx,
-                qr::claim_pending_turn(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
-            )
-            .await;
-            let turn = match claimed {
-                Ok(Some(turn)) => turn,
-                Ok(None) => {
-                    self.unslot();
-                    break;
-                }
-                Err(err) => {
-                    self.unslot();
-                    if !ctx.is_cancelled() {
-                        tracing::error!(%err, "claim turn");
+                let run = match claimed {
+                    Ok(Some(run)) => run,
+                    Ok(None) => {
+                        self.unslot();
+                        break;
                     }
-                    break;
-                }
-            };
-            self.wg.add();
-            let r = Arc::clone(self);
-            let ctx = ctx.clone();
-            tokio::spawn(async move {
-                let (id, token, expires) =
-                    (turn.id, turn.execution_token, turn.execution_expires_at);
-                let w = Arc::clone(&r);
-                Box::pin(r.execute(&ctx, id, true, token, expires, |ctx| {
-                    Box::pin(async move {
-                        w.turn(&ctx, turn).await;
-                    })
-                }))
+                    Err(err) => {
+                        self.unslot();
+                        if !ctx.is_cancelled() {
+                            tracing::error!(%err, "claim run");
+                        }
+                        break;
+                    }
+                };
+                self.wg.add();
+                let r = Arc::clone(self);
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    let (id, token, expires) = (run.id, run.execution_token, run.execution_expires_at);
+                    let w = Arc::clone(&r);
+                    Box::pin(r.execute(&ctx, id, false, token, expires, |ctx| {
+                        Box::pin(async move {
+                            w.start(&ctx, run).await;
+                        })
+                    }))
+                    .await;
+                    r.release();
+                });
+            }
+            while self.slot() {
+                let token = Uuid::new_v4();
+                let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
+                let claimed = control(
+                    ctx,
+                    qr::claim_pending_turn(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
+                )
                 .await;
-                r.release();
-            });
+                let turn = match claimed {
+                    Ok(Some(turn)) => turn,
+                    Ok(None) => {
+                        self.unslot();
+                        break;
+                    }
+                    Err(err) => {
+                        self.unslot();
+                        if !ctx.is_cancelled() {
+                            tracing::error!(%err, "claim turn");
+                        }
+                        break;
+                    }
+                };
+                self.wg.add();
+                let r = Arc::clone(self);
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    let (id, token, expires) =
+                        (turn.id, turn.execution_token, turn.execution_expires_at);
+                    let w = Arc::clone(&r);
+                    Box::pin(r.execute(&ctx, id, true, token, expires, |ctx| {
+                        Box::pin(async move {
+                            w.turn(&ctx, turn).await;
+                        })
+                    }))
+                    .await;
+                    r.release();
+                });
+            }
         }
         // Run ready skill-mining jobs only after live runs and turns have
         // claimed slots.

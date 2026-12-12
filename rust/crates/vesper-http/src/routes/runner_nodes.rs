@@ -913,6 +913,7 @@ async fn handle_node_text_frame(
             disk_stats,
             running_turn_ids,
             tailscale_addrs,
+            capabilities,
         } => {
             let db_update = NodeHeartbeatUpdate {
                 active_slots: i32::try_from(active_slots).unwrap_or(i32::MAX),
@@ -920,7 +921,7 @@ async fn handle_node_text_frame(
                 power_state: Some(power_state.as_str().to_owned()),
                 ac_only: None,
                 backends: None,
-                capabilities: None,
+                capabilities: (!capabilities.is_empty()).then(|| capabilities.clone()),
                 tailscale_addrs: (!tailscale_addrs.is_empty()).then(|| tailscale_addrs.clone()),
                 disk_stats: serde_json::to_value(&disk_stats).ok(),
                 version: None,
@@ -954,6 +955,7 @@ async fn handle_node_text_frame(
                 disk_stats,
                 running_turn_ids,
                 tailscale_addrs,
+                capabilities,
             }) {
                 Ok(ack) => send_server_frame(ws_tx, &ack).await.is_ok(),
                 Err(_) => false,
@@ -1124,6 +1126,16 @@ async fn handle_node_text_frame(
                 tunnel_id = %close.tunnel_id,
                 reason = ?close.reason,
                 "runner node tunnel_close"
+            );
+            true
+        }
+        ClientFrame::TurnJobResult(res) => {
+            tracing::debug!(
+                node_id = %authed_node_id,
+                job_id = %res.job_id,
+                run_id = %res.run_id,
+                ok = res.ok,
+                "runner node turn_job_result"
             );
             true
         }

@@ -744,6 +744,7 @@ impl NodeLinkClient {
             disk_stats: self.config.disk_stats.clone(),
             running_turn_ids,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
+            capabilities: self.config.capabilities.clone(),
         }
     }
 
@@ -843,6 +844,17 @@ impl NodeLinkClient {
                     tun.cancel.cancel();
                 }
                 Ok(())
+            }
+            ServerFrame::TurnJobRequest(req) => {
+                let res = ClientFrame::TurnJobResult(vesper_proto::runner_node::TurnJobResult {
+                    job_id: req.job_id,
+                    run_id: req.run_id,
+                    kind: req.kind,
+                    ok: false,
+                    result: serde_json::Value::Null,
+                    error: Some("turn job handler not configured".to_string()),
+                });
+                send_client_frame(ws_write, &res).await
             }
         }
     }
