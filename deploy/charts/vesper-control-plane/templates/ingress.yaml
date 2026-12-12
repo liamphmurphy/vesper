@@ -1,0 +1,267 @@
+{{- include "vesper-control-plane.validate" . -}}
+{{- $fullName := include "vesper-control-plane.fullname" . -}}
+{{- $svcPort := int .Values.service.port -}}
+{{- $timeout := int (.Values.ingress.streamTimeoutSeconds | default 3600) -}}
+{{- if .Values.ingress.enabled -}}
+{{- if eq .Values.ingress.provider "traefik" -}}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ $fullName }}-proxy-headers
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+spec:
+  headers:
+    customRequestHeaders:
+      # Ensures rust/crates/vesper-http/src/session.rs:135 marks vesper_session Secure.
+      X-Forwarded-Proto: "https"
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ $fullName }}-streaming-buffering
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+spec:
+  buffering:
+    maxRequestBodyBytes: 0
+    memRequestBodyBytes: 0
+    maxResponseBodyBytes: 0
+    memResponseBodyBytes: 0
+---
+{{- end }}
+{{- if eq .Values.ingress.provider "nginx" }}
+# NGINX Ingress notes:
+# - TLS-terminating ingress-nginx sets `X-Forwarded-Proto: https` automatically;
+#   when TLS terminates at an upstream load balancer, configure
+#   `use-forwarded-headers: "true"` in the ingress-nginx controller ConfigMap so
+#   `vesper_session` cookies carry `; Secure`.
+# - Enterprise ingress-nginx clusters disable `allow-snippet-annotations` by
+#   default; `configuration-snippet` is emitted only when
+#   `ingress.nginxEnableSnippets: true`.
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+  {{- if or (ne .Values.ingress.provider "generic") (not (empty .Values.ingress.annotations)) }}
+  annotations:
+    {{- if eq .Values.ingress.provider "nginx" }}
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ $timeout | quote }}
+    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ $timeout | quote }}
+    {{- if .Values.ingress.nginxEnableSnippets }}
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      proxy_set_header X-Forwarded-Proto "https";
+    {{- end }}
+    {{- else if eq .Values.ingress.provider "alb" }}
+    # AWS ALB HTTPS listeners inject X-Forwarded-Proto: https automatically;
+    # idle_timeout.timeout_seconds=3600 keeps SSE /events and WebSockets open.
+    alb.ingress.kubernetes.io/scheme: "internet-facing"
+    alb.ingress.kubernetes.io/target-type: "ip"
+    alb.ingress.kubernetes.io/healthcheck-path: "/api/v1/health"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/load-balancer-attributes: {{ printf "idle_timeout.timeout_seconds=%d" $timeout | quote }}
+    {{- else if eq .Values.ingress.provider "traefik" }}
+    traefik.ingress.kubernetes.io/router.entrypoints: "websecure"
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s-proxy-headers@kubernetescrd,%s-%s-streaming-buffering@kubernetescrd" .Release.Namespace $fullName .Release.Namespace $fullName | quote }}
+    {{- end }}
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - {{- if .Values.ingress.host }}
+      host: {{ .Values.ingress.host | quote }}
+      {{- end }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+{{- if and (eq .Values.ingress.provider "nginx") .Values.ingress.splitRouteIngresses }}
+---
+# Dedicated NGINX Ingress for unbuffered SSE (/events) and long-lived WebSocket
+# tunnels (/api/v1/runner-nodes/connect, /api/v1/chats/*/dev/ws,
+# /api/v1/chats/*/local-runner, /api/v1/desktops/*/stream) with >= 3600s timeouts.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}-streams
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ $timeout | quote }}
+    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ $timeout | quote }}
+    {{- if .Values.ingress.nginxEnableSnippets }}
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      proxy_set_header X-Forwarded-Proto "https";
+    {{- end }}
+    {{- with .Values.ingress.streamingAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - {{- if .Values.ingress.host }}
+      host: {{ .Values.ingress.host | quote }}
+      {{- end }}
+      http:
+        paths:
+          - path: /events
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+          - path: /api/v1/runner-nodes/connect
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+          - path: /api/v1/chats/[^/]+/(dev/ws|local-runner)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+          - path: /api/v1/desktops/[^/]+/(stream|pty)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+---
+# Dedicated NGINX Ingress for unlimited/unbuffered streaming uploads on
+# /api/v1/runner-nodes/blobs/* and /api/v1/instance/import/*.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}-uploads
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ $timeout | quote }}
+    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ $timeout | quote }}
+    {{- if .Values.ingress.nginxEnableSnippets }}
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      proxy_set_header X-Forwarded-Proto "https";
+    {{- end }}
+    {{- with .Values.ingress.uploadAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - {{- if .Values.ingress.host }}
+      host: {{ .Values.ingress.host | quote }}
+      {{- end }}
+      http:
+        paths:
+          - path: /api/v1/runner-nodes/blobs
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+          - path: /api/v1/instance/import
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+{{- end }}
+{{- end }}
+{{- if .Values.tailscale.enabled }}
+{{- if .Values.ingress.enabled }}
+---
+{{- end }}
+# Tailscale Kubernetes Operator Ingress: exposes Vesper over private MagicDNS
+# HTTPS (https://<hostname>.<tailnet>.ts.net) with automatic TLS certificates,
+# X-Forwarded-Proto: https, unbuffered SSE/WebSockets, and unlimited body streaming.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}-tailscale
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+  {{- if or .Values.tailscale.tags .Values.tailscale.funnel .Values.tailscale.annotations }}
+  annotations:
+    {{- if .Values.tailscale.tags }}
+    tailscale.com/tags: {{ join "," .Values.tailscale.tags | quote }}
+    {{- end }}
+    {{- if .Values.tailscale.funnel }}
+    tailscale.com/funnel: "true"
+    {{- end }}
+    {{- with .Values.tailscale.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.tailscale.ingressClassName | default "tailscale" | quote }}
+  tls:
+    - hosts:
+        - {{ .Values.tailscale.hostname | quote }}
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+{{- end }}

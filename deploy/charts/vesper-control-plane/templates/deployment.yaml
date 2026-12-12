@@ -1,0 +1,215 @@
+{{- include "vesper-control-plane.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vesper-control-plane.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+spec:
+  # Fixed single-writer topology: prevents ReadWriteOnce PVC multi-attach
+  # deadlocks on EKS EBS / GKE PD / AKS Managed Disks and preserves single-owner
+  # realtime Hub, AppWorkers, and BLOB_DIR invariants.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "vesper-control-plane.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "vesper-control-plane.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: control-plane
+        {{- if .Values.serviceAccount.workloadIdentity.aksClientId }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "vesper-control-plane.serviceAccountName" . }}
+      {{- if .Values.priorityClassName }}
+      priorityClassName: {{ .Values.priorityClassName | quote }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int (.Values.lifecycle.terminationGracePeriodSeconds | default 30) }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ int (.Values.podSecurityContext.runAsUser | default 65532) }}
+        runAsGroup: {{ int (.Values.podSecurityContext.runAsGroup | default 65532) }}
+        fsGroup: {{ int (.Values.podSecurityContext.fsGroup | default 65532) }}
+        fsGroupChangePolicy: {{ .Values.podSecurityContext.fsGroupChangePolicy | default "OnRootMismatch" | quote }}
+        seccompProfile:
+          type: {{ .Values.podSecurityContext.seccompProfile.type | default "RuntimeDefault" }}
+      {{- $migrationsMode := include "vesper-control-plane.migrationsMode" . }}
+      {{- $runInitMigrate := and .Values.migrations.enabled (eq $migrationsMode "initContainer") }}
+      {{- if or .Values.postgresql.enabled $runInitMigrate }}
+      initContainers:
+        {{- if .Values.postgresql.enabled }}
+        - name: wait-for-postgresql
+          image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
+          imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until pg_isready -h "$PGHOST" -p "$PGPORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
+                echo "waiting for bundled postgresql at $PGHOST:$PGPORT..."
+                sleep 2
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: {{ int (.Values.securityContext.runAsUser | default 65532) }}
+            runAsGroup: {{ int (.Values.securityContext.runAsGroup | default 65532) }}
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: PGHOST
+              value: {{ printf "%s.%s.svc.cluster.local" (include "vesper-control-plane.postgresqlFullname" .) .Release.Namespace | quote }}
+            - name: PGPORT
+              value: {{ int .Values.postgresql.service.port | quote }}
+            - name: POSTGRES_USER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgresql.auth.database | quote }}
+            - name: HOME
+              value: "/tmp"
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+        {{- end }}
+        {{- if $runInitMigrate }}
+        - name: migrate
+          image: {{ include "vesper-control-plane.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - vesper
+            - migrate
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: {{ int (.Values.securityContext.runAsUser | default 65532) }}
+            runAsGroup: {{ int (.Values.securityContext.runAsGroup | default 65532) }}
+            capabilities:
+              drop:
+                - ALL
+          env:
+            {{- include "vesper-control-plane.commonEnv" . | nindent 12 }}
+          {{- with .Values.config.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: vesper-control-plane
+          image: {{ include "vesper-control-plane.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - vesper
+            - serve
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: {{ int (.Values.securityContext.runAsUser | default 65532) }}
+            runAsGroup: {{ int (.Values.securityContext.runAsGroup | default 65532) }}
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            {{- include "vesper-control-plane.commonEnv" . | nindent 12 }}
+          {{- with .Values.config.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- $preStopSleep := int (.Values.lifecycle.preStopSleepSeconds | default 5) }}
+          {{- if gt $preStopSleep 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - {{ printf "sleep %d" $preStopSleep | quote }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            initialDelaySeconds: {{ int (.Values.probes.startup.initialDelaySeconds | default 2) }}
+            periodSeconds: {{ int (.Values.probes.startup.periodSeconds | default 5) }}
+            timeoutSeconds: {{ int (.Values.probes.startup.timeoutSeconds | default 3) }}
+            failureThreshold: {{ int (.Values.probes.startup.failureThreshold | default 24) }}
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            initialDelaySeconds: {{ int (.Values.probes.readiness.initialDelaySeconds | default 3) }}
+            periodSeconds: {{ int (.Values.probes.readiness.periodSeconds | default 10) }}
+            timeoutSeconds: {{ int (.Values.probes.readiness.timeoutSeconds | default 3) }}
+            failureThreshold: {{ int (.Values.probes.readiness.failureThreshold | default 3) }}
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            initialDelaySeconds: {{ int (.Values.probes.liveness.initialDelaySeconds | default 15) }}
+            periodSeconds: {{ int (.Values.probes.liveness.periodSeconds | default 20) }}
+            timeoutSeconds: {{ int (.Values.probes.liveness.timeoutSeconds | default 3) }}
+            failureThreshold: {{ int (.Values.probes.liveness.failureThreshold | default 3) }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: blobs
+              mountPath: {{ .Values.persistence.mountPath | quote }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: blobs
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "vesper-control-plane.blobClaimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

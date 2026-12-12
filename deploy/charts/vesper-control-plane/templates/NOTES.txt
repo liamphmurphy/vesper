@@ -1,0 +1,31 @@
+Vesper Control Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .Chart.AppVersion }}) has been deployed!
+
+1. Topology & Storage
+   - Deployment: {{ include "vesper-control-plane.fullname" . }} (replicas=1, strategy=Recreate)
+   - Namespace:  {{ .Release.Namespace }}
+   - Public URL: {{ .Values.publicUrl }}
+   {{- if .Values.persistence.enabled }}
+   - Blob PVC:   {{ include "vesper-control-plane.blobClaimName" . }} -> {{ .Values.persistence.mountPath }}{{- if .Values.persistence.keepOnUninstall }} ("helm.sh/resource-policy": keep){{- end }}
+   {{- end }}
+   {{- if .Values.postgresql.enabled }}
+   - PostgreSQL: Bundled single-replica StatefulSet ({{ include "vesper-control-plane.postgresqlFullname" . }})
+   {{- else }}
+   - PostgreSQL: External Secret `{{ .Values.database.existingSecret }}` (key `{{ .Values.database.secretKey }}`)
+   {{- end }}
+   {{- if .Values.migrations.enabled }}
+   - Migrations: {{ include "vesper-control-plane.migrationsMode" . }} (configured mode: {{ .Values.migrations.mode }})
+   {{- end }}
+
+2. Verify Health
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "vesper-control-plane.fullname" . }}
+   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "vesper-control-plane.fullname" . }} -- vesper healthcheck
+
+3. Generate a One-Time Owner Sign-In Link
+   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "vesper-control-plane.fullname" . }} -- vesper sign-in-link
+
+{{- if and (not .Values.ingress.enabled) (not .Values.gateway.enabled) (not .Values.tailscale.enabled) }}
+
+4. Local Port-Forward (no Ingress / Gateway / Tailscale enabled)
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vesper-control-plane.fullname" . }} 8000:{{ int .Values.service.port }}
+   curl -fsS http://127.0.0.1:8000/api/v1/health
+{{- end }}

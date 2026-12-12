@@ -1,0 +1,277 @@
+# Default values for vesper-control-plane.
+# Vesper Control Plane (`vesper serve`) is strictly single-writer: in-process
+# realtime Hub, background AppWorkers, and the RWO filesystem blob store
+# (`BLOB_DIR`) require exactly one active replica with `Recreate` rollout.
+
+replicaCount: 1
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/liamphmurphy/vesper
+  pullPolicy: IfNotPresent
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+
+imagePullSecrets: []
+
+# External canonical origin reached by browsers, CLI/TUI clients, and remote
+# runner nodes. Must be HTTPS in production so `vesper_session` cookies carry
+# `; Secure` (rust/crates/vesper-http/src/session.rs:135).
+publicUrl: "https://vesper.example.com"
+# Optional separate browser URL for sign-in links (defaults to publicUrl).
+webUrl: ""
+
+auth:
+  # Name of a pre-created Kubernetes Secret holding the 32-byte base64
+  # `SECRETS_KEY` used to encrypt workspace secrets at rest.
+  existingSecret: ""
+  secretsKeyKey: "SECRETS_KEY"
+  # Fail chart rendering if `auth.existingSecret` is empty. Set to false only
+  # for disposable test installs that intentionally disable workspace secrets.
+  requireSecretsKey: true
+  # Forbidden inline plaintext field — leave empty. Setting a value triggers a
+  # fail-fast template error to prevent committing secrets into Helm releases.
+  secretsKey: ""
+
+database:
+  # Name of a pre-created Kubernetes Secret containing `DATABASE_URL`
+  # (e.g., AWS RDS, GCP Cloud SQL, Azure Database for PostgreSQL, or CNPG).
+  # Required unless `postgresql.enabled: true`.
+  existingSecret: ""
+  secretKey: "DATABASE_URL"
+  # Forbidden inline plaintext field — leave empty. Use `existingSecret`.
+  url: ""
+
+# Optional single-replica PostgreSQL 17 StatefulSet for self-contained
+# homelab / `kind` installs. Disabled by default in favor of managed Postgres.
+# When `postgresql.enabled: true` and `migrations.mode: "auto"` (the default),
+# the chart automatically switches from a `pre-install,pre-upgrade` hook Job to
+# Deployment `initContainers` (`wait-for-postgresql` + `migrate`) because Helm
+# `pre-install` hooks execute before in-chart Secrets and StatefulSets exist.
+postgresql:
+  enabled: false
+  image:
+    repository: postgres
+    tag: "17-alpine"
+    pullPolicy: IfNotPresent
+  auth:
+    username: "vesper"
+    database: "vesper"
+    # Optional pre-created Secret with keys `POSTGRES_PASSWORD` and `DATABASE_URL`.
+    # When empty and `postgresql.enabled: true`, the chart generates a random
+    # Secret and preserves it across upgrades via `lookup`.
+    existingSecret: ""
+    passwordKey: "POSTGRES_PASSWORD"
+    # Forbidden inline plaintext field — leave empty.
+    password: ""
+  service:
+    port: 5432
+  persistence:
+    size: "20Gi"
+    storageClassName: ""
+    accessModes:
+      - ReadWriteOnce
+    keepOnUninstall: true
+    annotations: {}
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      memory: "2Gi"
+
+# Persistent ReadWriteOnce volume backing `BLOB_DIR` (`/var/lib/vesper/blobs`).
+# Annotated with `"helm.sh/resource-policy": keep` by default so `helm uninstall`
+# never destroys user artifacts or run logs.
+persistence:
+  enabled: true
+  existingClaim: ""
+  mountPath: "/var/lib/vesper/blobs"
+  accessModes:
+    - ReadWriteOnce
+  size: "50Gi"
+  storageClassName: ""
+  keepOnUninstall: true
+  annotations: {}
+
+# Schema migrations (`vesper migrate`).
+# - `auto` (default): uses `hook` (`pre-install,pre-upgrade` Job) when
+#   `postgresql.enabled: false` (external managed RDS / Cloud SQL / Azure / CNPG),
+#   and automatically uses `initContainer` on the Deployment (waiting for bundled
+#   PostgreSQL readiness before running `vesper migrate`) when `postgresql.enabled: true`.
+# - `hook`: forces a `pre-install,pre-upgrade` Helm hook Job (rejected when
+#   `postgresql.enabled: true` because `pre-install` hooks run before in-chart
+#   StatefulSets exist).
+# - `initContainer`: always runs `vesper migrate` as a Deployment initContainer.
+migrations:
+  enabled: true
+  mode: "auto"
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 300
+  annotations: {}
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      memory: "512Mi"
+
+# Local-only no-signin guard (`VESPER_NO_SIGNIN`).
+# Rust `Config::from_lookup` (`rust/crates/vesper-core/src/config.rs:228-233`)
+# refuses to boot `VESPER_NO_SIGNIN=1` unless `PUBLIC_URL` is a loopback URL.
+# Both `dev.noSignin` and `dev.allowLoopbackNoSignin` must be true AND
+# `publicUrl` must start with `http://localhost` or `http://127.0.0.1`.
+dev:
+  noSignin: false
+  allowLoopbackNoSignin: false
+
+# Non-secret server runtime tuning mapped to `vesper-core` environment variables.
+config:
+  apiAddr: ":8000"
+  seed: false
+  localUserName: "Local user"
+  localUserEmail: "me@localhost"
+  blobBuckets: "artifacts,run-logs"
+  blobArtifactBucket: "artifacts"
+  prSyncIntervalSecs: 60
+  memoryConsolidateIntervalSecs: 21600
+  rolloverContextTokens: 0
+  extraEnv: []
+  extraEnvFrom: []
+
+# ServiceAccount with cloud Workload Identity helpers:
+# - AWS EKS IRSA (`eks.amazonaws.com/role-arn`)
+# - GCP GKE Workload Identity (`iam.gke.io/gcp-service-account`)
+# - Azure AKS Workload Identity (`azure.workload.identity/client-id` + pod label)
+serviceAccount:
+  create: true
+  name: ""
+  automountServiceAccountToken: false
+  annotations: {}
+  workloadIdentity:
+    eksRoleArn: ""
+    gkeServiceAccount: ""
+    aksClientId: ""
+    aksTenantId: ""
+
+service:
+  type: ClusterIP
+  port: 8000
+  annotations: {}
+
+# Classic Kubernetes Ingress with controller-specific presets (`nginx`, `alb`,
+# `traefik`, `generic`) enforcing:
+# - `X-Forwarded-Proto: https` so `vesper_session` cookies set `; Secure`
+#   (ingress-nginx sets `X-Forwarded-Proto: https` automatically on TLS Ingresses,
+#   or forwards upstream LB headers when controller ConfigMap `use-forwarded-headers: "true"`
+#   is set; enable `nginxEnableSnippets: true` only if `allow-snippet-annotations=true`
+#   is enabled on ingress-nginx and an explicit `configuration-snippet` is needed)
+# - Unbuffered SSE on `/events`
+# - >= 3600s read/send/idle timeouts for SSE & WebSocket streams (`/events`,
+#   `/api/v1/runner-nodes/connect`, `/api/v1/chats/*/dev/ws`,
+#   `/api/v1/desktops/*/stream`)
+# - Unlimited / unbuffered streaming request bodies for large blob & backup
+#   uploads (`/api/v1/runner-nodes/blobs/*`, `/api/v1/instance/import/*`)
+ingress:
+  enabled: false
+  className: ""
+  provider: "nginx"
+  host: "vesper.example.com"
+  # Enterprise ingress-nginx sets `allow-snippet-annotations=false` by default.
+  # Keep false unless snippet annotations are enabled on the controller and an
+  # explicit `proxy_set_header X-Forwarded-Proto "https";` snippet is required.
+  nginxEnableSnippets: false
+  # When true and `provider: nginx`, also emits dedicated child Ingress rules for
+  # regex SSE/WebSocket streaming paths and large blob/archive upload paths.
+  splitRouteIngresses: true
+  streamTimeoutSeconds: 3600
+  annotations: {}
+  streamingAnnotations: {}
+  uploadAnnotations: {}
+  tls: []
+
+# Kubernetes Gateway API `HTTPRoute` + optional GKE `GCPBackendPolicy`
+# (`timeoutSec: 3600` for SSE `/events` and runner/desktop WebSockets).
+gateway:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  hostnames: []
+  timeoutSeconds: 3600
+  forceHttpsHeader: true
+  gkeBackendPolicy:
+    enabled: false
+    timeoutSec: 3600
+
+# Tailscale Kubernetes Operator Ingress (`ingressClassName: tailscale`) for
+# zero-config private tailnet HTTPS (`https://<hostname>.<tailnet>.ts.net`).
+tailscale:
+  enabled: false
+  ingressClassName: "tailscale"
+  hostname: "vesper"
+  tags: []
+  funnel: false
+  annotations: {}
+
+resources:
+  requests:
+    cpu: "500m"
+    memory: "1Gi"
+  limits:
+    memory: "4Gi"
+
+# Hardened Pod and container security contexts (non-root UID/GID 65532,
+# RuntimeDefault seccomp, read-only rootfs, all Linux capabilities dropped).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL
+
+probes:
+  startup:
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 24
+  readiness:
+    initialDelaySeconds: 3
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# Graceful drain: Kubernetes removes Pod endpoints in parallel with `preStop`
+# (`sleep 5`) before sending SIGTERM, giving `vesper serve` (`serve.rs:27`
+# 10s shutdown budget) ample room inside `terminationGracePeriodSeconds: 30`.
+lifecycle:
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""
