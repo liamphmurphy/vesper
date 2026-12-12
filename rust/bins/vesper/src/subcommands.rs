@@ -1239,6 +1239,91 @@ struct MicroVmNodeTurnExecutor {
 }
 
 impl MicroVmNodeTurnExecutor {
+    /// Reconciles the run VM's Nix profile against the turn's packages, as the
+    /// legacy runner's `ensure_chat_nix_packages` did. Failures are reported
+    /// as lifecycle events and never fail the turn.
+    async fn ensure_nix_packages(&self, ctx: &vesper_node::TurnExecutionContext) {
+        use vesper_proto::local_runner::LocalTurnEvent;
+        use vesper_runner::engine::vm_deps::missing_nix_packages;
+        use vesper_runner::vmdeps::{MAX_REQUEST_PACKAGES, default_workspace_config};
+
+        let run_id = ctx.spec.run_id.as_str();
+        let expected = &ctx.spec.nix_packages;
+        let installed = match self.mv.list_run_nix_packages(&ctx.cancel, run_id).await {
+            Ok(pkgs) => pkgs,
+            Err(err) => {
+                if !ctx.cancel.is_cancelled() {
+                    tracing::debug!(run = %run_id, %err, "list run nix packages before turn");
+                }
+                Vec::new()
+            }
+        };
+        let missing = missing_nix_packages(expected, &installed);
+        if missing.is_empty() {
+            return;
+        }
+        let flake_ref = ctx
+            .spec
+            .nix_flake_ref
+            .clone()
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or_else(|| default_workspace_config().flake_ref());
+        let allow_unfree = ctx.spec.allow_unfree;
+        tracing::info!(run = %run_id, packages = ?missing, "installing missing Nix packages into microVM profile");
+        let mut failed: Vec<String> = Vec::new();
+        for chunk in missing.chunks(MAX_REQUEST_PACKAGES) {
+            if ctx.cancel.is_cancelled() {
+                return;
+            }
+            let Err(err) = self
+                .mv
+                .install_nix_packages(&ctx.cancel, run_id, &flake_ref, chunk, allow_unfree)
+                .await
+            else {
+                continue;
+            };
+            if ctx.cancel.is_cancelled() {
+                return;
+            }
+            tracing::warn!(run = %run_id, packages = ?chunk, err = %err.error, "install Nix packages chunk; retrying individually");
+            if chunk.len() == 1 {
+                failed.push(chunk[0].clone());
+                continue;
+            }
+            for pkg in chunk {
+                if ctx.cancel.is_cancelled() {
+                    return;
+                }
+                if let Err(per_err) = self
+                    .mv
+                    .install_nix_packages(
+                        &ctx.cancel,
+                        run_id,
+                        &flake_ref,
+                        std::slice::from_ref(pkg),
+                        allow_unfree,
+                    )
+                    .await
+                {
+                    if ctx.cancel.is_cancelled() {
+                        return;
+                    }
+                    tracing::warn!(run = %run_id, pkg = %pkg, err = %per_err.error, "install Nix package");
+                    failed.push(pkg.clone());
+                }
+            }
+        }
+        let (state, detail) = if failed.is_empty() {
+            ("nix_packages_ready", missing.join(" "))
+        } else {
+            ("nix_packages_failed", failed.join(" "))
+        };
+        let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+            state: state.to_string(),
+            detail: Some(detail),
+        });
+    }
+
     fn map_mv_harness_event(
         ev: &vesper_harness::core::Event,
     ) -> Option<vesper_proto::local_runner::LocalTurnEvent> {
@@ -1403,6 +1488,13 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                 .await
                 .map_err(vesper_node::NodeError::Io)?;
 
+            if !ctx.spec.nix_packages.is_empty() {
+                self.ensure_nix_packages(&ctx).await;
+                if ctx.cancel.is_cancelled() {
+                    return Err(vesper_node::NodeError::Cancelled);
+                }
+            }
+
             let mut cred_bundle = std::mem::take(&mut ctx.spec.credentials);
             let mut launch_env: HashMap<String, String> =
                 ctx.spec.env.clone().into_iter().collect();
@@ -1442,6 +1534,9 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             launch_env
                 .entry("GIT_COMMITTER_EMAIL".to_string())
                 .or_insert_with(|| author_email.clone());
+            if ctx.spec.allow_unfree {
+                launch_env.insert("NIXPKGS_ALLOW_UNFREE".to_string(), "1".to_string());
+            }
             launch_env.insert("VESPER_TURN_ID".to_string(), ctx.spec.turn_id.clone());
             launch_env.insert("VESPER_RUN_ID".to_string(), ctx.spec.run_id.clone());
             launch_env.insert("VESPER_MCP_URL".to_string(), self.guest_mcp_url.clone());

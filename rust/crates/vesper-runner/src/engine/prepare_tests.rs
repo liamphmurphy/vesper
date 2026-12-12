@@ -258,6 +258,44 @@ fn chat_setup_hands_the_token_only_to_github_https() {
 }
 
 #[test]
+fn chat_setup_tolerates_a_failed_dependency_check() {
+    let src = source_repo();
+    let dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    // A python3 that reports the environment like dependencies.py, then fails
+    // on a missing required tool.
+    let py = bin.path().join("python3");
+    std::fs::write(
+        &py,
+        "#!/bin/sh\necho 'VESPER_ENVIRONMENT={\"cargo\":false}'\necho 'missing required tool: cargo' >&2\nexit 1\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let script = chat_repo_setup_script(src.path().to_str().unwrap(), &[], "A", "a@x");
+    assert!(script.contains("|| echo '→ dependency setup failed; continuing' >&2"));
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(dir.path())
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("VESPER_ENVIRONMENT="), "{stdout}");
+    assert!(stdout.contains("workspace ready"), "{stdout}");
+}
+
+#[test]
 fn turn_wrapper_execs_the_harness_after_writing_agents_md() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".vesper-run")).unwrap();

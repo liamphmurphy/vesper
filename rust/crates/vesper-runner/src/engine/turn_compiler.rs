@@ -25,6 +25,7 @@ use super::chat_repositories::chat_repository_note;
 use super::execution::db;
 use super::prepare::{chat_commit_author, populate_harness_credentials_into};
 use super::runner_lifecycle::short_id;
+use super::vm_deps::load_chat_vm_deps;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
 use crate::localmodel::locality::{
@@ -32,12 +33,14 @@ use crate::localmodel::locality::{
     validate_local_only_privacy_target, validate_local_only_provider,
 };
 use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
+use crate::repositories::canonical;
 use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
 use crate::runs::chat_personas::chat_speaker_id;
-use crate::runs::is_chat_purpose;
+use crate::runs::{PURPOSE_CHAT, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
 use crate::store::models::{ChatSession, Run, RunTurn};
 use crate::store::{chat as qc, repositories as qrepo, runs as qs};
+use crate::vmdeps;
 
 /// Error returned by [`TurnCompiler::compile`].
 pub type TurnCompileError = AppError;
@@ -398,7 +401,22 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         credentials: params.credentials,
         policy_mode: params.policy_mode,
         timeout_secs: params.timeout_secs,
+        nix_packages: Vec::new(),
+        nix_flake_ref: None,
+        allow_unfree: false,
     }
+}
+
+/// Key two spellings of one repository share: the canonical GitHub URL when
+/// the URL is one, else the lowercased URL without a trailing `/` or `.git`.
+fn repo_dedupe_key(url: &str) -> String {
+    if let Ok(c) = canonical(url) {
+        return c.to_lowercase();
+    }
+    let lower = url.trim().to_lowercase();
+    let s = lower.trim_end_matches('/');
+    let s = s.strip_suffix(".git").unwrap_or(s);
+    s.trim_end_matches('/').to_owned()
 }
 
 fn repo_display_name(clone_url: &str) -> String {
@@ -804,6 +822,14 @@ impl TurnCompiler {
         if let Some(val) = hydrate_override {
             spec.hydrate_from_checkpoint = val && spec.checkpoint_branch.is_some();
         }
+        // Chat runs carry the VM's Nix packages so the node can install them
+        // before the turn (the legacy runner reconciled them in-process).
+        if let Some(run) = loaded_run.as_ref().filter(|r| r.purpose == PURPOSE_CHAT) {
+            let deps = load_chat_vm_deps(&self.pool, run).await;
+            spec.nix_packages = deps.expected_nix_packages();
+            spec.nix_flake_ref = Some(deps.workspace.flake_ref());
+            spec.allow_unfree = deps.has_capability(vmdeps::CAP_UNFREE);
+        }
         Ok(spec)
     }
 
@@ -824,7 +850,7 @@ impl TurnCompiler {
             .map_err(db)?;
         for repo in chat_repos {
             let url = repo.repo_url.trim();
-            if url.is_empty() || !seen_urls.insert(url.to_owned()) {
+            if url.is_empty() || !seen_urls.insert(repo_dedupe_key(url)) {
                 continue;
             }
             let target_dir = if repo.directory.trim().is_empty() {
@@ -861,7 +887,7 @@ impl TurnCompiler {
 
         if let Some(primary_url) = chat.repo_url.as_deref().map(str::trim)
             && !primary_url.is_empty()
-            && seen_urls.insert(primary_url.to_owned())
+            && seen_urls.insert(repo_dedupe_key(primary_url))
         {
             out.push(RepoCheckoutSpec {
                 repo_id: repo_stable_id(primary_url),
@@ -884,7 +910,7 @@ impl TurnCompiler {
                 .map_err(db)?;
             for sr in space_repos {
                 let url = sr.repo_url.trim();
-                if url.is_empty() || !seen_urls.insert(url.to_owned()) {
+                if url.is_empty() || !seen_urls.insert(repo_dedupe_key(url)) {
                     continue;
                 }
                 let name = repo_display_name(url);
