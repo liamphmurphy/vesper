@@ -15,6 +15,7 @@ struct ChatAsideThreadSheet: View {
     @State private var sending = false
     @State private var errorMessage: String?
     @State private var watchedKeys: [QueryKey] = []
+    @State private var forkTarget: API.ChatMessage?
 
     var body: some View {
         let store = connection.queryStore
@@ -26,6 +27,7 @@ struct ChatAsideThreadSheet: View {
         let threadMessages = (thread.flatMap { store.entry(CompanionChatQueries.threadMessages($0.id)).data?.messages } ?? [])
             .filter { $0.role != .system }
         let running = threadSession?.state == .running
+        let forkAt = CompanionChatActionsLogic.asideForkMessage(threadMessages, running: running)
         let personaName = threadSession?.speaker?.name ?? threadSession?.persona?.name
             ?? host?.speaker?.name ?? host?.persona?.name ?? "Assistant"
 
@@ -79,6 +81,16 @@ struct ChatAsideThreadSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            if let forkAt {
+                                Button {
+                                    forkTarget = forkAt
+                                } label: {
+                                    Label("Fork into New Chat", systemImage: "arrow.triangle.branch")
+                                }
+                                .font(.caption)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
                     }
                     .padding(14)
@@ -130,6 +142,23 @@ struct ChatAsideThreadSheet: View {
                 Task { _ = await store.refetch(CompanionChatQueries.threadMessages(id)) }
             }
             .onDisappear { unwatch() }
+            .sheet(isPresented: Binding(
+                get: { forkTarget != nil },
+                set: { if !$0 { forkTarget = nil } }
+            )) {
+                if let forkTarget, let thread {
+                    ChatForkSheet(
+                        connection: connection,
+                        chatId: thread.id,
+                        session: host,
+                        message: forkTarget,
+                        asideTitle: thread.title
+                    ) { created in
+                        dismiss()
+                        ChatForkSheet.open(created)
+                    }
+                }
+            }
         }
     }
 
@@ -258,6 +287,7 @@ private struct ChatAsideCard: View {
     @State private var busy = false
     @State private var actionError: String?
     @State private var watchedKey: QueryKey?
+    @State private var forkTarget: API.ChatMessage?
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         CompanionChatQueries.threadMessages(aside.id)
@@ -326,17 +356,27 @@ private struct ChatAsideCard: View {
                     .foregroundStyle(.tertiary)
             }
 
-            if live, case .answered = content.status {
+            if case .answered = content.status {
                 HStack(spacing: 8) {
-                    Button {
-                        Task { await run(API.queueChatFollowup(id: parentChatId, body: API.ChatMessageEdit(body: content.question))) }
-                    } label: {
-                        Label("Queue as follow-up", systemImage: "clock")
+                    if live {
+                        Button {
+                            Task { await run(API.queueChatFollowup(id: parentChatId, body: API.ChatMessageEdit(body: content.question))) }
+                        } label: {
+                            Label("Queue as follow-up", systemImage: "clock")
+                        }
+                        Button {
+                            Task { await run(API.steerChat(id: parentChatId, body: API.ChatSteerCreate(body: content.question))) }
+                        } label: {
+                            Label("Steer with this", systemImage: "bolt")
+                        }
                     }
-                    Button {
-                        Task { await run(API.steerChat(id: parentChatId, body: API.ChatSteerCreate(body: content.question))) }
-                    } label: {
-                        Label("Steer with this", systemImage: "bolt")
+                    if let forkAt = CompanionChatActionsLogic.asideForkMessage(messages, running: answering) {
+                        Button {
+                            forkTarget = forkAt
+                        } label: {
+                            Label("Fork", systemImage: "arrow.triangle.branch")
+                        }
+                        .accessibilityLabel("Fork into new chat")
                     }
                 }
                 .font(.caption)
@@ -366,6 +406,22 @@ private struct ChatAsideCard: View {
         .onDisappear {
             if let watchedKey { connection.queryStore.stopObserving(watchedKey) }
             watchedKey = nil
+        }
+        .sheet(isPresented: Binding(
+            get: { forkTarget != nil },
+            set: { if !$0 { forkTarget = nil } }
+        )) {
+            if let forkTarget {
+                ChatForkSheet(
+                    connection: connection,
+                    chatId: aside.id,
+                    // The parent's session is loaded by the chat screen these cards sit in.
+                    session: connection.queryStore.entry(CompanionChatQueries.chat(parentChatId)).data,
+                    message: forkTarget,
+                    asideTitle: aside.title,
+                    onForked: ChatForkSheet.open
+                )
+            }
         }
     }
 
