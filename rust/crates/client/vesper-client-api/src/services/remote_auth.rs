@@ -272,20 +272,18 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
         sextets.push(decode_base64url_sextet(byte)?);
     }
     let mut out = Vec::with_capacity((sextets.len() * 3) / 4);
-    let mut chunks = sextets.chunks_exact(4);
-    for chunk in &mut chunks {
-        if let [a, b, c, d] = *chunk {
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-            out.push((c << 6) | d);
-        }
+    let (chunks, remainder) = sextets.as_chunks::<4>();
+    for &[a, b, c, d] in chunks {
+        out.push((a << 2) | (b >> 4));
+        out.push((b << 4) | (c >> 2));
+        out.push((c << 6) | d);
     }
-    match chunks.remainder() {
+    match remainder {
         [] => {}
-        [a, b] => {
+        &[a, b] => {
             out.push((a << 2) | (b >> 4));
         }
-        [a, b, c] => {
+        &[a, b, c] => {
             out.push((a << 2) | (b >> 4));
             out.push((b << 4) | (c >> 2));
         }
@@ -369,24 +367,23 @@ mod tests {
         const ALPHABET: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut out = String::new();
-        let mut chunks = bytes.chunks_exact(3);
-        for chunk in &mut chunks {
-            let [b0, b1, b2] = *chunk else { unreachable!() };
+        let (chunks, remainder) = bytes.as_chunks::<3>();
+        for &[b0, b1, b2] in chunks {
             out.push(ALPHABET[usize::from(b0 >> 2)] as char);
             out.push(ALPHABET[usize::from(((b0 & 0x03) << 4) | (b1 >> 4))] as char);
             out.push(ALPHABET[usize::from(((b1 & 0x0f) << 2) | (b2 >> 6))] as char);
             out.push(ALPHABET[usize::from(b2 & 0x3f)] as char);
         }
-        match chunks.remainder() {
+        match remainder {
             [] => {}
-            [b0] => {
+            &[b0] => {
                 out.push(ALPHABET[usize::from(b0 >> 2)] as char);
                 out.push(ALPHABET[usize::from((b0 & 0x03) << 4)] as char);
                 if pad {
                     out.push_str("==");
                 }
             }
-            [b0, b1] => {
+            &[b0, b1] => {
                 out.push(ALPHABET[usize::from(b0 >> 2)] as char);
                 out.push(ALPHABET[usize::from(((b0 & 0x03) << 4) | (b1 >> 4))] as char);
                 out.push(ALPHABET[usize::from((b1 & 0x0f) << 2)] as char);
