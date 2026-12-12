@@ -6,7 +6,10 @@
 //! `vesper-tui` can all share one compiled frame contract.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+
+pub use crate::runner_node::{
+    RunnerPolicyDecision, RunnerPolicyMode, RunnerTurnEvent, RunnerTurnUsage,
+};
 
 /// WebSocket route path template for attaching a local TUI runner to a chat.
 pub const LOCAL_RUNNER_WS_PATH: &str = "/api/v1/chats/{id}/local-runner";
@@ -16,94 +19,6 @@ pub const DEFAULT_LEASE_TTL_SECS: u64 = 30;
 
 /// Recommended client heartbeat cadence (seconds).
 pub const DEFAULT_HEARTBEAT_INTERVAL_SECS: u64 = 10;
-
-/// Policy enforcement mode for a local runner turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LocalPolicyMode {
-    /// Default-deny mutating/shell tools until approved in the TUI.
-    #[default]
-    InteractivePrompt,
-    /// Auto-allow all tool calls (`--yolo`).
-    Yolo,
-    /// Automatically enforce run scopes (microVM parity mode).
-    VmAuto,
-}
-
-/// Interactive tool approval verdict returned by the TUI user.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum LocalPolicyDecision {
-    AllowOnce,
-    AllowSession,
-    Deny {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
-    },
-}
-
-/// Token / cost usage summary reported when a local turn finishes.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct LocalTurnUsage {
-    #[serde(default)]
-    pub input_tokens: i64,
-    #[serde(default)]
-    pub output_tokens: i64,
-    #[serde(default)]
-    pub cache_read_tokens: i64,
-    #[serde(default)]
-    pub cache_write_tokens: i64,
-    #[serde(default)]
-    pub cost_usd: f64,
-}
-
-/// A single normalized event emitted during a local turn.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LocalTurnEvent {
-    Lifecycle {
-        state: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
-    },
-    TextDelta {
-        delta: String,
-    },
-    ThinkingDelta {
-        delta: String,
-    },
-    ToolCall {
-        call_id: String,
-        tool: String,
-        #[serde(default)]
-        input: Value,
-    },
-    ToolResult {
-        call_id: String,
-        tool: String,
-        #[serde(default)]
-        output: Value,
-        #[serde(default)]
-        is_error: bool,
-    },
-    PlanUpdate {
-        steps: Vec<Value>,
-    },
-    Usage {
-        usage: LocalTurnUsage,
-    },
-    ApprovalRequired {
-        call_id: String,
-        tool: String,
-        #[serde(default)]
-        input: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
-    },
-    Error {
-        message: String,
-    },
-}
 
 /// Turn payload offered by the server to an attached local runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +40,7 @@ pub struct TurnOfferPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_session_id: Option<String>,
     #[serde(default)]
-    pub policy_mode: LocalPolicyMode,
+    pub policy_mode: RunnerPolicyMode,
 }
 
 /// Frames sent from `vesper-tui --local` -> `vesper serve`.
@@ -158,7 +73,7 @@ pub enum ClientFrame {
         turn_id: String,
         lease_id: String,
         seq: u64,
-        events: Vec<LocalTurnEvent>,
+        events: Vec<RunnerTurnEvent>,
     },
     TurnComplete {
         turn_id: String,
@@ -166,7 +81,7 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
         #[serde(default)]
-        usage: LocalTurnUsage,
+        usage: RunnerTurnUsage,
         #[serde(default)]
         final_text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,7 +90,7 @@ pub enum ClientFrame {
     PolicyDecision {
         turn_id: String,
         call_id: String,
-        decision: LocalPolicyDecision,
+        decision: RunnerPolicyDecision,
     },
 }
 
@@ -234,10 +149,10 @@ mod tests {
             lease_id: "l-1".into(),
             seq: 7,
             events: vec![
-                LocalTurnEvent::TextDelta {
+                RunnerTurnEvent::TextDelta {
                     delta: "hello".into(),
                 },
-                LocalTurnEvent::ApprovalRequired {
+                RunnerTurnEvent::ApprovalRequired {
                     call_id: "c-1".into(),
                     tool: "Bash".into(),
                     input: serde_json::json!({"command": "ls"}),
@@ -260,7 +175,7 @@ mod tests {
             mcp_token: Some(concat!("vsp_", "test_token_value").into()),
             scopes: vec!["chat".into()],
             resume_session_id: None,
-            policy_mode: LocalPolicyMode::InteractivePrompt,
+            policy_mode: RunnerPolicyMode::InteractivePrompt,
         });
         let raw = serde_json::to_string(&offer).unwrap();
         assert!(raw.contains(r#""type":"turn_offer""#));

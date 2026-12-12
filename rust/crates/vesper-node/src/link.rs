@@ -27,13 +27,13 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
-use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
 use vesper_proto::runner_node::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats,
     NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
     ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobRequest,
     TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
 };
+use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::enroll::{default_node_backends, detect_hostname, validate_node_token};
 use crate::error::NodeError;
@@ -530,7 +530,7 @@ impl TurnBatchBuffer {
         &mut self,
         turn_id: &str,
         lease_id: &str,
-        events: Vec<LocalTurnEvent>,
+        events: Vec<RunnerTurnEvent>,
     ) -> Option<ClientFrame> {
         if events.is_empty() {
             return None;
@@ -578,7 +578,7 @@ enum InternalMsg {
     TurnEvent {
         turn_id: String,
         lease_id: String,
-        event: LocalTurnEvent,
+        event: RunnerTurnEvent,
     },
     TurnSettled {
         turn_id: String,
@@ -629,7 +629,7 @@ impl SessionState {
         &mut self,
         turn_id: &str,
         lease_id: &str,
-        event: LocalTurnEvent,
+        event: RunnerTurnEvent,
     ) -> Option<ClientFrame> {
         let buf = self
             .turn_buffers
@@ -658,7 +658,7 @@ impl SessionState {
             Err(NodeError::Cancelled) => TurnSettlement {
                 session_id: None,
                 exit_code: Some(130),
-                usage: LocalTurnUsage::default(),
+                usage: RunnerTurnUsage::default(),
                 final_text: String::new(),
                 checkpoint_branch: None,
                 commit_sha: None,
@@ -668,7 +668,7 @@ impl SessionState {
             Err(err) => TurnSettlement {
                 session_id: None,
                 exit_code: Some(1),
-                usage: LocalTurnUsage::default(),
+                usage: RunnerTurnUsage::default(),
                 final_text: String::new(),
                 checkpoint_branch: None,
                 commit_sha: None,
@@ -1287,7 +1287,7 @@ impl NodeLinkClient {
 
         let cancel = CancellationToken::new();
         let (steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<LocalTurnEvent>();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<RunnerTurnEvent>();
 
         state.active_turns.insert(
             turn_id.clone(),

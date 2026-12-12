@@ -155,7 +155,7 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
     use vesper_proto::local_runner::{
-        LocalPolicyDecision, LocalPolicyMode, LocalTurnEvent, LocalTurnUsage, TurnOfferPayload,
+        RunnerPolicyDecision, RunnerPolicyMode, RunnerTurnEvent, RunnerTurnUsage, TurnOfferPayload,
     };
 
     #[test]
@@ -245,7 +245,7 @@ mod tests {
                 turn_id: "t-1".into(),
                 lease_id: "l-1".into(),
                 seq: 3,
-                events: vec![LocalTurnEvent::TextDelta {
+                events: vec![RunnerTurnEvent::TextDelta {
                     delta: "hello".into(),
                 }],
             },
@@ -253,7 +253,7 @@ mod tests {
                 turn_id: "t-1".into(),
                 lease_id: "l-1".into(),
                 session_id: Some("sess-1".into()),
-                usage: LocalTurnUsage {
+                usage: RunnerTurnUsage {
                     input_tokens: 10,
                     output_tokens: 5,
                     ..Default::default()
@@ -264,7 +264,7 @@ mod tests {
             ClientFrame::PolicyDecision {
                 turn_id: "t-1".into(),
                 call_id: "c-1".into(),
-                decision: LocalPolicyDecision::AllowSession,
+                decision: RunnerPolicyDecision::AllowSession,
             },
         ];
 
@@ -295,7 +295,7 @@ mod tests {
                 mcp_token: None,
                 scopes: vec![],
                 resume_session_id: None,
-                policy_mode: LocalPolicyMode::InteractivePrompt,
+                policy_mode: RunnerPolicyMode::InteractivePrompt,
             }),
             ServerFrame::TurnEventsAck {
                 turn_id: "t-1".into(),

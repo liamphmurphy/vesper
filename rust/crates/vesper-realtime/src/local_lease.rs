@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
 use vesper_proto::local_runner::{
-    DEFAULT_LEASE_TTL_SECS, LocalTurnEvent, LocalTurnUsage, ServerFrame, TurnOfferPayload,
+    DEFAULT_LEASE_TTL_SECS, RunnerTurnEvent, RunnerTurnUsage, ServerFrame, TurnOfferPayload,
 };
 
 use crate::hub::Hub;
@@ -72,7 +72,7 @@ pub struct TurnCompletion {
     pub chat_id: Uuid,
     pub turn_id: String,
     pub session_id: Option<String>,
-    pub usage: LocalTurnUsage,
+    pub usage: RunnerTurnUsage,
     pub final_text: String,
     pub error: Option<String>,
 }
@@ -369,7 +369,7 @@ impl LocalLeaseCoordinator {
         lease_id: &str,
         turn_id: &str,
         seq: u64,
-        events: &[LocalTurnEvent],
+        events: &[RunnerTurnEvent],
         hub: Option<&Hub>,
     ) -> Result<EventsIngestOutcome, LeaseError> {
         let now = Instant::now();
@@ -401,7 +401,7 @@ impl LocalLeaseCoordinator {
                 .to_string();
             for ev in events {
                 match ev {
-                    LocalTurnEvent::TextDelta { delta } => {
+                    RunnerTurnEvent::TextDelta { delta } => {
                         hub.publish_ephemeral(&ChatDeltaEvent {
                             r#type: CHAT_DELTA_TYPE.to_owned(),
                             ids: vec![chat_str.clone()],
@@ -544,7 +544,7 @@ impl LocalLeaseCoordinator {
 mod tests {
     use super::*;
     use futures_util::StreamExt;
-    use vesper_proto::local_runner::LocalPolicyMode;
+    use vesper_proto::local_runner::RunnerPolicyMode;
 
     fn sample_info(runner_id: &str) -> LocalRunnerInfo {
         LocalRunnerInfo {
@@ -587,7 +587,7 @@ mod tests {
             mcp_token: None,
             scopes: vec![],
             resume_session_id: None,
-            policy_mode: LocalPolicyMode::InteractivePrompt,
+            policy_mode: RunnerPolicyMode::InteractivePrompt,
         };
         coord.offer_turn(chat_id, offer.clone()).await.unwrap();
         let frame = handle.rx.recv().await.unwrap();
@@ -598,7 +598,7 @@ mod tests {
             .unwrap();
 
         // First seq=1 accepted and broadcast; duplicate seq=1 ignored idempotently.
-        let evs = vec![LocalTurnEvent::TextDelta { delta: "hi".into() }];
+        let evs = vec![RunnerTurnEvent::TextDelta { delta: "hi".into() }];
         let first = coord
             .record_turn_events(chat_id, &handle.lease_id, "turn-1", 1, &evs, Some(&hub))
             .unwrap();
@@ -621,7 +621,7 @@ mod tests {
                     chat_id,
                     turn_id: "turn-1".into(),
                     session_id: Some("sess-1".into()),
-                    usage: LocalTurnUsage::default(),
+                    usage: RunnerTurnUsage::default(),
                     final_text: "hi".into(),
                     error: None,
                 },

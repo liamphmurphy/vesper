@@ -5036,7 +5036,7 @@ mod tests {
                 seen.insert((method, path)),
                 "duplicate OpenAPI route: {method} {path}"
             );
-            // Must not duplicate routes owned by library_spaces.rs or dev_phase2.rs.
+            // Must not duplicate routes owned by library_spaces.rs or dev_workbench.rs.
             assert_ne!(
                 (method, path),
                 ("GET", "/canvases"),
@@ -5044,7 +5044,7 @@ mod tests {
             );
             assert!(
                 !path.starts_with("/knowledge/folder-syncs"),
-                "folder-syncs routes are owned by dev_phase2.rs: {path}"
+                "folder-syncs routes are owned by dev_workbench.rs: {path}"
             );
         }
         assert!(OPENAPI_ROUTES.len() >= 80);

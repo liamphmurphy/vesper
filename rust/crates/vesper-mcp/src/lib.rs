@@ -33,8 +33,8 @@ use crate::error::McpError;
 pub use crate::eval_executor::ChatTurnCaseExecutor;
 pub use crate::proxy::{ConnectorCallExtension, ConnectorCallProvider};
 pub use crate::services::{ApplicationServices, ApplicationServicesConfig};
-use crate::tools::dev_phase2::BrowserCoPilotTiming;
 use crate::tools::dev_tools::DevToolsTiming;
+use crate::tools::dev_workbench::BrowserCoPilotTiming;
 pub use crate::tools::parity::{
     CodeGraphBlastRadiusRequest, CodeGraphMcpExtension, CodeGraphMcpProvider,
     CodeGraphPackageDepsRequest,

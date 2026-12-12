@@ -9,8 +9,8 @@ pub mod codemode;
 pub mod comms;
 pub mod customapps;
 pub mod desktop_copilot;
-pub mod dev_phase2;
 pub mod dev_tools;
+pub mod dev_workbench;
 pub mod knowledge;
 pub mod parity;
 pub mod runs_coord;
@@ -992,7 +992,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     knowledge::register(reg);
     comms::register(reg);
     customapps::register(reg);
-    dev_phase2::register(reg);
+    dev_workbench::register(reg);
     desktop_copilot::register(reg);
     parity::register(reg);
 }

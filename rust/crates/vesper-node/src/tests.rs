@@ -19,7 +19,6 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio_util::sync::CancellationToken;
-use vesper_proto::local_runner::{LocalPolicyMode, LocalTurnEvent, LocalTurnUsage};
 use vesper_proto::runner_node::{
     AttachmentDigest, ClientFrame, NodeAdminState, NodePowerState, PreparedCredentialBundle,
     PreparedTurnSpec, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
@@ -27,6 +26,7 @@ use vesper_proto::runner_node::{
     TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadKind, WorkloadSpec,
     WorkloadState,
 };
+use vesper_proto::runner_node::{RunnerPolicyMode, RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::blobs::{NodeCasBlobClient, NodeCasBlobConfig};
 use crate::credentials::{ZeroizingCredentialGuard, open_readonly};
@@ -225,7 +225,7 @@ struct MockControlPlaneState {
     second_conn_ready: Notify,
     allow_turn_finish: Notify,
     completed_frames: Mutex<Vec<ClientFrame>>,
-    received_batches: Mutex<Vec<(usize, u64, Vec<LocalTurnEvent>)>>,
+    received_batches: Mutex<Vec<(usize, u64, Vec<RunnerTurnEvent>)>>,
     tunnel_echo_payload: Mutex<Option<Vec<u8>>>,
     tunnel_done: Notify,
 }
@@ -405,7 +405,7 @@ async fn handle_mock_ws_conn(
             backend: "claude-code".to_string(),
             prompt: "Verify zero-DB reconnect replay".to_string(),
             checkpoint_branch: Some("vesper/checkpoints/run-e2e-1".to_string()),
-            policy_mode: LocalPolicyMode::VmAuto,
+            policy_mode: RunnerPolicyMode::VmAuto,
             ..PreparedTurnSpec::default()
         };
         let assign = ServerFrame::AssignTurn {
@@ -429,7 +429,7 @@ async fn handle_mock_ws_conn(
                     batch_seq, items, ..
                 } = frame
                 {
-                    let evs: Vec<LocalTurnEvent> = items.into_iter().map(|i| i.event).collect();
+                    let evs: Vec<RunnerTurnEvent> = items.into_iter().map(|i| i.event).collect();
                     st.received_batches
                         .lock()
                         .await
@@ -460,7 +460,7 @@ async fn handle_mock_ws_conn(
                             items,
                             ..
                         } => {
-                            let evs: Vec<LocalTurnEvent> =
+                            let evs: Vec<RunnerTurnEvent> =
                                 items.iter().map(|i| i.event.clone()).collect();
                             st.received_batches
                                 .lock()
@@ -549,21 +549,21 @@ impl TurnExecutor for GatedMockExecutor {
                 .await?;
             assert_eq!(path1, path2);
 
-            let _ = ctx.event_tx.send(LocalTurnEvent::TextDelta {
+            let _ = ctx.event_tx.send(RunnerTurnEvent::TextDelta {
                 delta: "batch-1-before-disconnect".to_string(),
             });
 
             // Wait until mock server disconnects conn 1, reconnects conn 2, and acks replayed batch 1!
             self.allow_finish.notified().await;
 
-            let _ = ctx.event_tx.send(LocalTurnEvent::TextDelta {
+            let _ = ctx.event_tx.send(RunnerTurnEvent::TextDelta {
                 delta: "batch-2-after-reconnect".to_string(),
             });
 
             Ok(TurnSettlement {
                 session_id: Some("sess-zero-db-1".to_string()),
                 exit_code: Some(0),
-                usage: LocalTurnUsage {
+                usage: RunnerTurnUsage {
                     input_tokens: 100,
                     output_tokens: 50,
                     cache_read_tokens: 25,
@@ -891,7 +891,8 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
 
     let mut saw_ready = false;
     while let Ok(ev) = event_rx.try_recv() {
-        if matches!(ev, LocalTurnEvent::Lifecycle { ref state, .. } if state == "workspace_ready") {
+        if matches!(ev, RunnerTurnEvent::Lifecycle { ref state, .. } if state == "workspace_ready")
+        {
             saw_ready = true;
         }
     }
@@ -1750,8 +1751,8 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         .push(recv_next_interesting(&mut socket).await);
 
                     // 2. TurnJobRequest: isolated Subagent creating `feature.txt` and committing/editing
-                    let usage_line = serde_json::to_string(&LocalTurnEvent::Usage {
-                        usage: LocalTurnUsage {
+                    let usage_line = serde_json::to_string(&RunnerTurnEvent::Usage {
+                        usage: RunnerTurnUsage {
                             input_tokens: 42,
                             output_tokens: 17,
                             cache_read_tokens: 0,
@@ -1760,7 +1761,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         },
                     })
                     .expect("usage json");
-                    let text_line = serde_json::to_string(&LocalTurnEvent::TextDelta {
+                    let text_line = serde_json::to_string(&RunnerTurnEvent::TextDelta {
                         delta: "subagent-completed-feature".to_string(),
                     })
                     .expect("text json");

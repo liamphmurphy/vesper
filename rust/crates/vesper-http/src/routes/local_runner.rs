@@ -14,7 +14,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_proto::error::ErrorCode;
-use vesper_proto::local_runner::{ClientFrame, LOCAL_RUNNER_WS_PATH, LocalTurnUsage, ServerFrame};
+use vesper_proto::local_runner::{ClientFrame, LOCAL_RUNNER_WS_PATH, RunnerTurnUsage, ServerFrame};
 use vesper_proto::runner_node::{
     NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame as NodeServerFrame,
 };
@@ -491,7 +491,7 @@ async fn settle_standalone_local_turn(
     chat_id: Uuid,
     turn_id: &str,
     session_id: Option<&str>,
-    usage: &LocalTurnUsage,
+    usage: &RunnerTurnUsage,
     final_text: &str,
     error: Option<&str>,
 ) {
@@ -664,7 +664,7 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_tungstenite::connect_async;
     use tokio_tungstenite::tungstenite::Message as ClientMsg;
-    use vesper_proto::local_runner::{LocalPolicyMode, LocalTurnEvent, TurnOfferPayload};
+    use vesper_proto::local_runner::{RunnerPolicyMode, RunnerTurnEvent, TurnOfferPayload};
 
     async fn spawn_ws_server(
         leases: Arc<LocalLeaseCoordinator>,
@@ -781,7 +781,7 @@ mod tests {
             mcp_token: None,
             scopes: vec![],
             resume_session_id: None,
-            policy_mode: LocalPolicyMode::InteractivePrompt,
+            policy_mode: RunnerPolicyMode::InteractivePrompt,
         };
         leases.offer_turn(chat_id, offer.clone()).await.unwrap();
         assert_eq!(
@@ -817,7 +817,7 @@ mod tests {
             turn_id: "turn-1".into(),
             lease_id: lease_id.clone(),
             seq: 1,
-            events: vec![LocalTurnEvent::TextDelta { delta: "hi".into() }],
+            events: vec![RunnerTurnEvent::TextDelta { delta: "hi".into() }],
         };
         ws1.send(ClientMsg::Text(
             serde_json::to_string(&ev_frame).unwrap().into(),

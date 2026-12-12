@@ -21,11 +21,11 @@ use vesper_harness::core::{
     Event, EventBody, ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
 };
 use vesper_harness::registry;
-use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
 use vesper_proto::runner_node::{
     PreparedCredentialBundle, PreparedTurnSpec, RulesFileSpec, TurnJobKind, TurnJobRequest,
     TurnJobResult,
 };
+use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::blobs::NodeCasBlobClient;
 use crate::credentials::{ZeroizingCredentialGuard, validate_safe_relative_path, zeroize_bundle};
@@ -75,7 +75,7 @@ pub struct TurnExecutionContext {
     pub spec: PreparedTurnSpec,
     pub cancel: CancellationToken,
     pub steer_rx: mpsc::UnboundedReceiver<String>,
-    pub event_tx: mpsc::UnboundedSender<LocalTurnEvent>,
+    pub event_tx: mpsc::UnboundedSender<RunnerTurnEvent>,
 }
 
 /// Terminal settlement summary returned by a [`TurnExecutor`].
@@ -83,7 +83,7 @@ pub struct TurnExecutionContext {
 pub struct TurnSettlement {
     pub session_id: Option<String>,
     pub exit_code: Option<i32>,
-    pub usage: LocalTurnUsage,
+    pub usage: RunnerTurnUsage,
     pub final_text: String,
     pub checkpoint_branch: Option<String>,
     pub commit_sha: Option<String>,
@@ -180,7 +180,7 @@ impl ProcessTurnExecutorConfig {
 /// Built-in [`TurnExecutor`] that materializes git checkouts, checkpoint hydration,
 /// `RulesFileSpec`s, `ZeroizingCredentialGuard`, and `NodeCasBlobClient` attachments
 /// under `<data_dir>/workspaces/<run_id>` and runs the configured harness CLI (optionally
-/// wrapped in Linux `bwrap`) while streaming [`LocalTurnEvent`]s.
+/// wrapped in Linux `bwrap`) while streaming [`RunnerTurnEvent`]s.
 #[derive(Debug, Clone)]
 pub struct ProcessTurnExecutor {
     cfg: ProcessTurnExecutorConfig,
@@ -289,7 +289,7 @@ impl ProcessTurnExecutor {
         &self,
         input: HarnessProcessInput<'_>,
         steer_rx: &mut mpsc::UnboundedReceiver<String>,
-        event_tx: &mpsc::UnboundedSender<LocalTurnEvent>,
+        event_tx: &mpsc::UnboundedSender<RunnerTurnEvent>,
     ) -> Result<(TurnSettlement, Vec<u8>), NodeError> {
         let HarnessProcessInput {
             workspace_dir,
@@ -456,7 +456,7 @@ impl ProcessTurnExecutor {
 
         let mut stdout_lines = BufReader::new(stdout).lines();
         let mut raw_final_text = String::new();
-        let mut custom_usage = LocalTurnUsage::default();
+        let mut custom_usage = RunnerTurnUsage::default();
         let mut transcript_bytes: Vec<u8> = Vec::new();
         let mut timed_out = false;
         let mut cancelled = false;
@@ -484,7 +484,7 @@ impl ProcessTurnExecutor {
                 }
                 maybe_steer = steer_rx.recv() => {
                     if let Some(msg) = maybe_steer {
-                        let _ = event_tx.send(LocalTurnEvent::Lifecycle {
+                        let _ = event_tx.send(RunnerTurnEvent::Lifecycle {
                             state: "steered".to_string(),
                             detail: Some(msg.clone()),
                         });
@@ -507,12 +507,12 @@ impl ProcessTurnExecutor {
                                         let _ = event_tx.send(mapped);
                                     }
                                 }
-                            } else if let Ok(ev) = serde_json::from_str::<LocalTurnEvent>(&line) {
+                            } else if let Ok(ev) = serde_json::from_str::<RunnerTurnEvent>(&line) {
                                 match &ev {
-                                    LocalTurnEvent::TextDelta { delta } => {
+                                    RunnerTurnEvent::TextDelta { delta } => {
                                         raw_final_text.push_str(delta);
                                     }
-                                    LocalTurnEvent::Usage { usage } => {
+                                    RunnerTurnEvent::Usage { usage } => {
                                         custom_usage = usage.clone();
                                     }
                                     _ => {}
@@ -523,7 +523,7 @@ impl ProcessTurnExecutor {
                                     raw_final_text.push('\n');
                                 }
                                 raw_final_text.push_str(&line);
-                                let _ = event_tx.send(LocalTurnEvent::TextDelta {
+                                let _ = event_tx.send(RunnerTurnEvent::TextDelta {
                                     delta: line,
                                 });
                             }
@@ -575,7 +575,7 @@ impl ProcessTurnExecutor {
         let exit_code = exit_status.code();
         let settlement = if let Some(parser) = parser_opt {
             let res = parser.result();
-            let usage = LocalTurnUsage {
+            let usage = RunnerTurnUsage {
                 input_tokens: res.usage.input_tokens,
                 output_tokens: res.usage.output_tokens,
                 cache_read_tokens: res.usage.cached_tokens,
@@ -1481,7 +1481,7 @@ pub(crate) fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
     out
 }
 
-fn map_harness_event(ev: &Event) -> Option<LocalTurnEvent> {
+fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {
     match ev.as_body()? {
         EventBody::AssistantMessage {
             text,
@@ -1492,29 +1492,29 @@ fn map_harness_event(ev: &Event) -> Option<LocalTurnEvent> {
             if chunk.is_empty() {
                 None
             } else {
-                Some(LocalTurnEvent::TextDelta { delta: chunk })
+                Some(RunnerTurnEvent::TextDelta { delta: chunk })
             }
         }
         EventBody::Thinking { text } => {
             if text.is_empty() {
                 None
             } else {
-                Some(LocalTurnEvent::ThinkingDelta { delta: text })
+                Some(RunnerTurnEvent::ThinkingDelta { delta: text })
             }
         }
-        EventBody::ToolCall(tc) => Some(LocalTurnEvent::ToolCall {
+        EventBody::ToolCall(tc) => Some(RunnerTurnEvent::ToolCall {
             call_id: tc.id,
             tool: tc.tool,
             input: tc.input,
         }),
-        EventBody::ToolResult(tr) => Some(LocalTurnEvent::ToolResult {
+        EventBody::ToolResult(tr) => Some(RunnerTurnEvent::ToolResult {
             call_id: tr.id,
             tool: tr.tool,
             output: serde_json::Value::String(tr.output),
             is_error: tr.is_error,
         }),
-        EventBody::Usage(u) => Some(LocalTurnEvent::Usage {
-            usage: LocalTurnUsage {
+        EventBody::Usage(u) => Some(RunnerTurnEvent::Usage {
+            usage: RunnerTurnUsage {
                 input_tokens: u.input_tokens,
                 output_tokens: u.output_tokens,
                 cache_read_tokens: u.cached_tokens.unwrap_or(0),
@@ -1522,26 +1522,26 @@ fn map_harness_event(ev: &Event) -> Option<LocalTurnEvent> {
                 cost_usd: u.cost_usd.unwrap_or(0.0),
             },
         }),
-        EventBody::Error { message } => Some(LocalTurnEvent::Error { message }),
+        EventBody::Error { message } => Some(RunnerTurnEvent::Error { message }),
         EventBody::HarnessStarted {
             harness,
             model,
             session_id,
-        } => Some(LocalTurnEvent::Lifecycle {
+        } => Some(RunnerTurnEvent::Lifecycle {
             state: "harness_started".to_string(),
             detail: Some(format!(
                 "harness={harness} model={model} session_id={session_id}"
             )),
         }),
-        EventBody::HarnessNotice { code, message } => Some(LocalTurnEvent::Lifecycle {
+        EventBody::HarnessNotice { code, message } => Some(RunnerTurnEvent::Lifecycle {
             state: format!("notice:{code}"),
             detail: Some(message),
         }),
-        EventBody::Activity { phase, detail } => Some(LocalTurnEvent::Lifecycle {
+        EventBody::Activity { phase, detail } => Some(RunnerTurnEvent::Lifecycle {
             state: format!("activity:{}", phase.as_str()),
             detail,
         }),
-        EventBody::ReplyBlock { kind } => Some(LocalTurnEvent::Lifecycle {
+        EventBody::ReplyBlock { kind } => Some(RunnerTurnEvent::Lifecycle {
             state: format!("reply_block:{kind}"),
             detail: None,
         }),
@@ -1550,7 +1550,7 @@ fn map_harness_event(ev: &Event) -> Option<LocalTurnEvent> {
                 .into_iter()
                 .filter_map(|s| serde_json::to_value(s).ok())
                 .collect();
-            Some(LocalTurnEvent::PlanUpdate { steps: vals })
+            Some(RunnerTurnEvent::PlanUpdate { steps: vals })
         }
     }
 }
@@ -1655,7 +1655,7 @@ impl TurnExecutor for ProcessTurnExecutor {
                 }
             }
 
-            let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+            let _ = ctx.event_tx.send(RunnerTurnEvent::Lifecycle {
                 state: "workspace_ready".to_string(),
                 detail: Some(workspace_dir.to_string_lossy().into_owned()),
             });

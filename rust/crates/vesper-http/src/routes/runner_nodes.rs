@@ -1709,11 +1709,11 @@ mod tests {
     use tower::ServiceExt as _;
     use vesper_core::blob;
     use vesper_db::testdb::{self, TestDb};
-    use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
     use vesper_proto::runner_node::{
         NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
         TurnEventItem,
     };
+    use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
     use vesper_realtime::companion::mint_device_token;
     use vesper_realtime::hub::Hub;
     use vesper_runner::agents::store::{CreateAgentParams, create_agent};
@@ -2055,7 +2055,7 @@ mod tests {
             batch_seq: 1,
             items: vec![TurnEventItem::new(
                 1,
-                LocalTurnEvent::TextDelta {
+                RunnerTurnEvent::TextDelta {
                     delta: "Working...".into(),
                 },
             )],
@@ -2080,11 +2080,11 @@ mod tests {
             lease_id,
             session_id: Some("sess-mesh-1".into()),
             exit_code: Some(0),
-            usage: LocalTurnUsage {
+            usage: RunnerTurnUsage {
                 input_tokens: 250,
                 output_tokens: 120,
                 cost_usd: 0.01,
-                ..LocalTurnUsage::default()
+                ..RunnerTurnUsage::default()
             },
             final_text: "Ticket solved cleanly.".into(),
             checkpoint_branch: Some("vesper/cp/mesh-1".into()),
@@ -2214,7 +2214,7 @@ mod tests {
                 lease_id: "lease-1".into(),
                 session_id: None,
                 exit_code: Some(1),
-                usage: LocalTurnUsage::default(),
+                usage: RunnerTurnUsage::default(),
                 final_text: String::new(),
                 checkpoint_branch: None,
                 error: Some("repository setup exited 1".into()),
@@ -2687,7 +2687,7 @@ mod tests {
                 lease_id: "lease-fail-1".into(),
                 session_id: Some("sess-1".into()),
                 exit_code: Some(1),
-                usage: LocalTurnUsage::default(),
+                usage: RunnerTurnUsage::default(),
                 final_text: "Cleanup finished on branch refactor/three-plane-cleanup.".into(),
                 checkpoint_branch: Some("refs/vesper/checkpoints/chat/abc".into()),
                 error: Some("microVM harness exited with code 1".into()),
@@ -2787,7 +2787,7 @@ mod tests {
                 lease_id: "lease-resume-1".into(),
                 session_id: None,
                 exit_code: Some(1),
-                usage: LocalTurnUsage::default(),
+                usage: RunnerTurnUsage::default(),
                 final_text: String::new(),
                 checkpoint_branch: None,
                 error: Some(

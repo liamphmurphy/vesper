@@ -90,8 +90,9 @@ gen-icons: ## Regenerate macOS AppIcon.icns and menu bar tray template PNGs via 
 lint-macos: ## Check macOS/iOS Swift entrypoints, VesperCore Rust-boundary & LOC ratchet, and script policy
 	@$(XTASK) lint-macos
 
-lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
+lint-rust: ## Run cargo fmt --check, clippy, and the vesper-node zero-DB dependency guard
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+	@$(XTASK) check-node-deps
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
 check-rust-sql: ## Check every Rust SQL literal against the migrated schema (needs TEST_DATABASE_URL)

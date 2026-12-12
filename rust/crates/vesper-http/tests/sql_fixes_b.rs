@@ -1,5 +1,5 @@
 //! DB-backed HTTP tests for queries that referenced columns or tables the
-//! schema does not have (library_spaces.rs, dev_phase2.rs).
+//! schema does not have (library_spaces.rs, dev_workbench.rs).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
