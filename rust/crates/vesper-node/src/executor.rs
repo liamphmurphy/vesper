@@ -355,11 +355,30 @@ impl ProcessTurnExecutor {
                 })
                 .collect();
             let model_str = spec.model.clone().unwrap_or_default();
+            let mut harness_options = BTreeMap::new();
+            if let Some(effort) = spec
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                harness_options.insert("effort".to_string(), effort.to_string());
+            }
             let resolved = Resolved {
                 harness: kind.as_str().to_string(),
                 model: model_str.clone(),
                 scopes: resolved_scopes,
+                harness_options,
                 ..Resolved::default()
+            };
+            // Keep `config_tag` empty on main turns (seq > 0) so harnesses like
+            // Antigravity write into the persistent `$HOME` and can resume
+            // conversations on follow-up turns; isolate subagents (seq == 0)
+            // sharing the workspace concurrently.
+            let config_tag = if spec.seq == 0 && !spec.turn_id.trim().is_empty() {
+                format!("subagent-{}", spec.turn_id.trim())
+            } else {
+                String::new()
             };
             let turn = HarnessTurn {
                 spec: resolved,
@@ -367,7 +386,7 @@ impl ProcessTurnExecutor {
                 session_id: spec.resume_session_id.clone().unwrap_or_default(),
                 images: image_attachments,
                 system_append: spec.system_append.clone().unwrap_or_default(),
-                config_tag: spec.turn_id.clone(),
+                config_tag,
             };
 
             let inv = adapter
@@ -897,6 +916,34 @@ impl ProcessTurnExecutor {
             };
         }
 
+        let repo_dir = match payload
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && *d != ".")
+        {
+            Some(dir) => match resolve_repo_target_dir(&workspace_dir, dir) {
+                Ok(d) => d,
+                Err(err) => {
+                    return TurnJobResult {
+                        job_id: req.job_id,
+                        run_id: req.run_id,
+                        kind: TurnJobKind::PrGate,
+                        ok: false,
+                        result: serde_json::Value::Null,
+                        error: Some(err.to_string()),
+                    };
+                }
+            },
+            None => workspace_dir.clone(),
+        };
+
+        let checks = if payload.checks.is_empty() && payload.op.as_deref() != Some("infer") {
+            load_checks_from_gates_yaml(&repo_dir).await
+        } else {
+            payload.checks
+        };
+
         let cache_dir = self.cache_dir();
         let scratch_root = self.scratch_root();
         let _ = fs::create_dir_all(&cache_dir).await;
@@ -907,7 +954,7 @@ impl ProcessTurnExecutor {
 
         if payload.clean_worktree {
             let started = Instant::now();
-            match check_git_clean_worktree(&workspace_dir, &payload.env, &cancel).await {
+            match check_git_clean_worktree(&repo_dir, &payload.env, &cancel).await {
                 Ok((passed, exit_code, output)) => {
                     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
                     if !passed {
@@ -934,7 +981,7 @@ impl ProcessTurnExecutor {
             }
         }
 
-        for check in payload.checks {
+        for check in checks {
             if cancel.is_cancelled() {
                 return TurnJobResult {
                     job_id: req.job_id,
@@ -1197,6 +1244,7 @@ impl ProcessTurnExecutor {
             &repo_dir,
             &remote,
             &branch,
+            payload.staging_ref.as_deref(),
             payload.force,
             cred_guard.env(),
             &cancel,
@@ -1259,15 +1307,19 @@ struct SubagentJobPayload {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct PrGateCheckSpec {
-    name: String,
-    command: String,
+pub(crate) struct PrGateCheckSpec {
+    pub(crate) name: String,
+    pub(crate) command: String,
     #[serde(default)]
-    timeout_secs: Option<u64>,
+    pub(crate) timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct PrGateJobPayload {
+    #[serde(default)]
+    op: Option<String>,
+    #[serde(default)]
+    directory: Option<String>,
     #[serde(default)]
     clean_worktree: bool,
     #[serde(default)]
@@ -1285,6 +1337,8 @@ struct PushStageJobPayload {
     #[serde(default)]
     remote: Option<String>,
     #[serde(default)]
+    staging_ref: Option<String>,
+    #[serde(default)]
     force: bool,
     #[serde(default)]
     target_dir: Option<String>,
@@ -1292,6 +1346,139 @@ struct PushStageJobPayload {
     env: BTreeMap<String, String>,
     #[serde(default)]
     credentials: PreparedCredentialBundle,
+}
+
+fn parse_simple_timeout_secs(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<u64>() {
+        return (n > 0).then_some(n);
+    }
+    if let Some(m) = s.strip_suffix('m').and_then(|v| v.parse::<u64>().ok()) {
+        return (m > 0).then_some(m.saturating_mul(60));
+    }
+    if let Some(sec) = s.strip_suffix('s').and_then(|v| v.parse::<u64>().ok()) {
+        return (sec > 0).then_some(sec);
+    }
+    if let Some(h) = s.strip_suffix('h').and_then(|v| v.parse::<u64>().ok()) {
+        return (h > 0).then_some(h.saturating_mul(3600));
+    }
+    None
+}
+
+async fn load_checks_from_gates_yaml(repo_dir: &Path) -> Vec<PrGateCheckSpec> {
+    let path = repo_dir.join(".vesper/gates.yaml");
+    let raw = match fs::read_to_string(&path).await {
+        Ok(s) => s,
+        Err(_) => match fs::read_to_string(repo_dir.join(".vesper/gates.yml")).await {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        },
+    };
+    parse_checks_from_gates_yaml(&raw)
+}
+
+pub(crate) fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    // Schema v2: top-level `checks: [{ id, name, run, dir, timeout }]`
+    if let Some(checks) = doc.get("checks").and_then(serde_yaml::Value::as_sequence) {
+        for (idx, item) in checks.iter().enumerate() {
+            let run_cmd = item
+                .get("run")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if run_cmd.is_empty() {
+                continue;
+            }
+            let name = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("check-{}", idx + 1));
+            let dir = item
+                .get("dir")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && *d != ".");
+            let command = match dir {
+                Some(d) => format!("cd {d} && {run_cmd}"),
+                None => run_cmd.to_owned(),
+            };
+            let timeout_secs = item
+                .get("timeout_seconds")
+                .and_then(serde_yaml::Value::as_u64)
+                .filter(|&s| s > 0)
+                .or_else(|| {
+                    item.get("timeout")
+                        .and_then(serde_yaml::Value::as_str)
+                        .and_then(parse_simple_timeout_secs)
+                });
+            out.push(PrGateCheckSpec {
+                name,
+                command,
+                timeout_secs,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    // Schema v1: `commands: { build, lint, tests, codegen }`
+    if let Some(commands) = doc.get("commands").and_then(serde_yaml::Value::as_mapping) {
+        for group in ["build", "lint", "tests", "codegen"] {
+            let Some(seq) = commands
+                .get(serde_yaml::Value::String(group.to_string()))
+                .and_then(serde_yaml::Value::as_sequence)
+            else {
+                continue;
+            };
+            for (idx, item) in seq.iter().enumerate() {
+                let run_cmd = item
+                    .get("run")
+                    .and_then(serde_yaml::Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if run_cmd.is_empty() {
+                    continue;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(serde_yaml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| format!("{group}-{}", idx + 1));
+                let dir = item
+                    .get("dir")
+                    .and_then(serde_yaml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty() && *d != ".");
+                let command = match dir {
+                    Some(d) => format!("cd {d} && {run_cmd}"),
+                    None => run_cmd.to_owned(),
+                };
+                let timeout_secs = item
+                    .get("timeout_seconds")
+                    .and_then(serde_yaml::Value::as_u64)
+                    .filter(|&s| s > 0);
+                out.push(PrGateCheckSpec {
+                    name,
+                    command,
+                    timeout_secs,
+                });
+            }
+        }
+    }
+    out
 }
 
 fn map_harness_event(ev: &Event) -> Option<LocalTurnEvent> {

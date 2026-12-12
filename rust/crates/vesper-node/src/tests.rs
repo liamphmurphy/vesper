@@ -2006,3 +2006,128 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
     client_task.await.expect("join").expect("shutdown");
     cp_task.abort();
 }
+
+#[test]
+fn parse_checks_from_gates_yaml_supports_v1_and_v2() {
+    let v2 = r#"
+version: 2
+checks:
+  - id: rust-lint
+    name: Rust fmt & clippy
+    run: make lint-rust
+    timeout: 15m
+  - id: sub-check
+    run: cargo test
+    dir: rust
+    timeout: 90s
+"#;
+    let checks_v2 = crate::executor::parse_checks_from_gates_yaml(v2);
+    assert_eq!(checks_v2.len(), 2);
+    assert_eq!(checks_v2[0].name, "Rust fmt & clippy");
+    assert_eq!(checks_v2[0].command, "make lint-rust");
+    assert_eq!(checks_v2[0].timeout_secs, Some(900));
+    assert_eq!(checks_v2[1].name, "sub-check");
+    assert_eq!(checks_v2[1].command, "cd rust && cargo test");
+    assert_eq!(checks_v2[1].timeout_secs, Some(90));
+
+    let v1 = r#"
+commands:
+  lint:
+    - name: Clippy
+      run: cargo clippy
+      timeout_seconds: 120
+  tests:
+    - run: cargo test
+"#;
+    let checks_v1 = crate::executor::parse_checks_from_gates_yaml(v1);
+    assert_eq!(checks_v1.len(), 2);
+    assert_eq!(checks_v1[0].name, "Clippy");
+    assert_eq!(checks_v1[0].timeout_secs, Some(120));
+    assert_eq!(checks_v1[1].name, "tests-1");
+    assert_eq!(checks_v1[1].command, "cargo test");
+}
+
+#[tokio::test]
+async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bare_remote = tmp.path().join("remote.git");
+    git_sync(
+        tmp.path(),
+        &["init", "--bare", bare_remote.to_str().unwrap()],
+    );
+
+    let exec_cfg = ProcessTurnExecutorConfig::from_env(tmp.path().join("node-data"));
+    let executor = ProcessTurnExecutor::new(exec_cfg, None);
+    let ws = executor
+        .workspace_dir_for_run("run-gates-yaml-1")
+        .expect("ws dir");
+    std::fs::create_dir_all(ws.join(".vesper")).expect("mkdir .vesper");
+    git_sync(&ws, &["init", "-b", "main"]);
+    git_sync(&ws, &["config", "user.name", "Test"]);
+    git_sync(&ws, &["config", "user.email", "test@vesper.test"]);
+    git_sync(
+        &ws,
+        &["remote", "add", "origin", bare_remote.to_str().unwrap()],
+    );
+    std::fs::write(
+        ws.join(".vesper/gates.yaml"),
+        "version: 2\nchecks:\n  - id: echo-ok\n    name: Echo OK\n    run: echo gate-ok\n",
+    )
+    .expect("write gates.yaml");
+    git_sync(&ws, &["add", "."]);
+    git_sync(&ws, &["commit", "-m", "init"]);
+    git_sync(&ws, &["checkout", "-b", "feat/staged"]);
+    std::fs::write(ws.join("hello.txt"), "hi\n").expect("write");
+    git_sync(&ws, &["add", "."]);
+    git_sync(&ws, &["commit", "-m", "feat"]);
+
+    let cancel = CancellationToken::new();
+    let gate_res = executor
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-yaml-1".into(),
+                run_id: "run-gates-yaml-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::PrGate,
+                payload: serde_json::json!({
+                    "op": "run",
+                    "clean_worktree": true,
+                    "checks": [],
+                }),
+            },
+            cancel.clone(),
+        )
+        .await;
+    assert!(gate_res.ok, "gate failed: {:?}", gate_res.error);
+    let checks = gate_res.result["checks"].as_array().expect("checks array");
+    assert_eq!(
+        checks.len(),
+        2,
+        "expected clean_worktree + Echo OK: {checks:?}"
+    );
+    assert_eq!(checks[1]["name"], "Echo OK");
+    assert_eq!(checks[1]["passed"], true);
+
+    let push_res = executor
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-stage-ref-1".into(),
+                run_id: "run-gates-yaml-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::PushStage,
+                payload: serde_json::json!({
+                    "branch": "feat/staged",
+                    "remote": "origin",
+                    "staging_ref": "refs/vesper/staging/test-123",
+                }),
+            },
+            cancel,
+        )
+        .await;
+    assert!(push_res.ok, "push_stage failed: {:?}", push_res.error);
+    let staged_sha = git_sync(&bare_remote, &["rev-parse", "refs/vesper/staging/test-123"]);
+    assert_eq!(
+        push_res.result["head_sha"].as_str(),
+        Some(staged_sha.as_str())
+    );
+}

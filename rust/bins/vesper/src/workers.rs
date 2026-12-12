@@ -1665,6 +1665,8 @@ async fn dispatch_mid_turn_jobs(
             turn_id: turn_id.map(|t| t.to_string()),
             kind: TurnJobKind::PushStage,
             payload: json!({
+                "push_request_id": pr_id.to_string(),
+                "repo_url": repo_url,
                 "branch": branch,
                 "remote": "origin",
                 "force": false,
@@ -1775,6 +1777,8 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
 
     json!({
         "op": op,
+        "params": params,
+        "directory": base_dir,
         "clean_worktree": clean_worktree,
         "checks": checks,
         "env": BTreeMap::<String, String>::new(),
@@ -3122,9 +3126,22 @@ async fn fail_non_retryable_turn(
     reason: &str,
 ) {
     let _ = qr::finish_turn(pool, turn_id, Some(1), None, &json!({})).await;
-    let _ = qruns::set_run_state(pool, run.id, "failed", None, Some(reason)).await;
     if let Ok(Some(chat)) = qruns::chat_session_of_run(pool, run.id).await {
-        let _ = qc::set_chat_run_state(pool, chat.id, Some(run.id), "idle").await;
+        let _ = sqlx::query(
+            "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id, run_turn_id) \
+             SELECT $1, (SELECT coalesce(max(seq), 0) + 1 FROM chat_messages WHERE session_id = $1), \
+                    'system', $2, $3, $4",
+        )
+        .bind(chat.id)
+        .bind(reason)
+        .bind(run.id)
+        .bind(turn_id)
+        .execute(pool)
+        .await;
+        let _ = qruns::set_run_state(pool, run.id, "waiting", Some("human_reply"), None).await;
+        let _ = qc::set_chat_run_state(pool, chat.id, Some(run.id), "failed").await;
+    } else {
+        let _ = qruns::set_run_state(pool, run.id, "failed", None, Some(reason)).await;
     }
 }
 
@@ -4112,6 +4129,31 @@ mod tests {
 
         bg_cancel.cancel();
         workers.stop().await;
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn build_pr_gate_job_payload_preserves_op_params_and_directory() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let params = json!({
+            "repository": "https://github.com/acme/repo.git",
+            "directory": "services/api",
+            "branch": "fix/gates",
+            "title": "Fix gates",
+            "body": "Details",
+            "draft": false,
+            "user_id": Uuid::new_v4().to_string(),
+        });
+        let payload = build_pr_gate_job_payload(&db.pool, "run", &params).await;
+        assert_eq!(payload["op"], "run");
+        assert_eq!(payload["directory"], "services/api");
+        assert_eq!(payload["clean_worktree"], true);
+        assert_eq!(payload["params"]["branch"], "fix/gates");
+        assert_eq!(payload["params"]["title"], "Fix gates");
         db.close().await;
     }
 }

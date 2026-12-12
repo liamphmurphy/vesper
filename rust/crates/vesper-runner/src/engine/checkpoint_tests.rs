@@ -622,3 +622,37 @@ fn largest_unsaved_files_script_lists_unpushed_blobs() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines, ["20000 out dir/huge.bin", "2 small.txt"], "{out}");
 }
+
+#[tokio::test]
+async fn checkpoint_live_chat_turn_pushes_checkpoint_and_records_work_branches() {
+    let Some(e) = setup().await else { return };
+    let (chat_id, run) = ended_chat(&e).await;
+    let run = grant_repo_write(&e, &run).await;
+    let (origin, checkout) = app_checkout(&e, &run);
+    let url = origin.to_str().unwrap();
+    qrepo::attach_chat_repository(&e.pool, chat_id, url, ".vesper-run/repos/app")
+        .await
+        .unwrap();
+    // Make an uncommitted change on a work branch (and also a pushed work branch).
+    git(
+        &checkout,
+        &["checkout", "-q", "-b", "refactor/three-plane-cleanup"],
+    );
+    std::fs::write(checkout.join("cleanup.txt"), "wip\n").unwrap();
+
+    let cp = e
+        .runner
+        .checkpoint_live_chat_turn(&e.ctx.cancel, run.id)
+        .await;
+    assert!(cp.checkpoint_error.is_none(), "{cp:?}");
+    let branch = cp
+        .checkpoint_branch
+        .expect("live turn must push checkpoint branch");
+    assert!(cp.commit_sha.is_some());
+    let row = run_row(&e, run.id).await;
+    assert_eq!(row.checkpoint_branch.as_deref(), Some(branch.as_str()));
+    let repos = qrepo::chat_repositories(&e.pool, chat_id).await.unwrap();
+    let repo = repos.iter().find(|r| r.repo_url == url).unwrap();
+    assert_eq!(repo.checkpoint_branch.as_deref(), Some(branch.as_str()));
+    e.finish().await;
+}

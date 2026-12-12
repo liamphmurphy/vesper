@@ -1791,3 +1791,35 @@ async fn tier1_base_is_current_blocks_branch_behind_origin_main() {
     let _ = std::fs::remove_dir_all(&origin_dir);
     e.finish().await;
 }
+
+#[tokio::test]
+async fn execute_pr_gate_job_for_node_runs_checked_in_gates_yaml() {
+    let Some(e) = setup().await else { return };
+    let yaml = "version: 1
+commands:
+  lint:
+    - name: Echo Lint
+      run: echo lint-passed
+";
+    let (c, _ws, _base, head) = gated_repo_with(&e, yaml).await;
+    let params = json!({
+        "branch": BRANCH,
+        "policy": {"preset": "custom", "lint": true},
+    });
+    let cache = Arc::new(PrGateTier2Cache::default());
+    let val = e
+        .runner
+        .execute_pr_gate_job_for_node(&e.ctx.cancel, c.run.id, "run", &params, Some(cache))
+        .await
+        .expect("execute_pr_gate_job_for_node");
+    let rep: Report = serde_json::from_value(val).expect("Report JSON");
+    assert_eq!(rep.head_sha, head);
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    let lint = rep
+        .checks
+        .iter()
+        .find(|g| g.id == GATE_LINT)
+        .expect("lint gate check");
+    assert_eq!(lint.status, STATUS_PASSED);
+    e.finish().await;
+}

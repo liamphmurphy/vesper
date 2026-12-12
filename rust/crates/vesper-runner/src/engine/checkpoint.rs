@@ -183,6 +183,14 @@ for f in * .[!.]* ..?*; do
   case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents) ;; *) printf '%s\n' "$f" ;; esac
 done"#;
 
+/// Outcome of an end-of-turn live chat checkpoint on the Node Link path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveChatCheckpoint {
+    pub checkpoint_branch: Option<String>,
+    pub commit_sha: Option<String>,
+    pub checkpoint_error: Option<String>,
+}
+
 impl Runner {
     /// Runs a script in a run's workspace and returns its combined output,
     /// redacted of `env`'s values. It is killed after [`SCRIPT_TIMEOUT`] or
@@ -302,6 +310,163 @@ impl Runner {
             .map_err(AppError::internal)?;
         let (output, code, err) = capture_process(ctx, proc.as_ref()).await;
         Ok((redact(&output, env), code, err))
+    }
+
+    /// Refreshes a coding chat's `work_branches` and checkpoints any unsaved
+    /// git work on the host at the end of a Node Link turn (even when the
+    /// harness exited non-zero), so work and branch state are never lost.
+    pub async fn checkpoint_live_chat_turn(
+        &self,
+        cancel: &tokio_util::sync::CancellationToken,
+        run_id: Uuid,
+    ) -> LiveChatCheckpoint {
+        let ctx = Ctx::new(cancel.clone());
+        let Ok(c) = self.load(run_id).await else {
+            return LiveChatCheckpoint::default();
+        };
+        if c.run.purpose != PURPOSE_CHAT || c.chat_id.is_nil() {
+            return LiveChatCheckpoint::default();
+        }
+        if !allowed_scope(&c.spec, "repo:write") {
+            return LiveChatCheckpoint::default();
+        }
+
+        // Always record pushed/created work branches before checkpointing.
+        let repo_branches = self.chat_repository_branches(&ctx, &c).await;
+        if !repo_branches.is_empty() {
+            for (url, branches) in &repo_branches {
+                let _ = qrepo::save_repository_branches(&self.pool, branches, c.chat_id, url).await;
+            }
+            let _ = qrepo::refresh_chat_repository_branches(&self.pool, c.chat_id).await;
+        }
+
+        let id = run_id.to_string();
+        let _unlock = self.wt_lock(&id).await;
+        if let Ok(false) = self.backend.has_workspace(&ctx.cancel, &id).await {
+            return LiveChatCheckpoint::default();
+        }
+
+        let Ok(repos) = cancellable(&ctx, async {
+            qrepo::chat_repositories(&self.pool, c.chat_id)
+                .await
+                .map_err(db)
+        })
+        .await
+        else {
+            return LiveChatCheckpoint::default();
+        };
+        if repos.is_empty() {
+            return LiveChatCheckpoint::default();
+        }
+
+        let mut env = HashMap::new();
+        for (name, key) in [("git:pat", "GH_TOKEN"), ("git:ssh", SSH_KEY_ENV)] {
+            let Some(secrets) = &self.secrets else {
+                continue;
+            };
+            match secrets.reveal(c.run.workspace_id, name).await {
+                Ok(v) => {
+                    env.insert(key.to_string(), v);
+                }
+                Err(AppError::NotFound | AppError::NoSecretsKey(_)) => {}
+                Err(e) => {
+                    let err = self.checkpoint_failed(&ctx, &c.run, e).await;
+                    return LiveChatCheckpoint {
+                        checkpoint_error: Some(err.to_string()),
+                        ..LiveChatCheckpoint::default()
+                    };
+                }
+            }
+        }
+        let token = env.get("GH_TOKEN").cloned().unwrap_or_default();
+        let mut out_cp = LiveChatCheckpoint::default();
+
+        for repo in &repos {
+            let digest = hex::encode(Sha256::digest(repo.repo_url.as_bytes()));
+            let key = format!("chat/{}", digest.get(..16).unwrap_or(&digest));
+            let branch = checkpoint_ref(&key, c.run.id);
+            let out = match self
+                .push_chat_checkpoint(&ctx, &c.run, c.chat_id, repo, &branch, &env)
+                .await
+            {
+                Ok(out) => out,
+                Err(e) => {
+                    let err = self.checkpoint_failed(&ctx, &c.run, e).await;
+                    out_cp.checkpoint_error = Some(err.to_string());
+                    continue;
+                }
+            };
+            if out.contains("vesper-checkpoint-absent") {
+                continue;
+            }
+            let meta = parse_checkpoint_meta(&out);
+            let mut checkpoint = None;
+            if out.contains(CHECKPOINT_PUSHED) {
+                checkpoint = Some(branch.clone());
+                out_cp.checkpoint_branch = Some(branch.clone());
+                if !meta.commit_sha.is_empty() {
+                    out_cp.commit_sha = Some(meta.commit_sha.clone());
+                }
+                let p = RecordRunCheckpointParams {
+                    workspace_id: c.run.workspace_id,
+                    run_id: Some(c.run.id),
+                    chat_id: Some(c.chat_id),
+                    repo_url: &repo.repo_url,
+                    branch: &branch,
+                    commit_sha: Some(meta.commit_sha.as_str()).filter(|s| !s.is_empty()),
+                    tree_sha: Some(meta.tree_sha.as_str()).filter(|s| !s.is_empty()),
+                    source_branch: &meta.source_branch,
+                    has_uncommitted: meta.has_uncommitted,
+                };
+                if let Err(e) = cancellable(&ctx, async {
+                    record_run_checkpoint(&self.pool, &p).await.map_err(db)
+                })
+                .await
+                {
+                    let err = self.checkpoint_failed(&ctx, &c.run, e).await;
+                    out_cp.checkpoint_error = Some(err.to_string());
+                    continue;
+                }
+                self.event(
+                    &ctx,
+                    c.run.id,
+                    "lifecycle",
+                    json!({"state": "checkpoint_pushed", "repo": repo.repo_url, "branch": branch}),
+                )
+                .await;
+            }
+            let _ = cancellable(&ctx, async {
+                qrepo::set_repository_checkpoint(
+                    &self.pool,
+                    c.chat_id,
+                    &repo.repo_url,
+                    checkpoint.as_deref(),
+                )
+                .await
+                .map_err(db)
+            })
+            .await;
+            if checkpoint.is_none() && !token.is_empty() {
+                self.cleanup_chat_checkpoints_from_prs(
+                    &ctx,
+                    c.chat_id,
+                    &repo.repo_url,
+                    &token,
+                    Some(c.run.id),
+                )
+                .await;
+            }
+        }
+
+        if let Some(saved) = out_cp.checkpoint_branch.as_deref() {
+            let _ = cancellable(&ctx, async {
+                qr::set_run_checkpoint(&self.pool, Some(saved), c.run.id)
+                    .await
+                    .map_err(db)
+            })
+            .await;
+        }
+        out_cp
     }
 
     /// Saves a run's unsaved work before its workspace is given up. Runs with
