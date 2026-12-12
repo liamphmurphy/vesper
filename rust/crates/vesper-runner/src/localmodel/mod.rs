@@ -10,10 +10,16 @@
 //! one place. `service.go`, which needs Postgres and the secrets box, lives
 //! in this module.
 
+pub mod locality;
 mod service;
 #[cfg(test)]
 mod tests;
 
+pub use locality::{
+    LocalModelLocality, MeshLocalModelOffer, classify_provider_locality,
+    discover_mesh_local_models, is_edge_loopback_url, is_private_mesh_url, is_private_tailnet_url,
+    parse_inference_capability, validate_local_only_privacy_target, validate_local_only_provider,
+};
 pub use service::{
     CatalogModel, PatchProviderInput, PrivacyLockItem, PrivacyLocks, Provider, Service,
     UpsertProviderInput, valid_kind,
