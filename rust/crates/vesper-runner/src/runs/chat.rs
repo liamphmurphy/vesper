@@ -256,17 +256,21 @@ pub(crate) async fn chat_caps(
     // grants a shell; GitHub credentials decide repository access.
     let code = p.can_code;
     // ConnectorsForPersona (connectors.sql): what this persona may use; a
-    // chat's list, when it has one, narrows it.
+    // chat's list, when it has one, narrows it, and Space bindings filter
+    // Space-scoped plugins to their bound Spaces.
     let connectors: Vec<String> = sqlx::query_scalar(
         "SELECT c.slug FROM connectors c JOIN connector_personas cp ON cp.connector_id = c.id
          WHERE c.workspace_id = $1 AND c.user_id = $2 AND cp.persona_id = $3
            AND ($4::uuid[] IS NULL OR c.id = ANY($4::uuid[]))
+           AND (c.space_ids IS NULL OR cardinality(c.space_ids) = 0
+                OR ($5::uuid IS NOT NULL AND $5::uuid = ANY(c.space_ids)))
          ORDER BY c.slug",
     )
     .bind(chat.workspace_id)
     .bind(chat.created_by)
     .bind(p.id)
     .bind(chat.connector_ids.as_deref())
+    .bind(chat.space_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
