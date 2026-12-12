@@ -196,6 +196,24 @@ struct ChatConnectorApprovalCardView: View {
                 Text("\(who) wants to use \(approval.connectorName)")
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(p.text)
+                if approval.connectorKind == .desktopStdio {
+                    let host = (approval.hostName?.isEmpty == false) ? approval.hostName! : nil
+                    let badgeText = host.map { "Desktop \u{00B7} \($0)" } ?? "Desktop"
+                    Text(badgeText)
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.accent.opacity(0.12), in: Capsule())
+                } else if approval.connectorKind == .serverStdio {
+                    Text("Server")
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.surface, in: Capsule())
+                        .overlay(Capsule().stroke(p.border))
+                }
                 Spacer(minLength: 8)
                 TonePill(label: "Pending", tone: "human")
             }
@@ -250,10 +268,27 @@ struct ChatConnectorApprovalCardView: View {
         errorMessage = nil
         Task {
             defer { busy = false }
-            if decision != .deny, let system = context.window()?.app.system {
-                guard await system.confirmApproval(scope: .connectorApprovals) else {
-                    errorMessage = "Touch ID wasn\u{2019}t confirmed."
-                    return
+            if decision != .deny {
+                if approval.connectorKind == .desktopStdio {
+                    if TouchID.canPrompt() {
+                        guard await TouchID.authenticate(
+                            reason: "approve \(approval.connectorName) desktop tool \(approval.tool)",
+                            passwordFallback: true
+                        ) else {
+                            errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                            return
+                        }
+                    } else if let system = context.window()?.app.system {
+                        guard await system.confirmApproval(scope: .connectorApprovals) else {
+                            errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                            return
+                        }
+                    }
+                } else if let system = context.window()?.app.system {
+                    guard await system.confirmApproval(scope: .connectorApprovals) else {
+                        errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                        return
+                    }
                 }
             }
             do {
@@ -386,33 +421,92 @@ struct ChatConnectorProposalCardView: View {
 
     let proposal: API.ConnectorProposal
     @State private var token = ""
+    @State private var showCodeViewer = false
     @State private var busy = false
     @State private var errorMessage: String?
 
+    private var isManaged: Bool {
+        ConnectorDisplay.isManagedStdio(proposal.kind)
+            || proposal.sourceType == .scriptedBundle
+            || !(proposal.bundleFiles ?? [:]).isEmpty
+    }
+
+    private var isUpdate: Bool {
+        proposal.proposalKind == .update
+    }
+
+    private var headerTitle: String {
+        let who = proposal.proposedBy?.name ?? "Assistant"
+        if isUpdate {
+            return "\(who) wants to update \(proposal.name)"
+        }
+        if isManaged {
+            return "\(who) wants to deploy \(proposal.name)"
+        }
+        return "\(who) wants to add a connector: \(proposal.name)"
+    }
+
+    private var primaryButtonTitle: String {
+        if isUpdate { return "Approve Update" }
+        if isManaged { return "Approve & Deploy" }
+        return proposal.authKind == .oauth ? "Connect & sign in" : "Connect"
+    }
+
     var body: some View {
         let p = theme.palette
-        let who = proposal.proposedBy?.name ?? "Assistant"
-        let needsToken = proposal.authKind == .token
+        let needsToken = !isManaged && proposal.authKind == .token
+        let badgeLabel = ConnectorDisplay.proposalBadgeLabel(kind: proposal.kind, sourceType: proposal.sourceType)
+        let launchSummary = ConnectorDisplay.launchSpecSummaryLine(sourceType: proposal.sourceType, spec: proposal.launchSpec)
+        let capabilities = proposal.requestedCapabilities ?? []
+        let sha = (proposal.bundleSha256 ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let diff = (proposal.diffSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = proposal.bundleFiles ?? [:]
+        let hasInspectableCode = !diff.isEmpty || !files.isEmpty
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if let persona = proposal.proposedBy {
                     WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
                 } else {
-                    Image(systemName: "puzzlepiece.extension.fill")
+                    Image(systemName: isManaged ? "terminal.fill" : "puzzlepiece.extension.fill")
                         .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
                 }
-                Text("\(who) wants to add a connector: \(proposal.name)")
+                Text(headerTitle)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(p.text)
+                Text(badgeLabel)
+                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                    .foregroundStyle(proposal.kind == .desktopStdio ? p.accent : p.secondaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        proposal.kind == .desktopStdio ? p.accent.opacity(0.12) : p.surface,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(proposal.kind == .desktopStdio ? p.accent.opacity(0.35) : p.border)
+                    )
                 Spacer(minLength: 8)
-                TonePill(label: "Pending", tone: "human")
+                TonePill(label: isUpdate ? "Update" : "Pending", tone: "human")
             }
 
-            Text(proposal.url)
-                .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                .foregroundStyle(p.secondaryText)
-                .textSelection(.enabled)
+            if isManaged {
+                if let launchSummary, !launchSummary.isEmpty {
+                    Text(launchSummary)
+                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
+                        .textSelection(.enabled)
+                }
+            } else if !proposal.url.isEmpty {
+                Text(proposal.url)
+                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                    .foregroundStyle(p.secondaryText)
+                    .textSelection(.enabled)
+            }
 
             if !proposal.reason.isEmpty {
                 Text(proposal.reason)
@@ -420,13 +514,93 @@ struct ChatConnectorProposalCardView: View {
                     .foregroundStyle(p.secondaryText)
             }
 
+            if !capabilities.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Requested permissions")
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                    HStack(spacing: 6) {
+                        ForEach(capabilities, id: \.self) { cap in
+                            Text(cap)
+                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                .foregroundStyle(p.text)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(p.surface, in: Capsule())
+                                .overlay(Capsule().stroke(p.border))
+                        }
+                    }
+                }
+            }
+
+            if !sha.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                    Text("sha256: \(String(sha.prefix(16)))\u{2026}")
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                        .textSelection(.enabled)
+                }
+            }
+
+            if hasInspectableCode {
+                DisclosureGroup(
+                    isExpanded: $showCodeViewer,
+                    content: {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if !diff.isEmpty {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Diff Summary")
+                                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                                            .foregroundStyle(p.tertiaryText)
+                                        Text(diff)
+                                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                                            .foregroundStyle(p.text)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                ForEach(files.keys.sorted(), id: \.self) { path in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(path)
+                                            .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(p.accent)
+                                        Text(files[path] ?? "")
+                                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                                            .foregroundStyle(p.secondaryText)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            }
+                            .padding(8)
+                        }
+                        .frame(maxHeight: 220)
+                        .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
+                    },
+                    label: {
+                        Text(
+                            !diff.isEmpty
+                                ? "Inspect Diff & Source Files (\(files.count))"
+                                : "Inspect Source Files (\(files.count))"
+                        )
+                        .font(.system(size: theme.pointSize(.small), weight: .medium))
+                        .foregroundStyle(p.accent)
+                    }
+                )
+            }
+
             HStack(spacing: 8) {
                 if needsToken {
-                    SecureField("Paste bearer token…", text: $token)
+                    SecureField("Paste bearer token\u{2026}", text: $token)
                         .textFieldStyle(.roundedBorder)
                         .disabled(busy)
                 }
-                Button(proposal.authKind == .oauth ? "Connect & sign in" : "Connect") { connect() }
+                Button(primaryButtonTitle) { approve() }
                     .buttonStyle(.vesper(.approve))
                     .disabled(busy || (needsToken && token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 Button("Decline") { decline() }
@@ -445,25 +619,40 @@ struct ChatConnectorProposalCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
     }
 
-    private func connect() {
+    private func approve() {
         guard !busy else { return }
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if proposal.authKind == .token && trimmedToken.isEmpty { return }
+        if !isManaged && proposal.authKind == .token && trimmedToken.isEmpty { return }
         busy = true
         errorMessage = nil
         Task {
             defer { busy = false }
+            if proposal.kind == .desktopStdio {
+                if TouchID.canPrompt() {
+                    let actionWord = isUpdate ? "update" : "deploy"
+                    guard await TouchID.authenticate(
+                        reason: "\(actionWord) desktop plugin \(proposal.name)",
+                        passwordFallback: true
+                    ) else {
+                        errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                        return
+                    }
+                } else if let system = context.window()?.app.system {
+                    guard await system.confirmApproval(scope: .connectorApprovals) else {
+                        errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                        return
+                    }
+                }
+            }
             do {
-                let body = API.NewConnector(
-                    authKind: API.NewConnector.AuthKind(rawValue: proposal.authKind.rawValue),
-                    name: proposal.name,
-                    proposalId: proposal.id,
-                    token: proposal.authKind == .token ? trimmedToken : nil,
-                    url: proposal.url
+                let reqBody = API.ApproveConnectorProposalRequest(
+                    expectedSha256: proposal.bundleSha256,
+                    spaceIds: proposal.spaceIds,
+                    token: (!isManaged && proposal.authKind == .token) ? trimmedToken : nil
                 )
                 let created = try await context.store.mutate(
-                    API.createConnector(body: body),
-                    invalidating: QueryInvalidation(resources: ["chats", "connectors"])
+                    API.approveConnectorProposal(id: proposal.id, body: reqBody),
+                    invalidating: QueryInvalidation(resources: ["chats", "connectors", "inbox", "bootstrap"])
                 )
                 token = ""
                 if let authUrl = created.authorizeUrl, !authUrl.isEmpty {

@@ -519,7 +519,8 @@ actor ManagedPluginProcessRunner {
         payload: JSONValue,
         worktreePaths: [String: String]
     ) async throws -> JSONValue {
-        switch method {
+        let normalized = method.hasPrefix("plugin.") ? String(method.dropFirst("plugin.".count)) : method
+        switch normalized {
         case "probe":
             return try await handleProbe(payload: payload, worktreePaths: worktreePaths)
         case "call_tool":
@@ -545,7 +546,9 @@ actor ManagedPluginProcessRunner {
         payload: JSONValue,
         worktreePaths: [String: String]
     ) async throws -> JSONValue {
-        let connectorId = try requireString(payload, key: "connector_id")
+        let connectorId = payload["connector_id"]?.stringValue
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? "ephemeral-\(UUID().uuidString)"
         let slug = payload["slug"]?.stringValue ?? connectorId
         let alreadyRunning = processes[connectorId]?.process.isRunning == true
         let keepRunning = boolValue(payload["keep_running"]) ?? alreadyRunning
@@ -556,7 +559,34 @@ actor ManagedPluginProcessRunner {
             return .object(["tools": .array(tools)])
         }
 
-        let config = try parseLaunchConfig(payload: payload, connectorId: connectorId, slug: slug)
+        var config = try parseLaunchConfig(payload: payload, connectorId: connectorId, slug: slug)
+        if config.sourceType == "scripted_bundle",
+           config.bundleDir == nil,
+           let filesVal = payload["bundle_files"] ?? payload["files"],
+           case .object = filesVal
+        {
+            let files = try decodeFilesMap(from: filesVal)
+            for path in files.keys {
+                guard DesktopPluginLogic.validateBundleRelativePath(path) else {
+                    throw DesktopPluginError.invalidBundlePath(path)
+                }
+            }
+            let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: config.spec.wbSpec, files: files)
+            if let expectedSha = payload["bundle_sha256"]?.stringValue ?? payload["sha256"]?.stringValue,
+               !expectedSha.isEmpty,
+               actualSha != expectedSha
+            {
+                throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
+            }
+            let dir = try writeBundleFiles(connectorId: connectorId, sha256: actualSha, files: files)
+            config = LaunchConfig(
+                connectorId: config.connectorId,
+                slug: config.slug,
+                sourceType: config.sourceType,
+                spec: config.spec,
+                bundleDir: dir
+            )
+        }
         let variables = buildVariables(payload: payload, worktreePaths: worktreePaths)
         let proc = try await spawnAndInitialize(config: config, variables: variables)
         do {
@@ -579,9 +609,12 @@ actor ManagedPluginProcessRunner {
     ) async throws -> JSONValue {
         let connectorId = try requireString(payload, key: "connector_id")
         let slug = payload["slug"]?.stringValue ?? configs[connectorId]?.slug ?? connectorId
-        let toolName = payload["tool_name"]?.stringValue ?? payload["name"]?.stringValue ?? ""
+        let toolName = payload["tool"]?.stringValue
+            ?? payload["tool_name"]?.stringValue
+            ?? payload["name"]?.stringValue
+            ?? ""
         guard !toolName.isEmpty else {
-            throw DesktopPluginError.protocolError("call_tool requires tool_name")
+            throw DesktopPluginError.protocolError("call_tool requires tool")
         }
         let arguments = payload["arguments"] ?? .object([:])
         let variables = buildVariables(payload: payload, worktreePaths: worktreePaths)
@@ -660,7 +693,7 @@ actor ManagedPluginProcessRunner {
         var result: [String: JSONValue] = [
             "connector_id": .string(connectorId),
             "runtime_state": .string(currentState?.state ?? "stopped"),
-            "logs": .array(logValues),
+            "lines": .array(logValues),
         ]
         if let pid = currentState?.pid {
             result["pid"] = .int(pid)
@@ -693,7 +726,7 @@ actor ManagedPluginProcessRunner {
             }
         }
 
-        let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: spec, files: files)
+        let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: spec.wbSpec, files: files)
         guard actualSha == expectedSha else {
             throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
         }
@@ -736,7 +769,7 @@ actor ManagedPluginProcessRunner {
                     throw DesktopPluginError.invalidBundlePath(path)
                 }
             }
-            let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: spec, files: files)
+            let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: spec.wbSpec, files: files)
             guard actualSha == expectedSha else {
                 throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
             }
@@ -807,7 +840,7 @@ actor ManagedPluginProcessRunner {
 
         let resolved = try DesktopPluginLogic.resolveCommand(
             sourceType: config.sourceType,
-            spec: config.spec,
+            spec: config.spec.wbSpec,
             bundleDir: config.bundleDir,
             variables: variables
         )
