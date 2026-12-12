@@ -546,9 +546,9 @@ actor ManagedPluginProcessRunner {
         payload: JSONValue,
         worktreePaths: [String: String]
     ) async throws -> JSONValue {
-        let connectorId = payload["connector_id"]?.stringValue
+        let savedConnectorId = payload["connector_id"]?.stringValue
             .flatMap { $0.isEmpty ? nil : $0 }
-            ?? "ephemeral-\(UUID().uuidString)"
+        let connectorId = savedConnectorId ?? "ephemeral-\(UUID().uuidString)"
         let slug = payload["slug"]?.stringValue ?? connectorId
         let alreadyRunning = processes[connectorId]?.process.isRunning == true
         let keepRunning = boolValue(payload["keep_running"]) ?? alreadyRunning
@@ -559,48 +559,40 @@ actor ManagedPluginProcessRunner {
             return .object(["tools": .array(tools)])
         }
 
-        var config = try parseLaunchConfig(payload: payload, connectorId: connectorId, slug: slug)
-        if config.sourceType == "scripted_bundle",
-           config.bundleDir == nil,
-           let filesVal = payload["bundle_files"] ?? payload["files"],
-           case .object = filesVal
-        {
-            let files = try decodeFilesMap(from: filesVal)
-            for path in files.keys {
-                guard DesktopPluginLogic.validateBundleRelativePath(path) else {
-                    throw DesktopPluginError.invalidBundlePath(path)
-                }
+        // An unsaved spec gets a throwaway bundle copy; nothing launches from it again.
+        defer {
+            if savedConnectorId == nil, !keepRunning {
+                try? FileManager.default.removeItem(
+                    at: pluginsRootDir.appendingPathComponent(connectorId, isDirectory: true)
+                )
             }
-            let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: config.spec.wbSpec, files: files)
-            if let expectedSha = payload["bundle_sha256"]?.stringValue ?? payload["sha256"]?.stringValue,
-               !expectedSha.isEmpty,
-               actualSha != expectedSha
-            {
-                throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
-            }
-            let dir = try writeBundleFiles(connectorId: connectorId, sha256: actualSha, files: files)
-            config = LaunchConfig(
-                connectorId: config.connectorId,
-                slug: config.slug,
-                sourceType: config.sourceType,
-                spec: config.spec,
-                bundleDir: dir
-            )
         }
+        let config = try materializingBundle(
+            parseLaunchConfig(payload: payload, connectorId: connectorId, slug: slug),
+            payload: payload
+        )
         let variables = buildVariables(payload: payload, worktreePaths: worktreePaths)
         let proc = try await spawnAndInitialize(config: config, variables: variables)
         do {
             let tools = try await listTools(on: proc)
             if !keepRunning {
-                terminateProcess(connectorId: connectorId, reason: "Ephemeral probe complete")
+                stopProbeProcess(proc, reason: "Probe complete")
             }
             return .object(["tools": .array(tools)])
         } catch {
             if !keepRunning {
-                terminateProcess(connectorId: connectorId, reason: "Probe failed")
+                stopProbeProcess(proc, reason: "Probe failed")
             }
             throw error
         }
+    }
+
+    /// Stops the process a probe launched, unless another request picked it up
+    /// or replaced it while the probe waited: a saved connector's probe shares
+    /// its process slot with call_tool and restart.
+    private func stopProbeProcess(_ proc: ManagedProcess, reason: String) {
+        guard processes[proc.connectorId] === proc, proc.pendingRequests.isEmpty else { return }
+        terminateProcess(connectorId: proc.connectorId, reason: reason)
     }
 
     private func handleCallTool(
@@ -623,11 +615,14 @@ actor ManagedPluginProcessRunner {
         if let existing = processes[connectorId], existing.process.isRunning {
             proc = existing
         } else {
-            let config = try parseLaunchConfig(
-                payload: payload,
-                connectorId: connectorId,
-                slug: slug,
-                fallback: configs[connectorId]
+            let config = try materializingBundle(
+                parseLaunchConfig(
+                    payload: payload,
+                    connectorId: connectorId,
+                    slug: slug,
+                    fallback: configs[connectorId]
+                ),
+                payload: payload
             )
             proc = try await spawnAndInitialize(config: config, variables: variables)
         }
@@ -663,11 +658,14 @@ actor ManagedPluginProcessRunner {
         let slug = payload["slug"]?.stringValue ?? configs[connectorId]?.slug ?? connectorId
         terminateProcess(connectorId: connectorId, reason: "Restarting")
 
-        let config = try parseLaunchConfig(
-            payload: payload,
-            connectorId: connectorId,
-            slug: slug,
-            fallback: configs[connectorId]
+        let config = try materializingBundle(
+            parseLaunchConfig(
+                payload: payload,
+                connectorId: connectorId,
+                slug: slug,
+                fallback: configs[connectorId]
+            ),
+            payload: payload
         )
         let variables = buildVariables(payload: payload, worktreePaths: worktreePaths)
         let proc = try await spawnAndInitialize(config: config, variables: variables)
@@ -1204,6 +1202,43 @@ actor ManagedPluginProcessRunner {
     }
 
     // MARK: - Bundle Filesystem Helpers
+
+    /// Scripted bundles launch with their bundle directory as the working
+    /// directory, and `Process.run()` fails when it's missing. When the payload
+    /// carries the bundle's files and that directory isn't on disk (first launch
+    /// on this Mac, or the server sent only the hash), verify and write them, and
+    /// launch from where they landed.
+    private func materializingBundle(_ config: LaunchConfig, payload: JSONValue) throws -> LaunchConfig {
+        let bundleOnDisk = config.bundleDir.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        guard config.sourceType == "scripted_bundle",
+              !bundleOnDisk,
+              let filesVal = payload["bundle_files"] ?? payload["files"],
+              case .object = filesVal
+        else {
+            return config
+        }
+        let files = try decodeFilesMap(from: filesVal)
+        for path in files.keys {
+            guard DesktopPluginLogic.validateBundleRelativePath(path) else {
+                throw DesktopPluginError.invalidBundlePath(path)
+            }
+        }
+        let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: config.spec.wbSpec, files: files)
+        if let expectedSha = payload["bundle_sha256"]?.stringValue ?? payload["sha256"]?.stringValue,
+           !expectedSha.isEmpty,
+           actualSha != expectedSha
+        {
+            throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
+        }
+        let dir = try writeBundleFiles(connectorId: config.connectorId, sha256: actualSha, files: files)
+        return LaunchConfig(
+            connectorId: config.connectorId,
+            slug: config.slug,
+            sourceType: config.sourceType,
+            spec: config.spec,
+            bundleDir: dir
+        )
+    }
 
     private func writeBundleFiles(
         connectorId: String,
