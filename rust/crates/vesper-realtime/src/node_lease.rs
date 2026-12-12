@@ -216,33 +216,39 @@ impl ConnectedNodeSnapshot {
     /// or `capabilities` (an empty `backends` list accepts any harness).
     #[must_use]
     pub fn supports_backend(&self, backend: &str) -> bool {
-        let target = canonical_harness(backend);
+        let target = normalize_backend_id(backend);
         if target.is_empty() || self.backends.is_empty() {
             return true;
         }
-        // Nodes may advertise either harness names (`claude-code`, `codex`, `antigravity`)
-        // or isolation drivers (`microvm`, `local`, `fake`). If none of the advertised
-        // entries are harness names, treat the node as harness-agnostic unless capabilities filter it.
-        let advertises_harnesses = self.backends.iter().any(|b| is_known_harness(b));
+        // Nodes may advertise either harness identifiers or isolation drivers
+        // (`microvm`, `bwrap`, `local`, `fake`, `vz`). When a node only lists
+        // isolation drivers, treat it as harness-agnostic unless capabilities filter it.
+        let advertises_harnesses = self
+            .backends
+            .iter()
+            .map(|b| normalize_backend_id(b))
+            .any(|b| !b.is_empty() && !is_isolation_driver(&b));
         if !advertises_harnesses {
             return true;
         }
-        self.backends.iter().any(|b| canonical_harness(b) == target)
+        self.backends.iter().any(|b| {
+            let norm = normalize_backend_id(b);
+            !norm.is_empty()
+                && !is_isolation_driver(&norm)
+                && (norm == target || target.starts_with(&format!("{norm}-")))
+        })
     }
 }
 
-fn canonical_harness(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "claude" | "claude_code" | "claude-code" => "claude-code",
-        "codex" => "codex",
-        "agy" | "antigravity" => "antigravity",
-        "local" => "local",
-        _ => "",
-    }
+fn normalize_backend_id(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase().replace('_', "-")
 }
 
-fn is_known_harness(raw: &str) -> bool {
-    !canonical_harness(raw).is_empty()
+fn is_isolation_driver(norm: &str) -> bool {
+    matches!(
+        norm,
+        "microvm" | "bwrap" | "fake" | "vz" | "docker" | "host-sandbox-mac"
+    )
 }
 
 /// Telemetry supplied on [`ClientFrame::Heartbeat`].

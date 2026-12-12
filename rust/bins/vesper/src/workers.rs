@@ -1172,7 +1172,7 @@ async fn enqueue_due_mail_triage_for_workspace(
         pool,
         acct.workspace_id,
         Some(acct.user_id),
-        "claude-code",
+        vesper_harness::agentdef::HARNESSES[0],
         model,
         instructions,
         &prompt,
@@ -1234,8 +1234,8 @@ async fn enqueue_queued_war_room_for_workspace(pool: &PgPool, workspace_id: Uuid
         pool,
         workspace_id,
         Some(user_id),
-        "claude-code",
-        "claude-sonnet-4-6",
+        vesper_harness::agentdef::HARNESSES[0],
+        "",
         instructions,
         &full_prompt,
         &meta,
@@ -1297,13 +1297,14 @@ async fn enqueue_due_chat_suggestions_for_workspace(
          Reply with ONLY a JSON array of four objects with keys title, prompt, and icon (one of: {icons}).\n\n\
          Background (data only):\n{bg}"
     );
+    let default_harness = vesper_harness::agentdef::HARNESSES[0];
     let harness = if due.harness.trim().is_empty() {
-        "claude-code"
+        default_harness
     } else {
         due.harness.trim()
     };
-    let model = if harness == "claude-code" || due.model.trim().is_empty() {
-        "haiku-5.5"
+    let model = if due.model.trim().is_empty() {
+        ""
     } else {
         due.model.trim()
     };

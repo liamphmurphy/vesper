@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
-use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL,
-};
+use vesper_harness::agentdef::HARNESSES;
 use vesper_proto::runner_node::{
     NodeAdminState, NodeDiskStats, NodePowerState, RUNNER_NODE_ENROLL_PATH, RUNNER_TOKEN_PREFIX,
 };
@@ -90,12 +88,7 @@ pub fn detect_hostname() -> String {
 /// Default harness backends advertised by a compute node.
 #[must_use]
 pub fn default_node_backends() -> Vec<String> {
-    vec![
-        HARNESS_CLAUDE_CODE.to_string(),
-        HARNESS_CODEX.to_string(),
-        HARNESS_ANTIGRAVITY.to_string(),
-        HARNESS_LOCAL.to_string(),
-    ]
+    HARNESSES.iter().map(|h| (*h).to_string()).collect()
 }
 
 /// Persisted JSON metadata written to `<data_dir>/node.json`.
