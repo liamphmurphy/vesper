@@ -1,0 +1,179 @@
+{{- include "vesper-control-plane.validate" . -}}
+{{- if .Values.postgresql.enabled -}}
+{{- $pgFullname := include "vesper-control-plane.postgresqlFullname" . -}}
+{{- $pgSecretName := include "vesper-control-plane.postgresqlSecretName" . -}}
+{{- $pgPort := int .Values.postgresql.service.port -}}
+{{- if empty .Values.postgresql.auth.existingSecret -}}
+{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace $pgSecretName -}}
+{{- $pgPassword := "" -}}
+{{- if and $existingSecret (hasKey $existingSecret.data .Values.postgresql.auth.passwordKey) -}}
+{{- $pgPassword = index $existingSecret.data .Values.postgresql.auth.passwordKey | b64dec -}}
+{{- else -}}
+{{- $pgPassword = randAlphaNum 32 -}}
+{{- end -}}
+{{- $dbUrl := printf "postgres://%s:%s@%s.%s.svc.cluster.local:%d/%s?sslmode=disable" .Values.postgresql.auth.username $pgPassword $pgFullname .Release.Namespace $pgPort .Values.postgresql.auth.database -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $pgSecretName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+  annotations:
+    "helm.sh/resource-policy": keep
+type: Opaque
+data:
+  {{ .Values.postgresql.auth.passwordKey }}: {{ $pgPassword | b64enc | quote }}
+  DATABASE_URL: {{ $dbUrl | b64enc | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $pgFullname }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+  {{- if or .Values.postgresql.persistence.keepOnUninstall .Values.postgresql.persistence.annotations }}
+  annotations:
+    {{- if .Values.postgresql.persistence.keepOnUninstall }}
+    "helm.sh/resource-policy": keep
+    {{- end }}
+    {{- with .Values.postgresql.persistence.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- range .Values.postgresql.persistence.accessModes }}
+    - {{ . | quote }}
+    {{- end }}
+  {{- if .Values.postgresql.persistence.storageClassName }}
+  storageClassName: {{ .Values.postgresql.persistence.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.postgresql.persistence.size | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $pgFullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp-postgresql
+      port: {{ $pgPort }}
+      targetPort: tcp-postgresql
+      protocol: TCP
+  selector:
+    {{- include "vesper-control-plane.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $pgFullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+spec:
+  serviceName: {{ $pgFullname }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "vesper-control-plane.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgresql
+  template:
+    metadata:
+      labels:
+        {{- include "vesper-control-plane.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: postgresql
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgresql
+          image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
+          imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: tcp-postgresql
+              containerPort: {{ $pgPort }}
+              protocol: TCP
+          env:
+            - name: POSTGRES_USER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgresql.auth.database | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pgSecretName }}
+                  key: {{ .Values.postgresql.auth.passwordKey }}
+            - name: PGDATA
+              value: "/var/lib/postgresql/data/pgdata"
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -h 127.0.0.1 -p {{ $pgPort }} -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -h 127.0.0.1 -p {{ $pgPort }} -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $pgFullname }}-data
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

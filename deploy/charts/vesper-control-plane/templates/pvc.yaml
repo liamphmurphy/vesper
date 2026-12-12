@@ -1,0 +1,30 @@
+{{- include "vesper-control-plane.validate" . -}}
+{{- if and .Values.persistence.enabled (empty .Values.persistence.existingClaim) -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "vesper-control-plane.blobClaimName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vesper-control-plane.labels" . | nindent 4 }}
+  {{- if or .Values.persistence.keepOnUninstall .Values.persistence.annotations }}
+  annotations:
+    {{- if .Values.persistence.keepOnUninstall }}
+    "helm.sh/resource-policy": keep
+    {{- end }}
+    {{- with .Values.persistence.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- range .Values.persistence.accessModes }}
+    - {{ . | quote }}
+    {{- end }}
+  {{- if .Values.persistence.storageClassName }}
+  storageClassName: {{ .Values.persistence.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size | quote }}
+{{- end }}

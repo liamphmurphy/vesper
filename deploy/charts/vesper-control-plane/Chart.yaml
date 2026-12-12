@@ -1,0 +1,18 @@
+apiVersion: v2
+name: vesper-control-plane
+description: Hardened single-writer Vesper Control Plane Helm chart for EKS, GKE, AKS, and generic Kubernetes
+type: application
+version: 0.1.0
+appVersion: "0.7.4"
+kubeVersion: ">=1.26.0-0"
+home: https://github.com/liamphmurphy/vesper
+keywords:
+  - vesper
+  - control-plane
+  - ai-agents
+  - mcp
+  - kubernetes
+maintainers:
+  - name: Vesper Authors
+annotations:
+  category: DeveloperTools
