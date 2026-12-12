@@ -12,7 +12,7 @@ pub async fn active_runs_for_agent<'e>(
     db: impl PgExecutor<'e>,
     agent_id: Uuid,
 ) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
+    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names, r.assigned_node_id FROM runs r
 WHERE r.agent_id = $1 AND r.state NOT IN ('completed', 'failed', 'cancelled')
 ORDER BY r.started_at"#)
         .bind(agent_id)
@@ -100,7 +100,7 @@ pub async fn add_run_usage<'e>(
   cost_source = CASE WHEN cost_source IN ('unknown','partial') OR $6::text = 'unknown' THEN
     CASE WHEN cost_usd_micros + $5 > 0 THEN 'partial' ELSE 'unknown' END
     ELSE coalesce(cost_source, $6) END
-WHERE id = $1 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names"#)
+WHERE id = $1 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names, assigned_node_id"#)
         .bind(p.id)
         .bind(p.tool_calls)
         .bind(p.input_tokens)
@@ -272,7 +272,7 @@ pub async fn create_run<'e>(
     p: &CreateRunParams,
 ) -> sqlx::Result<Option<Run>> {
     sqlx::query_as(r#"INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, definition_version_id, harness, model, purpose)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names"#)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names, assigned_node_id"#)
         .bind(p.workspace_id)
         .bind(p.agent_id)
         .bind(&p.mode)
@@ -372,7 +372,7 @@ pub async fn get_run<'e>(
     id: Uuid,
     workspace_id: Uuid,
 ) -> sqlx::Result<Option<Run>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1 AND workspace_id = $2"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, assigned_node_id, chat_tool_names FROM runs WHERE id = $1 AND workspace_id = $2"#)
         .bind(id)
         .bind(workspace_id)
         .fetch_optional(db)
@@ -445,7 +445,7 @@ pub async fn list_mockup_waiting_runs<'e>(
     db: impl PgExecutor<'e>,
     workspace_id: Uuid,
 ) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
+    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names, r.assigned_node_id FROM runs r
 WHERE r.workspace_id = $1 AND r.state = 'waiting' AND r.wait_reason = 'mockup_review'"#)
         .bind(workspace_id)
         .fetch_all(db)
@@ -518,7 +518,7 @@ pub struct ListRunsParams {
 /// `exclude_idle_chat` omits warm chat/coordinator segments sitting idle between turns
 /// (`state = 'waiting'` and `wait_reason` is `'human_reply'` or `NULL`).
 pub async fn list_runs<'e>(db: impl PgExecutor<'e>, p: &ListRunsParams) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
+    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names, r.assigned_node_id FROM runs r
 WHERE r.workspace_id = $1
   AND r.state = ANY($2::text[])
   AND ($3::uuid IS NULL OR r.agent_id = $3)
@@ -561,7 +561,7 @@ pub async fn lock_approval<'e>(
 
 /// LockRun: one run, locked `FOR UPDATE`.
 pub async fn lock_run<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<Run>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1 FOR UPDATE"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names, assigned_node_id FROM runs WHERE id = $1 FOR UPDATE"#)
         .bind(id)
         .fetch_optional(db)
         .await
@@ -797,7 +797,7 @@ pub async fn set_run_state<'e>(
     sqlx::query_as(r#"UPDATE runs SET state = $2, wait_reason = $3,
   ended_at = CASE WHEN $2 IN ('completed', 'failed', 'cancelled') THEN now() ELSE ended_at END,
   outcome = coalesce($4, outcome)
-WHERE id = $1 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names"#)
+WHERE id = $1 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names, assigned_node_id"#)
         .bind(id)
         .bind(state)
         .bind(wait_reason)

@@ -50,7 +50,7 @@ async fn claimed_turn() -> Option<(Arc<Runner>, RunTurn, testdb::TestDb)> {
         .unwrap();
     let token = Uuid::new_v4();
     let expires = Utc::now() + chrono::Duration::from_std(EXECUTION_TTL).unwrap();
-    let turn = qr::claim_pending_turn(&pool, Some(token), Some(expires))
+    let turn = qr::claim_pending_turn(&pool, None, Some(token), Some(expires))
         .await
         .unwrap()
         .unwrap();

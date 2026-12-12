@@ -1084,7 +1084,7 @@ impl Runner {
             let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
             let claimed = control(
                 ctx,
-                qr::claim_pending_turn(&self.pool, Some(token), Some(expires)),
+                qr::claim_pending_turn(&self.pool, Some(&self.cfg.id), Some(token), Some(expires)),
             )
             .await;
             let turn = match claimed {
