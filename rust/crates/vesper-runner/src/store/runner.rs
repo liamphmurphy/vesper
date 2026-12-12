@@ -11,7 +11,7 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 
 /// The columns of a `runs` row, in table order (sqlc's expansion of `*`).
-const RUN_COLUMNS: &str = "id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names";
+const RUN_COLUMNS: &str = "id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names, assigned_node_id";
 
 /// The columns of a `run_turns` row, in table order.
 const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, status, process_started_at, log_key, usage, effort, effort_level, effort_reasons, execution_token, execution_expires_at, spoken";
@@ -49,30 +49,129 @@ WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'paused'
 /// ClaimPendingTurn: the next turn to execute: a pending turn of a running
 /// managed run whose previous turn has exited (a reply can arrive while the
 /// agent is still ending its turn; one process per workspace at a time).
+///
+/// Enforces sticky runner/node affinity for warm sessions: while the owning
+/// `assigned_node_id` (or `runner_id`) is healthy and eligible (heartbeat <45s
+/// old, not `draining`, not `revoked`, and not `ac_only` while on `battery`),
+/// only that owner may claim the turn. Once the owner goes stale or enters
+/// `draining` / battery-paused state, another healthy runner/node may fail
+/// over and rebind ownership atomically.
 pub async fn claim_pending_turn<'e>(
     db: impl PgExecutor<'e>,
+    runner_id: Option<&str>,
     execution_token: Option<Uuid>,
     execution_expires_at: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Option<RunTurn>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE run_turns SET status = 'running', process_started_at = now(),
-  execution_token = $1, execution_expires_at = $2
-WHERE status = 'pending' AND id = (
-  SELECT t.id FROM run_turns t JOIN runs r ON r.id = t.run_id
-  WHERE t.status = 'pending' AND r.mode = 'managed' AND r.state = 'running'
+        r#"WITH candidate AS (
+  SELECT t.id, t.run_id
+  FROM run_turns t
+  JOIN runs r ON r.id = t.run_id
+  WHERE t.status = 'pending'
+    AND r.mode = 'managed'
+    AND r.state = 'running'
     AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = t.run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
+    AND NOT EXISTS (
+      SELECT 1 FROM run_turns b
+      WHERE b.run_id = t.run_id
+        AND (b.status = 'running' OR b.execution_expires_at > now())
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM runner_nodes self_nd
+      WHERE self_nd.id = $1::text
+        AND (
+          self_nd.revoked_at IS NOT NULL
+          OR self_nd.state = 'draining'
+          OR (self_nd.ac_only AND self_nd.power_state = 'battery')
+        )
+    )
+    AND (
+      coalesce(r.assigned_node_id, r.runner_id) IS NULL
+      OR coalesce(r.assigned_node_id, r.runner_id) = $1::text
+      OR (
+        NOT EXISTS (
+          SELECT 1 FROM runner_nodes nd
+          WHERE nd.id = coalesce(r.assigned_node_id, r.runner_id)
+            AND nd.revoked_at IS NULL
+            AND nd.state <> 'draining'
+            AND NOT (nd.ac_only AND nd.power_state = 'battery')
+            AND nd.last_heartbeat_at > now() - interval '45 seconds'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM runners rn
+          WHERE rn.id = coalesce(r.assigned_node_id, r.runner_id)
+            AND rn.heartbeat_at > now() - interval '45 seconds'
+            AND NOT EXISTS (
+              SELECT 1 FROM runner_nodes nd2
+              WHERE nd2.id = rn.id
+                AND (
+                  nd2.revoked_at IS NOT NULL
+                  OR nd2.state = 'draining'
+                  OR (nd2.ac_only AND nd2.power_state = 'battery')
+                  OR nd2.last_heartbeat_at IS NULL
+                  OR nd2.last_heartbeat_at <= now() - interval '45 seconds'
+                )
+            )
+        )
+      )
+    )
   ORDER BY t.seq
-  FOR UPDATE OF t SKIP LOCKED
+  FOR UPDATE OF t, r SKIP LOCKED
   LIMIT 1
+),
+claimed AS (
+  UPDATE run_turns t
+  SET status = 'running',
+      process_started_at = now(),
+      execution_token = $2,
+      execution_expires_at = $3
+  FROM candidate c
+  WHERE t.id = c.id AND t.status = 'pending'
+  RETURNING t.id, t.run_id, t.seq, t.trigger, t.input_message, t.started_at, t.ended_at, t.exit_code, t.status, t.process_started_at, t.log_key, t.usage, t.effort, t.effort_level, t.effort_reasons, t.execution_token, t.execution_expires_at, t.spoken
+),
+rebound AS (
+  UPDATE runs r
+  SET runner_id = $1::text,
+      assigned_node_id = CASE
+        WHEN EXISTS (SELECT 1 FROM runner_nodes nd WHERE nd.id = $1::text) THEN $1::text
+        ELSE NULL
+      END
+  FROM claimed c
+  WHERE r.id = c.run_id
+    AND $1::text IS NOT NULL
+    AND (
+      r.runner_id IS DISTINCT FROM $1::text
+      OR (
+        r.assigned_node_id IS DISTINCT FROM $1::text
+        AND (
+          r.assigned_node_id IS NOT NULL
+          OR EXISTS (SELECT 1 FROM runner_nodes nd WHERE nd.id = $1::text)
+        )
+      )
+    )
 )
-RETURNING {TURN_COLUMNS}
+SELECT {TURN_COLUMNS} FROM claimed
 "#
     )))
+    .bind(runner_id)
     .bind(execution_token)
     .bind(execution_expires_at)
     .fetch_optional(db)
     .await
+}
+
+/// SetRunAssignedNode: binds or clears the compute node assigned to a run.
+pub async fn set_run_assigned_node<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    assigned_node_id: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET assigned_node_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(assigned_node_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// ClaimQueuedRun: the oldest queued run whose agent has a free slot
