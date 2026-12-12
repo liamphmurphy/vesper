@@ -246,6 +246,53 @@ async fn search_returns_hits_and_counts_across_palette_types() {
     assert!(kinds(&body).contains(&"persona".to_owned()), "{body}");
 }
 
+/// Pages a persona wrote (audience `agent`) are left out unless the palette
+/// asks for them with `include_agent=true`, which global ⌘K now always does.
+#[tokio::test]
+async fn search_reaches_persona_pages_only_with_include_agent() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+
+    let (st, body) = call(
+        &app,
+        Method::POST,
+        "/api/v1/knowledge/pages",
+        &cookie,
+        Some(json!({ "path": "Notes/Quokka findings", "body_md": "# Quokka findings\nquokka notes" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE artifacts SET audience = 'agent', owner_user_id = NULL WHERE path = 'Notes/Quokka findings'")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (st, body) = call(&app, Method::GET, "/api/v1/search?q=quokka", &cookie, None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(!kinds(&body).contains(&"page".to_owned()), "{body}");
+
+    let (st, body) = call(
+        &app,
+        Method::GET,
+        "/api/v1/search?q=quokka&include_agent=true",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(kinds(&body), vec!["page".to_owned()], "{body}");
+    assert_eq!(body["counts"]["page"], 1, "{body}");
+    let page = &body["hits"][0];
+    assert_eq!(page["target"]["title"], "Quokka findings", "{page}");
+    // The snippet is built after the per-type cut, so the hit still has one.
+    assert!(
+        page["snippet"].as_str().unwrap().contains("«quokka»")
+            || page["snippet"].as_str().unwrap().contains("«Quokka»"),
+        "{page}"
+    );
+}
+
 #[tokio::test]
 async fn search_validates_input_and_returns_empty_for_blank_query() {
     let Some(f) = fixture().await else { return };

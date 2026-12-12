@@ -96,8 +96,9 @@ or runs.
 Keep the running dependency list in Git:
 
 - Shared tools: [`deploy/agent-base/Dockerfile`](../deploy/agent-base/Dockerfile)
-  installs the toolchains and pinned harness CLIs, Go, sqlc, and Chromium system
-  libraries once per image build. Rebuild the guest images with `deploy/microvm/build-images.sh`.
+  installs the toolchains and pinned harness CLIs, sccache, and Chromium system
+  libraries once per image build. The Rust toolchain is pinned in
+  [`rust-toolchain.toml`](../rust-toolchain.toml). Rebuild the guest images with `deploy/microvm/build-images.sh`.
 - Project libraries: add `.lazyagents-deps.json` to the repository root. The
   manifest lists tool requirements and directories; exact library versions stay
   in `go.mod`/`go.sum` and `package-lock.json`. This repository includes an example:
@@ -105,7 +106,7 @@ Keep the running dependency list in Git:
 ```json
 {
   "version": 1,
-  "required_tools": ["git", "gh", "go", "node", "npm", "python3", "rg", "make", "sqlc"],
+  "required_tools": ["git", "gh", "cargo", "python3", "rg", "make"],
   "go_modules": ["server"],
   "npm_projects": ["web"],
   "playwright": ["web"]

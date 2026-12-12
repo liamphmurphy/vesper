@@ -47,7 +47,6 @@ use vesper_comms::recordings::{
     ListFilter as RecordingListFilter, MatchSpeakersInput, Service as RecordingsService,
     TranscriptSegment, UpdateInput as UpdateRecordingInput, UpsertVoiceprintInput,
 };
-use vesper_core::error::AppError;
 use vesper_db::models::{Connector, ConnectorProposal, MailAccount, MailRule, MailTriageLog};
 use vesper_proto::error::ErrorCode;
 
@@ -624,18 +623,15 @@ fn parse_int_query(raw: Option<&str>, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
-fn parse_time_param(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, ApiError> {
+/// An RFC3339 instant, or a bare `YYYY-MM-DD` read as midnight in `zone`
+/// (an IANA name; blank is the calendar default, UTC).
+fn parse_time_param(raw: Option<&str>, zone: &str) -> Result<Option<DateTime<Utc>>, ApiError> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-        return Ok(Some(dt.with_timezone(&Utc)));
-    }
-    if let Ok(d) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-        let dt = d
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(|| AppError::invalid("time", "invalid date"))?;
-        return Ok(Some(DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc)));
+    let tz = calendar::parse_timezone(zone)?;
+    if let Some((t, _)) = calendar::parse_date_or_time(raw, tz) {
+        return Ok(Some(t));
     }
     Err(ApiError::with_field(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -2994,8 +2990,8 @@ async fn list_calendar_events(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let filter = EventFilter {
-        start: parse_time_param(q.start.as_deref())?,
-        end: parse_time_param(q.end.as_deref())?,
+        start: parse_time_param(q.start.as_deref(), "")?,
+        end: parse_time_param(q.end.as_deref(), "")?,
         calendar_name: q.calendar_name.unwrap_or_default(),
         query: q.q.unwrap_or_default(),
         limit: parse_int_query(q.limit.as_deref(), 0),
@@ -3065,8 +3061,11 @@ async fn calendar_free_slots(
     Query(q): Query<FreeSlotsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let start = parse_time_param(q.start.as_deref())?.unwrap_or_else(Utc::now);
-    let end = parse_time_param(q.end.as_deref())?.unwrap_or_else(|| start + TimeDelta::days(7));
+    // Bare dates are the person's days in `timezone`, as the slots are.
+    let zone = q.timezone.as_deref().unwrap_or_default();
+    let start = parse_time_param(q.start.as_deref(), zone)?.unwrap_or_else(Utc::now);
+    let end =
+        parse_time_param(q.end.as_deref(), zone)?.unwrap_or_else(|| start + TimeDelta::days(7));
     let slots = calendar_service(&state)?
         .find_free_slots(
             user.workspace_id,
@@ -3126,7 +3125,7 @@ async fn list_calendar_reminders(
             calendar::ReminderFilter {
                 completed,
                 list_name: q.list_name.unwrap_or_default(),
-                due_before: parse_time_param(q.due_before.as_deref())?,
+                due_before: parse_time_param(q.due_before.as_deref(), "")?,
                 query: q.q.unwrap_or_default(),
                 limit: parse_int_query(q.limit.as_deref(), 0),
             },
@@ -3906,5 +3905,21 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), 34);
+    }
+
+    /// `GET /calendar/free-slots?start=2026-12-07&timezone=America/Los_Angeles`
+    /// starts on the person's Monday, not at 16:00 the Sunday before.
+    #[test]
+    fn bare_date_params_are_read_in_the_given_zone() {
+        let fmt = |t: Option<DateTime<Utc>>| t.unwrap().format("%Y-%m-%dT%H:%MZ").to_string();
+        let la = parse_time_param(Some("2026-12-07"), "America/Los_Angeles").unwrap();
+        assert_eq!(fmt(la), "2026-12-07T08:00Z");
+        let utc = parse_time_param(Some("2026-12-07"), "").unwrap();
+        assert_eq!(fmt(utc), "2026-12-07T00:00Z");
+        let exact = parse_time_param(Some("2026-12-07T10:00:00Z"), "Asia/Tokyo").unwrap();
+        assert_eq!(fmt(exact), "2026-12-07T10:00Z");
+        assert!(parse_time_param(Some("2026-12-07"), "Not/AZone").is_err());
+        assert!(parse_time_param(Some("yesterday"), "").is_err());
+        assert_eq!(parse_time_param(Some("  "), "").unwrap(), None);
     }
 }

@@ -156,6 +156,10 @@ final class CommandPaletteModel {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var lastRequestedQuery: String = ""
     @ObservationIgnored private var lastRequestedKey: String = ""
+    /// The query `allSearchResponse` answers. Picking a
+    /// type chip only needs that type's results, so the all-types search is
+    /// reused while this still matches instead of being sent again.
+    @ObservationIgnored private var allResponseKey: String = ""
     @ObservationIgnored private var previewLoadedKeys: Set<String> = []
 
     private static let recentDefaultsKey = "VesperNativeCommandPaletteRecent"
@@ -165,7 +169,9 @@ final class CommandPaletteModel {
     init() {
         self.recent = CommandPaletteLogic.parseRecent(data: UserDefaults.standard.data(forKey: Self.recentDefaultsKey))
         self.rememberedProject = UserDefaults.standard.string(forKey: Self.rememberedProjectKey)
-        self.includeAgent = UserDefaults.standard.bool(forKey: Self.includeAgentKey)
+        // On unless the person turned it off: persona-made pages are theirs too,
+        // and hiding them by default made ⌘K miss Knowledge written in chats.
+        self.includeAgent = UserDefaults.standard.object(forKey: Self.includeAgentKey) as? Bool ?? true
     }
 
     // MARK: - Lifecycle
@@ -542,12 +548,18 @@ final class CommandPaletteModel {
             singleTypeSearchResponse = nil
             lastRequestedQuery = ""
             lastRequestedKey = ""
+            allResponseKey = ""
             return
         }
 
         let kind = oneType?.singleSearchType
         let proj = scopedProjectFilter
         let reqKey = "s|\(q)|\(proj ?? "")|\(kind?.rawValue ?? "")"
+        // Edits that don't change the search (trailing spaces) keep the results.
+        if reqKey == lastRequestedKey && allSearchResponse != nil && !immediate {
+            isSearching = false
+            return
+        }
         isSearching = true
         searchError = nil
         searchTask = Task { @MainActor [weak self] in
@@ -566,19 +578,34 @@ final class CommandPaletteModel {
         }
         do {
             _ = project
-            async let allReq = client.send(API.search(q: q))
-            if let kind {
-                async let oneReq = client.send(API.search(q: q, kind: kind))
+            // Global search has no "Agent knowledge" chip, so it always covers
+            // pages personas wrote; the server leaves them out unless asked.
+            let includeAgent = true
+            let allKey = q
+            let cachedAll = allResponseKey == allKey ? allSearchResponse : nil
+            switch (kind, cachedAll) {
+            case (let kind?, let cachedAll?):
+                let oneRes = try await client.send(API.search(q: q, includeAgent: includeAgent, kind: kind))
+                guard !Task.isCancelled else { return }
+                allSearchResponse = cachedAll
+                singleTypeSearchResponse = oneRes
+            case (let kind?, nil):
+                async let allReq = client.send(API.search(q: q, includeAgent: includeAgent))
+                async let oneReq = client.send(API.search(q: q, includeAgent: includeAgent, kind: kind))
                 let (allRes, oneRes) = try await (allReq, oneReq)
                 guard !Task.isCancelled else { return }
                 allSearchResponse = allRes
                 singleTypeSearchResponse = oneRes
-            } else {
-                let allRes = try await allReq
+            case (nil, let cachedAll?):
+                allSearchResponse = cachedAll
+                singleTypeSearchResponse = nil
+            case (nil, nil):
+                let allRes = try await client.send(API.search(q: q, includeAgent: includeAgent))
                 guard !Task.isCancelled else { return }
                 allSearchResponse = allRes
                 singleTypeSearchResponse = nil
             }
+            allResponseKey = allKey
             lastRequestedQuery = q
             lastRequestedKey = key
             isSearching = false

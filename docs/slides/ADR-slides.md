@@ -12,8 +12,8 @@ What Docs already gives us, and how it works today:
 
 | Docs piece | Where | What it does |
 |---|---|---|
-| Document = text canvas | `server/internal/canvas`, `chat_canvases` + `chat_canvas_versions` (`kind IN ('text','svg')`) | Every save is an immutable version (`seq`). `Save`/`Patch` take a `base` seq and return 409 when it's stale. `Restore` brings back an old version. |
-| One chat per document | `server/internal/docs` (`chat_spaces.app = 'docs'`, `SpaceInstructions`) | The document's chat sits in an app space, so it stays out of the chat list. The space instructions tell the persona to `canvas_read`, then `canvas_patch`. |
+| Document = text canvas | `rust/crates/vesper-knowledge/src/canvas`, `chat_canvases` + `chat_canvas_versions` (`kind IN ('text','svg')`) | Every save is an immutable version (`seq`). `Save`/`Patch` take a `base` seq and return 409 when it's stale. `Restore` brings back an old version. |
+| One chat per document | `rust/crates/vesper-knowledge/src/docs` (`chat_spaces.app = 'docs'`, `SpaceInstructions`) | The document's chat sits in an app space, so it stays out of the chat list. The space instructions tell the persona to `canvas_read`, then `canvas_patch`. |
 | Opening outside the chat | `GET /canvases`, `GET /canvases/{id}` | Ownership is checked against workspace and user. Docs filters the list to `kind === "text"`. |
 | Persona review | `web/lib/doc-review.ts`, `POST /docs/{id}/reviewed`, `chat_canvases.reviewed_seq` | The review base is the person's last own version or the last reviewed seq, whichever is newer. The diff between that base and head is split into decisions. The person accepts or rejects each one, and the result is saved as a user version with a note. |
 | Live edits and conflicts | `doc-screen.tsx` | The page is read-only while the persona is editing. A 409 shows "This document changed while you were typing", with **Use the latest version** and **Keep mine**. |
@@ -63,7 +63,7 @@ Dash      "solid" | "dash" | "dot" | "dashDot" | "longDash"   // ×strokeWidth: 
 AssetRef  { mime: "image/png"|"image/jpeg", w, h, alt }   // pixel size; the bytes live in the blob store (§3.5)
 ```
 
-**Validation and normalisation.** A Go package, `server/internal/slides`, validates and normalises every deck body. `canvas.normalize` calls it for kind `deck`, and it follows the pattern "Validate overrides in normalize, cap in one place". It enforces:
+**Validation and normalisation.** A module, `rust/crates/vesper-knowledge/src/slides`, validates and normalises every deck body. `canvas.normalize` calls it for kind `deck`, and it follows the pattern "Validate overrides in normalize, cap in one place". It enforces:
 - unique IDs;
 - known types and enums;
 - finite numbers rounded to 0.01;
@@ -323,8 +323,8 @@ Letter spacing, shadows, custom shape paths, tables, charts, image filters, and 
 - `MyCanvasKind` gains `deck`.
 
 **New:**
-- `server/internal/slides` (space and instructions, create/duplicate, normalize, ops, assets);
-- `server/internal/httpapi/slides.go`;
+- `rust/crates/vesper-knowledge/src/slides` (space and instructions, create/duplicate, normalize, ops, assets);
+- `server/internal/httpapi/slides.go` (Go era, since ported to Rust);
 - `web/lib/slides/*`;
 - `web/app/(app)/apps/slides/**`;
 - `deck_assets`.
@@ -435,8 +435,8 @@ Liam approved this ADR and the mockups, then asked for the implementation in the
     - `deck` to `chat_canvases.kind`;
     - `slides` to `chat_spaces.app`, which the plan missed and the first end-to-end run caught;
     - the `deck_assets` table, keyed `(canvas_id, asset id)`, so a duplicate copies rows without rewriting the deck JSON.
-  - `server/internal/deck` validates and normalises decks and applies persona ops.
-  - `server/internal/slides` holds the space, create, duplicate, rename and image checks.
+  - `rust/crates/vesper-knowledge/src/deck` validates and normalises decks and applies persona ops.
+  - `rust/crates/vesper-knowledge/src/slides` holds the space, create, duplicate, rename and image checks.
   - `httpapi/slides.go` serves `GET/POST /slides`, `PATCH/DELETE /slides/{id}`, `POST /slides/{id}/duplicate` and `POST/GET /slides/{id}/assets[/{assetId}]`.
   - Review reuses `POST /docs/{id}/reviewed`, which works for any canvas, so the neutral alias in §6 wasn't needed.
   - Comments on a deck are refused with a clear error, as deferred.

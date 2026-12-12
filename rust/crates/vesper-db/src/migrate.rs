@@ -53,7 +53,7 @@ pub const VERSION_TABLE: &str = "goose_db_version";
 /// goose's `lock.DefaultLockID` (crc64 of "goose").
 pub const GOOSE_LOCK_ID: i64 = 4_097_083_626;
 
-/// One embedded `server/migrations` file.
+/// One embedded top-level `migrations/` file.
 #[derive(Debug, Clone, Copy)]
 pub struct EmbeddedMigration {
     pub version: i64,

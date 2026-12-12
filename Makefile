@@ -3,7 +3,7 @@
 # on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -89,10 +89,6 @@ gen-icons: ## Regenerate macOS AppIcon.icns and menu bar tray template PNGs via 
 
 lint-macos: ## Check macOS/iOS Swift entrypoints, VesperCore Rust-boundary & LOC ratchet, and script policy
 	@$(XTASK) lint-macos
-
-# No-op transition shim kept only while base-branch .vesper/gates.yaml invokes `make lint-worker`.
-lint-worker:
-	@echo "design-worker removed; design rendering runs in-process in Rust (vesper-design)"
 
 lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
