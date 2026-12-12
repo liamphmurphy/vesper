@@ -48,7 +48,7 @@ if [[ -n "${provisioning_profile}" ]]; then
 fi
 
 # 1. Swift executable, after the Rust client core it links (skips when current).
-"${repo_root}/scripts/build-rust-apple.sh"
+"${repo_root}/scripts/build-rust-apple.sh" --macos-only
 log "swift build -c release"
 (cd "${macos_dir}" && swift build -c release --product Vesper)
 bin_dir="$(cd "${macos_dir}" && swift build -c release --show-bin-path)"
