@@ -651,10 +651,23 @@ public final class QueryStore {
     public func mutate<V: Sendable>(
         _ request: APIRequest<V>, optimistic: [OptimisticUpdate] = [], invalidating: QueryInvalidation = QueryInvalidation()
     ) async throws -> V {
+        try await runMutation(optimistic: optimistic, invalidating: invalidating) { client in
+            try await client.send(request)
+        }
+    }
+
+    /// Runs a Rust-backed async mutation against `backing.client` with the same optimistic-update
+    /// rollback and invalidation semantics as `mutate(_:optimistic:invalidating:)`.
+    @discardableResult
+    public func runMutation<V: Sendable>(
+        optimistic: [OptimisticUpdate] = [],
+        invalidating: QueryInvalidation = QueryInvalidation(),
+        _ operation: @escaping @Sendable (APIClient) async throws -> V
+    ) async throws -> V {
         guard let client = backing.client else { throw APIError.unauthorized }
         let rollbacks = optimistic.compactMap { $0.apply(self) }
         do {
-            let value = try await client.send(request)
+            let value = try await operation(client)
             // The server's answer replaces the guesses: refetch what the optimistic updates touched.
             for update in optimistic {
                 if let entry = backing.entries[update.key] { markStale(entry) }

@@ -17,10 +17,6 @@ private enum KnowledgeBasesRust {
     static func viewMeta(_ viewType: KnowledgeBaseViewType) -> KnBaseViewTypeMeta {
         knBaseViewTypeMeta(viewType: viewType.rawValue)
     }
-
-    static func buildPath(_ route: String, id: String? = nil) -> String {
-        knBaseBuildPath(route: route, id: id) ?? "/knowledge/bases"
-    }
 }
 
 // MARK: - Knowledge Bases Models
@@ -29,12 +25,12 @@ private enum KnowledgeBasesRust {
 public typealias KnowledgeBaseValue = JSONValue
 
 extension KnowledgeBaseViewType {
-    public var label: String {
-        KnowledgeBasesRust.viewMeta(self).label
-    }
-    public var sfSymbol: String {
-        KnowledgeBasesRust.viewMeta(self).sfSymbol
-    }
+    public var label: String { KnowledgeBasesRust.viewMeta(self).label }
+    public var sfSymbol: String { KnowledgeBasesRust.viewMeta(self).sfSymbol }
+}
+
+extension KnowledgeBaseColumn: Identifiable {
+    public var id: String { key }
 }
 
 public struct KnowledgeBaseFilter: Codable, Sendable, Equatable, Hashable {
@@ -47,22 +43,6 @@ public struct KnowledgeBaseFilter: Codable, Sendable, Equatable, Hashable {
         self.op = op
         self.value = value
     }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        field = try c.decodeIfPresent(String.self, forKey: .field) ?? ""
-        op = try c.decodeIfPresent(String.self, forKey: .op) ?? "eq"
-        value = try c.decodeIfPresent(KnowledgeBaseValue.self, forKey: .value)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case field, op, value
-    }
-}
-
-
-extension KnowledgeBaseColumn: Identifiable {
-    public var id: String { key }
 }
 
 public struct KnowledgeBaseSpec: Codable, Sendable, Equatable, Hashable {
@@ -120,28 +100,6 @@ public struct KnowledgeBaseSpec: Codable, Sendable, Equatable, Hashable {
         self.coverProperty = coverProperty
         self.limit = limit
     }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        folder = try c.decodeIfPresent(String.self, forKey: .folder)
-        tag = try c.decodeIfPresent(String.self, forKey: .tag)
-        audience = try c.decodeIfPresent(String.self, forKey: .audience)
-        text = try c.decodeIfPresent(String.self, forKey: .text)
-        kind = try c.decodeIfPresent(String.self, forKey: .kind)
-        includeAgent = try c.decodeIfPresent(Bool.self, forKey: .includeAgent)
-        if let rawView = try c.decodeIfPresent(String.self, forKey: .view) {
-            view = KnowledgeBaseViewType(rawValue: rawView)
-        } else {
-            view = nil
-        }
-        filters = try c.decodeIfPresent([KnowledgeBaseFilter].self, forKey: .filters)
-        sort = try c.decodeIfPresent([KnowledgeBaseSort].self, forKey: .sort)
-        columns = try c.decodeIfPresent([KnowledgeBaseColumn].self, forKey: .columns)
-        groupBy = try c.decodeIfPresent(String.self, forKey: .groupBy)
-        boardColumns = try c.decodeIfPresent([String].self, forKey: .boardColumns)
-        coverProperty = try c.decodeIfPresent(String.self, forKey: .coverProperty)
-        limit = try c.decodeIfPresent(Int.self, forKey: .limit)
-    }
 }
 
 public struct KnowledgeBase: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -159,39 +117,6 @@ public struct KnowledgeBase: Codable, Sendable, Equatable, Hashable, Identifiabl
         case viewType = "view_type"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String,
-        name: String,
-        description: String = "",
-        folder: String = "",
-        viewType: KnowledgeBaseViewType = .table,
-        spec: KnowledgeBaseSpec = KnowledgeBaseSpec(),
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.name = name
-        self.description = description
-        self.folder = folder
-        self.viewType = viewType
-        self.spec = spec
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
-        let rawView = try c.decodeIfPresent(String.self, forKey: .viewType) ?? "table"
-        viewType = KnowledgeBaseViewType(rawValue: rawView) ?? .table
-        spec = try c.decodeIfPresent(KnowledgeBaseSpec.self, forKey: .spec) ?? KnowledgeBaseSpec()
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
     }
 }
 
@@ -220,62 +145,6 @@ public struct KnowledgeBaseRow: Codable, Sendable, Equatable, Hashable, Identifi
         case updatedAt = "updated_at"
         case versionId = "version_id"
     }
-
-    public init(
-        id: String,
-        title: String,
-        path: String = "",
-        folder: String = "",
-        audience: String = "private",
-        summary: String = "",
-        kind: String = "document",
-        properties: [String: KnowledgeBaseValue] = [:],
-        computed: [String: KnowledgeBaseValue] = [:],
-        tags: [String] = [],
-        wordCount: Int = 0,
-        pending: Int = 0,
-        unresolved: Int = 0,
-        coverUrl: String? = nil,
-        updatedAt: String = "",
-        versionId: String? = nil
-    ) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.folder = folder
-        self.audience = audience
-        self.summary = summary
-        self.kind = kind
-        self.properties = properties
-        self.computed = computed
-        self.tags = tags
-        self.wordCount = wordCount
-        self.pending = pending
-        self.unresolved = unresolved
-        self.coverUrl = coverUrl
-        self.updatedAt = updatedAt
-        self.versionId = versionId
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
-        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
-        audience = try c.decodeIfPresent(String.self, forKey: .audience) ?? "private"
-        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "document"
-        properties = try c.decodeIfPresent([String: KnowledgeBaseValue].self, forKey: .properties) ?? [:]
-        computed = try c.decodeIfPresent([String: KnowledgeBaseValue].self, forKey: .computed) ?? [:]
-        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
-        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
-        pending = try c.decodeIfPresent(Int.self, forKey: .pending) ?? 0
-        unresolved = try c.decodeIfPresent(Int.self, forKey: .unresolved) ?? 0
-        coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl)
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-        versionId = try c.decodeIfPresent(String.self, forKey: .versionId)
-    }
 }
 
 public struct KnowledgeBaseBoardGroup: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -290,18 +159,6 @@ public struct KnowledgeBaseBoardGroup: Codable, Sendable, Equatable, Hashable, I
         self.label = label
         self.count = count ?? rows.count
         self.rows = rows
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? (key.isEmpty ? "Uncategorized" : key)
-        rows = try c.decodeIfPresent([KnowledgeBaseRow].self, forKey: .rows) ?? []
-        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? rows.count
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case key, label, count, rows
     }
 }
 
@@ -324,45 +181,6 @@ public struct KnowledgeBaseQueryResult: Codable, Sendable, Equatable, Hashable {
         case discoveredProperties = "discovered_properties"
         case hasMore = "has_more"
     }
-
-    public init(
-        baseId: String? = nil,
-        name: String? = nil,
-        viewType: KnowledgeBaseViewType = .table,
-        spec: KnowledgeBaseSpec = KnowledgeBaseSpec(),
-        columns: [KnowledgeBaseColumn] = [],
-        discoveredProperties: [String] = [],
-        rows: [KnowledgeBaseRow] = [],
-        groups: [KnowledgeBaseBoardGroup] = [],
-        total: Int? = nil,
-        hasMore: Bool = false
-    ) {
-        self.baseId = baseId
-        self.name = name
-        self.viewType = viewType
-        self.spec = spec
-        self.columns = columns
-        self.discoveredProperties = discoveredProperties
-        self.rows = rows
-        self.groups = groups
-        self.total = total ?? rows.count
-        self.hasMore = hasMore
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        baseId = try c.decodeIfPresent(String.self, forKey: .baseId)
-        name = try c.decodeIfPresent(String.self, forKey: .name)
-        let rawView = try c.decodeIfPresent(String.self, forKey: .viewType) ?? "table"
-        viewType = KnowledgeBaseViewType(rawValue: rawView) ?? .table
-        spec = try c.decodeIfPresent(KnowledgeBaseSpec.self, forKey: .spec) ?? KnowledgeBaseSpec()
-        columns = try c.decodeIfPresent([KnowledgeBaseColumn].self, forKey: .columns) ?? []
-        discoveredProperties = try c.decodeIfPresent([String].self, forKey: .discoveredProperties) ?? []
-        rows = try c.decodeIfPresent([KnowledgeBaseRow].self, forKey: .rows) ?? []
-        groups = try c.decodeIfPresent([KnowledgeBaseBoardGroup].self, forKey: .groups) ?? []
-        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? rows.count
-        hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
-    }
 }
 
 // MARK: - Request & Response Wrappers
@@ -373,28 +191,14 @@ public struct KnowledgeBaseListResponse: Codable, Sendable, Equatable {
     public init(bases: [KnowledgeBase] = []) {
         self.bases = bases
     }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        bases = try c.decodeIfPresent([KnowledgeBase].self, forKey: .bases) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case bases
-    }
 }
 
-public struct KnowledgeBaseInput: Codable, Sendable, Equatable {
+public struct KnowledgeBaseInput: Sendable, Equatable {
     public var name: String
     public var description: String?
     public var folder: String?
     public var viewType: KnowledgeBaseViewType?
     public var spec: KnowledgeBaseSpec
-
-    enum CodingKeys: String, CodingKey {
-        case name, description, folder, spec
-        case viewType = "view_type"
-    }
 
     public init(
         name: String,
@@ -411,26 +215,10 @@ public struct KnowledgeBaseInput: Codable, Sendable, Equatable {
     }
 }
 
-
-public struct KnowledgeBaseQueryBody: Codable, Sendable, Equatable {
-    public var spec: KnowledgeBaseSpec?
-    public var raw: String?
-
-    public init(spec: KnowledgeBaseSpec? = nil, raw: String? = nil) {
-        self.spec = spec
-        self.raw = raw
-    }
-}
-
-public struct KnowledgeBaseCellUpdate: Codable, Sendable, Equatable, Hashable {
+public struct KnowledgeBaseCellUpdate: Sendable, Equatable, Hashable {
     public var pageId: String
     public var set: [String: KnowledgeBaseValue]?
     public var unset: [String]?
-
-    enum CodingKeys: String, CodingKey {
-        case pageId = "page_id"
-        case set, unset
-    }
 
     public init(
         pageId: String,
@@ -443,77 +231,217 @@ public struct KnowledgeBaseCellUpdate: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct KnowledgeBasePatchCellsBody: Codable, Sendable, Equatable {
-    public var updates: [KnowledgeBaseCellUpdate]
-
-    public init(updates: [KnowledgeBaseCellUpdate]) {
-        self.updates = updates
-    }
-}
-
-public struct KnowledgeBasePatchCellsResponse: Codable, Sendable, Equatable {
+public struct KnowledgeBasePatchCellsResponse: Sendable, Equatable {
     public var updated: [KnowledgeBaseRow]
 
     public init(updated: [KnowledgeBaseRow] = []) {
         self.updated = updated
     }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        updated = try c.decodeIfPresent([KnowledgeBaseRow].self, forKey: .updated) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case updated
-    }
 }
 
-// MARK: - API Request Builders
+// MARK: - API Operations (Rust `vesper-client-api` + QueryStore shim)
 
 public enum KnowledgeBasesAPI {
     public static let invalidation = QueryInvalidation(prefixes: [["knowledge"], ["wiki"], ["artifacts"]])
 
-    /// GET /api/v1/knowledge/bases
+    /// GET /api/v1/knowledge/bases (QueryStore shim)
     public static func listBases() -> APIRequest<KnowledgeBaseListResponse> {
         .get("/knowledge/bases")
     }
 
     /// GET /api/v1/knowledge/bases/{id}
-    public static func getBase(id: String) -> APIRequest<KnowledgeBase> {
-        .get(KnowledgeBasesRust.buildPath("base", id: id), template: "/knowledge/bases/{id}")
+    public static func getBase(id: String, using client: APIClient) async throws -> KnowledgeBase {
+        let res = try await apiBasesGet(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id)
+        return mapBase(res)
     }
 
     /// POST /api/v1/knowledge/bases
-    public static func createBase(_ input: KnowledgeBaseInput) -> APIRequest<KnowledgeBase> {
-        .post("/knowledge/bases", body: .json(input))
+    public static func createBase(_ input: KnowledgeBaseInput, using client: APIClient) async throws -> KnowledgeBase {
+        let res = try await apiBasesCreate(
+            config: client.rustSessionConfig,
+            transport: client.asRustTransport(),
+            input: mapInputToApi(input)
+        )
+        return mapBase(res)
     }
 
     /// PUT /api/v1/knowledge/bases/{id}
-    public static func updateBase(id: String, _ input: KnowledgeBaseInput) -> APIRequest<KnowledgeBase> {
-        .put(KnowledgeBasesRust.buildPath("base", id: id), template: "/knowledge/bases/{id}", body: .json(input))
+    public static func updateBase(id: String, _ input: KnowledgeBaseInput, using client: APIClient) async throws -> KnowledgeBase {
+        let res = try await apiBasesUpdate(
+            config: client.rustSessionConfig,
+            transport: client.asRustTransport(),
+            id: id,
+            input: mapInputToApi(input)
+        )
+        return mapBase(res)
     }
 
     /// DELETE /api/v1/knowledge/bases/{id}
-    public static func deleteBase(id: String) -> APIRequest<KnowledgeBaseDeleteResponse> {
-        .delete(KnowledgeBasesRust.buildPath("base", id: id), template: "/knowledge/bases/{id}")
+    @discardableResult
+    public static func deleteBase(id: String, using client: APIClient) async throws -> ApiKnowledgeBaseDeleteResponse {
+        try await apiBasesDelete(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id)
     }
 
     /// POST /api/v1/knowledge/bases/query
     public static func queryBase(
         spec: KnowledgeBaseSpec? = nil,
-        raw: String? = nil
-    ) -> APIRequest<KnowledgeBaseQueryResult> {
-        .post("/knowledge/bases/query", body: .json(KnowledgeBaseQueryBody(spec: spec, raw: raw)))
+        raw: String? = nil,
+        using client: APIClient
+    ) async throws -> KnowledgeBaseQueryResult {
+        let body = ApiKnowledgeBaseQueryBody(spec: spec.map(mapSpecToApi), raw: raw)
+        let res = try await apiBasesQuery(config: client.rustSessionConfig, transport: client.asRustTransport(), body: body)
+        return mapQueryResult(res)
     }
 
     /// GET /api/v1/knowledge/bases/{id}/rows
-    public static func getBaseRows(id: String) -> APIRequest<KnowledgeBaseQueryResult> {
-        .get(KnowledgeBasesRust.buildPath("base_rows", id: id), template: "/knowledge/bases/{id}/rows")
+    public static func getBaseRows(id: String, using client: APIClient) async throws -> KnowledgeBaseQueryResult {
+        let res = try await apiBasesGetRows(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id)
+        return mapQueryResult(res)
     }
 
     /// PATCH /api/v1/knowledge/bases/cells
-    public static func updateCells(_ updates: [KnowledgeBaseCellUpdate]) -> APIRequest<KnowledgeBasePatchCellsResponse> {
-        .patch("/knowledge/bases/cells", body: .json(KnowledgeBasePatchCellsBody(updates: updates)))
+    public static func updateCells(
+        _ updates: [KnowledgeBaseCellUpdate],
+        using client: APIClient
+    ) async throws -> KnowledgeBasePatchCellsResponse {
+        let res = try await apiBasesUpdateCells(
+            config: client.rustSessionConfig,
+            transport: client.asRustTransport(),
+            updates: updates.map(mapCellUpdateToApi)
+        )
+        return KnowledgeBasePatchCellsResponse(updated: res.updated.map(mapRow))
+    }
+
+    // MARK: - Mapping Helpers
+
+    private static func mapSpecToApi(_ s: KnowledgeBaseSpec) -> ApiKnowledgeBaseSpec {
+        ApiKnowledgeBaseSpec(
+            folder: s.folder,
+            tag: s.tag,
+            audience: s.audience,
+            text: s.text,
+            kind: s.kind,
+            includeAgent: s.includeAgent,
+            view: s.view?.rawValue,
+            filters: s.filters?.map {
+                ApiKnowledgeBaseFilter(field: $0.field, op: $0.op, valueJson: $0.value.map(KnowledgeBasesRust.encodeJSON))
+            },
+            sort: s.sort?.map { ApiKnowledgeBaseSort(field: $0.field, dir: $0.dir) },
+            columns: s.columns?.map {
+                ApiKnowledgeBaseColumn(
+                    key: $0.key, label: $0.label, colType: $0.type,
+                    formula: $0.formula, width: $0.width.map(Int64.init), hidden: $0.hidden
+                )
+            },
+            groupBy: s.groupBy,
+            boardColumns: s.boardColumns,
+            coverProperty: s.coverProperty,
+            limit: s.limit.map(Int64.init)
+        )
+    }
+
+    private static func mapSpec(_ s: ApiKnowledgeBaseSpec) -> KnowledgeBaseSpec {
+        KnowledgeBaseSpec(
+            folder: s.folder,
+            tag: s.tag,
+            audience: s.audience,
+            text: s.text,
+            kind: s.kind,
+            includeAgent: s.includeAgent,
+            view: s.view.flatMap(KnowledgeBaseViewType.init(rawValue:)),
+            filters: s.filters?.map {
+                KnowledgeBaseFilter(
+                    field: $0.field,
+                    op: $0.op,
+                    value: $0.valueJson.flatMap { KnowledgeBasesRust.decodeJSON(KnowledgeBaseValue.self, from: $0) }
+                )
+            },
+            sort: s.sort?.map { KnowledgeBaseSort(field: $0.field, dir: $0.dir) },
+            columns: s.columns?.map {
+                KnowledgeBaseColumn(
+                    key: $0.key, label: $0.label, type: $0.colType,
+                    formula: $0.formula, width: $0.width.map(Int.init), hidden: $0.hidden
+                )
+            },
+            groupBy: s.groupBy,
+            boardColumns: s.boardColumns,
+            coverProperty: s.coverProperty,
+            limit: s.limit.map(Int.init)
+        )
+    }
+
+    private static func mapInputToApi(_ input: KnowledgeBaseInput) -> ApiKnowledgeBaseInput {
+        ApiKnowledgeBaseInput(
+            name: input.name,
+            description: input.description,
+            folder: input.folder,
+            viewType: input.viewType?.rawValue,
+            spec: mapSpecToApi(input.spec)
+        )
+    }
+
+    private static func mapBase(_ b: ApiKnowledgeBase) -> KnowledgeBase {
+        KnowledgeBase(
+            id: b.id,
+            name: b.name,
+            description: b.description,
+            folder: b.folder,
+            viewType: KnowledgeBaseViewType(rawValue: b.viewType) ?? .table,
+            spec: mapSpec(b.spec),
+            createdAt: b.createdAt,
+            updatedAt: b.updatedAt
+        )
+    }
+
+    private static func mapRow(_ r: ApiKnowledgeBaseRow) -> KnowledgeBaseRow {
+        KnowledgeBaseRow(
+            id: r.id,
+            title: r.title,
+            path: r.path,
+            folder: r.folder,
+            audience: r.audience,
+            summary: r.summary,
+            kind: r.kind,
+            properties: KnowledgeBasesRust.decodeJSON([String: KnowledgeBaseValue].self, from: r.propertiesJson) ?? [:],
+            computed: KnowledgeBasesRust.decodeJSON([String: KnowledgeBaseValue].self, from: r.computedJson) ?? [:],
+            tags: r.tags,
+            wordCount: Int(r.wordCount),
+            pending: Int(r.pending),
+            unresolved: Int(r.unresolved),
+            coverUrl: r.coverUrl,
+            updatedAt: r.updatedAt,
+            versionId: r.versionId
+        )
+    }
+
+    private static func mapQueryResult(_ res: ApiKnowledgeBaseQueryResult) -> KnowledgeBaseQueryResult {
+        KnowledgeBaseQueryResult(
+            baseId: res.baseId,
+            name: res.name,
+            viewType: KnowledgeBaseViewType(rawValue: res.viewType) ?? .table,
+            spec: mapSpec(res.spec),
+            columns: res.columns.map {
+                KnowledgeBaseColumn(
+                    key: $0.key, label: $0.label, type: $0.colType,
+                    formula: $0.formula, width: $0.width.map(Int.init), hidden: $0.hidden
+                )
+            },
+            discoveredProperties: res.discoveredProperties,
+            rows: res.rows.map(mapRow),
+            groups: res.groups.map {
+                KnowledgeBaseBoardGroup(key: $0.key, label: $0.label, count: Int($0.count), rows: $0.rows.map(mapRow))
+            },
+            total: Int(res.total),
+            hasMore: res.hasMore
+        )
+    }
+
+    private static func mapCellUpdateToApi(_ u: KnowledgeBaseCellUpdate) -> ApiKnowledgeBaseCellUpdate {
+        ApiKnowledgeBaseCellUpdate(
+            pageId: u.pageId,
+            setJson: u.set.map(KnowledgeBasesRust.encodeJSON),
+            unset: u.unset
+        )
     }
 }
 
@@ -591,12 +519,8 @@ public enum KnowledgeBaseLogic: Sendable {
             sortDir: sort.dir,
             columns: columns.map {
                 KnBaseColumn(
-                    key: $0.key,
-                    label: $0.label,
-                    colType: $0.type,
-                    formula: $0.formula,
-                    width: $0.width.map(Int64.init),
-                    hidden: $0.hidden
+                    key: $0.key, label: $0.label, colType: $0.type,
+                    formula: $0.formula, width: $0.width.map(Int64.init), hidden: $0.hidden
                 )
             }
         )
@@ -609,11 +533,7 @@ public enum KnowledgeBaseLogic: Sendable {
         in rows: [KnowledgeBaseRow],
         boardColumns: [String]? = nil
     ) -> [String] {
-        knBaseSelectOptions(
-            key: key,
-            rowsJson: KnowledgeBasesRust.encodeJSON(rows),
-            boardColumns: boardColumns
-        )
+        knBaseSelectOptions(key: key, rowsJson: KnowledgeBasesRust.encodeJSON(rows), boardColumns: boardColumns)
     }
 
     /// Candidate `group_by` properties for Board view: `discoveredProperties` plus `"audience"` and `"folder"`.
@@ -661,11 +581,7 @@ public enum KnowledgeBaseLogic: Sendable {
         toGroupKey targetGroupKey: String,
         groupByField: String
     ) -> KnowledgeBaseCellUpdate {
-        let u = knBaseCellUpdateForMove(
-            rowId: rowId,
-            targetGroupKey: targetGroupKey,
-            groupByField: groupByField
-        )
+        let u = knBaseCellUpdateForMove(rowId: rowId, targetGroupKey: targetGroupKey, groupByField: groupByField)
         let setDict: [String: KnowledgeBaseValue]? = if let k = u.setKey, let v = u.setValue {
             [k: .string(v)]
         } else {

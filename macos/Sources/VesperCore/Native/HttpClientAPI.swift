@@ -1,44 +1,28 @@
 import Foundation
 import VesperClient
 
+private func decodeNormalizedRaw(_ decoder: any Decoder) -> String {
+    (try? decoder.singleValueContainer().decode(String.self))?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased() ?? ""
+}
+
 // MARK: - Enums
 
 public enum HttpAuthType: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case inherit
-    case none
-    case bearer
-    case basic
-    case apikey
-    case oauth2
-
+    case inherit, none, bearer, basic, apikey, oauth2
     public var id: String { rawValue }
-
-    public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        self = HttpAuthType(rawValue: raw) ?? .none
-    }
+    public init(from decoder: any Decoder) throws { self = HttpAuthType(rawValue: decodeNormalizedRaw(decoder)) ?? .none }
 }
 
 public enum HttpAPIKeyPlacement: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case header
-    case query
-
+    case header, query
     public var id: String { rawValue }
-
-    public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        self = HttpAPIKeyPlacement(rawValue: raw) ?? .header
-    }
+    public init(from decoder: any Decoder) throws { self = HttpAPIKeyPlacement(rawValue: decodeNormalizedRaw(decoder)) ?? .header }
 }
 
 public enum HttpBodyMode: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case none
-    case json
-    case raw
+    case none, json, raw
     case formUrlencoded = "form_urlencoded"
     case multipart
 
@@ -54,21 +38,11 @@ public enum HttpBodyMode: String, Codable, Sendable, CaseIterable, Hashable, Ide
         }
     }
 
-    public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        self = HttpBodyMode(rawValue: raw) ?? .none
-    }
+    public init(from decoder: any Decoder) throws { self = HttpBodyMode(rawValue: decodeNormalizedRaw(decoder)) ?? .none }
 }
 
 public enum HttpEnvColor: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case green
-    case amber
-    case red
-    case blue
-    case purple
-    case gray
+    case green, amber, red, blue, purple, gray
 
     public var id: String { rawValue }
 
@@ -83,12 +57,7 @@ public enum HttpEnvColor: String, Codable, Sendable, CaseIterable, Hashable, Ide
         }
     }
 
-    public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        self = HttpEnvColor(rawValue: raw) ?? .green
-    }
+    public init(from decoder: any Decoder) throws { self = HttpEnvColor(rawValue: decodeNormalizedRaw(decoder)) ?? .green }
 }
 
 extension HttpImportFormat: Identifiable {
@@ -104,7 +73,6 @@ extension HttpImportFormat: Identifiable {
 
 // MARK: - Core Value Types
 
-
 public struct HttpEnvVar: Codable, Sendable, Equatable, Hashable {
     public var key: String
     public var value: String
@@ -119,9 +87,8 @@ public struct HttpEnvVar: Codable, Sendable, Equatable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case key, value
+        case key, value, enabled
         case secretHandle = "secret_handle"
-        case enabled
     }
 
     public init(from decoder: any Decoder) throws {
@@ -130,16 +97,6 @@ public struct HttpEnvVar: Codable, Sendable, Equatable, Hashable {
         self.value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
         self.secretHandle = try c.decodeIfPresent(String.self, forKey: .secretHandle) ?? ""
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(key, forKey: .key)
-        try c.encode(value, forKey: .value)
-        if !secretHandle.isEmpty {
-            try c.encode(secretHandle, forKey: .secretHandle)
-        }
-        try c.encode(enabled, forKey: .enabled)
     }
 }
 
@@ -168,10 +125,8 @@ public struct HttpOAuth2Config: Codable, Sendable, Equatable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case grantType = "grant_type"
-        case tokenUrl = "token_url"
-        case clientId = "client_id"
-        case clientSecret = "client_secret"
+        case grantType = "grant_type", tokenUrl = "token_url"
+        case clientId = "client_id", clientSecret = "client_secret"
         case scope, audience
     }
 
@@ -184,16 +139,6 @@ public struct HttpOAuth2Config: Codable, Sendable, Equatable, Hashable {
         self.clientSecret = try c.decodeIfPresent(String.self, forKey: .clientSecret) ?? ""
         self.scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? ""
         self.audience = try c.decodeIfPresent(String.self, forKey: .audience) ?? ""
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(grantType.isEmpty ? "client_credentials" : grantType, forKey: .grantType)
-        if !tokenUrl.isEmpty { try c.encode(tokenUrl, forKey: .tokenUrl) }
-        if !clientId.isEmpty { try c.encode(clientId, forKey: .clientId) }
-        if !clientSecret.isEmpty { try c.encode(clientSecret, forKey: .clientSecret) }
-        if !scope.isEmpty { try c.encode(scope, forKey: .scope) }
-        if !audience.isEmpty { try c.encode(audience, forKey: .audience) }
     }
 }
 
@@ -231,11 +176,8 @@ public struct HttpAuthConfig: Codable, Sendable, Equatable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, token, username, password
-        case apiKeyName = "api_key_name"
-        case apiKeyValue = "api_key_value"
-        case apiKeyIn = "api_key_in"
-        case oauth2
+        case type, token, username, password, oauth2
+        case apiKeyName = "api_key_name", apiKeyValue = "api_key_value", apiKeyIn = "api_key_in"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -296,24 +238,8 @@ public struct HttpWorkspace: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, description
         case activeEnvironmentId = "active_environment_id"
-        case defaultAuth = "default_auth"
-        case defaultHeaders = "default_headers"
-        case defaultVars = "default_vars"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(String.self, forKey: .id)
-        self.name = try c.decode(String.self, forKey: .name)
-        self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        self.activeEnvironmentId = try c.decodeIfPresent(String.self, forKey: .activeEnvironmentId)
-        self.defaultAuth = try c.decodeIfPresent(HttpAuthConfig.self, forKey: .defaultAuth) ?? .none
-        self.defaultHeaders = try c.decodeIfPresent([HttpKeyValue].self, forKey: .defaultHeaders) ?? []
-        self.defaultVars = try c.decodeIfPresent([HttpEnvVar].self, forKey: .defaultVars) ?? []
-        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        case defaultAuth = "default_auth", defaultHeaders = "default_headers", defaultVars = "default_vars"
+        case createdAt = "created_at", updatedAt = "updated_at"
     }
 }
 
@@ -348,24 +274,9 @@ public struct HttpEnvironment: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case httpWorkspaceId = "http_workspace_id"
-        case name, color, variables
-        case sortOrder = "sort_order"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(String.self, forKey: .id)
-        self.httpWorkspaceId = try c.decode(String.self, forKey: .httpWorkspaceId)
-        self.name = try c.decode(String.self, forKey: .name)
-        self.color = try c.decodeIfPresent(HttpEnvColor.self, forKey: .color) ?? .green
-        self.variables = try c.decodeIfPresent([HttpEnvVar].self, forKey: .variables) ?? []
-        self.sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
-        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        case id, name, color, variables
+        case httpWorkspaceId = "http_workspace_id", sortOrder = "sort_order"
+        case createdAt = "created_at", updatedAt = "updated_at"
     }
 }
 
@@ -403,28 +314,10 @@ public struct HttpFolder: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case httpWorkspaceId = "http_workspace_id"
-        case parentFolderId = "parent_folder_id"
-        case name
-        case defaultAuth = "default_auth"
-        case defaultHeaders = "default_headers"
-        case sortOrder = "sort_order"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(String.self, forKey: .id)
-        self.httpWorkspaceId = try c.decode(String.self, forKey: .httpWorkspaceId)
-        self.parentFolderId = try c.decodeIfPresent(String.self, forKey: .parentFolderId)
-        self.name = try c.decode(String.self, forKey: .name)
-        self.defaultAuth = try c.decodeIfPresent(HttpAuthConfig.self, forKey: .defaultAuth) ?? .inherit
-        self.defaultHeaders = try c.decodeIfPresent([HttpKeyValue].self, forKey: .defaultHeaders) ?? []
-        self.sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
-        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        case id, name
+        case httpWorkspaceId = "http_workspace_id", parentFolderId = "parent_folder_id"
+        case defaultAuth = "default_auth", defaultHeaders = "default_headers", sortOrder = "sort_order"
+        case createdAt = "created_at", updatedAt = "updated_at"
     }
 }
 
@@ -486,39 +379,11 @@ public struct HttpRequest: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case httpWorkspaceId = "http_workspace_id"
-        case folderId = "folder_id"
-        case name, method, url, params, headers, auth
-        case bodyMode = "body_mode"
-        case body
-        case bodyForm = "body_form"
-        case timeoutMs = "timeout_ms"
-        case followRedirects = "follow_redirects"
-        case sortOrder = "sort_order"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(String.self, forKey: .id)
-        self.httpWorkspaceId = try c.decode(String.self, forKey: .httpWorkspaceId)
-        self.folderId = try c.decodeIfPresent(String.self, forKey: .folderId)
-        self.name = try c.decode(String.self, forKey: .name)
-        self.method = try c.decodeIfPresent(String.self, forKey: .method) ?? "GET"
-        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        self.params = try c.decodeIfPresent([HttpKeyValue].self, forKey: .params) ?? []
-        self.headers = try c.decodeIfPresent([HttpKeyValue].self, forKey: .headers) ?? []
-        self.auth = try c.decodeIfPresent(HttpAuthConfig.self, forKey: .auth) ?? .inherit
-        self.bodyMode = try c.decodeIfPresent(HttpBodyMode.self, forKey: .bodyMode) ?? .none
-        self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
-        self.bodyForm = try c.decodeIfPresent([HttpKeyValue].self, forKey: .bodyForm) ?? []
-        self.timeoutMs = try c.decodeIfPresent(Int.self, forKey: .timeoutMs) ?? 30000
-        self.followRedirects = try c.decodeIfPresent(Bool.self, forKey: .followRedirects) ?? true
-        self.sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
-        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        case id, name, method, url, params, headers, auth, body
+        case httpWorkspaceId = "http_workspace_id", folderId = "folder_id"
+        case bodyMode = "body_mode", bodyForm = "body_form"
+        case timeoutMs = "timeout_ms", followRedirects = "follow_redirects", sortOrder = "sort_order"
+        case createdAt = "created_at", updatedAt = "updated_at"
     }
 }
 
@@ -583,47 +448,14 @@ public struct HttpExecution: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case httpWorkspaceId = "http_workspace_id"
-        case requestId = "request_id"
-        case environmentId = "environment_id"
-        case environmentName = "environment_name"
-        case method
-        case resolvedUrl = "resolved_url"
-        case requestHeaders = "request_headers"
-        case requestBody = "request_body"
-        case statusCode = "status_code"
-        case statusText = "status_text"
-        case durationMs = "duration_ms"
-        case sizeBytes = "size_bytes"
-        case responseHeaders = "response_headers"
-        case responseBody = "response_body"
-        case responseTruncated = "response_truncated"
-        case error
+        case id, method, error
+        case httpWorkspaceId = "http_workspace_id", requestId = "request_id"
+        case environmentId = "environment_id", environmentName = "environment_name"
+        case resolvedUrl = "resolved_url", requestHeaders = "request_headers", requestBody = "request_body"
+        case statusCode = "status_code", statusText = "status_text"
+        case durationMs = "duration_ms", sizeBytes = "size_bytes"
+        case responseHeaders = "response_headers", responseBody = "response_body", responseTruncated = "response_truncated"
         case createdAt = "created_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(String.self, forKey: .id)
-        self.httpWorkspaceId = try c.decode(String.self, forKey: .httpWorkspaceId)
-        self.requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
-        self.environmentId = try c.decodeIfPresent(String.self, forKey: .environmentId)
-        self.environmentName = try c.decodeIfPresent(String.self, forKey: .environmentName) ?? ""
-        self.method = try c.decodeIfPresent(String.self, forKey: .method) ?? "GET"
-        self.resolvedUrl = try c.decodeIfPresent(String.self, forKey: .resolvedUrl) ?? ""
-        self.requestHeaders = try c.decodeIfPresent([String: String].self, forKey: .requestHeaders) ?? [:]
-        self.requestBody = try c.decodeIfPresent(String.self, forKey: .requestBody) ?? ""
-        self.statusCode = try c.decodeIfPresent(Int.self, forKey: .statusCode) ?? 0
-        self.statusText = try c.decodeIfPresent(String.self, forKey: .statusText) ?? ""
-        self.durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs) ?? 0
-        self.sizeBytes = try c.decodeIfPresent(Int.self, forKey: .sizeBytes) ?? 0
-        self.responseHeaders = try c.decodeIfPresent([String: [String]].self, forKey: .responseHeaders) ?? [:]
-        self.responseBody = try c.decodeIfPresent(String.self, forKey: .responseBody) ?? ""
-        self.responseTruncated = try c.decodeIfPresent(Bool.self, forKey: .responseTruncated) ?? false
-        let rawErr = try c.decodeIfPresent(String.self, forKey: .error)
-        self.error = rawErr.flatMap { $0.isEmpty ? nil : $0 }
-        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
     }
 }
 
@@ -644,49 +476,16 @@ public struct HttpWorkspaceBundle: Codable, Sendable, Equatable {
         self.folders = folders
         self.requests = requests
     }
-
-    enum CodingKeys: String, CodingKey {
-        case workspace, environments, folders, requests
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.workspace = try c.decode(HttpWorkspace.self, forKey: .workspace)
-        self.environments = try c.decodeIfPresent([HttpEnvironment].self, forKey: .environments) ?? []
-        self.folders = try c.decodeIfPresent([HttpFolder].self, forKey: .folders) ?? []
-        self.requests = try c.decodeIfPresent([HttpRequest].self, forKey: .requests) ?? []
-    }
 }
-
 
 public struct HttpWorkspaceList: Codable, Sendable, Equatable {
     public var workspaces: [HttpWorkspace]
-
-    public init(workspaces: [HttpWorkspace] = []) {
-        self.workspaces = workspaces
-    }
-
-    enum CodingKeys: String, CodingKey { case workspaces }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.workspaces = try c.decodeIfPresent([HttpWorkspace].self, forKey: .workspaces) ?? []
-    }
+    public init(workspaces: [HttpWorkspace] = []) { self.workspaces = workspaces }
 }
 
 public struct HttpExecutionList: Codable, Sendable, Equatable {
     public var executions: [HttpExecution]
-
-    public init(executions: [HttpExecution] = []) {
-        self.executions = executions
-    }
-
-    enum CodingKeys: String, CodingKey { case executions }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.executions = try c.decodeIfPresent([HttpExecution].self, forKey: .executions) ?? []
-    }
+    public init(executions: [HttpExecution] = []) { self.executions = executions }
 }
 
 // MARK: - Mutation Inputs
@@ -721,38 +520,17 @@ public struct HttpWorkspaceInput: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case name, description
         case activeEnvironmentId = "active_environment_id"
-        case defaultAuth = "default_auth"
-        case defaultHeaders = "default_headers"
-        case defaultVars = "default_vars"
+        case defaultAuth = "default_auth", defaultHeaders = "default_headers", defaultVars = "default_vars"
         case seedEnvironments = "seed_environments"
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(name, forKey: .name)
-        try c.encode(description, forKey: .description)
-        try c.encode(activeEnvironmentId, forKey: .activeEnvironmentId)
-        try c.encode(defaultAuth, forKey: .defaultAuth)
-        try c.encode(defaultHeaders, forKey: .defaultHeaders)
-        try c.encode(defaultVars, forKey: .defaultVars)
-        try c.encodeIfPresent(seedEnvironments, forKey: .seedEnvironments)
     }
 }
 
 public struct HttpActiveEnvironmentPatch: Codable, Sendable, Equatable {
     public var environmentId: String?
-
-    public init(environmentId: String?) {
-        self.environmentId = environmentId
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case environmentId = "environment_id"
-    }
-
+    public init(environmentId: String?) { self.environmentId = environmentId }
+    enum CodingKeys: String, CodingKey { case environmentId = "environment_id" }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        // Always emit "environment_id" (even when nil) so PATCH /active-environment receives non-empty JSON.
         try c.encode(environmentId, forKey: .environmentId)
     }
 }
@@ -763,12 +541,7 @@ public struct HttpEnvironmentInput: Codable, Sendable, Equatable {
     public var variables: [HttpEnvVar]
     public var sortOrder: Int
 
-    public init(
-        name: String,
-        color: HttpEnvColor = .green,
-        variables: [HttpEnvVar] = [],
-        sortOrder: Int = 0
-    ) {
+    public init(name: String, color: HttpEnvColor = .green, variables: [HttpEnvVar] = [], sortOrder: Int = 0) {
         self.name = name
         self.color = color
         self.variables = variables
@@ -803,20 +576,9 @@ public struct HttpFolderInput: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case parentFolderId = "parent_folder_id"
         case name
-        case defaultAuth = "default_auth"
-        case defaultHeaders = "default_headers"
-        case sortOrder = "sort_order"
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(parentFolderId, forKey: .parentFolderId)
-        try c.encode(name, forKey: .name)
-        try c.encode(defaultAuth, forKey: .defaultAuth)
-        try c.encode(defaultHeaders, forKey: .defaultHeaders)
-        try c.encode(sortOrder, forKey: .sortOrder)
+        case parentFolderId = "parent_folder_id"
+        case defaultAuth = "default_auth", defaultHeaders = "default_headers", sortOrder = "sort_order"
     }
 }
 
@@ -866,31 +628,9 @@ public struct HttpRequestDraftInput: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case folderId = "folder_id"
-        case name, method, url, params, headers, auth
-        case bodyMode = "body_mode"
-        case body
-        case bodyForm = "body_form"
-        case timeoutMs = "timeout_ms"
-        case followRedirects = "follow_redirects"
-        case sortOrder = "sort_order"
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(folderId, forKey: .folderId)
-        try c.encode(name, forKey: .name)
-        try c.encode(method, forKey: .method)
-        try c.encode(url, forKey: .url)
-        try c.encode(params, forKey: .params)
-        try c.encode(headers, forKey: .headers)
-        try c.encode(auth, forKey: .auth)
-        try c.encode(bodyMode, forKey: .bodyMode)
-        try c.encode(body, forKey: .body)
-        try c.encode(bodyForm, forKey: .bodyForm)
-        try c.encode(timeoutMs, forKey: .timeoutMs)
-        try c.encode(followRedirects, forKey: .followRedirects)
-        try c.encode(sortOrder, forKey: .sortOrder)
+        case name, method, url, params, headers, auth, body
+        case folderId = "folder_id", bodyMode = "body_mode", bodyForm = "body_form"
+        case timeoutMs = "timeout_ms", followRedirects = "follow_redirects", sortOrder = "sort_order"
     }
 }
 
@@ -906,200 +646,96 @@ public struct HttpRunRequestOptions: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case environmentId = "environment_id"
-        case override
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(environmentId, forKey: .environmentId)
-        try c.encodeIfPresent(override, forKey: .override)
+        case environmentId = "environment_id", override
     }
 }
 
-
 // MARK: - API Request Builders
 
-/// Typed endpoints for `/api/v1/http/...` (which live outside `api/openapi.yaml`).
+/// Typed endpoints for `/api/v1/http/...` (backed by Rust `vesper-client-api` `api_http_client_*`).
 public enum HttpClientAPI {
     private static func rustPath(_ route: String, id: String? = nil, fallback: String) -> String {
         enApiHttpPath(route: route, id: id) ?? fallback
     }
 
     public static func listWorkspaces() -> APIRequest<HttpWorkspaceList> {
-        APIRequest(
-            method: "GET",
-            template: "/http/workspaces",
-            path: rustPath("workspaces", fallback: "/api/v1/http/workspaces"),
-            decode: .json
-        )
+        .get(rustPath("workspaces", fallback: "/api/v1/http/workspaces"), template: "/http/workspaces")
     }
 
     public static func getWorkspaceBundle(id: String) -> APIRequest<HttpWorkspaceBundle> {
-        APIRequest(
-            method: "GET",
-            template: "/http/workspaces/{id}",
-            path: rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"),
-            decode: .json
-        )
+        .get(rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"), template: "/http/workspaces/{id}")
     }
 
     public static func createWorkspace(_ body: HttpWorkspaceInput) -> APIRequest<HttpWorkspaceBundle> {
-        APIRequest(
-            method: "POST",
-            template: "/http/workspaces",
-            path: rustPath("workspaces", fallback: "/api/v1/http/workspaces"),
-            body: .json(body),
-            decode: .json
-        )
+        .post(rustPath("workspaces", fallback: "/api/v1/http/workspaces"), template: "/http/workspaces", body: .json(body))
     }
 
     public static func updateWorkspace(id: String, body: HttpWorkspaceInput) -> APIRequest<HttpWorkspace> {
-        APIRequest(
-            method: "PUT",
-            template: "/http/workspaces/{id}",
-            path: rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"),
-            body: .json(body),
-            decode: .json
-        )
+        .put(rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"), template: "/http/workspaces/{id}", body: .json(body))
     }
 
     public static func setActiveEnvironment(workspaceId: String, environmentId: String?) -> APIRequest<HttpWorkspace> {
-        APIRequest(
-            method: "PATCH",
+        .patch(
+            rustPath("active_environment", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/active-environment"),
             template: "/http/workspaces/{id}/active-environment",
-            path: rustPath("active_environment", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/active-environment"),
-            body: .json(HttpActiveEnvironmentPatch(environmentId: environmentId)),
-            decode: .json
+            body: .json(HttpActiveEnvironmentPatch(environmentId: environmentId))
         )
     }
 
     public static func deleteWorkspace(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/http/workspaces/{id}",
-            path: rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"),
-            decode: .empty
-        )
+        .delete(rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"), template: "/http/workspaces/{id}", decode: .empty)
     }
 
     public static func createEnvironment(workspaceId: String, body: HttpEnvironmentInput) -> APIRequest<HttpEnvironment> {
-        APIRequest(
-            method: "POST",
-            template: "/http/workspaces/{id}/environments",
-            path: rustPath("workspace_environments", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/environments"),
-            body: .json(body),
-            decode: .json
-        )
+        .post(rustPath("workspace_environments", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/environments"), template: "/http/workspaces/{id}/environments", body: .json(body))
     }
 
     public static func updateEnvironment(id: String, body: HttpEnvironmentInput) -> APIRequest<HttpEnvironment> {
-        APIRequest(
-            method: "PUT",
-            template: "/http/environments/{id}",
-            path: rustPath("environment", id: id, fallback: "/api/v1/http/environments/\(APIPath.escape(id))"),
-            body: .json(body),
-            decode: .json
-        )
+        .put(rustPath("environment", id: id, fallback: "/api/v1/http/environments/\(APIPath.escape(id))"), template: "/http/environments/{id}", body: .json(body))
     }
 
     public static func deleteEnvironment(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/http/environments/{id}",
-            path: rustPath("environment", id: id, fallback: "/api/v1/http/environments/\(APIPath.escape(id))"),
-            decode: .empty
-        )
+        .delete(rustPath("environment", id: id, fallback: "/api/v1/http/environments/\(APIPath.escape(id))"), template: "/http/environments/{id}", decode: .empty)
     }
 
     public static func createFolder(workspaceId: String, body: HttpFolderInput) -> APIRequest<HttpFolder> {
-        APIRequest(
-            method: "POST",
-            template: "/http/workspaces/{id}/folders",
-            path: rustPath("workspace_folders", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/folders"),
-            body: .json(body),
-            decode: .json
-        )
+        .post(rustPath("workspace_folders", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/folders"), template: "/http/workspaces/{id}/folders", body: .json(body))
     }
 
     public static func updateFolder(id: String, body: HttpFolderInput) -> APIRequest<HttpFolder> {
-        APIRequest(
-            method: "PUT",
-            template: "/http/folders/{id}",
-            path: rustPath("folder", id: id, fallback: "/api/v1/http/folders/\(APIPath.escape(id))"),
-            body: .json(body),
-            decode: .json
-        )
+        .put(rustPath("folder", id: id, fallback: "/api/v1/http/folders/\(APIPath.escape(id))"), template: "/http/folders/{id}", body: .json(body))
     }
 
     public static func deleteFolder(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/http/folders/{id}",
-            path: rustPath("folder", id: id, fallback: "/api/v1/http/folders/\(APIPath.escape(id))"),
-            decode: .empty
-        )
+        .delete(rustPath("folder", id: id, fallback: "/api/v1/http/folders/\(APIPath.escape(id))"), template: "/http/folders/{id}", decode: .empty)
     }
 
     public static func createRequest(workspaceId: String, body: HttpRequestDraftInput) -> APIRequest<HttpRequest> {
-        APIRequest(
-            method: "POST",
-            template: "/http/workspaces/{id}/requests",
-            path: rustPath("workspace_requests", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/requests"),
-            body: .json(body),
-            decode: .json
-        )
+        .post(rustPath("workspace_requests", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/requests"), template: "/http/workspaces/{id}/requests", body: .json(body))
     }
 
     public static func updateRequest(id: String, body: HttpRequestDraftInput) -> APIRequest<HttpRequest> {
-        APIRequest(
-            method: "PUT",
-            template: "/http/requests/{id}",
-            path: rustPath("request", id: id, fallback: "/api/v1/http/requests/\(APIPath.escape(id))"),
-            body: .json(body),
-            decode: .json
-        )
+        .put(rustPath("request", id: id, fallback: "/api/v1/http/requests/\(APIPath.escape(id))"), template: "/http/requests/{id}", body: .json(body))
     }
 
     public static func deleteRequest(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/http/requests/{id}",
-            path: rustPath("request", id: id, fallback: "/api/v1/http/requests/\(APIPath.escape(id))"),
-            decode: .empty
-        )
+        .delete(rustPath("request", id: id, fallback: "/api/v1/http/requests/\(APIPath.escape(id))"), template: "/http/requests/{id}", decode: .empty)
     }
 
     public static func listRequestExecutions(requestId: String, limit: Int = 25) -> APIRequest<HttpExecutionList> {
-        var query: [URLQueryItem] = []
-        APIQuery.append(&query, "limit", limit)
-        return APIRequest(
-            method: "GET",
+        .get(
+            rustPath("request_executions", id: requestId, fallback: "/api/v1/http/requests/\(APIPath.escape(requestId))/executions"),
             template: "/http/requests/{id}/executions",
-            path: rustPath("request_executions", id: requestId, fallback: "/api/v1/http/requests/\(APIPath.escape(requestId))/executions"),
-            query: query,
-            decode: .json
+            query: APIQuery.items(("limit", limit))
         )
     }
 
     public static func runRequest(requestId: String, options: HttpRunRequestOptions = HttpRunRequestOptions()) -> APIRequest<HttpExecution> {
-        APIRequest(
-            method: "POST",
-            template: "/http/requests/{id}/run",
-            path: rustPath("run_request", id: requestId, fallback: "/api/v1/http/requests/\(APIPath.escape(requestId))/run"),
-            body: .json(options),
-            decode: .json
-        )
+        .post(rustPath("run_request", id: requestId, fallback: "/api/v1/http/requests/\(APIPath.escape(requestId))/run"), template: "/http/requests/{id}/run", body: .json(options))
     }
 
     public static func importCollection(workspaceId: String, body: HttpImportInput) -> APIRequest<HttpImportResult> {
-        APIRequest(
-            method: "POST",
-            template: "/http/workspaces/{id}/import",
-            path: rustPath("import", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/import"),
-            body: .json(body),
-            decode: .json
-        )
+        .post(rustPath("import", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/import"), template: "/http/workspaces/{id}/import", body: .json(body))
     }
 
     // MARK: Cache Invalidation

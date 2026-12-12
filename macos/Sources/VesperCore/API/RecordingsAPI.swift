@@ -31,13 +31,11 @@ extension RecordingStatus {
     }
 }
 
-// MARK: - Models (1:1 with rust/crates/vesper-comms/src/recordings/service.rs)
-
+// MARK: - Model Helpers
 
 extension SpeakerMatchEntry: Identifiable {
     public var id: String { clusterLabel }
 }
-
 
 extension MeetingRecording {
     public var hasAudio: Bool {
@@ -51,18 +49,13 @@ extension MeetingRecording {
     }
 }
 
-
 extension RecordingSearchHit: Identifiable {
     public var id: String {
         "\(recordingId)-\(segment?.id ?? "rec")"
     }
 }
 
-
-// MARK: - Request Bodies
-
-
-// MARK: - API Request Builders
+// MARK: - API Request Builders (Rust `apiRecordings*` services live in `vesper-client-api`)
 
 public enum RecordingsAPI {
     public static let invalidation = QueryInvalidation(prefixes: [["recordings"]])
