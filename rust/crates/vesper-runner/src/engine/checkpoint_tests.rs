@@ -109,6 +109,56 @@ fn checkpoint_script_pushes_uncommitted_work() {
 }
 
 #[test]
+fn checkpoint_script_preserves_racy_git_index_mtime() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let root = tempfile::tempdir().unwrap();
+    let origin = root.path().join("origin.git");
+    let ws = root.path().join("ws");
+    git(
+        root.path(),
+        &["init", "-q", "--bare", origin.to_str().unwrap()],
+    );
+    git(
+        root.path(),
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            ws.to_str().unwrap(),
+        ],
+    );
+
+    // Align to the start of a wall-clock second so `git add` and the subsequent
+    // same-length overwrite ("one\n" -> "two\n") share the exact integer second,
+    // then cross into the next second before `checkpoint_script` copies `.git/index`.
+    let subsec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    std::thread::sleep(Duration::from_nanos(1_020_000_000 - u64::from(subsec)));
+
+    std::fs::write(ws.join("a.txt"), "one\n").unwrap();
+    git(&ws, &["add", "a.txt"]);
+    git(&ws, &["commit", "-q", "-m", "one"]);
+    git(&ws, &["push", "-q", "origin", "HEAD:main"]);
+    std::fs::write(ws.join("a.txt"), "two\n").unwrap();
+
+    let subsec_after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    std::thread::sleep(Duration::from_nanos(
+        1_020_000_000 - u64::from(subsec_after),
+    ));
+
+    let r#ref = checkpoint_ref("Chat/racy", Uuid::nil());
+    let out = sh(&ws, &checkpoint_script(&r#ref));
+    assert!(out.contains(CHECKPOINT_PUSHED), "{out}");
+    assert!(parse_checkpoint_meta(&out).has_uncommitted, "{out}");
+}
+
+#[test]
 fn markers_take_the_last_value() {
     let out =
         "vesper-checkpoint-sha a\n  vesper-checkpoint-sha b \nvesper-checkpoint-uncommitted 0\n";
