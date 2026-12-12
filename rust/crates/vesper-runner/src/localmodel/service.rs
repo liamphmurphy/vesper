@@ -21,6 +21,11 @@ use vesper_harness::local::{
     validate_local_base_url,
 };
 
+use super::locality::{
+    LocalModelLocality, MeshLocalModelOffer, classify_provider_locality,
+    discover_mesh_local_models, validate_local_only_provider,
+};
+
 /// Whether `kind` is a supported provider kind (Go `ValidKind`).
 pub fn valid_kind(kind: &str) -> bool {
     matches!(
@@ -52,6 +57,16 @@ pub struct Provider {
     pub last_error: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Provider {
+    /// Classifies this provider as [`LocalModelLocality::Edge`] (on-device loopback /
+    /// `apple_foundation`), [`LocalModelLocality::Mesh`] (private LAN / Tailscale), or `None`
+    /// (remote public HTTPS endpoint).
+    #[must_use]
+    pub fn locality(&self) -> Option<LocalModelLocality> {
+        classify_provider_locality(&self.kind, &self.base_url)
+    }
 }
 
 /// Creates (no `id`) or replaces a provider. Unset flags take Go's
@@ -815,5 +830,36 @@ impl Service {
             out.extend(models);
         }
         Ok(out)
+    }
+
+    /// Discovers [`MeshLocalModelOffer`] endpoints advertised by enrolled compute nodes
+    /// (`runner_nodes.capabilities` such as `inference:mlx` or
+    /// `inference:ollama:qwen2.5-coder:32b`) in `ws`.
+    pub async fn discover_mesh_local_models(
+        &self,
+        ws: Uuid,
+    ) -> Result<Vec<MeshLocalModelOffer>, AppError> {
+        let nodes = vesper_db::runner_nodes::list_workspace_runner_nodes(&self.pool, ws)
+            .await
+            .map_err(db)?;
+        Ok(discover_mesh_local_models(&nodes, Utc::now()))
+    }
+
+    /// Enforces `effective_local_only` privacy locks against `provider`'s
+    /// [`LocalModelLocality`], rejecting non-local cloud URLs and (unless
+    /// `allow_mesh_on_private_tailnet` is `true`) non-loopback mesh providers.
+    pub async fn validate_provider_for_scope(
+        &self,
+        ws: Uuid,
+        provider: &Provider,
+        allow_mesh_on_private_tailnet: bool,
+        space_id: Option<Uuid>,
+        persona_id: Option<Uuid>,
+        session_id: Option<Uuid>,
+    ) -> Result<Option<LocalModelLocality>, AppError> {
+        let (locked, _) = self
+            .effective_local_only(ws, space_id, persona_id, session_id)
+            .await?;
+        validate_local_only_provider(provider, locked, allow_mesh_on_private_tailnet)
     }
 }

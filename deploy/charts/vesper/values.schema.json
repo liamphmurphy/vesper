@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vesper.dev/schemas/vesper/values.schema.json",
+  "title": "Vesper Umbrella Helm Values",
+  "description": "Umbrella schema governing Plane 1 (vesper-control-plane) and Plane 2 (vesper-runner) subchart toggles and shared configuration.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "global",
+    "controlPlane",
+    "runner"
+  ],
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "controlPlane": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "publicUrl": {
+          "type": "string",
+          "pattern": "^https?://[^\\s]+$"
+        }
+      },
+      "additionalProperties": true
+    },
+    "runner": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "controlPlane": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["serverUrl"],
+          "properties": {
+            "serverUrl": {
+              "type": "string",
+              "pattern": "^https?://[^\\s]+$"
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

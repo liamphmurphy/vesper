@@ -225,7 +225,6 @@ pub struct ActiveRun {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub harness: String,
     pub state: String,
-    pub step_into_run_available: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -935,7 +934,7 @@ LIMIT 100",
     ) -> Result<(Vec<ActiveRun>, Vec<RecentChat>), AppError> {
         let rows = sqlx::query(
             "SELECT c.id, c.title, COALESCE(c.repo_url, '') AS repo_url, COALESCE(c.harness, '') AS harness,
-		       c.state, c.current_run_id IS NOT NULL AS has_run,
+		       c.state,
 		       COALESCE(p.name, '') AS persona_name, COALESCE(c.last_message_at, c.updated_at) AS updated_at,
 		       COALESCE(c.work_branches, ARRAY[]::text[]) AS branches
 		FROM chat_sessions c
@@ -960,7 +959,6 @@ LIMIT 100",
             let repo_url: String = row.try_get("repo_url").map_err(internal)?;
             let harness: String = row.try_get("harness").map_err(internal)?;
             let state: String = row.try_get("state").map_err(internal)?;
-            let has_run: bool = row.try_get("has_run").map_err(internal)?;
             let persona_name: String = row.try_get("persona_name").map_err(internal)?;
             let updated_at: DateTime<Utc> = row.try_get("updated_at").map_err(internal)?;
             let branches: Vec<String> = row.try_get("branches").map_err(internal)?;
@@ -973,7 +971,6 @@ LIMIT 100",
                     chat_id,
                     title: title.clone(),
                     branch: branch.clone(),
-                    step_into_run_available: !repo_url.is_empty() || has_run,
                     repo_url: repo_url.clone(),
                     persona_name: persona_name.clone(),
                     harness,

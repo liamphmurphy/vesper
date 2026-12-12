@@ -54,7 +54,7 @@ static ADR_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^ADR-([0-9]+)$").expect("adr id pattern"));
 
 /// `artifacts` columns in the order of `store.Artifact`.
-pub(crate) const ARTIFACT_COLUMNS: &str = "id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
+pub const ARTIFACT_COLUMNS: &str = "id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
 
 /// The wiki URL for a note path, one escaped segment per folder.
 pub fn note_href(path: &str) -> String {

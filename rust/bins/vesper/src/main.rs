@@ -14,7 +14,6 @@
 //! vesper local-harness  run a local-model harness turn
 //! vesper doctor         run local environment/DB/blob/harness health diagnostics
 //! vesper pack           inspect, install, or export vesper-pack.json bundles
-//! vesper sync           live bidirectional worktree sync with a Step Into Run microVM
 //! ```
 
 mod app_wiring;
@@ -22,20 +21,22 @@ mod commands;
 mod companion_tls;
 mod harness_creds;
 mod logging;
+mod migrate_cutover_cmd;
+mod runner_node_cmd;
 mod serve;
 mod subcommands;
 mod vz;
 mod wiring;
 mod workers;
-mod worktree_sync_cmd;
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
 use commands::Shutdown;
+use migrate_cutover_cmd::MigrateArgs;
+use runner_node_cmd::RunnerCliArgs;
 use subcommands::{AppArgs, AppImportArgs, DoctorArgs, ExportArgs, ImportArgs, PackArgs};
-use worktree_sync_cmd::SyncArgs;
 
 #[derive(Parser, Debug, PartialEq, Eq)]
 #[command(name = "vesper", about = "The Vesper server (Rust port)")]
@@ -52,10 +53,10 @@ enum Command {
     App(AppArgs),
     /// Inspect or import a backup archive into Vesper desktop storage.
     AppImport(AppImportArgs),
-    /// Run migrations and exit.
-    Migrate,
-    /// Execute dispatched runs until shutdown.
-    Runner,
+    /// Run migrations and exit (or migrate instance to a remote server with `--to https://...`).
+    Migrate(MigrateArgs),
+    /// Execute dispatched runs until shutdown (or `enroll` / `drain` / `connect` a zero-DB runner node).
+    Runner(RunnerCliArgs),
     /// Exit 0 if the local API reports healthy (for container probes).
     Healthcheck,
     /// Write every table and stored object to one archive (-o FILE|-).
@@ -82,8 +83,6 @@ enum Command {
     Doctor(DoctorArgs),
     /// Inspect, install, or export Vesper capability packs.
     Pack(PackArgs),
-    /// Live bidirectional worktree sync with an attached Step Into Run microVM.
-    Sync(SyncArgs),
 }
 
 /// Go's `flag` package accepts single-dash long flags (e.g. `vesper app
@@ -171,8 +170,20 @@ fn main() -> ExitCode {
             Command::Serve => serve::serve(shutdown).await,
             Command::App(args) => subcommands::run_app(args, shutdown).await,
             Command::AppImport(args) => subcommands::run_app_import(args, shutdown).await,
-            Command::Migrate => commands::migrate_only(shutdown).await,
-            Command::Runner => subcommands::run_runner(shutdown).await,
+            Command::Migrate(args) => {
+                if args.to.is_some() {
+                    migrate_cutover_cmd::run_migrate_cutover(args, shutdown).await
+                } else {
+                    commands::migrate_only(shutdown).await
+                }
+            }
+            Command::Runner(args) => {
+                if runner_node_cmd::should_use_zero_db_runner(&args) {
+                    runner_node_cmd::run_runner_cli(args, shutdown).await
+                } else {
+                    subcommands::run_runner(shutdown).await
+                }
+            }
             Command::Healthcheck => commands::healthcheck().await,
             Command::Export(args) => subcommands::run_export(args, shutdown).await,
             Command::Import(args) => subcommands::run_import(args, shutdown).await,
@@ -183,7 +194,6 @@ fn main() -> ExitCode {
             Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
             Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
             Command::Pack(args) => subcommands::run_pack(args),
-            Command::Sync(args) => worktree_sync_cmd::run_sync(args, shutdown).await,
         };
         match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -218,13 +228,13 @@ mod tests {
             Cli::try_parse_from(["vesper", "migrate"])
                 .expect("migrate")
                 .command,
-            Some(Command::Migrate)
+            Some(Command::Migrate(MigrateArgs::default()))
         );
         assert_eq!(
             Cli::try_parse_from(["vesper", "runner"])
                 .expect("runner")
                 .command,
-            Some(Command::Runner)
+            Some(Command::Runner(RunnerCliArgs::default()))
         );
         assert_eq!(
             Cli::try_parse_from(["vesper", "healthcheck"])
@@ -314,18 +324,6 @@ mod tests {
                 storage: false,
             }))
         );
-
-        let cli = Cli::try_parse_from([
-            "vesper",
-            "sync",
-            "--url",
-            "http://127.0.0.1:4100",
-            "--dir",
-            "/tmp/wt",
-            "--once",
-        ])
-        .expect("sync");
-        assert!(matches!(cli.command, Some(Command::Sync(_))));
 
         let cli = Cli::try_parse_from(["vesper", "doctor", "--storage"]).expect("doctor --storage");
         assert_eq!(

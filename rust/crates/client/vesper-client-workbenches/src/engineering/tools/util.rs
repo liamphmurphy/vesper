@@ -30,6 +30,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
 }
 
 /// Converts days since Unix epoch (`1970-01-01`) to `(year, month, day)`.
+#[cfg(test)]
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -135,6 +136,7 @@ pub(crate) fn parse_iso8601_to_unix_ms(raw: &str) -> Option<i64> {
 }
 
 /// Formats a Unix epoch timestamp (in seconds) as `yyyyMMdd-HHmmss` in UTC.
+#[cfg(test)]
 pub(crate) fn format_utc_compact(epoch_secs: i64) -> String {
     let days = epoch_secs.div_euclid(86_400);
     let sod = epoch_secs.rem_euclid(86_400);
@@ -146,6 +148,7 @@ pub(crate) fn format_utc_compact(epoch_secs: i64) -> String {
 }
 
 /// Formats a Unix epoch timestamp (in milliseconds) as `yyyy-MM-ddTHH:mm:ss.SSSZ`.
+#[cfg(test)]
 pub(crate) fn format_iso8601_millis(epoch_ms: i64) -> String {
     let secs = epoch_ms.div_euclid(1000);
     let ms = epoch_ms.rem_euclid(1000);

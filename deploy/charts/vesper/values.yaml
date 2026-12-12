@@ -1,0 +1,39 @@
+# Default values for the umbrella `vesper` Helm chart.
+# Composes Plane 1 (`vesper-control-plane`, aliased as `controlPlane`) and
+# Plane 2 (`vesper-runner`, aliased as `runner`) with independent `condition`
+# toggles so operators can deploy a combined single-cluster install or split
+# Control Plane and Execution Plane clusters cleanly.
+
+global: {}
+
+# Plane 1: Single-writer Vesper Control Plane (`vesper serve`).
+# Full subchart settings live in `deploy/charts/vesper-control-plane/values.yaml`.
+controlPlane:
+  enabled: true
+  publicUrl: "https://vesper.example.com"
+  auth:
+    existingSecret: ""
+    secretsKeyKey: "SECRETS_KEY"
+    requireSecretsKey: true
+  database:
+    existingSecret: ""
+    secretKey: "DATABASE_URL"
+  postgresql:
+    enabled: false
+
+# Plane 2: Zero-DB Execution Plane (`vesper runner`).
+# Full subchart settings live in `deploy/charts/vesper-runner/values.yaml`.
+runner:
+  enabled: true
+  replicaCount: 2
+  controlPlane:
+    serverUrl: "https://vesper.example.com"
+  enrollment:
+    existingSecret: ""
+    secretKey: "enroll-token"
+    nodeKeySecret: ""
+    nodeKeySecretKey: "node.key"
+    requireSecret: true
+  runner:
+    profile: "kvm"
+    slots: 4

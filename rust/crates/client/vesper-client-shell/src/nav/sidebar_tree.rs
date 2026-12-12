@@ -227,7 +227,7 @@ mod tests {
         let groups = sh_nav_sidebar_apps_menu_groups(vec![
             "tool:http".into(),
             "app:crm".into(),
-            "tool:dev".into(),
+            "tool:prs".into(),
         ]);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "Your apps");

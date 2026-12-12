@@ -90,7 +90,7 @@ git rev-parse -q --verify HEAD >/dev/null || exit 0
 idx=$(git rev-parse --git-path vesper-checkpoint-index)
 trap 'rm -f "$idx" "$idx.lock"' EXIT
 rm -f "$idx.lock"
-cp "$(git rev-parse --git-path index)" "$idx"
+cp -p "$(git rev-parse --git-path index)" "$idx"
 GIT_INDEX_FILE="$idx" git add -A -- .
 tree=$(GIT_INDEX_FILE="$idx" git write-tree)
 commit=$(git rev-parse HEAD)

@@ -871,7 +871,6 @@ struct PlaygroundHostState {
 }
 
 /// What a runner process holds of the playgrounds it serves (Go `playgroundHost`).
-/// Also shares its gateway port pool with `dev_workspace.rs` and `step_into_run.rs`.
 pub struct PlaygroundHost {
     gateway: Arc<PlaygroundGateway>,
     st: StdMutex<PlaygroundHostState>,
@@ -894,7 +893,7 @@ impl PlaygroundHost {
     }
 
     /// Acquires (or reuses) a gateway port for `key` and registers a custom
-    /// [`axum::Router`] on it. Used by `dev_workspace.rs` and `step_into_run.rs`.
+    /// [`axum::Router`] on it.
     pub fn acquire_port(&self, key: Uuid, handler: Router) -> Option<u16> {
         if let Some(port) = self.port(key) {
             self.gateway.register_custom_handler(port, handler);
@@ -912,16 +911,6 @@ impl PlaygroundHost {
             self.gateway.unregister_custom_handler(port);
             self.release(key);
         }
-    }
-}
-
-impl super::terminal_shared::TerminalPorts for PlaygroundHost {
-    fn assign_port(&self, key: Uuid, handler: Router) -> Option<u16> {
-        self.acquire_port(key, handler)
-    }
-
-    fn release_port(&self, key: Uuid) {
-        PlaygroundHost::release_port(self, key);
     }
 }
 

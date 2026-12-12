@@ -19,7 +19,7 @@
 //!   `list_turn_checkpoints`,
 //!   `propose_secret`, `propose_connector`, `save_file`
 //!
-//! Note: `list_secret_names`, `list_connectors`, and `sync_workspace_edits` are
+//! Note: `list_secret_names` and `list_connectors` are
 //! already registered in `tools::chat` and are intentionally not re-registered here.
 
 use std::collections::{HashMap, HashSet};

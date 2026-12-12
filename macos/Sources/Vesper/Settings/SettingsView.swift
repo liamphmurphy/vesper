@@ -307,6 +307,7 @@ struct SettingsDetail: View {
     }
 
     @ViewBuilder private var general: some View {
+        SettingsServerProfilesSection(aux: aux)
         Section("Menu bar") {
             Toggle(isOn: bind(\.tray.enabled)) {
                 Text("Show Vesper in the menu bar")
@@ -635,6 +636,7 @@ struct SettingsDetail: View {
     }
 
     @ViewBuilder private var backups: some View {
+        SettingsInstanceMigrateSection(aux: aux)
         Section {
             LabeledContent {
                 Button(manualExporting ? "Exporting…" : "Export Everything…") { exportArchiveNow() }

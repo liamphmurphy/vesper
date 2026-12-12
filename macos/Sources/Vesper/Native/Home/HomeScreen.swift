@@ -38,6 +38,7 @@ struct HomeScreen: View {
     @State private var selectedRepoUrl: String?
     @State private var sendingPrompt = false
     @State private var completingIds: Set<String> = []
+    @State private var openingDesktopChatIds: Set<String> = []
     @State private var watched: [QueryKey] = []
     @State private var navSearch = ""
     @State private var showNewAppSheet = false
@@ -514,17 +515,27 @@ struct HomeScreen: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
-                            if run.stepIntoRunAvailable {
-                                Button(">_ Step Into Run") {
-                                    openStepIntoRun(chatId: run.chatId)
+                            if !(run.repoUrl ?? "").isEmpty {
+                                Button {
+                                    openRunInDesktop(run)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "desktopcomputer")
+                                            .imageScale(.small)
+                                        Text("Open in Desktop")
+                                            .lineLimit(1)
+                                    }
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(p.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(p.accent.opacity(0.16), in: Capsule())
+                                    .overlay(Capsule().stroke(p.accent.opacity(0.5), lineWidth: 1))
+                                    .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(p.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.accent.opacity(0.5), lineWidth: 1))
+                                .disabled(openingDesktopChatIds.contains(run.chatId))
+                                .help("Open this chat\u{2019}s repository branch in a Desktop VM")
                             }
                             Button("Live Workbench") {
                                 context.navigate("/chat/\(run.chatId)?panel=turn")
@@ -973,22 +984,18 @@ struct HomeScreen: View {
         }
     }
 
-    private func openStepIntoRun(chatId: String) {
-        context.navigate("/chat/\(chatId)")
+    private func openRunInDesktop(_ run: HomeActiveRun) {
+        guard !openingDesktopChatIds.contains(run.chatId) else { return }
+        openingDesktopChatIds.insert(run.chatId)
         Task {
-            do {
-                _ = try await context.store.mutate(
-                    API.attachChatDevSession(id: chatId, body: .init()),
-                    invalidating: QueryInvalidation(resources: ["chats", "home"])
-                )
-            } catch {
-                // DevScreen will surface any attach state/error cleanly.
-            }
-            if let controller = context.window(), controller.canSplitPane {
-                controller.splitPane(axis: .horizontal, withPath: "/dev/chat/\(chatId)")
-            } else {
-                context.openInNewTab("/dev/chat/\(chatId)")
-            }
+            defer { openingDesktopChatIds.remove(run.chatId) }
+            await ChatScreen.performOpenBranchInDesktop(
+                context: context,
+                chatId: run.chatId,
+                repoUrl: run.repoUrl,
+                branch: run.branch,
+                navigateToChatFirst: true
+            )
         }
     }
 

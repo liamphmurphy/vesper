@@ -3,13 +3,11 @@ import Foundation
 import VesperCore
 
 /// Watches mounted local Markdown / Obsidian folders with macOS FSEvents and
-/// triggers immediate two-way Knowledge syncs when local files change.
+/// executes client-driven 3-way Knowledge syncs when local files or remote pages change.
 ///
 /// Path filtering, binding reconciliation, debounce generation tracking, in-flight
-/// gating, and echo suppression live in `vesper-client-knowledge` (`KnFolderSyncEngine`).
-/// The Rust server also runs a 15-second fallback polling loop; this watcher gives
-/// sub-second responsiveness when editing notes in Neovim, Obsidian, or any
-/// desktop editor on macOS.
+/// gating, echo-suppression hashes, and pure-Rust 3-way Markdown + YAML frontmatter
+/// merging live in `vesper-client-knowledge` (`KnFolderSyncEngine`, `knFolderSyncPlanThreeWay`).
 @MainActor
 final class FolderSyncWatcher {
     private final class StreamBox {
@@ -24,6 +22,160 @@ final class FolderSyncWatcher {
             self.owner = owner
         }
     }
+
+    private struct RemoteManifestPageDTO: Decodable, Sendable {
+        let pageId: String
+        let relPath: String
+        let versionId: String
+        let sha256: String
+        let content: String
+
+        enum CodingKeys: String, CodingKey {
+            case pageId = "page_id"
+            case relPath = "rel_path"
+            case versionId = "version_id"
+            case sha256
+            case content
+        }
+    }
+
+    private struct RemoteManifestWatermarkDTO: Decodable, Sendable {
+        let relPath: String
+        let pageId: String?
+        let lastDiskHash: String
+        let lastVesperHash: String
+        let baseContent: String?
+
+        enum CodingKeys: String, CodingKey {
+            case relPath = "rel_path"
+            case pageId = "page_id"
+            case lastDiskHash = "last_disk_hash"
+            case lastVesperHash = "last_vesper_hash"
+            case baseContent = "base_content"
+        }
+    }
+
+    private struct RemoteManifestResponseDTO: Decodable, Sendable {
+        let syncId: String
+        let knowledgePrefix: String
+        let direction: String
+        let conflictPolicy: String
+        let enabled: Bool
+        let pages: [RemoteManifestPageDTO]
+        let watermarks: [RemoteManifestWatermarkDTO]
+
+        enum CodingKeys: String, CodingKey {
+            case syncId = "sync_id"
+            case knowledgePrefix = "knowledge_prefix"
+            case direction
+            case conflictPolicy = "conflict_policy"
+            case enabled
+            case pages
+            case watermarks
+        }
+    }
+
+    private struct BatchUpsertPageDTO: Encodable, Sendable {
+        let relPath: String
+        let content: String
+        let diskSha256: String
+        let baseVersionId: String?
+
+        enum CodingKeys: String, CodingKey {
+            case relPath = "rel_path"
+            case content
+            case diskSha256 = "disk_sha256"
+            case baseVersionId = "base_version_id"
+        }
+    }
+
+    private struct BatchDeletePageDTO: Encodable, Sendable {
+        let relPath: String
+        let pageId: String
+        let baseVersionId: String?
+
+        enum CodingKeys: String, CodingKey {
+            case relPath = "rel_path"
+            case pageId = "page_id"
+            case baseVersionId = "base_version_id"
+        }
+    }
+
+    private struct BatchConflictSuggestionDTO: Encodable, Sendable {
+        let relPath: String
+        let pageId: String?
+        let localContent: String
+        let remoteVersionId: String?
+        let diskSha256: String?
+        let vesperSha256: String?
+
+        enum CodingKeys: String, CodingKey {
+            case relPath = "rel_path"
+            case pageId = "page_id"
+            case localContent = "local_content"
+            case remoteVersionId = "remote_version_id"
+            case diskSha256 = "disk_sha256"
+            case vesperSha256 = "vesper_sha256"
+        }
+    }
+
+    private struct BatchWatermarkDTO: Encodable, Sendable {
+        let relPath: String
+        let pageId: String?
+        let diskSha256: String
+        let vesperSha256: String
+
+        enum CodingKeys: String, CodingKey {
+            case relPath = "rel_path"
+            case pageId = "page_id"
+            case diskSha256 = "disk_sha256"
+            case vesperSha256 = "vesper_sha256"
+        }
+    }
+
+    private struct BatchApplyRequestDTO: Encodable, Sendable {
+        var upsertPages: [BatchUpsertPageDTO] = []
+        var deletePages: [BatchDeletePageDTO] = []
+        var conflictSuggestions: [BatchConflictSuggestionDTO] = []
+        var watermarks: [BatchWatermarkDTO] = []
+        var deleteWatermarks: [String] = []
+
+        var isEmpty: Bool {
+            upsertPages.isEmpty
+                && deletePages.isEmpty
+                && conflictSuggestions.isEmpty
+                && watermarks.isEmpty
+                && deleteWatermarks.isEmpty
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case upsertPages = "upsert_pages"
+            case deletePages = "delete_pages"
+            case conflictSuggestions = "conflict_suggestions"
+            case watermarks
+            case deleteWatermarks = "delete_watermarks"
+        }
+    }
+
+    private struct BatchReportDTO: Decodable, Sendable {
+        let pulled: Int64?
+        let pushed: Int64?
+        let deleted: Int64?
+        let conflicts: Int64?
+    }
+
+    private struct BatchApplyResponseDTO: Decodable, Sendable {
+        let syncId: String
+        let report: BatchReportDTO?
+
+        enum CodingKeys: String, CodingKey {
+            case syncId = "sync_id"
+            case report
+        }
+    }
+
+    nonisolated private static let maxMarkdownBytes = 2 * 1024 * 1024
+    nonisolated private static let maxScannedFiles = 2_000
 
     private let engine = KnFolderSyncEngine.withDefaults()
     private var client: APIClient?
@@ -47,6 +199,12 @@ final class FolderSyncWatcher {
             map["default"] = first.path
         }
         return map
+    }
+
+    /// True when the active `APIClient` targets a non-loopback remote server (`RemoteServer` / Tailscale).
+    private var isRemoteConnection: Bool {
+        guard let urlString = client?.baseURL.absoluteString else { return false }
+        return !crIsLoopbackUrl(rawUrl: urlString)
     }
 
     func start(client: APIClient, store: QueryStore) {
@@ -88,7 +246,7 @@ final class FolderSyncWatcher {
                 guard !Task.isCancelled else { return }
                 self.reconcile(syncs: res.syncs)
             } catch {
-                // Non-fatal: the server's 15s polling loop remains active.
+                // Non-fatal: bindings retry on reconnect or next refresh.
             }
         }
     }
@@ -117,6 +275,7 @@ final class FolderSyncWatcher {
             debounceTasks.removeValue(forKey: id)
         }
 
+        var newlyStartedIds: [String] = []
         for binding in plan.startBindings {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: binding.localPath, isDirectory: &isDir),
@@ -127,11 +286,33 @@ final class FolderSyncWatcher {
             if let box = makeStream(syncId: binding.id, path: binding.localPath) {
                 activeBoxes[binding.id] = box
                 engine.markStarted(syncId: binding.id, localPath: binding.localPath)
+                newlyStartedIds.append(binding.id)
             }
         }
 
         watchedCount = Int(engine.watchedCount())
         onWatchedPathsChanged?(watchedPaths)
+
+        // Kick off an initial 3-way reconciliation pass for newly started bindings on remote servers
+        // (where no server-side local-disk poller exists) so offline edits converge immediately.
+        if isRemoteConnection {
+            for syncId in newlyStartedIds {
+                scheduleImmediateThreeWaySync(syncId: syncId)
+            }
+        }
+    }
+
+    private func scheduleImmediateThreeWaySync(syncId: String) {
+        switch engine.onFsEvents(syncId: syncId, paths: ["__initial__.md"], nowMs: Self.nowMs()) {
+        case .ignore:
+            return
+        case let .scheduleDebounce(_, generation):
+            debounceTasks[syncId]?.cancel()
+            debounceTasks[syncId] = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, let self else { return }
+                await self.triggerSync(syncId: syncId, generation: generation)
+            }
+        }
     }
 
     private func makeStream(syncId: String, path: String) -> StreamBox? {
@@ -200,7 +381,17 @@ final class FolderSyncWatcher {
     }
 
     private func handleFSEvents(syncId: String, paths: [String]) {
-        switch engine.onFsEvents(syncId: syncId, paths: paths, nowMs: Self.nowMs()) {
+        let relevant = knFolderSyncFilterRelevantPaths(paths: paths)
+        guard !relevant.isEmpty else { return }
+
+        // Suppress delayed FSEvents deliveries matching exact SHA-256 hashes written by Vesper.
+        if let rootPath = activeBoxes[syncId]?.path,
+           allEventsMatchSuppressedEchoHashes(syncId: syncId, rootPath: rootPath, eventPaths: relevant)
+        {
+            return
+        }
+
+        switch engine.onFsEvents(syncId: syncId, paths: relevant, nowMs: Self.nowMs()) {
         case .ignore:
             return
         case let .scheduleDebounce(delayMs, generation):
@@ -213,11 +404,56 @@ final class FolderSyncWatcher {
         }
     }
 
+    private func allEventsMatchSuppressedEchoHashes(
+        syncId: String,
+        rootPath: String,
+        eventPaths: [String]
+    ) -> Bool {
+        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
+        let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
+        var checkedAny = false
+
+        for raw in eventPaths {
+            let fileURL = URL(fileURLWithPath: raw).standardizedFileURL
+            guard fileURL.path.hasPrefix(rootPrefix) else { return false }
+            let relPath = String(fileURL.path.dropFirst(rootPrefix.count))
+            let lower = relPath.lowercased()
+            guard lower.hasSuffix(".md") || lower.hasSuffix(".markdown") else { return false }
+            guard let data = try? Data(contentsOf: fileURL),
+                  data.count <= Self.maxMarkdownBytes,
+                  let content = String(data: data, encoding: .utf8)
+            else {
+                return false
+            }
+            let digest = knFolderSyncSha256(content: content)
+            guard engine.consumeEchoHash(syncId: syncId, relPath: relPath, sha256: digest) else {
+                return false
+            }
+            checkedAny = true
+        }
+        return checkedAny
+    }
+
     private func triggerSync(syncId: String, generation: UInt64) async {
         guard let client, engine.tryBeginSync(syncId: syncId, generation: generation) else { return }
         defer {
             engine.finishSync(syncId: syncId, nowMs: Self.nowMs())
         }
+
+        if let rootPath = activeBoxes[syncId]?.path {
+            do {
+                try await runClientThreeWaySync(client: client, syncId: syncId, rootPath: rootPath)
+                return
+            } catch APIError.http(let status, _) where status == 404 && !isRemoteConnection {
+                // Backward-compatibility fallback if connected to an older local daemon without /manifest.
+            } catch {
+                if isRemoteConnection {
+                    return
+                }
+            }
+        }
+
+        guard !isRemoteConnection else { return }
         do {
             let res = try await apiFolderSyncNow(
                 config: client.rustSessionConfig,
@@ -238,6 +474,361 @@ final class FolderSyncWatcher {
             }
         } catch {
             // Leave error reporting to the sync record itself.
+        }
+    }
+
+    // MARK: - Client-Driven 3-Way Sync (`/manifest` -> `knFolderSyncPlanThreeWay` -> `/batch`)
+
+    private func runClientThreeWaySync(
+        client: APIClient,
+        syncId: String,
+        rootPath: String
+    ) async throws {
+        let escapedId = syncId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? syncId
+        let manifest: RemoteManifestResponseDTO = try await client.get(
+            "/api/v1/knowledge/folder-syncs/\(escapedId)/manifest",
+            as: RemoteManifestResponseDTO.self,
+            timeout: 30
+        )
+        guard manifest.enabled else { return }
+
+        let localFiles = await Task.detached(priority: .utility) {
+            Self.scanLocalMarkdownFiles(rootPath: rootPath)
+        }.value
+
+        let watermarks: [KnSyncWatermark] = manifest.watermarks.map { wm in
+            let fallbackBase = self.engine.cachedBaseSnapshot(syncId: syncId, relPath: wm.relPath)
+            return KnSyncWatermark(
+                relPath: wm.relPath,
+                pageId: wm.pageId,
+                lastDiskHash: wm.lastDiskHash,
+                lastVesperHash: wm.lastVesperHash,
+                baseContent: wm.baseContent ?? fallbackBase
+            )
+        }
+        let remotePages: [KnRemoteSyncPage] = manifest.pages.map { page in
+            KnRemoteSyncPage(
+                pageId: page.pageId,
+                relPath: page.relPath,
+                versionId: page.versionId,
+                sha256: page.sha256,
+                content: page.content
+            )
+        }
+        let remoteHashByRel: [String: String] = Dictionary(
+            uniqueKeysWithValues: manifest.pages.map { ($0.relPath, $0.sha256) }
+        )
+        let localContentByRel: [String: String] = Dictionary(
+            uniqueKeysWithValues: localFiles.map { ($0.relPath, $0.content) }
+        )
+
+        let plan = knFolderSyncPlanThreeWay(
+            watermarks: watermarks,
+            localFiles: localFiles,
+            remotePages: remotePages
+        )
+
+        let allowDiskToVesper = manifest.direction == "bidirectional" || manifest.direction == "pull_only"
+        let allowVesperToDisk = manifest.direction == "bidirectional" || manifest.direction == "push_only"
+
+        var batch = BatchApplyRequestDTO()
+        var wroteLocalCount: UInt64 = 0
+
+        for entry in plan.entries {
+            switch entry.action {
+            case .noop:
+                if let converged = localContentByRel[entry.relPath] {
+                    engine.recordBaseSnapshot(syncId: syncId, relPath: entry.relPath, content: converged)
+                }
+
+            case let .pushLocal(content, sha256, baseVersionId):
+                guard allowDiskToVesper else { continue }
+                batch.upsertPages.append(BatchUpsertPageDTO(
+                    relPath: entry.relPath,
+                    content: content,
+                    diskSha256: sha256,
+                    baseVersionId: baseVersionId
+                ))
+                engine.recordBaseSnapshot(syncId: syncId, relPath: entry.relPath, content: content)
+
+            case let .deleteRemote(pageId, baseVersionId):
+                guard allowDiskToVesper else { continue }
+                batch.deletePages.append(BatchDeletePageDTO(
+                    relPath: entry.relPath,
+                    pageId: pageId,
+                    baseVersionId: baseVersionId
+                ))
+                engine.removeBaseSnapshot(syncId: syncId, relPath: entry.relPath)
+
+            case let .writeLocal(content, sha256, pageId, _):
+                guard allowVesperToDisk else { continue }
+                engine.recordEchoHash(syncId: syncId, relPath: entry.relPath, sha256: sha256)
+                if Self.writeMarkdownAtomically(rootPath: rootPath, relPath: entry.relPath, content: content) {
+                    engine.recordBaseSnapshot(syncId: syncId, relPath: entry.relPath, content: content)
+                    batch.watermarks.append(BatchWatermarkDTO(
+                        relPath: entry.relPath,
+                        pageId: pageId,
+                        diskSha256: sha256,
+                        vesperSha256: sha256
+                    ))
+                    wroteLocalCount += 1
+                }
+
+            case .deleteLocal:
+                guard allowVesperToDisk else { continue }
+                if Self.removeMarkdownRegularFile(rootPath: rootPath, relPath: entry.relPath) {
+                    engine.removeBaseSnapshot(syncId: syncId, relPath: entry.relPath)
+                    batch.deleteWatermarks.append(entry.relPath)
+                    wroteLocalCount += 1
+                }
+
+            case let .mergedBoth(mergedContent, mergedSha256, _, baseVersionId):
+                if allowVesperToDisk {
+                    engine.recordEchoHash(syncId: syncId, relPath: entry.relPath, sha256: mergedSha256)
+                    _ = Self.writeMarkdownAtomically(
+                        rootPath: rootPath,
+                        relPath: entry.relPath,
+                        content: mergedContent
+                    )
+                    wroteLocalCount += 1
+                }
+                if allowDiskToVesper {
+                    batch.upsertPages.append(BatchUpsertPageDTO(
+                        relPath: entry.relPath,
+                        content: mergedContent,
+                        diskSha256: mergedSha256,
+                        baseVersionId: baseVersionId
+                    ))
+                }
+                engine.recordBaseSnapshot(syncId: syncId, relPath: entry.relPath, content: mergedContent)
+
+            case let .proposeConflictSuggestion(localContent, _, pageId, remoteVersionId):
+                guard allowDiskToVesper else { continue }
+                let diskHash = localContent.isEmpty ? nil : knFolderSyncSha256(content: localContent)
+                batch.conflictSuggestions.append(BatchConflictSuggestionDTO(
+                    relPath: entry.relPath,
+                    pageId: pageId,
+                    localContent: localContent,
+                    remoteVersionId: remoteVersionId,
+                    diskSha256: diskHash,
+                    vesperSha256: remoteHashByRel[entry.relPath]
+                ))
+            }
+        }
+
+        var serverPulled: UInt64 = 0
+        var serverPushed: UInt64 = wroteLocalCount
+        var serverConflicts: UInt64 = 0
+
+        if !batch.isEmpty {
+            let payload = try JSONEncoder().encode(batch)
+            let rawResponse = try await client.request(
+                "POST",
+                "/api/v1/knowledge/folder-syncs/\(escapedId)/batch",
+                body: payload,
+                timeout: 30
+            )
+            if let decoded = try? JSONDecoder().decode(BatchApplyResponseDTO.self, from: rawResponse),
+               let rep = decoded.report
+            {
+                serverPulled = UInt64(max(0, rep.pulled ?? 0)) + UInt64(max(0, rep.deleted ?? 0))
+                serverPushed = max(serverPushed, UInt64(max(0, rep.pushed ?? 0)))
+                serverConflicts = UInt64(max(0, rep.conflicts ?? 0))
+            } else {
+                serverPulled = UInt64(batch.upsertPages.count + batch.deletePages.count)
+                serverConflicts = UInt64(batch.conflictSuggestions.count)
+            }
+        }
+
+        if knFolderSyncShouldInvalidate(
+            pulled: serverPulled,
+            pushed: serverPushed,
+            conflicts: serverConflicts
+        ) {
+            store?.invalidate(KnowledgeAPI.invalidation)
+        }
+        if let store, !batch.isEmpty || wroteLocalCount > 0 {
+            _ = await store.refetch(FolderSyncAPI.list())
+        }
+    }
+
+    // MARK: - Symlink-Safe Local Disk Scanning & Atomic Writes
+
+    nonisolated private static func scanLocalMarkdownFiles(rootPath: String) -> [KnLocalSyncFile] {
+        let fm = FileManager.default
+        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
+        guard let rootValues = try? rootURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              rootValues.isDirectory == true,
+              rootValues.isSymbolicLink != true
+        else {
+            return []
+        }
+
+        var results: [KnLocalSyncFile] = []
+        var dirStack: [String] = [""]
+        let keys: Set<URLResourceKey> = [
+            .isRegularFileKey,
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+            .fileSizeKey,
+        ]
+
+        while let relDir = dirStack.popLast() {
+            let dirURL = relDir.isEmpty ? rootURL : rootURL.appendingPathComponent(relDir, isDirectory: true)
+            guard let items = try? fm.contentsOfDirectory(
+                at: dirURL,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsPackageDescendants]
+            ) else {
+                continue
+            }
+
+            let sorted = items.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            var subdirs: [String] = []
+
+            for itemURL in sorted {
+                let name = itemURL.lastPathComponent
+                if name.hasPrefix(".") || name == "node_modules" || name == "__MACOSX" {
+                    continue
+                }
+                if name.contains(".vesper-sync-") || name.contains(".vesper-conflict-") {
+                    continue
+                }
+                guard let vals = try? itemURL.resourceValues(forKeys: keys),
+                      vals.isSymbolicLink != true
+                else {
+                    continue
+                }
+                let relPath = relDir.isEmpty ? name : "\(relDir)/\(name)"
+
+                if vals.isDirectory == true {
+                    subdirs.append(relPath)
+                    continue
+                }
+                guard vals.isRegularFile == true else { continue }
+
+                let lower = name.lowercased()
+                guard lower.hasSuffix(".md") || lower.hasSuffix(".markdown") else { continue }
+                if let size = vals.fileSize, size > maxMarkdownBytes {
+                    continue
+                }
+                guard results.count < maxScannedFiles else { break }
+
+                guard let data = try? Data(contentsOf: itemURL),
+                      data.count <= maxMarkdownBytes,
+                      let content = String(data: data, encoding: .utf8)
+                else {
+                    continue
+                }
+                let sha256 = knFolderSyncSha256(content: content)
+                results.append(KnLocalSyncFile(relPath: relPath, sha256: sha256, content: content))
+            }
+
+            for sub in subdirs.reversed() {
+                dirStack.append(sub)
+            }
+        }
+
+        results.sort { $0.relPath < $1.relPath }
+        return results
+    }
+
+    nonisolated private static func sanitizeRelativeComponents(_ relPath: String) -> [String]? {
+        let trimmed = relPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasSuffix("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0")
+        else {
+            return nil
+        }
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty,
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") })
+        else {
+            return nil
+        }
+        return parts
+    }
+
+    nonisolated private static func writeMarkdownAtomically(
+        rootPath: String,
+        relPath: String,
+        content: String
+    ) -> Bool {
+        guard let parts = sanitizeRelativeComponents(relPath) else { return false }
+        let fm = FileManager.default
+        var currentDir = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
+
+        for dirComp in parts.dropLast() {
+            currentDir.appendPathComponent(dirComp, isDirectory: true)
+            if fm.fileExists(atPath: currentDir.path) {
+                guard let vals = try? currentDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      vals.isDirectory == true,
+                      vals.isSymbolicLink != true
+                else {
+                    return false
+                }
+            } else {
+                do {
+                    try fm.createDirectory(at: currentDir, withIntermediateDirectories: false)
+                } catch {
+                    return false
+                }
+            }
+        }
+
+        guard let fileName = parts.last else { return false }
+        let dstURL = currentDir.appendingPathComponent(fileName, isDirectory: false)
+        if fm.fileExists(atPath: dstURL.path) {
+            guard let vals = try? dstURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  vals.isRegularFile == true,
+                  vals.isSymbolicLink != true
+            else {
+                return false
+            }
+        }
+
+        let tmpURL = currentDir.appendingPathComponent(".vesper-sync-\(UUID().uuidString).tmp", isDirectory: false)
+        do {
+            try Data(content.utf8).write(to: tmpURL, options: .withoutOverwriting)
+            if fm.fileExists(atPath: dstURL.path) {
+                _ = try fm.replaceItemAt(dstURL, withItemAt: tmpURL)
+            } else {
+                try fm.moveItem(at: tmpURL, to: dstURL)
+            }
+            return true
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+            return false
+        }
+    }
+
+    nonisolated private static func removeMarkdownRegularFile(rootPath: String, relPath: String) -> Bool {
+        guard let parts = sanitizeRelativeComponents(relPath) else { return false }
+        let fm = FileManager.default
+        var targetURL = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
+        for comp in parts {
+            targetURL.appendPathComponent(comp)
+            if let vals = try? targetURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               vals.isSymbolicLink == true
+            {
+                return false
+            }
+        }
+        guard fm.fileExists(atPath: targetURL.path) else { return true }
+        guard let vals = try? targetURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              vals.isRegularFile == true,
+              vals.isSymbolicLink != true
+        else {
+            return false
+        }
+        do {
+            try fm.removeItem(at: targetURL)
+            return true
+        } catch {
+            return false
         }
     }
 

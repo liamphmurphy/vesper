@@ -1,0 +1,147 @@
+# Default values for vesper-runner (Plane 2 Zero-DB Execution Plane).
+# Compute nodes connect outbound over WebSocket (`WS /api/v1/runner-nodes/ws`)
+# and CAS HTTP (`/api/v1/runner-nodes/blobs/*`) with zero inbound ports, zero
+# Kubernetes Service, and zero access to DATABASE_URL, BLOB_DIR, or SECRETS_KEY.
+
+replicaCount: 2
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/liamphmurphy/vesper-runner
+  pullPolicy: IfNotPresent
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+
+imagePullSecrets: []
+
+# Control Plane (Plane 1) origin dialed outbound by each runner pod.
+controlPlane:
+  serverUrl: "https://vesper.example.com"
+
+# Node credential enrollment or pre-provisioned `node.key` Secret.
+# Tokens are NEVER passed on CLI argv (/proc/<pid>/cmdline).
+enrollment:
+  # Pre-created Kubernetes Secret holding a one-time `vre_...` enrollment token,
+  # mounted read-only at `/var/run/secrets/vesper/enroll-token` and exposed via
+  # `RUNNER_ENROLL_TOKEN_FILE=/var/run/secrets/vesper/enroll-token`.
+  existingSecret: ""
+  secretKey: "enroll-token"
+  # Alternative pre-provisioned Kubernetes Secret containing a `vrn_...`
+  # credential staged to `${RUNNER_DATA_DIR}/node.key` (`0600`) before startup.
+  nodeKeySecret: ""
+  nodeKeySecretKey: "node.key"
+  # Fail chart rendering if neither `existingSecret` nor `nodeKeySecret` is set.
+  requireSecret: true
+  # Forbidden inline plaintext fields — leave empty. Setting a value triggers a
+  # fail-fast template error to prevent committing tokens into Helm releases.
+  enrollToken: ""
+  nodeToken: ""
+
+# Execution profile and runtime tuning.
+# - `profile: "kvm"` requests a Kubernetes KVM device plugin resource (such as
+#   `devices.kubevirt.io/kvm: 1` or `squat.ai/kvm: 1`) and runs hardware-isolated
+#   microVMs (`RUNNER_BACKEND=microvm`).
+# - `profile: "bwrap"` runs rootless bubblewrap sandboxes (`RUNNER_BACKEND=bwrap`)
+#   with no `/dev/kvm` requirement. Note for rootless user namespaces: the host
+#   node kernel must permit unprivileged userns (`kernel.unprivileged_userns_clone=1`
+#   / Ubuntu `kernel.apparmor_restrict_unprivileged_userns=0` or a custom AppArmor/
+#   seccomp profile allowing `CLONE_NEWUSER`, e.g. Kubernetes `hostUsers: false` on
+#   1.30+ or a `Localhost` seccomp profile if `RuntimeDefault` blocks nested `unshare`).
+runner:
+  profile: "kvm"
+  slots: 4
+  acOnly: false
+  dataDir: "/var/lib/vesper-runner"
+  kvm:
+    devicePluginResource: "devices.kubevirt.io/kvm"
+    deviceCount: 1
+    kernelUrl: ""
+    kernelSha256: ""
+    rootfsUrl: ""
+    rootfsSha256: ""
+  extraEnv: []
+  extraEnvFrom: []
+
+# Per-pod StatefulSet persistence backing `RUNNER_DATA_DIR` (`node.key`, CAS
+# disk cache `<data_dir>/cas`, and per-run workspaces `<data_dir>/workspaces`).
+# When `persistence.enabled: false`, an ephemeral `emptyDir` is mounted instead.
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  size: "50Gi"
+  storageClassName: ""
+  keepOnUninstall: false
+  annotations: {}
+
+# Graceful turn eviction: `preStop` executes `vesper runner drain` up to
+# `drainTimeoutSeconds` inside `terminationGracePeriodSeconds` (default 300s).
+lifecycle:
+  terminationGracePeriodSeconds: 300
+  drainTimeoutSeconds: 270
+
+# PodDisruptionBudget protecting active multi-minute agent turns during node
+# upgrades and cluster autoscaler scale-downs.
+pdb:
+  enabled: true
+  maxUnavailable: 1
+
+# Outbound-only NetworkPolicy: blocks all inbound traffic (`ingress: []`) while
+# permitting DNS and outbound HTTPS/WSS egress to the Control Plane and registries.
+networkPolicy:
+  enabled: true
+  allowDnsEgress: true
+  egressCidrs:
+    - "0.0.0.0/0"
+
+# ServiceAccount with cloud Workload Identity helpers (EKS IRSA, GKE WI, AKS WI).
+serviceAccount:
+  create: true
+  name: ""
+  automountServiceAccountToken: false
+  annotations: {}
+  workloadIdentity:
+    eksRoleArn: ""
+    gkeServiceAccount: ""
+    aksClientId: ""
+    aksTenantId: ""
+
+resources:
+  requests:
+    cpu: "1000m"
+    memory: "2Gi"
+  limits:
+    memory: "8Gi"
+
+# Hardened Pod and container security contexts (non-root UID/GID 65532,
+# RuntimeDefault seccomp, read-only rootfs, all Linux capabilities dropped).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL
+
+podManagementPolicy: "Parallel"
+runtimeClassName: ""
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""

@@ -1,8 +1,7 @@
 import SwiftUI
 import VesperCore
 
-/// Interaction surface shared by Unified Desktop/Workspace VMs (`/desktops/:id`)
-/// and Step Into Run (`/dev/chat/:chatId`).
+/// Interaction surface for Unified Desktop/Workspace VMs (`/desktops/:id`).
 enum VmViewMode: String, Equatable, CaseIterable {
     case desktop
     case terminal
@@ -15,8 +14,7 @@ enum VmViewMode: String, Equatable, CaseIterable {
     }
 }
 
-/// Compact `Desktop | Terminal` segmented toggle shared between `DesktopScreen`
-/// and `DevScreen` (Step Into Run).
+/// Compact `Desktop | Terminal` segmented toggle for `DesktopScreen`.
 struct VmModeSwitcherPill: View {
     @Environment(\.vesperTheme) private var theme
     let mode: VmViewMode

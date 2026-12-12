@@ -25,8 +25,8 @@ spec:
   {{- end }}
   rules:
     # Long-lived unbuffered SSE (/events) and WebSocket upgrade routes
-    # (/api/v1/runner-nodes/connect, /api/v1/chats/*/dev/ws,
-    # /api/v1/chats/*/local-runner, /api/v1/desktops/*/stream).
+    # (/api/v1/runner-nodes/connect, /api/v1/chats/*/local-runner,
+    # /api/v1/desktops/*/stream).
     - matches:
         - path:
             type: PathPrefix

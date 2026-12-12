@@ -63,7 +63,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "propose_skill", "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
     "propose_pr_gate_settings", "run_script", "search_tools", "request_packages",
-    "list_installed_packages", "propose_space_packages", "sync_workspace_edits", "list_home_feed",
+    "list_installed_packages", "propose_space_packages", "list_home_feed",
     "post_home_card", "dismiss_home_card", "get_runner_storage", "prune_runner_storage",
 ];
 
