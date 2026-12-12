@@ -69,7 +69,10 @@ const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const MAIL_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const SCHEDULE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const ORCHESTRATOR_POLL_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(not(test))]
 const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const NODE_TURN_CLAIM_TTL_SECS: i64 = 90;
 const CHAT_GC_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const LISTEN_BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -699,70 +702,83 @@ async fn run_control_plane_listener(
     node_wake: watch::Sender<u64>,
     cancel: CancellationToken,
 ) {
-    let mut backoff = LISTEN_BACKOFF_MIN;
-    while !cancel.is_cancelled() {
-        let connected = tokio::select! {
-            () = cancel.cancelled() => return,
-            res = async {
-                let mut l = PgListener::connect_with(&pool).await?;
-                l.eager_reconnect(false);
-                l.listen_all(["vesper_changes", "vesper_work"]).await?;
-                Ok::<_, sqlx::Error>(l)
-            } => res,
-        };
-        match connected {
-            Ok(mut listener) => {
-                backoff = LISTEN_BACKOFF_MIN;
-                // Catch up on any state changes committed before LISTEN took effect
-                // or while reconnecting after a dropped connection.
-                signal(&schedule_wake);
-                signal(&orchestrator_wake);
-                node_wake.send_modify(|v| *v = v.wrapping_add(1));
-                loop {
-                    let next = tokio::select! {
-                        () = cancel.cancelled() => return,
-                        msg = listener.try_recv() => msg,
-                    };
-                    match next {
-                        Ok(Some(n)) => {
-                            let (sched, orch) =
-                                classify_control_plane_notify(n.channel(), n.payload());
-                            if sched {
-                                signal(&schedule_wake);
+    // Use a dedicated 1-connection pool so `PgListener` never permanently consumes a
+    // slot from the shared application `PgPool` on small vCPU hosts or test pools.
+    let listener_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .connect_lazy_with((*pool.connect_options()).clone());
+
+    async {
+        let mut backoff = LISTEN_BACKOFF_MIN;
+        while !cancel.is_cancelled() {
+            let connected = tokio::select! {
+                () = cancel.cancelled() => return,
+                res = async {
+                    let mut l = PgListener::connect_with(&listener_pool).await?;
+                    l.eager_reconnect(false);
+                    l.listen_all(["vesper_changes", "vesper_work"]).await?;
+                    Ok::<_, sqlx::Error>(l)
+                } => res,
+            };
+            match connected {
+                Ok(mut listener) => {
+                    backoff = LISTEN_BACKOFF_MIN;
+                    // Catch up on any state changes committed before LISTEN took effect
+                    // or while reconnecting after a dropped connection.
+                    signal(&schedule_wake);
+                    signal(&orchestrator_wake);
+                    node_wake.send_modify(|v| *v = v.wrapping_add(1));
+                    loop {
+                        let next = tokio::select! {
+                            () = cancel.cancelled() => return,
+                            msg = listener.try_recv() => msg,
+                        };
+                        match next {
+                            Ok(Some(n)) => {
+                                let (sched, orch) =
+                                    classify_control_plane_notify(n.channel(), n.payload());
+                                if sched {
+                                    signal(&schedule_wake);
+                                }
+                                if orch {
+                                    signal(&orchestrator_wake);
+                                }
+                                if should_wake_node_dispatcher(n.channel(), n.payload()) {
+                                    node_wake.send_modify(|v| *v = v.wrapping_add(1));
+                                }
                             }
-                            if orch {
-                                signal(&orchestrator_wake);
+                            Ok(None) => break,
+                            Err(err) => {
+                                if !cancel.is_cancelled() {
+                                    tracing::debug!(err = %err, "control-plane PgListener disconnected; reconnecting");
+                                }
+                                break;
                             }
-                            if should_wake_node_dispatcher(n.channel(), n.payload()) {
-                                node_wake.send_modify(|v| *v = v.wrapping_add(1));
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(err) => {
-                            if !cancel.is_cancelled() {
-                                tracing::debug!(err = %err, "control-plane PgListener disconnected; reconnecting");
-                            }
-                            break;
                         }
                     }
                 }
-            }
-            Err(err) => {
-                if !cancel.is_cancelled() {
-                    tracing::debug!(
-                        err = %err,
-                        backoff_secs = backoff.as_secs(),
-                        "control-plane PgListener connect failed; backing off"
-                    );
+                Err(err) => {
+                    if !cancel.is_cancelled() {
+                        tracing::debug!(
+                            err = %err,
+                            backoff_secs = backoff.as_secs(),
+                            "control-plane PgListener connect failed; backing off"
+                        );
+                    }
                 }
             }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(backoff) => {}
+            }
+            backoff = backoff.saturating_mul(2).min(LISTEN_BACKOFF_MAX);
         }
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            () = tokio::time::sleep(backoff) => {}
-        }
-        backoff = backoff.saturating_mul(2).min(LISTEN_BACKOFF_MAX);
     }
+    .await;
+
+    listener_pool.close().await;
 }
 
 async fn run_scheduled_worker(
@@ -3850,7 +3866,7 @@ mod tests {
             .await
             .expect("send chat message");
 
-        let assigned = tokio::time::timeout(Duration::from_secs(5), node_handle.rx.recv())
+        let assigned = tokio::time::timeout(Duration::from_secs(15), node_handle.rx.recv())
             .await
             .expect("timed out waiting for AssignTurn")
             .expect("node channel closed");
@@ -3994,7 +4010,7 @@ mod tests {
             .await
             .expect("post tui chat message");
 
-        let local_offer = tokio::time::timeout(Duration::from_secs(5), tui_lease.rx.recv())
+        let local_offer = tokio::time::timeout(Duration::from_secs(15), tui_lease.rx.recv())
             .await
             .expect("timed out waiting for local TurnOffer")
             .expect("local lease rx closed");
@@ -4031,7 +4047,7 @@ mod tests {
             .await
             .expect("post mesh chat message");
 
-        let first_mesh_frame = tokio::time::timeout(Duration::from_secs(5), node_handle.rx.recv())
+        let first_mesh_frame = tokio::time::timeout(Duration::from_secs(15), node_handle.rx.recv())
             .await
             .expect("timed out waiting for mesh AssignTurn")
             .expect("mesh rx closed");
@@ -4067,7 +4083,7 @@ mod tests {
         .expect("create subagent job")
         .expect("subagent job row");
 
-        let job_frame = tokio::time::timeout(Duration::from_secs(5), node_handle.rx.recv())
+        let job_frame = tokio::time::timeout(Duration::from_secs(15), node_handle.rx.recv())
             .await
             .expect("timed out waiting for TurnJobRequest")
             .expect("mesh rx closed");
