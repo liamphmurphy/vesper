@@ -5,6 +5,8 @@ import VesperCore
 /// Watches mounted local Markdown / Obsidian folders with macOS FSEvents and
 /// triggers immediate two-way Knowledge syncs when local files change.
 ///
+/// Path filtering, binding reconciliation, debounce generation tracking, in-flight
+/// gating, and echo suppression live in `vesper-client-knowledge` (`KnFolderSyncEngine`).
 /// The Rust server also runs a 15-second fallback polling loop; this watcher gives
 /// sub-second responsiveness when editing notes in Neovim, Obsidian, or any
 /// desktop editor on macOS.
@@ -23,12 +25,11 @@ final class FolderSyncWatcher {
         }
     }
 
+    private let engine = KnFolderSyncEngine.withDefaults()
     private var client: APIClient?
     private weak var store: QueryStore?
     private var activeBoxes: [String: StreamBox] = [:]
     private var debounceTasks: [String: Task<Void, Never>] = [:]
-    private var inFlightSyncIds: Set<String> = []
-    private var lastSyncCompletedAt: [String: Date] = [:]
     private var refreshTask: Task<Void, Never>?
 
     /// Number of local folders currently watched via FSEvents.
@@ -52,7 +53,7 @@ final class FolderSyncWatcher {
             tearDown(box)
         }
         activeBoxes.removeAll()
-        inFlightSyncIds.removeAll()
+        engine.reset()
         watchedCount = 0
         client = nil
         store = nil
@@ -76,32 +77,33 @@ final class FolderSyncWatcher {
 
     /// Reconciles active FSEvent streams against the latest folder sync bindings.
     func reconcile(syncs: [KnowledgeFolderSync]) {
-        let enabled = syncs.filter { $0.enabled && !$0.localPath.isEmpty }
-        let desiredById = Dictionary(uniqueKeysWithValues: enabled.map { ($0.id, $0.localPath) })
+        let desired = syncs.map {
+            KnFolderSyncBinding(id: $0.id, localPath: $0.localPath, enabled: $0.enabled)
+        }
+        let plan = engine.reconcile(desired: desired)
 
-        // Stop removed or changed paths.
-        for (id, box) in activeBoxes {
-            if desiredById[id] != box.path {
+        for id in plan.stopIds {
+            if let box = activeBoxes.removeValue(forKey: id) {
                 tearDown(box)
-                activeBoxes.removeValue(forKey: id)
-                debounceTasks[id]?.cancel()
-                debounceTasks.removeValue(forKey: id)
             }
+            debounceTasks[id]?.cancel()
+            debounceTasks.removeValue(forKey: id)
         }
 
-        // Start new streams.
-        for (id, path) in desiredById {
-            guard activeBoxes[id] == nil else { continue }
+        for binding in plan.startBindings {
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            guard FileManager.default.fileExists(atPath: binding.localPath, isDirectory: &isDir),
+                  isDir.boolValue
+            else {
                 continue
             }
-            if let box = makeStream(syncId: id, path: path) {
-                activeBoxes[id] = box
+            if let box = makeStream(syncId: binding.id, path: binding.localPath) {
+                activeBoxes[binding.id] = box
+                engine.markStarted(syncId: binding.id, localPath: binding.localPath)
             }
         }
 
-        watchedCount = activeBoxes.count
+        watchedCount = Int(engine.watchedCount())
     }
 
     private func makeStream(syncId: String, path: String) -> StreamBox? {
@@ -118,21 +120,18 @@ final class FolderSyncWatcher {
             guard let info = clientCallBackInfo else { return }
             let box = Unmanaged<StreamBox>.fromOpaque(info).takeUnretainedValue()
             let cfPaths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue()
-            var relevant = false
+            var paths: [String] = []
+            paths.reserveCapacity(numEvents)
             for idx in 0..<numEvents {
                 if let raw = CFArrayGetValueAtIndex(cfPaths, idx) {
                     let cfStr = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue()
-                    let path = cfStr as String
-                    if FolderSyncWatcher.isRelevantMarkdownPath(path) {
-                        relevant = true
-                        break
-                    }
+                    paths.append(cfStr as String)
                 }
             }
-            guard relevant else { return }
+            guard !paths.isEmpty else { return }
             let syncId = box.syncId
             Task { @MainActor [weak owner = box.owner] in
-                owner?.scheduleSync(for: syncId)
+                owner?.handleFSEvents(syncId: syncId, paths: paths)
             }
         }
 
@@ -172,29 +171,34 @@ final class FolderSyncWatcher {
         box.stream = nil
     }
 
-    private func scheduleSync(for syncId: String) {
-        // Ignore our own echo writes immediately after completing a sync.
-        if let completedAt = lastSyncCompletedAt[syncId], Date().timeIntervalSince(completedAt) < 1.2 {
+    private func handleFSEvents(syncId: String, paths: [String]) {
+        switch engine.onFsEvents(syncId: syncId, paths: paths, nowMs: Self.nowMs()) {
+        case .ignore:
             return
-        }
-        debounceTasks[syncId]?.cancel()
-        debounceTasks[syncId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(650))
-            guard !Task.isCancelled, let self else { return }
-            await self.triggerSync(syncId: syncId)
+        case let .scheduleDebounce(delayMs, generation):
+            debounceTasks[syncId]?.cancel()
+            debounceTasks[syncId] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int64(delayMs)))
+                guard !Task.isCancelled, let self else { return }
+                await self.triggerSync(syncId: syncId, generation: generation)
+            }
         }
     }
 
-    private func triggerSync(syncId: String) async {
-        guard let client, !inFlightSyncIds.contains(syncId) else { return }
-        inFlightSyncIds.insert(syncId)
+    private func triggerSync(syncId: String, generation: UInt64) async {
+        guard let client, engine.tryBeginSync(syncId: syncId, generation: generation) else { return }
         defer {
-            inFlightSyncIds.remove(syncId)
-            lastSyncCompletedAt[syncId] = Date()
+            engine.finishSync(syncId: syncId, nowMs: Self.nowMs())
         }
         do {
             let res = try await client.send(FolderSyncAPI.syncNow(id: syncId))
-            if let report = res.report, (report.pulled > 0 || report.pushed > 0 || report.conflicts > 0) {
+            if let report = res.report,
+               knFolderSyncShouldInvalidate(
+                   pulled: UInt64(max(0, report.pulled)),
+                   pushed: UInt64(max(0, report.pushed)),
+                   conflicts: UInt64(max(0, report.conflicts))
+               )
+            {
                 store?.invalidate(KnowledgeAPI.invalidation)
             }
             if let store {
@@ -205,22 +209,11 @@ final class FolderSyncWatcher {
         }
     }
 
+    private static func nowMs() -> UInt64 {
+        UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+    }
+
     nonisolated static func isRelevantMarkdownPath(_ rawPath: String) -> Bool {
-        let components = rawPath.split(separator: "/")
-        for comp in components {
-            if comp.hasPrefix(".") {
-                return false
-            }
-            if comp.contains(".vesper-sync-") || comp.contains(".vesper-conflict-") {
-                return false
-            }
-        }
-        let lower = rawPath.lowercased()
-        if lower.hasSuffix(".md") || lower.hasSuffix(".markdown") {
-            return true
-        }
-        // Directory create/rename events don't carry an extension; allow them so new subfolders sync.
-        let last = components.last.map(String.init) ?? ""
-        return !last.contains(".")
+        knFolderSyncIsRelevantPath(rawPath: rawPath)
     }
 }
