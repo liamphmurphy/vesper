@@ -1390,17 +1390,30 @@ struct CustomAppNodeQuery {
     node_id: Option<String>,
 }
 
-fn extract_customapp_capability_port(capabilities: &[String]) -> Option<u16> {
+fn extract_customapp_capability_ports(capabilities: &[String]) -> Vec<u16> {
+    let mut ports = Vec::new();
     for cap in capabilities {
         let lower = cap.trim().to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("customapp:port=")
             && let Ok(port) = rest.trim().parse::<u16>()
             && port > 0
+            && !ports.contains(&port)
         {
-            return Some(port);
+            ports.push(port);
         }
     }
-    None
+    ports
+}
+
+fn select_advertised_customapp_port(
+    capabilities: &[String],
+    header_port: Option<u16>,
+) -> Option<u16> {
+    let advertised = extract_customapp_capability_ports(capabilities);
+    match header_port {
+        Some(port) => advertised.contains(&port).then_some(port),
+        None => advertised.first().copied(),
+    }
 }
 
 async fn has_local_custom_app_vm(state: &AppState) -> bool {
@@ -1431,31 +1444,21 @@ fn resolve_remote_customapp_node(
 
     let connected = state.node_leases.connected_nodes(workspace_id);
     if let Some(req_id) = requested_node {
-        if let Some(snap) = connected.iter().find(|n| n.node_id == req_id) {
-            let port =
-                header_port.or_else(|| extract_customapp_capability_port(&snap.capabilities))?;
-            return Some((snap.node_id.clone(), port));
+        let snap = connected.iter().find(|n| n.node_id == req_id)?;
+        if !state.node_tunnels.has_node(&snap.node_id) {
+            return None;
         }
-        if let Some(port) = header_port
-            && state.node_tunnels.has_node(req_id)
-            && state
-                .node_leases
-                .connected_node(req_id)
-                .is_none_or(|n| n.workspace_id == workspace_id)
-        {
-            return Some((req_id.to_owned(), port));
-        }
-        return None;
-    }
-
-    if let Some((snap, port)) = connected.iter().find_map(|n| {
-        header_port
-            .or_else(|| extract_customapp_capability_port(&n.capabilities))
-            .map(|p| (n, p))
-    }) {
+        let port = select_advertised_customapp_port(&snap.capabilities, header_port)?;
         return Some((snap.node_id.clone(), port));
     }
-    None
+
+    connected.iter().find_map(|n| {
+        if !state.node_tunnels.has_node(&n.node_id) {
+            return None;
+        }
+        select_advertised_customapp_port(&n.capabilities, header_port)
+            .map(|p| (n.node_id.clone(), p))
+    })
 }
 
 fn is_hop_by_hop_customapp_header(name: &str) -> bool {

@@ -508,12 +508,13 @@ struct SettingsServerProfilesSection: View {
         busyProfileId = profile.id
         errorMessage = nil
         statusMessage = nil
+        let previousProfileId = vesperStore.activeProfile?.id ?? aux.app?.connection?.profileId
 
         Task { @MainActor in
             defer { busyProfileId = nil }
             do {
-                let selected = try vesperStore.selectProfile(id: profile.id)
-                if selected.kind == .embeddedMac {
+                if profile.kind == .embeddedMac {
+                    _ = try vesperStore.selectProfile(id: profile.id)
                     if let app = aux.app {
                         await app.activateEmbeddedProfile()
                     } else if let conn = aux.connection {
@@ -529,8 +530,7 @@ struct SettingsServerProfilesSection: View {
                     return
                 }
 
-                let candidates = crCandidateEndpointsForProfile(profile: selected, bonjourLanHosts: [])
-                guard let token = MacServerProfilesController.shared.loadBearerToken(for: selected.id, aux: aux),
+                guard let token = MacServerProfilesController.shared.loadBearerToken(for: profile.id, aux: aux),
                       !token.isEmpty
                 else {
                     throw NSError(
@@ -540,11 +540,12 @@ struct SettingsServerProfilesSection: View {
                     )
                 }
 
+                let candidates = crCandidateEndpointsForProfile(profile: profile, bonjourLanHosts: [])
                 var connectedCandidate: ServerEndpointCandidate?
                 var connectedClient: APIClient?
                 for candidate in candidates {
                     guard let candidateURL = URL(string: candidate.url) else { continue }
-                    let client = makeRemoteAPIClient(baseURL: candidateURL, token: token, tlsPin: selected.tlsPinSha256)
+                    let client = makeRemoteAPIClient(baseURL: candidateURL, token: token, tlsPin: profile.tlsPinSha256)
                     if (try? await client.request("GET", "/api/v1/health", timeout: 6)) != nil {
                         connectedCandidate = candidate
                         connectedClient = client
@@ -556,6 +557,7 @@ struct SettingsServerProfilesSection: View {
                    let client = connectedClient,
                    let endpointURL = URL(string: candidate.url)
                 {
+                    let selected = try vesperStore.selectProfile(id: profile.id)
                     if let app = aux.app {
                         await app.activateRemoteProfile(selected, endpointURL: endpointURL, token: token)
                     }
@@ -567,15 +569,15 @@ struct SettingsServerProfilesSection: View {
                     )
                     statusMessage = "Connected to \(selected.name) via \(candidate.url)."
                 } else {
-                    if let fallbackURL = MacServerProfilesController.resolveBootEndpointURL(for: selected),
-                       let app = aux.app
-                    {
-                        await app.activateRemoteProfile(selected, endpointURL: fallbackURL, token: token)
+                    if let prev = previousProfileId, vesperStore.activeProfile?.id != prev {
+                        _ = try? vesperStore.selectProfile(id: prev)
                     }
-                    vesperStore.markUnreachable("Couldn't reach \(selected.name) on any configured endpoint.")
-                    statusMessage = "Selected \(selected.name) (currently offline; will retry failover endpoints)."
+                    errorMessage = "Couldn't reach \(profile.name) on any configured endpoint; kept current server active."
                 }
             } catch {
+                if let prev = previousProfileId, vesperStore.activeProfile?.id != prev {
+                    _ = try? vesperStore.selectProfile(id: prev)
+                }
                 errorMessage = settingsErrorText(error)
             }
         }

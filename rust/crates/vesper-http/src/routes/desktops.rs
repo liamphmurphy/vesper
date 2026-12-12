@@ -131,18 +131,30 @@ async fn get_backend(state: &AppState) -> Option<Arc<dyn DesktopVmBackend>> {
 const DESKTOP_TUNNEL_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const DESKTOP_TUNNEL_WS_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn extract_desktop_capability_port(capabilities: &[String]) -> Option<u16> {
+fn extract_desktop_capability_ports(capabilities: &[String]) -> Vec<u16> {
+    let mut ports = Vec::new();
     for cap in capabilities {
-        let trimmed = cap.trim();
-        let lower = trimmed.to_ascii_lowercase();
+        let lower = cap.trim().to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("desktop:port=")
             && let Ok(port) = rest.trim().parse::<u16>()
             && port > 0
+            && !ports.contains(&port)
         {
-            return Some(port);
+            ports.push(port);
         }
     }
-    None
+    ports
+}
+
+fn select_advertised_desktop_port(
+    capabilities: &[String],
+    header_port: Option<u16>,
+) -> Option<u16> {
+    let advertised = extract_desktop_capability_ports(capabilities);
+    match header_port {
+        Some(port) => advertised.contains(&port).then_some(port),
+        None => advertised.first().copied(),
+    }
 }
 
 fn resolve_remote_desktop_node(
@@ -169,31 +181,20 @@ fn resolve_remote_desktop_node(
 
     let connected = state.node_leases.connected_nodes(workspace_id);
     if let Some(req_id) = requested_node {
-        if let Some(snap) = connected.iter().find(|n| n.node_id == req_id) {
-            let port =
-                header_port.or_else(|| extract_desktop_capability_port(&snap.capabilities))?;
-            return Some((snap.node_id.clone(), port));
+        let snap = connected.iter().find(|n| n.node_id == req_id)?;
+        if !state.node_tunnels.has_node(&snap.node_id) {
+            return None;
         }
-        if let Some(port) = header_port
-            && state.node_tunnels.has_node(req_id)
-            && state
-                .node_leases
-                .connected_node(req_id)
-                .is_none_or(|n| n.workspace_id == workspace_id)
-        {
-            return Some((req_id.to_owned(), port));
-        }
-        return None;
-    }
-
-    if let Some((snap, port)) = connected.iter().find_map(|n| {
-        header_port
-            .or_else(|| extract_desktop_capability_port(&n.capabilities))
-            .map(|p| (n, p))
-    }) {
+        let port = select_advertised_desktop_port(&snap.capabilities, header_port)?;
         return Some((snap.node_id.clone(), port));
     }
-    None
+
+    connected.iter().find_map(|n| {
+        if !state.node_tunnels.has_node(&n.node_id) {
+            return None;
+        }
+        select_advertised_desktop_port(&n.capabilities, header_port).map(|p| (n.node_id.clone(), p))
+    })
 }
 
 fn is_hop_by_hop_desktop_header(name: &str) -> bool {
@@ -1522,5 +1523,89 @@ mod tests {
         })
         .unwrap();
         assert!(ch.len() > DISPLAY_HEADER_SIZE);
+    }
+
+    #[tokio::test]
+    async fn resolve_remote_desktop_node_enforces_workspace_membership_and_advertised_ports() {
+        use vesper_proto::runner_node::{
+            ClientFrame, NodeAdminState, NodeDiskStats, NodePowerState,
+            RUNNER_NODE_PROTOCOL_VERSION,
+        };
+        use vesper_realtime::node_lease::NodeRegistration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .unwrap();
+        let blobs = Arc::new(blob::Store::with_dir(tmp.path(), Vec::new()));
+        let state = AppState::new(pool, Hub::new(), blobs, "test");
+
+        let ws_a = Uuid::now_v7();
+        let ws_b = Uuid::now_v7();
+
+        // Orphan tunnel entry without a NodeLeaseCoordinator snapshot must fail closed.
+        let (orphan_ctrl, _orphan_ctrl_rx) = tokio::sync::mpsc::channel(4);
+        let (orphan_bin, _orphan_bin_rx) = tokio::sync::mpsc::channel(4);
+        state
+            .node_tunnels
+            .register_node("node-orphan", orphan_ctrl, orphan_bin);
+
+        let mut forged_headers = HeaderMap::new();
+        forged_headers.insert("x-vesper-node-id", "node-orphan".parse().unwrap());
+        forged_headers.insert("x-vesper-node-port", "5432".parse().unwrap());
+        assert_eq!(
+            resolve_remote_desktop_node(&state, ws_a, None, &forged_headers),
+            None
+        );
+
+        // Register a real node in workspace A advertising `desktop:port=9100`.
+        let hello = ClientFrame::NodeHello {
+            protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+            node_id: "node-ws-a".into(),
+            name: "WS A Desktop Node".into(),
+            hostname: "ws-a.local".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: vec!["bwrap".into()],
+            capabilities: vec!["desktop:port=9100".into()],
+            slot_limit: 2,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            tailscale_addrs: Vec::new(),
+            disk_stats: NodeDiskStats::default(),
+            version: "0.2.0".into(),
+        };
+        let reg =
+            NodeRegistration::from_hello(ws_a, NodeAdminState::Active, false, &hello).unwrap();
+        let _handle = state.node_leases.register_node(reg).unwrap();
+        let (ctrl_tx, _ctrl_rx) = tokio::sync::mpsc::channel(4);
+        let (bin_tx, _bin_rx) = tokio::sync::mpsc::channel(4);
+        state
+            .node_tunnels
+            .register_node("node-ws-a", ctrl_tx, bin_tx);
+
+        // Workspace B cannot resolve workspace A's desktop node.
+        let mut ws_b_headers = HeaderMap::new();
+        ws_b_headers.insert("x-vesper-node-id", "node-ws-a".parse().unwrap());
+        assert_eq!(
+            resolve_remote_desktop_node(&state, ws_b, None, &ws_b_headers),
+            None
+        );
+
+        // Workspace A cannot override to an unadvertised port (e.g. SSH 22).
+        let mut unadvertised_port = HeaderMap::new();
+        unadvertised_port.insert("x-vesper-node-id", "node-ws-a".parse().unwrap());
+        unadvertised_port.insert("x-vesper-node-port", "22".parse().unwrap());
+        assert_eq!(
+            resolve_remote_desktop_node(&state, ws_a, None, &unadvertised_port),
+            None
+        );
+
+        // Workspace A resolves the advertised capability port cleanly.
+        assert_eq!(
+            resolve_remote_desktop_node(&state, ws_a, Some("node-ws-a"), &HeaderMap::new()),
+            Some(("node-ws-a".to_string(), 9100))
+        );
     }
 }

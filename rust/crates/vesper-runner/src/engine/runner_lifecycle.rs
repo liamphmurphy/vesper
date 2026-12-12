@@ -1051,8 +1051,8 @@ impl Runner {
         Box::pin(self.tick_playgrounds(ctx)).await;
         Box::pin(self.tick_vm_dependencies(ctx)).await;
         Box::pin(self.tick_runner_cache_jobs(ctx)).await;
-        Box::pin(self.tick_war_rooms(ctx)).await;
         if !self.cfg.disable_direct_turn_claims {
+            Box::pin(self.tick_war_rooms(ctx)).await;
             while self.slot() {
                 let token = Uuid::new_v4();
                 let expires =
@@ -1141,10 +1141,10 @@ impl Runner {
                     r.release();
                 });
             }
+            // Run ready skill-mining jobs only after live runs and turns have
+            // claimed slots.
+            Box::pin(self.process_skill_mining(ctx)).await;
         }
-        // Run ready skill-mining jobs only after live runs and turns have
-        // claimed slots.
-        Box::pin(self.process_skill_mining(ctx)).await;
     }
 
     /// Waits until in-flight work finishes.

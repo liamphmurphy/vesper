@@ -835,7 +835,13 @@ async fn proxy_chat_playground_inner(
         .as_deref()
         .map(str::trim)
         .filter(|rid| !rid.is_empty())
-        .filter(|rid| state.node_leases.is_node_connected(rid) || state.node_tunnels.has_node(rid))
+        .filter(|rid| {
+            state
+                .node_leases
+                .connected_node(rid)
+                .is_some_and(|n| n.workspace_id == user.workspace_id)
+                && state.node_tunnels.has_node(rid)
+        })
         .map(ToOwned::to_owned);
 
     if let Ok(ws_upgrade) = ws {

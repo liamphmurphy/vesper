@@ -366,7 +366,7 @@ struct ServerProfileConnectionTests {
         )
         #expect(firstSpec.arguments == [
             "runner", "connect",
-            "--server", "https://vesper.tailnet.ts.net",
+            "--server-url", "https://vesper.tailnet.ts.net",
             "--data-dir", expectedStateDir.path,
             "--name", "Studio-Mac",
             "--ac-only",

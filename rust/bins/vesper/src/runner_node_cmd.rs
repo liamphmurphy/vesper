@@ -40,7 +40,11 @@ pub enum RunnerSubcommand {
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
 pub struct RunnerEnrollArgs {
-    #[arg(long = "server-url", env = "RUNNER_SERVER_URL")]
+    #[arg(
+        long = "server-url",
+        visible_alias = "server",
+        env = "RUNNER_SERVER_URL"
+    )]
     pub server_url: String,
     #[arg(
         long = "data-dir",
@@ -60,7 +64,12 @@ pub struct RunnerEnrollArgs {
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
 pub struct RunnerDrainArgs {
-    #[arg(long = "server-url", env = "RUNNER_SERVER_URL", default_value = "")]
+    #[arg(
+        long = "server-url",
+        visible_alias = "server",
+        env = "RUNNER_SERVER_URL",
+        default_value = ""
+    )]
     pub server_url: String,
     #[arg(
         long = "data-dir",
@@ -76,7 +85,12 @@ pub struct RunnerDrainArgs {
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
 pub struct RunnerConnectArgs {
-    #[arg(long = "server-url", env = "RUNNER_SERVER_URL", default_value = "")]
+    #[arg(
+        long = "server-url",
+        visible_alias = "server",
+        env = "RUNNER_SERVER_URL",
+        default_value = ""
+    )]
     pub server_url: String,
     #[arg(
         long = "data-dir",
@@ -86,6 +100,12 @@ pub struct RunnerConnectArgs {
     pub data_dir: PathBuf,
     #[arg(long = "node-id", env = "RUNNER_NODE_ID")]
     pub node_id: Option<String>,
+    #[arg(long = "name", env = "RUNNER_NODE_NAME")]
+    pub name: Option<String>,
+    #[arg(long = "slots", env = "RUNNER_MAX_CONCURRENT")]
+    pub slots: Option<u32>,
+    #[arg(long = "ac-only", env = "RUNNER_AC_ONLY", default_value_t = false)]
+    pub ac_only: bool,
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -251,6 +271,11 @@ pub async fn run_runner_cli(args: RunnerCliArgs, shutdown: Shutdown) -> anyhow::
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from(DEFAULT_RUNNER_DATA_DIR)),
                 node_id: non_empty_env("RUNNER_NODE_ID"),
+                name: non_empty_env("RUNNER_NODE_NAME"),
+                slots: non_empty_env("RUNNER_MAX_CONCURRENT").and_then(|v| v.parse::<u32>().ok()),
+                ac_only: non_empty_env("RUNNER_AC_ONLY")
+                    .and_then(|v| v.parse::<bool>().ok())
+                    .unwrap_or(false),
             };
             run_connect(default_connect, shutdown).await
         }
@@ -333,17 +358,46 @@ async fn run_drain(args: RunnerDrainArgs, shutdown: Shutdown) -> anyhow::Result<
 }
 
 async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    let slot_limit = args
+        .slots
+        .or_else(|| non_empty_env("RUNNER_MAX_CONCURRENT").and_then(|v| v.parse::<u32>().ok()))
+        .unwrap_or(4)
+        .max(1);
+    let ac_only = args.ac_only
+        || non_empty_env("RUNNER_AC_ONLY")
+            .and_then(|v| v.parse::<bool>().ok())
+            .unwrap_or(false);
+
+    let has_enrolled_key = non_empty_env("RUNNER_NODE_TOKEN").is_some()
+        || args.data_dir.join(NODE_KEY_FILENAME).is_file();
+    if !has_enrolled_key && let Ok(mut enroll_token) = read_enroll_token_from_env() {
+        let enroll_server_url = if !args.server_url.trim().is_empty() {
+            args.server_url.trim().trim_end_matches('/').to_string()
+        } else if let Some(env_url) = non_empty_env("RUNNER_SERVER_URL") {
+            env_url.trim_end_matches('/').to_string()
+        } else {
+            vesper_node::zeroize_string(&mut enroll_token);
+            bail!(
+                "missing control-plane server URL for auto-enrollment: pass --server-url or set RUNNER_SERVER_URL"
+            );
+        };
+        let enroll_args = RunnerEnrollArgs {
+            server_url: enroll_server_url,
+            data_dir: args.data_dir.clone(),
+            node_id: args.node_id.clone(),
+            name: args.name.clone(),
+            slots: slot_limit,
+            ac_only,
+        };
+        vesper_node::zeroize_string(&mut enroll_token);
+        run_enroll(enroll_args)
+            .await
+            .context("auto-enroll runner node before connect")?;
+    }
+
     let creds =
         resolve_enrolled_credentials(&args.data_dir, &args.server_url, args.node_id.as_deref())
             .await?;
-
-    let slot_limit = non_empty_env("RUNNER_MAX_CONCURRENT")
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(4)
-        .max(1);
-    let ac_only = non_empty_env("RUNNER_AC_ONLY")
-        .and_then(|v| v.parse::<bool>().ok())
-        .unwrap_or(false);
 
     let blob_client = Arc::new(
         NodeCasBlobClient::new(NodeCasBlobConfig::new(
@@ -361,7 +415,14 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     let mut link_cfg = NodeLinkConfig::new(&creds.server_url, &creds.node_token, &creds.node_id)
         .with_slot_limit(slot_limit);
     link_cfg.ac_only = ac_only;
-    if let Some(name) = non_empty_env("RUNNER_NODE_NAME") {
+    if let Some(name) = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| non_empty_env("RUNNER_NODE_NAME"))
+    {
         link_cfg.name = name;
     }
     if let Some(backend) = non_empty_env("RUNNER_BACKEND") {
@@ -621,6 +682,32 @@ mod tests {
             "vre_leaked",
         ]);
         assert!(bad.is_err(), "--token flag must not exist on CLI argv");
+
+        // ContributedRunnerSupervisor / CLI parity: `connect` accepts `--server-url` (and `--server` alias),
+        // `--data-dir`, `--name`, `--slots`, and `--ac-only`.
+        for server_flag in ["--server-url", "--server"] {
+            let connect_parsed = TestRunnerCli::try_parse_from([
+                "vesper-runner",
+                "connect",
+                server_flag,
+                "https://vesper.tailnet.ts.net",
+                "--data-dir",
+                "/tmp/contributed-runner",
+                "--name",
+                "Studio-Mac",
+                "--ac-only",
+            ])
+            .expect("parse contributed runner connect args");
+            match connect_parsed.runner.action {
+                Some(RunnerSubcommand::Connect(c)) => {
+                    assert_eq!(c.server_url, "https://vesper.tailnet.ts.net");
+                    assert_eq!(c.data_dir, PathBuf::from("/tmp/contributed-runner"));
+                    assert_eq!(c.name.as_deref(), Some("Studio-Mac"));
+                    assert!(c.ac_only);
+                }
+                other => panic!("expected Connect, got {other:?}"),
+            }
+        }
     }
 
     #[test]

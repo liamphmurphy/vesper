@@ -400,7 +400,7 @@ final class ContributedRunnerSupervisor {
         var arguments = [
             "runner",
             "connect",
-            "--server", serverURL,
+            "--server-url", serverURL,
             "--data-dir", stateDirectory.path,
             "--name", hostName,
         ]

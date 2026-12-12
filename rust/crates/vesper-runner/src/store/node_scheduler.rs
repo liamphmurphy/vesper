@@ -209,6 +209,24 @@ impl NodeScheduleRequirements {
                 }
             }
         }
+        for key in [
+            "required_capability",
+            "node_capability",
+            "inference_capability",
+        ] {
+            if let Some(cap) = resolved_spec
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                && !cap.is_empty()
+                && !merged
+                    .required_capabilities
+                    .iter()
+                    .any(|existing| existing.trim().eq_ignore_ascii_case(cap))
+            {
+                merged.required_capabilities.push(cap.to_owned());
+            }
+        }
         if let Some(opts) = resolved_spec
             .get("harness_options")
             .and_then(Value::as_object)
@@ -1210,5 +1228,23 @@ mod tests {
         let none_allowed =
             NodeScheduleRequirements::new().with_allowed_node_ids(Vec::<String>::new());
         assert!(evaluate_schedule_decision(&nodes, Some("node-a"), &none_allowed, now).is_none());
+    }
+
+    #[test]
+    fn merged_with_resolved_spec_extracts_top_level_and_harness_option_capabilities() {
+        let spec = serde_json::json!({
+            "inference_capability": "inference:ollama:qwen2.5-coder:32b",
+            "harness_options": {
+                "required_capability": "vm:mac"
+            }
+        });
+        let reqs = NodeScheduleRequirements::new().merged_with_resolved_spec(&spec);
+        assert_eq!(
+            reqs.required_capabilities,
+            vec![
+                "inference:ollama:qwen2.5-coder:32b".to_string(),
+                "vm:mac".to_string(),
+            ]
+        );
     }
 }

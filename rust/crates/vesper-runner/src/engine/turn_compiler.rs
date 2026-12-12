@@ -28,7 +28,8 @@ use super::runner_lifecycle::short_id;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
 use crate::localmodel::locality::{
-    is_private_tailnet_url, validate_local_only_privacy_target, validate_local_only_provider,
+    LocalModelLocality, discover_mesh_local_models, is_private_tailnet_url,
+    validate_local_only_privacy_target, validate_local_only_provider,
 };
 use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
@@ -642,6 +643,50 @@ impl TurnCompiler {
                 if let Some(prov) = match_local_provider_for_model(&providers, target_model) {
                     let allow_mesh = allow_mesh_opt && is_private_tailnet_url(&prov.base_url);
                     validate_local_only_provider(prov, true, allow_mesh)?;
+                } else {
+                    let trimmed_model = target_model.trim();
+                    let is_apple_edge = matches!(
+                        trimmed_model.to_ascii_lowercase().as_str(),
+                        "apple_foundation" | "apple-foundation" | "foundation"
+                    ) || resolved_spec
+                        .option("local_provider_kind")
+                        .eq_ignore_ascii_case("apple_foundation");
+                    if is_apple_edge {
+                        validate_local_only_privacy_target(
+                            Some(LocalModelLocality::Edge),
+                            true,
+                            allow_mesh_opt,
+                        )?;
+                    } else {
+                        let nodes = vesper_db::runner_nodes::list_workspace_runner_nodes(
+                            &self.pool,
+                            input.workspace_id,
+                        )
+                        .await
+                        .map_err(db)?;
+                        let mesh_offers = discover_mesh_local_models(&nodes, Utc::now());
+                        let req_cap = resolved_spec.option("inference_capability");
+                        let matching_mesh: Vec<_> = mesh_offers
+                            .into_iter()
+                            .filter(|o| {
+                                (!req_cap.is_empty() && o.capability.eq_ignore_ascii_case(req_cap))
+                                    || (!trimmed_model.is_empty()
+                                        && (o.model_id.as_deref() == Some(trimmed_model)
+                                            || o.capability.eq_ignore_ascii_case(trimmed_model)))
+                            })
+                            .collect();
+                        if matching_mesh.is_empty() {
+                            validate_local_only_privacy_target(None, true, false)?;
+                        } else {
+                            let has_tailnet =
+                                matching_mesh.iter().any(|o| !o.tailscale_addrs.is_empty());
+                            validate_local_only_privacy_target(
+                                Some(LocalModelLocality::Mesh),
+                                true,
+                                allow_mesh_opt && has_tailnet,
+                            )?;
+                        }
+                    }
                 }
             }
         }
@@ -1287,6 +1332,80 @@ mod locality_and_hydration_tests {
             .await
             .expect("cold failover compile");
         assert!(cold_spec.hydrate_from_checkpoint);
+
+        // 4. Mesh-only model (no row in `local_model_providers`) fails closed under `local_only`
+        // unless `allow_mesh_on_private_tailnet` is enabled AND the node is on a private tailnet.
+        for p in lm.list_providers(user.workspace_id).await.unwrap() {
+            lm.delete_provider(user.workspace_id, p.id).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO runner_nodes (id, workspace_id, name, hostname, os, arch, backends, \
+             capabilities, slot_limit, active_slots, power_state, ac_only, state, \
+             tailscale_addrs, token_hash, last_heartbeat_at) \
+             VALUES ('node-tailnet-gpu', $1, 'Tailnet GPU', 'gpu.tailnet.ts.net', 'linux', 'x86_64', \
+                     ARRAY['local'], ARRAY['inference:ollama:deepseek-r1:32b'], 4, 0, 'ac', false, \
+                     'active', ARRAY['100.64.10.9'], $2, now())",
+        )
+        .bind(user.workspace_id)
+        .bind(&b"hash-tailnet-gpu"[..])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let mesh_denied = compiler
+            .compile(CompileTurnInput {
+                run_id: local_run.id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: user.workspace_id,
+                agent_id: Some(agent.id),
+                chat_id: Some(chat.id),
+                harness: "local".into(),
+                model: Some("deepseek-r1:32b".into()),
+                prompt: "Mesh local prompt without tailnet opt-in".into(),
+                ..CompileTurnInput::default()
+            })
+            .await
+            .expect_err("mesh-only local model must fail closed when tailnet mesh opt-in is off");
+        assert!(matches!(mesh_denied, AppError::Conflict { .. }));
+
+        let mesh_opt_in_run = qs::create_run(
+            &db.pool,
+            &qs::CreateRunParams {
+                workspace_id: user.workspace_id,
+                agent_id: agent.id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: serde_json::json!({
+                    "harness": "local",
+                    "model": "deepseek-r1:32b",
+                    "harness_options": {
+                        "allow_mesh_on_private_tailnet": "true"
+                    }
+                }),
+                definition_version_id: None,
+                harness: "local".into(),
+                model: "deepseek-r1:32b".into(),
+                purpose: "chat".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        compiler
+            .compile(CompileTurnInput {
+                run_id: mesh_opt_in_run.id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: user.workspace_id,
+                agent_id: Some(agent.id),
+                chat_id: Some(chat.id),
+                harness: "local".into(),
+                model: Some("deepseek-r1:32b".into()),
+                prompt: "Mesh local prompt with private tailnet opt-in".into(),
+                ..CompileTurnInput::default()
+            })
+            .await
+            .expect("private tailnet mesh model must succeed when allow_mesh_on_private_tailnet is enabled");
 
         db.close().await;
     }
