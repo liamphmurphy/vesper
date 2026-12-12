@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, ReadBuf};
 use vesper_core::blob::{BlobError, CasInfo, Store};
 use vesper_proto::error::ErrorCode;
-use vesper_runner::agents::tokens::{Caller, TokenError, resolve_token};
+use vesper_runner::agents::tokens::{TokenError, resolve_token};
 
 use crate::AppState;
 use crate::error::{ApiError, json_response};
@@ -85,7 +85,7 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
 async fn authorize_runner_blob_request(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<Caller, ApiError> {
+) -> Result<(), ApiError> {
     let Some(token) = extract_bearer_token(headers) else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -93,6 +93,20 @@ async fn authorize_runner_blob_request(
             "missing or invalid bearer token",
         ));
     };
+
+    if token.starts_with(vesper_db::runner_nodes::RUNNER_TOKEN_PREFIX) {
+        let node = vesper_db::runner_nodes::authenticate_node_token(&state.pool, token)
+            .await
+            .map_err(|e| ApiError::internal("authenticate runner node token", e))?;
+        if node.is_none() {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthenticated,
+                "invalid or revoked runner node token",
+            ));
+        }
+        return Ok(());
+    }
 
     let caller = {
         let mut conn = state
@@ -129,7 +143,7 @@ async fn authorize_runner_blob_request(
         }
     }
 
-    Ok(caller)
+    Ok(())
 }
 
 fn map_blob_error(what: &str, err: BlobError) -> ApiError {
@@ -962,5 +976,100 @@ mod tests {
             env.state.blobs.head_cas(&corrupted_sha).await,
             Err(BlobError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn enrolled_vrn_node_token_streams_cas_blobs_until_revoked() {
+        let Some(env) = setup().await else {
+            return;
+        };
+        let minted = vesper_db::runner_nodes::mint_enrollment_token(
+            &env.db.pool,
+            &vesper_db::runner_nodes::MintEnrollmentTokenParams {
+                workspace_id: env.workspace_id,
+                created_by_user_id: Some(env.user_id),
+                label: "CAS compute node".into(),
+                ttl: None,
+            },
+        )
+        .await
+        .expect("mint enrollment token");
+        let enrolled = vesper_db::runner_nodes::redeem_enrollment_token(
+            &env.db.pool,
+            &minted.plaintext_token,
+            &vesper_db::runner_nodes::RedeemEnrollmentParams {
+                node_id: "node-cas-1".into(),
+                name: "CAS Node 1".into(),
+                hostname: "cas-node-1.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["firecracker".into()],
+                capabilities: vec!["docker".into()],
+                slot_limit: 4,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec![],
+                disk_stats: json!({}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await
+        .expect("redeem enrollment token");
+        let auth = format!("Bearer {}", enrolled.node_token);
+
+        let payload = b"vrn-authenticated-cas-blob";
+        let sha = sha256_hex(payload);
+        let put_uri =
+            format!("/api/v1/runner-nodes/blobs/artifacts?key=node%2Fcas.bin&sha256={sha}");
+        let resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri(&put_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(&payload[..]))
+                    .expect("put req"),
+            )
+            .await
+            .expect("put resp");
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        let get_uri = format!("/api/v1/runner-nodes/blobs/{sha}");
+        let resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&get_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("get req"),
+            )
+            .await
+            .expect("get resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        vesper_db::runner_nodes::revoke_runner_node(&env.db.pool, env.workspace_id, "node-cas-1")
+            .await
+            .expect("revoke runner node");
+
+        let resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&get_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("revoked get req"),
+            )
+            .await
+            .expect("revoked get resp");
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 }
