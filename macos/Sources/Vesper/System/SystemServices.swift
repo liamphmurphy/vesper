@@ -24,6 +24,8 @@ final class SystemServices {
     let chatStreams = ChatStreamStore()
     /// Live macOS FSEvents watcher for mounted two-way Knowledge local folders.
     let folderSyncWatcher = FolderSyncWatcher()
+    /// Supervises local desktop-hosted MCP plugin processes over `/api/v1/desktop-plugins/ws`.
+    let desktopPluginSupervisor = DesktopPluginSupervisor()
     /// Passive macOS active-call + Calendar detector prompting bot-free local recording.
     let callDetectorWatcher = CallDetectorWatcher()
     private var client: APIClient?
@@ -97,6 +99,9 @@ final class SystemServices {
             self?.runMonitor.handleServerEvent(type)
             // Vesper queued a change for Apple Calendar or Reminders.
             if type.hasPrefix("calendar") { EventKitBridge.shared.syncSoon() }
+            if type == "connectors.updated" || type.hasPrefix("connectors") {
+                self?.store.invalidate(QueryInvalidation(resources: ["connectors"]))
+            }
         }
         eventStream.onServerEvent = { [weak self] event in
             self?.chatStreams.handle(event)
@@ -165,6 +170,7 @@ final class SystemServices {
         eventStream.stop()
         chatStreams.clearAll()
         folderSyncWatcher.stop()
+        desktopPluginSupervisor.stop()
         EventKitBridge.shared.stopObserving()
         callDetectorWatcher.stop()
         inboxMonitor.stop()
@@ -190,7 +196,16 @@ final class SystemServices {
         let ns = connection.baseURL.host ?? "local"
         store.setClient(client, namespace: ns == "127.0.0.1" || ns == "localhost" ? "local" : ns)
         eventStream.start(client: client)
+        folderSyncWatcher.onWatchedPathsChanged = { [weak self] paths in
+            self?.desktopPluginSupervisor.updateWorktreePaths(paths)
+        }
         folderSyncWatcher.start(client: client, store: store)
+        desktopPluginSupervisor.start(
+            baseURL: connection.baseURL,
+            sessionCookie: connection.sessionToken,
+            bearerToken: nil,
+            worktreePathsProvider: { [:] }
+        )
         EventKitBridge.shared.startBackgroundSync(using: client)
         callDetectorWatcher.start(client: client) { [weak self] call in
             guard let self else { return }

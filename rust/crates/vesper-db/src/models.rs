@@ -995,6 +995,16 @@ pub struct ConnectorProposal {
     pub connector_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub decided_at: Option<DateTime<Utc>>,
+    pub kind: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub proposal_kind: String,
+    pub target_connector_id: Option<Uuid>,
+    pub bundle_files: serde_json::Value,
+    pub bundle_sha256: String,
+    pub requested_capabilities: serde_json::Value,
+    pub diff_summary: String,
 }
 
 /// A `connectors` row.
@@ -1018,6 +1028,30 @@ pub struct Connector {
     pub revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub kind: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub custom_app_id: Option<Uuid>,
+    pub bundle_version: i32,
+    pub bundle_sha256: String,
+    pub host_device_id: String,
+    pub host_name: String,
+}
+
+/// A `connector_bundles` row storing a versioned, content-hash-pinned source bundle.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ConnectorBundle {
+    pub id: Uuid,
+    pub connector_id: Uuid,
+    pub version: i32,
+    pub sha256: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub files: serde_json::Value,
+    pub requested_capabilities: serde_json::Value,
+    pub approved_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// A `custom_app_databases` row.
@@ -3691,9 +3725,10 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("companion_live_activity_tokens", &[("device_id", "uuid", false), ("run_id", "uuid", false), ("push_token", "text", false), ("updated_at", "timestamptz", false)]),
     ("companion_pairing_codes", &[("code_hash", "bytea", false), ("expires_at", "timestamptz", false), ("created_at", "timestamptz", false)]),
     ("connector_approvals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("connector_id", "uuid", false), ("persona_id", "uuid", true), ("chat_id", "uuid", false), ("tool", "text", false), ("arguments", "jsonb", false), ("state", "text", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true)]),
+    ("connector_bundles", &[("id", "uuid", false), ("connector_id", "uuid", false), ("version", "int4", false), ("sha256", "text", false), ("source_type", "text", false), ("launch_spec", "jsonb", false), ("files", "jsonb", false), ("requested_capabilities", "jsonb", false), ("approved_by", "uuid", true), ("created_at", "timestamptz", false)]),
     ("connector_personas", &[("connector_id", "uuid", false), ("persona_id", "uuid", false)]),
-    ("connector_proposals", &[("id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", false), ("proposed_by", "uuid", true), ("name", "text", false), ("url", "text", false), ("auth_kind", "text", false), ("reason", "text", false), ("state", "text", false), ("connector_id", "uuid", true), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true)]),
-    ("connectors", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("slug", "text", false), ("url", "text", false), ("auth_kind", "text", false), ("status", "text", false), ("last_error", "text", false), ("last_checked_at", "timestamptz", true), ("tools", "jsonb", false), ("cred_nonce", "bytea", true), ("cred_ciphertext", "bytea", true), ("oauth", "jsonb", false), ("oauth_state", "text", true), ("revision", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
+    ("connector_proposals", &[("id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", false), ("proposed_by", "uuid", true), ("name", "text", false), ("url", "text", false), ("auth_kind", "text", false), ("reason", "text", false), ("state", "text", false), ("connector_id", "uuid", true), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true), ("kind", "text", false), ("source_type", "text", false), ("launch_spec", "jsonb", false), ("space_ids", "_uuid", true), ("proposal_kind", "text", false), ("target_connector_id", "uuid", true), ("bundle_files", "jsonb", false), ("bundle_sha256", "text", false), ("requested_capabilities", "jsonb", false), ("diff_summary", "text", false)]),
+    ("connectors", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("slug", "text", false), ("url", "text", false), ("auth_kind", "text", false), ("status", "text", false), ("last_error", "text", false), ("last_checked_at", "timestamptz", true), ("tools", "jsonb", false), ("cred_nonce", "bytea", true), ("cred_ciphertext", "bytea", true), ("oauth", "jsonb", false), ("oauth_state", "text", true), ("revision", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("kind", "text", false), ("source_type", "text", false), ("launch_spec", "jsonb", false), ("space_ids", "_uuid", true), ("custom_app_id", "uuid", true), ("bundle_version", "int4", false), ("bundle_sha256", "text", false), ("host_device_id", "text", false), ("host_name", "text", false)]),
     ("custom_app_databases", &[("app_id", "uuid", false), ("sqlite_bytes", "bytea", false), ("size_bytes", "int4", false), ("updated_at", "timestamptz", false), ("revision", "int8", false)]),
     ("custom_app_media", &[("id", "uuid", false), ("app_id", "uuid", false), ("source_url", "text", false), ("state", "text", false), ("blob_key", "text", false), ("content_type", "text", false), ("bytes_done", "int8", false), ("bytes_total", "int8", true), ("error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("custom_app_nix_jobs", &[("id", "uuid", false), ("app_id", "uuid", false), ("packages", "_text", false), ("command", "text", false), ("state", "text", false), ("exit_code", "int4", true), ("work_dir", "text", false), ("stdout", "text", false), ("stderr", "text", false), ("error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),

@@ -3882,6 +3882,93 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ConnectorCreated" }
         default: { $ref: "#/components/responses/Error" }
+  /connectors/{id}/logs:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getConnectorLogs
+      summary: Recent stdout/stderr log lines and runtime state for a managed stdio connector
+      tags: [connectors]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorLogsResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /connectors/{id}/stop:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: stopConnector
+      summary: Stop a managed stdio connector process
+      tags: [connectors]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorRuntimeActionResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /connectors/{id}/restart:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: restartConnector
+      summary: Restart a managed stdio connector process
+      tags: [connectors]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorRuntimeActionResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /connectors/{id}/versions:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listConnectorVersions
+      summary: List immutable bundle versions for a scripted/managed connector
+      tags: [connectors]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorBundleVersionsResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /connectors/{id}/rollback:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: rollbackConnector
+      summary: Roll back a managed connector to a previous immutable bundle version
+      tags: [connectors]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RollbackConnectorRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connector" }
+        default: { $ref: "#/components/responses/Error" }
+  /desktop-plugins/hosts:
+    get:
+      operationId: listDesktopPluginHosts
+      summary: List connected desktop plugin hosts and their managed plugin runtime states
+      tags: [connectors]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopPluginHostsResponse" }
+        default: { $ref: "#/components/responses/Error" }
   /chats/{id}/connector-approvals:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -4179,6 +4266,25 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ConnectorProposalList" }
+        default: { $ref: "#/components/responses/Error" }
+  /connector-proposals/{id}/approve:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: approveConnectorProposal
+      summary: Approve a persona's connector install or update proposal
+      tags: [connectors]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApproveConnectorProposalRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorCreated" }
         default: { $ref: "#/components/responses/Error" }
   /connector-proposals/{id}/decline:
     parameters:
@@ -10341,6 +10447,103 @@ components:
         setup_hint: { type: string }
         oauth_client_required: { type: boolean, description: "True when the server's OAuth provider does not support dynamic client registration (RFC 7591) and needs a pre-registered OAuth client ID" }
         default_scopes: { type: array, items: { type: string } }
+    ConnectorKind:
+      type: string
+      enum: [remote_http, server_stdio, desktop_stdio]
+    ConnectorSourceType:
+      type: string
+      enum: ["", nix_flake, npx_uvx, local_binary, custom_app, scripted_bundle]
+    ConnectorRuntimeState:
+      type: string
+      enum: [stopped, starting, running, error, offline]
+    ConnectorLaunchSpec:
+      type: object
+      properties:
+        command: { type: string }
+        args: { type: array, items: { type: string } }
+        env: { type: object, additionalProperties: { type: string } }
+        flake_ref: { type: string, nullable: true }
+        package_spec: { type: string, nullable: true }
+        working_dir: { type: string, nullable: true }
+        idle_timeout_sec: { type: integer, nullable: true }
+        requested_capabilities: { type: array, items: { type: string } }
+    ConnectorLogLine:
+      type: object
+      required: [ts, stream, message]
+      properties:
+        ts: { type: string, format: date-time }
+        stream: { type: string }
+        message: { type: string }
+    ConnectorLogsResponse:
+      type: object
+      required: [lines, runtime_state, host_online]
+      properties:
+        lines: { type: array, items: { $ref: "#/components/schemas/ConnectorLogLine" } }
+        runtime_state: { $ref: "#/components/schemas/ConnectorRuntimeState" }
+        pid: { type: integer }
+        host_name: { type: string }
+        host_online: { type: boolean }
+    ConnectorRuntimeActionResponse:
+      type: object
+      required: [connector, runtime_state]
+      properties:
+        connector: { $ref: "#/components/schemas/Connector" }
+        runtime_state: { $ref: "#/components/schemas/ConnectorRuntimeState" }
+    ConnectorBundleVersion:
+      type: object
+      required: [id, version, sha256, source_type, launch_spec, files, requested_capabilities, created_at]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        sha256: { type: string }
+        source_type: { $ref: "#/components/schemas/ConnectorSourceType" }
+        launch_spec: { $ref: "#/components/schemas/ConnectorLaunchSpec" }
+        files: { type: object, additionalProperties: { type: string } }
+        requested_capabilities: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+    ConnectorBundleVersionsResponse:
+      type: object
+      required: [versions]
+      properties:
+        versions: { type: array, items: { $ref: "#/components/schemas/ConnectorBundleVersion" } }
+    RollbackConnectorRequest:
+      type: object
+      required: [version]
+      properties:
+        version: { type: integer }
+    ApproveConnectorProposalRequest:
+      type: object
+      properties:
+        expected_sha256: { type: string }
+        token: { type: string }
+        space_ids: { type: array, items: { type: string } }
+    DesktopPluginState:
+      type: object
+      required: [connector_id, slug, state, last_error]
+      properties:
+        connector_id: { type: string }
+        slug: { type: string }
+        state: { type: string }
+        pid: { type: integer }
+        started_at: { type: string, format: date-time }
+        last_error: { type: string }
+    DesktopPluginHost:
+      type: object
+      required: [device_id, host_name, platform, online, connected_at, last_seen_at, worktree_paths, plugin_states]
+      properties:
+        device_id: { type: string }
+        host_name: { type: string }
+        platform: { type: string }
+        online: { type: boolean }
+        connected_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        worktree_paths: { type: object, additionalProperties: { type: string } }
+        plugin_states: { type: array, items: { $ref: "#/components/schemas/DesktopPluginState" } }
+    DesktopPluginHostsResponse:
+      type: object
+      required: [hosts]
+      properties:
+        hosts: { type: array, items: { $ref: "#/components/schemas/DesktopPluginHost" } }
     Connector:
       type: object
       required: [id, name, slug, url, auth_kind, status, last_error, tools, persona_ids, revision, created_at]
@@ -10360,6 +10563,17 @@ components:
         oauth_scopes: { type: array, items: { type: string }, description: "OAuth scopes requested during sign-in" }
         revision: { type: integer }
         created_at: { type: string, format: date-time }
+        kind: { $ref: "#/components/schemas/ConnectorKind" }
+        source_type: { $ref: "#/components/schemas/ConnectorSourceType" }
+        launch_spec: { $ref: "#/components/schemas/ConnectorLaunchSpec" }
+        space_ids: { type: array, items: { type: string } }
+        custom_app_id: { type: string, nullable: true }
+        bundle_version: { type: integer }
+        bundle_sha256: { type: string }
+        host_device_id: { type: string }
+        host_name: { type: string }
+        host_online: { type: boolean }
+        runtime_state: { $ref: "#/components/schemas/ConnectorRuntimeState" }
     ConnectorList:
       type: object
       required: [connectors, presets]
@@ -10374,22 +10588,31 @@ components:
         authorize_url: { type: string, description: "Open this to finish OAuth sign-in" }
     NewConnector:
       type: object
-      required: [name, url, auth_kind]
+      required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 60 }
         url: { type: string }
-        auth_kind: { type: string, enum: [oauth, token, none] }
+        auth_kind: { type: string, enum: [oauth, token, none], default: none }
         token: { type: string, description: "Stored encrypted and never returned" }
         proposal_id: { type: string, format: uuid, description: "The persona proposal this completes; that persona gets access" }
         oauth_client_id: { type: string, description: "Pre-registered OAuth client ID for servers without dynamic registration" }
         oauth_client_secret: { type: string, description: "Pre-registered OAuth client secret; stored encrypted and never returned" }
         oauth_scopes: { type: array, items: { type: string }, description: "OAuth scopes to request; defaults to the preset's scopes when the URL matches a preset" }
+        kind: { $ref: "#/components/schemas/ConnectorKind" }
+        source_type: { $ref: "#/components/schemas/ConnectorSourceType" }
+        launch_spec: { $ref: "#/components/schemas/ConnectorLaunchSpec" }
+        space_ids: { type: array, items: { type: string } }
+        host_device_id: { type: string }
+        host_name: { type: string }
     ConnectorProbeRequest:
       type: object
-      required: [url]
       properties:
         url: { type: string }
         token: { type: string }
+        kind: { $ref: "#/components/schemas/ConnectorKind" }
+        source_type: { $ref: "#/components/schemas/ConnectorSourceType" }
+        launch_spec: { $ref: "#/components/schemas/ConnectorLaunchSpec" }
+        host_device_id: { type: string }
     ConnectorProbe:
       type: object
       required: [reachable, needs_auth, tools]
@@ -10410,6 +10633,11 @@ components:
         oauth_client_id: { type: string, description: "Set or clear a pre-registered OAuth client ID" }
         oauth_client_secret: { type: string, description: "Replace the pre-registered OAuth client secret; stored encrypted" }
         oauth_scopes: { type: array, items: { type: string }, description: "Replace the OAuth scopes requested on sign-in" }
+        launch_spec: { $ref: "#/components/schemas/ConnectorLaunchSpec" }
+        source_type: { $ref: "#/components/schemas/ConnectorSourceType" }
+        space_ids: { type: array, items: { type: string } }
+        host_device_id: { type: string }
+        host_name: { type: string }
     ConnectorApproval:
       type: object
       required: [id, connector_id, connector_name, tool, arguments, created_at]
@@ -10421,6 +10649,8 @@ components:
         arguments: { type: object, additionalProperties: true }
         persona: { $ref: "#/components/schemas/PersonaSummary" }
         created_at: { type: string, format: date-time }
+        connector_kind: { $ref: "#/components/schemas/ConnectorKind" }
+        host_name: { type: string }
     ConnectorApprovalList:
       type: object
       required: [approvals]
@@ -10442,6 +10672,16 @@ components:
         reason: { type: string }
         proposed_by: { $ref: "#/components/schemas/PersonaSummary" }
         created_at: { type: string, format: date-time }
+        kind: { $ref: "#/components/schemas/ConnectorKind" }
+        source_type: { $ref: "#/components/schemas/ConnectorSourceType" }
+        launch_spec: { $ref: "#/components/schemas/ConnectorLaunchSpec" }
+        space_ids: { type: array, items: { type: string } }
+        proposal_kind: { type: string, enum: [install, update] }
+        target_connector_id: { type: string, nullable: true }
+        bundle_files: { type: object, additionalProperties: { type: string } }
+        bundle_sha256: { type: string }
+        requested_capabilities: { type: array, items: { type: string } }
+        diff_summary: { type: string }
     ConnectorProposalList:
       type: object
       required: [proposals]
@@ -11440,6 +11680,7 @@ components:
         nix_packages: { type: array, items: { type: string } }
         requested_capabilities: { $ref: "#/components/schemas/CustomAppCapabilities" }
         requested_mounts: { type: array, items: { $ref: "#/components/schemas/CustomAppMountRequest" } }
+        headless: { type: boolean }
     CustomAppSummary:
       type: object
       required: [id, slug, name, description, icon, current_seq, manifest, capabilities, db_size_bytes, has_mcp_server, created_at, updated_at]

@@ -34,6 +34,20 @@ final class FolderSyncWatcher {
 
     /// Number of local folders currently watched via FSEvents.
     private(set) var watchedCount: Int = 0
+    /// Notified whenever the map of watched local folder paths changes.
+    var onWatchedPathsChanged: (([String: String]) -> Void)?
+
+    /// Current watched folder paths keyed by binding ID, with `"default"` pointing at the first path.
+    var watchedPaths: [String: String] {
+        var map: [String: String] = [:]
+        for (syncId, box) in activeBoxes {
+            map[syncId] = box.path
+        }
+        if let first = activeBoxes.values.sorted(by: { $0.syncId < $1.syncId }).first {
+            map["default"] = first.path
+        }
+        return map
+    }
 
     func start(client: APIClient, store: QueryStore) {
         stop()
@@ -55,6 +69,7 @@ final class FolderSyncWatcher {
         activeBoxes.removeAll()
         engine.reset()
         watchedCount = 0
+        onWatchedPathsChanged?([:])
         client = nil
         store = nil
     }
@@ -116,6 +131,7 @@ final class FolderSyncWatcher {
         }
 
         watchedCount = Int(engine.watchedCount())
+        onWatchedPathsChanged?(watchedPaths)
     }
 
     private func makeStream(syncId: String, path: String) -> StreamBox? {

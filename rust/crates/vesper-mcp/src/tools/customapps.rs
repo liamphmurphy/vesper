@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use url::Url;
 use uuid::Uuid;
+use vesper_comms::connectors::{POLICY_ASK, Tool as ConnectorTool};
 use vesper_core::error::AppError;
 use vesper_core::httpclient::{SafeClientOptions, SafeHttpError, safe_client};
 use vesper_customapps::customapps::{
-    CreateInput, FileEdit, Manifest, Mounts, Service as CustomAppsService, SqlStatement,
-    TOOL_SCOPE_APP_ONLY, UpdateInput, builtin_packages, valid_slug,
+    AppSummary, CreateInput, FileEdit, Manifest, Mounts, Service as CustomAppsService,
+    SqlStatement, TOOL_SCOPE_APP_ONLY, UpdateInput, builtin_packages, valid_slug,
 };
 use vesper_customapps::dbstudio::{
     BUILTIN_VESPER_LOCAL_ID, ForeignKeyEdge, QueryRequest, Service as DbStudioService, TableSchema,
@@ -106,7 +107,11 @@ pub fn register(reg: &mut ToolRegistry) {
                 },
                 "manifest": {
                     "type": "object",
-                    "description": "App manifest (entry, mcp_entry e.g. server.ts, tool_scope chats|app_only, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"
+                    "description": "App manifest (entry, mcp_entry e.g. server.ts, headless true|false, tool_scope chats|app_only, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"
+                },
+                "headless": {
+                    "type": "boolean",
+                    "description": "When true, creates a headless MCP service (no UI required) and registers it directly in Connectors & Plugins"
                 },
                 "files": {
                     "type": "object",
@@ -139,7 +144,11 @@ pub fn register(reg: &mut ToolRegistry) {
                 "icon": { "type": "string" },
                 "manifest": {
                     "type": "object",
-                    "description": "Updated manifest (entry, mcp_entry, tool_scope, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"
+                    "description": "Updated manifest (entry, mcp_entry, headless, tool_scope, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"
+                },
+                "headless": {
+                    "type": "boolean",
+                    "description": "When true, marks the app as a headless MCP service and syncs it into Connectors & Plugins"
                 },
                 "files": {
                     "type": "object",
@@ -608,6 +617,44 @@ async fn get_custom_app(ctx: ToolContext, args: Value) -> Result<Value, McpError
     }))
 }
 
+async fn sync_headless_app_connector(ctx: &ToolContext, user_id: Uuid, summary: &AppSummary) {
+    if !summary.manifest.headless {
+        return;
+    }
+    let Some(conn_svc) = &ctx.deps.services.connectors else {
+        return;
+    };
+    let incoming_tools: Vec<ConnectorTool> = summary
+        .mcp_tools
+        .iter()
+        .map(|t| ConnectorTool {
+            name: t.name.clone(),
+            description: t.description.clone(),
+            input_schema: Some(Value::Object(t.input_schema.clone())),
+            write: true,
+            policy: POLICY_ASK.to_owned(),
+        })
+        .collect();
+    if let Err(err) = conn_svc
+        .sync_headless_custom_app(
+            ctx.caller.agent.workspace_id,
+            user_id,
+            summary.id,
+            &summary.name,
+            &summary.slug,
+            incoming_tools,
+            summary.space_id,
+        )
+        .await
+    {
+        tracing::warn!(
+            slug = %summary.slug,
+            error = %err,
+            "best-effort sync_headless_custom_app failed"
+        );
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct CreateCustomAppIn {
     slug: String,
@@ -621,6 +668,8 @@ struct CreateCustomAppIn {
     #[serde(default)]
     manifest: Option<Manifest>,
     #[serde(default)]
+    headless: Option<bool>,
+    #[serde(default)]
     files: HashMap<String, String>,
     #[serde(default)]
     note: String,
@@ -631,6 +680,10 @@ async fn create_custom_app(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let svc = custom_apps_service(&ctx.deps)?;
     let s = require_chat(&ctx.deps, &ctx.caller).await?;
     require_custom_app_write_persona(&ctx.deps, &ctx.caller, &s, "create custom apps").await?;
+    let mut manifest = input.manifest;
+    if let Some(headless) = input.headless {
+        manifest.get_or_insert_with(Manifest::default).headless = headless;
+    }
     let app = svc
         .create(
             ctx.caller.agent.workspace_id,
@@ -641,7 +694,7 @@ async fn create_custom_app(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                 description: input.description,
                 icon: input.icon,
                 template: input.template,
-                manifest: input.manifest,
+                manifest,
                 files: input.files,
                 note: input.note,
                 author_type: "persona".to_owned(),
@@ -650,11 +703,13 @@ async fn create_custom_app(ctx: ToolContext, args: Value) -> Result<Value, McpEr
             },
         )
         .await?;
+    sync_headless_app_connector(&ctx, s.user_id, &app.summary).await;
     let url = format!("/apps/{}", app.summary.slug);
     Ok(json!({
         "slug": app.summary.slug,
         "name": app.summary.name,
         "version": app.summary.current_seq,
+        "headless": app.summary.manifest.headless,
         "capabilities": app.summary.capabilities,
         "dependencies": app.summary.manifest.dependencies,
         "nix_packages": app.summary.manifest.nix_packages,
@@ -677,6 +732,8 @@ struct UpdateCustomAppIn {
     #[serde(default)]
     manifest: Option<Manifest>,
     #[serde(default)]
+    headless: Option<bool>,
+    #[serde(default)]
     files: HashMap<String, String>,
     #[serde(default)]
     replace_files: bool,
@@ -696,16 +753,30 @@ async fn update_custom_app(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let s = require_chat(&ctx.deps, &ctx.caller).await?;
     require_custom_app_write_persona(&ctx.deps, &ctx.caller, &s, "update custom apps").await?;
     let slug = valid_slug(&input.slug)?;
+    let ws = ctx.caller.agent.workspace_id;
+    let manifest = match (input.manifest, input.headless) {
+        (Some(mut m), Some(h)) => {
+            m.headless = h;
+            Some(m)
+        }
+        (None, Some(h)) => {
+            let existing = svc.get(ws, s.user_id, &slug).await?;
+            let mut m = existing.summary.manifest;
+            m.headless = h;
+            Some(m)
+        }
+        (m, None) => m,
+    };
     let app = svc
         .update(
-            ctx.caller.agent.workspace_id,
+            ws,
             s.user_id,
             &slug,
             UpdateInput {
                 name: input.name,
                 description: input.description,
                 icon: input.icon,
-                manifest: input.manifest,
+                manifest,
                 files: input.files,
                 replace_files: input.replace_files,
                 remove_files: input.remove_files,
@@ -718,11 +789,13 @@ async fn update_custom_app(ctx: ToolContext, args: Value) -> Result<Value, McpEr
             },
         )
         .await?;
+    sync_headless_app_connector(&ctx, s.user_id, &app.summary).await;
     let url = format!("/apps/{}", app.summary.slug);
     Ok(json!({
         "slug": app.summary.slug,
         "name": app.summary.name,
         "version": app.summary.current_seq,
+        "headless": app.summary.manifest.headless,
         "capabilities": app.summary.capabilities,
         "dependencies": app.summary.manifest.dependencies,
         "nix_packages": app.summary.manifest.nix_packages,
