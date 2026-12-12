@@ -3905,6 +3905,6 @@ mod tests {
                 "duplicate OpenAPI route: {method} {path}"
             );
         }
-        assert_eq!(seen.len(), 28);
+        assert_eq!(seen.len(), 34);
     }
 }
