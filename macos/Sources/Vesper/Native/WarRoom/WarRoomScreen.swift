@@ -469,7 +469,7 @@ struct WarRoomScreen: View {
         if sessions.isEmpty { loadingSessions = true }
         loadError = nil
         do {
-            let resp = try await client.send(WarRoomAPI.listSessions())
+            let resp = try await WarRoomAPI.listSessions(using: client)
             sessions = resp.sessions
             if selectFirstIfNeeded, selectedSessionId == nil, let first = resp.sessions.first {
                 selectedSessionId = first.id
@@ -492,7 +492,7 @@ struct WarRoomScreen: View {
         guard let client = context.store.client else { return }
         loadingDetail = true
         do {
-            let detail = try await client.send(WarRoomAPI.getSession(id: id))
+            let detail = try await WarRoomAPI.getSession(id: id, using: client)
             sessionDetail = detail
             activePhase = WarRoomLogic.defaultPhase(for: detail)
             upsertSessionSummary(detail.session)
@@ -509,7 +509,7 @@ struct WarRoomScreen: View {
             if Task.isCancelled { return }
             guard selectedSessionId == id else { return }
             do {
-                let detail = try await client.send(WarRoomAPI.getSession(id: id))
+                let detail = try await WarRoomAPI.getSession(id: id, using: client)
                 guard selectedSessionId == id else { return }
                 let wasRunning = sessionDetail.map { WarRoomLogic.isRunningStatus($0.session.status) } ?? false
                 sessionDetail = detail
@@ -530,7 +530,7 @@ struct WarRoomScreen: View {
         guard let client = context.store.client else { return }
         loadingLedger = true
         do {
-            let resp = try await client.send(WarRoomAPI.listDecisions())
+            let resp = try await WarRoomAPI.listDecisions(using: client)
             decisions = resp.decisions
         } catch {
             actionError = "Could not load Decision Ledger: \(error.localizedDescription)"
@@ -541,7 +541,7 @@ struct WarRoomScreen: View {
     private func loadCalibration() async {
         guard let client = context.store.client else { return }
         do {
-            calibration = try await client.send(WarRoomAPI.getCalibration())
+            calibration = try await WarRoomAPI.getCalibration(using: client)
         } catch {
             // Keep existing stats if transient error occurs.
         }
@@ -552,7 +552,7 @@ struct WarRoomScreen: View {
         runningDeliberation = true
         actionError = nil
         do {
-            let updated = try await client.send(WarRoomAPI.runSession(id: id, phase: phase))
+            let updated = try await WarRoomAPI.runSession(id: id, phase: phase, using: client)
             sessionDetail = updated
             upsertSessionSummary(updated.session)
             activePhase = WarRoomLogic.defaultPhase(for: updated)
@@ -565,7 +565,7 @@ struct WarRoomScreen: View {
     private func deleteSession(_ target: WarRoomSession) async {
         guard let client = context.store.client else { return }
         do {
-            _ = try await client.send(WarRoomAPI.deleteSession(id: target.id))
+            try await WarRoomAPI.deleteSession(id: target.id, using: client)
             sessions.removeAll { $0.id == target.id }
             if selectedSessionId == target.id {
                 selectedSessionId = sessions.first?.id

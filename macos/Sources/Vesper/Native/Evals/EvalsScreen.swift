@@ -1095,7 +1095,7 @@ struct EvalsScreen: View {
             return
         }
         do {
-            let resp = try await client.send(EvalsAPI.listSuites())
+            let resp = try await EvalsAPI.listSuites(using: client)
             suites = resp.suites
             if selectFirstIfNeeded, selectedSuiteId == nil || !suites.contains(where: { $0.id == selectedSuiteId }) {
                 selectedSuiteId = suites.first?.id
@@ -1126,7 +1126,7 @@ struct EvalsScreen: View {
             return
         }
         do {
-            let resp = try await client.send(EvalsAPI.listRuns(suiteId: suiteId))
+            let resp = try await EvalsAPI.listRuns(suiteId: suiteId, using: client)
             runs = resp.runs
             if !runs.contains(where: { $0.id == baselineRunId }) {
                 baselineRunId = runs.count >= 2 ? runs[1].id : (runs.first?.id ?? "")
@@ -1158,7 +1158,7 @@ struct EvalsScreen: View {
         loadingRunDetailIds.insert(runId)
         defer { loadingRunDetailIds.remove(runId) }
         do {
-            let detail = try await client.send(EvalsAPI.getRun(runId: runId))
+            let detail = try await EvalsAPI.getRun(runId: runId, using: client)
             runDetailsById[runId] = detail
         } catch is CancellationError {
             return
@@ -1187,7 +1187,7 @@ struct EvalsScreen: View {
         loadingComparison = true
         comparisonError = nil
         do {
-            async let compTask = client.send(EvalsAPI.compareRuns(baselineId: baselineRunId, candidateId: candidateRunId))
+            async let compTask = EvalsAPI.compareRuns(baselineId: baselineRunId, candidateId: candidateRunId, using: client)
             async let baseDetailTask: Void = ensureRunDetailLoaded(runId: baselineRunId)
             async let candDetailTask: Void = ensureRunDetailLoaded(runId: candidateRunId)
             let comp = try await compTask
@@ -1207,7 +1207,7 @@ struct EvalsScreen: View {
         guard let client = context.store.client else { return }
         Task {
             do {
-                _ = try await client.send(EvalsAPI.deleteSuite(id: suite.id))
+                try await EvalsAPI.deleteSuite(id: suite.id, using: client)
                 suites.removeAll { $0.id == suite.id }
                 if selectedSuiteId == suite.id {
                     selectedSuiteId = suites.first?.id
@@ -1233,7 +1233,7 @@ struct EvalsScreen: View {
         let remaining = suite.cases.filter { $0.id != evalCase.id }
         Task {
             do {
-                let updated = try await client.send(EvalsAPI.updateSuite(id: suite.id, cases: remaining))
+                let updated = try await EvalsAPI.updateSuite(id: suite.id, cases: remaining, using: client)
                 replaceSuite(updated)
             } catch {
                 context.showToast(
@@ -1252,7 +1252,7 @@ struct EvalsScreen: View {
         guard let client = context.store.client else { return }
         Task {
             do {
-                _ = try await client.send(EvalsAPI.deleteRun(runId: run.id))
+                try await EvalsAPI.deleteRun(runId: run.id, using: client)
                 runs.removeAll { $0.id == run.id }
                 runDetailsById.removeValue(forKey: run.id)
                 expandedRunIds.remove(run.id)
@@ -1412,9 +1412,7 @@ private struct NewEvalSuiteSheet: View {
         Task {
             defer { saving = false }
             do {
-                let created = try await client.send(
-                    EvalsAPI.createSuite(name: cleanName, description: cleanDesc, cases: [])
-                )
+                let created = try await EvalsAPI.createSuite(name: cleanName, description: cleanDesc, cases: [], using: client)
                 onCreated(created)
                 dismiss()
             } catch {
@@ -1677,7 +1675,7 @@ private struct AddEvalCaseSheet: View {
         Task {
             defer { saving = false }
             do {
-                let updated = try await client.send(EvalsAPI.updateSuite(id: suite.id, cases: nextCases))
+                let updated = try await EvalsAPI.updateSuite(id: suite.id, cases: nextCases, using: client)
                 onSaved(updated)
                 dismiss()
             } catch {
@@ -1881,17 +1879,16 @@ private struct ExecuteEvalRunSheet: View {
         Task {
             defer { running = false }
             do {
-                let detail = try await client.send(
-                    EvalsAPI.executeRun(
-                        suiteId: suite.id,
-                        label: label.trimmingCharacters(in: .whitespacesAndNewlines),
-                        harness: harness,
-                        model: model.trimmingCharacters(in: .whitespacesAndNewlines),
-                        effort: effort,
-                        personaId: selectedPersonaId,
-                        codeMode: codeModeOverride
-                    ),
-                    timeout: timeout
+                let detail = try await EvalsAPI.executeRun(
+                    suiteId: suite.id,
+                    label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+                    harness: harness,
+                    model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                    effort: effort,
+                    personaId: selectedPersonaId,
+                    codeMode: codeModeOverride,
+                    timeout: timeout,
+                    using: client
                 )
                 context.showToast(
                     ToastItemModel(

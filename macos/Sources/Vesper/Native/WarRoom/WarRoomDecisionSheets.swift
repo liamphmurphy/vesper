@@ -159,7 +159,7 @@ struct WarRoomCommitDecisionSheet: View {
                 dissentSummary: dissentSummary.trimmingCharacters(in: .whitespacesAndNewlines),
                 reviewIntervalDays: reviewIntervalDays
             )
-            let created = try await client.send(WarRoomAPI.commitDecision(sessionId: detail.session.id, body: body))
+            let created = try await WarRoomAPI.commitDecision(sessionId: detail.session.id, body: body, using: client)
             onCommitted(created)
             dismiss()
         } catch {
@@ -306,7 +306,7 @@ struct WarRoomRecordOutcomeSheet: View {
                 outcomeNotes: outcomeNotes.trimmingCharacters(in: .whitespacesAndNewlines),
                 prescientPersonaIds: Array(prescientIds).sorted()
             )
-            let updated = try await client.send(WarRoomAPI.recordOutcome(decisionId: decision.id, body: body))
+            let updated = try await WarRoomAPI.recordOutcome(decisionId: decision.id, body: body, using: client)
             onSaved(updated)
             dismiss()
         } catch {
@@ -418,7 +418,7 @@ struct WarRoomStandaloneDecisionSheet: View {
                 dissentSummary: dissentSummary.trimmingCharacters(in: .whitespacesAndNewlines),
                 reviewIntervalDays: reviewIntervalDays
             )
-            let created = try await client.send(WarRoomAPI.createStandaloneDecision(body))
+            let created = try await WarRoomAPI.createStandaloneDecision(body, using: client)
             onCreated(created)
             dismiss()
         } catch {
