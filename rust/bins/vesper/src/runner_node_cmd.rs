@@ -1,0 +1,596 @@
+//! CLI entrypoints for zero-DB `vesper runner` (`enroll`, `drain`, and outbound Node Link `connect`)
+//! plus the in-process loopback `NodeLinkClient` helper (`spawn_loopback_node_link`).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow, bail};
+use clap::{Args, Subcommand};
+use reqwest::Url;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use vesper_node::{
+    EnrollNodeRequest, EnrolledNodeCredentials, NODE_KEY_FILENAME, NodeCasBlobClient,
+    NodeCasBlobConfig, NodeError, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor,
+    ProcessTurnExecutorConfig, TurnExecutor, detect_hostname,
+};
+
+use crate::commands::Shutdown;
+
+const DEFAULT_RUNNER_DATA_DIR: &str = "/var/lib/vesper-runner";
+
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct RunnerCliArgs {
+    #[command(subcommand)]
+    pub action: Option<RunnerSubcommand>,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum RunnerSubcommand {
+    /// Redeem a one-time `vre_…` enrollment code (from `RUNNER_ENROLL_TOKEN` or
+    /// `RUNNER_ENROLL_TOKEN_FILE`) into `<data_dir>/node.key`.
+    Enroll(RunnerEnrollArgs),
+    /// Cordon/drain this enrolled runner node over the control-plane API.
+    Drain(RunnerDrainArgs),
+    /// Run zero-DB compute node over outbound WebSocket Node Link.
+    Connect(RunnerConnectArgs),
+}
+
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct RunnerEnrollArgs {
+    #[arg(long = "server-url", env = "RUNNER_SERVER_URL")]
+    pub server_url: String,
+    #[arg(
+        long = "data-dir",
+        env = "RUNNER_DATA_DIR",
+        default_value = DEFAULT_RUNNER_DATA_DIR
+    )]
+    pub data_dir: PathBuf,
+    #[arg(long = "node-id", env = "RUNNER_NODE_ID")]
+    pub node_id: Option<String>,
+    #[arg(long = "name", env = "RUNNER_NODE_NAME")]
+    pub name: Option<String>,
+    #[arg(long = "slots", env = "RUNNER_MAX_CONCURRENT", default_value_t = 4)]
+    pub slots: u32,
+    #[arg(long = "ac-only", env = "RUNNER_AC_ONLY", default_value_t = false)]
+    pub ac_only: bool,
+}
+
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct RunnerDrainArgs {
+    #[arg(long = "server-url", env = "RUNNER_SERVER_URL", default_value = "")]
+    pub server_url: String,
+    #[arg(
+        long = "data-dir",
+        env = "RUNNER_DATA_DIR",
+        default_value = DEFAULT_RUNNER_DATA_DIR
+    )]
+    pub data_dir: PathBuf,
+    #[arg(long = "node-id", env = "RUNNER_NODE_ID")]
+    pub node_id: Option<String>,
+    #[arg(long = "timeout-secs", default_value_t = 30)]
+    pub timeout_secs: u64,
+}
+
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct RunnerConnectArgs {
+    #[arg(long = "server-url", env = "RUNNER_SERVER_URL", default_value = "")]
+    pub server_url: String,
+    #[arg(
+        long = "data-dir",
+        env = "RUNNER_DATA_DIR",
+        default_value = DEFAULT_RUNNER_DATA_DIR
+    )]
+    pub data_dir: PathBuf,
+    #[arg(long = "node-id", env = "RUNNER_NODE_ID")]
+    pub node_id: Option<String>,
+}
+
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn legacy_db_runner_allowed() -> bool {
+    std::env::var("VESPER_ALLOW_LEGACY_DB_RUNNER")
+        .ok()
+        .is_some_and(|v| v.trim() == "1")
+}
+
+/// Enforces the Plane 2 Zero-DB / Zero-Secret runtime invariant unless
+/// `VESPER_ALLOW_LEGACY_DB_RUNNER=1` is explicitly set.
+pub fn enforce_zero_db_env_with<F>(mut lookup: F) -> anyhow::Result<()>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let allow_legacy = lookup("VESPER_ALLOW_LEGACY_DB_RUNNER").is_some_and(|v| v.trim() == "1");
+    if allow_legacy {
+        return Ok(());
+    }
+    if lookup("SECRETS_KEY").is_some_and(|v| !v.trim().is_empty()) {
+        bail!(
+            "zero-DB vesper runner refuses to start with SECRETS_KEY in the environment \
+             (Zero-Secret execution plane invariant); unset SECRETS_KEY or set \
+             VESPER_ALLOW_LEGACY_DB_RUNNER=1 for legacy single-plane mode"
+        );
+    }
+    if lookup("DATABASE_URL").is_some_and(|v| !v.trim().is_empty()) {
+        bail!(
+            "zero-DB vesper runner refuses to start with DATABASE_URL in the environment \
+             (Zero-DB execution plane invariant); unset DATABASE_URL or set \
+             VESPER_ALLOW_LEGACY_DB_RUNNER=1 for legacy single-plane mode"
+        );
+    }
+    Ok(())
+}
+
+fn enforce_zero_db_env() -> anyhow::Result<()> {
+    enforce_zero_db_env_with(|k| std::env::var(k).ok())
+}
+
+pub fn should_use_zero_db_runner(args: &RunnerCliArgs) -> bool {
+    if args.action.is_some() {
+        return true;
+    }
+    let has_db = non_empty_env("DATABASE_URL").is_some();
+    let has_server = non_empty_env("RUNNER_SERVER_URL").is_some();
+    let has_node_token = non_empty_env("RUNNER_NODE_TOKEN").is_some();
+    let data_dir = non_empty_env("RUNNER_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_RUNNER_DATA_DIR));
+    let has_node_key = data_dir.join(NODE_KEY_FILENAME).is_file();
+
+    if has_server || has_node_token || has_node_key {
+        return !(legacy_db_runner_allowed() && has_db && !has_server && !has_node_token);
+    }
+    !has_db
+}
+
+fn shutdown_to_token(shutdown: Shutdown) -> CancellationToken {
+    let cancel = CancellationToken::new();
+    let child = cancel.clone();
+    tokio::spawn(async move {
+        shutdown.wait().await;
+        child.cancel();
+    });
+    cancel
+}
+
+fn read_enroll_token_from_env() -> anyhow::Result<String> {
+    if let Some(tok) = non_empty_env("RUNNER_ENROLL_TOKEN") {
+        return Ok(tok);
+    }
+    if let Some(file_path) = non_empty_env("RUNNER_ENROLL_TOKEN_FILE") {
+        let raw = std::fs::read_to_string(&file_path).with_context(|| {
+            format!("RUNNER_ENROLL_TOKEN_FILE ({file_path}) does not exist or is not readable")
+        })?;
+        let cleaned: String = raw.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            bail!("RUNNER_ENROLL_TOKEN_FILE ({file_path}) is empty");
+        }
+        return Ok(trimmed.to_string());
+    }
+    bail!(
+        "missing runner enrollment token: set RUNNER_ENROLL_TOKEN or RUNNER_ENROLL_TOKEN_FILE \
+         (enrollment tokens are never passed on CLI argv)"
+    )
+}
+
+async fn resolve_enrolled_credentials(
+    data_dir: &Path,
+    server_url_override: &str,
+    node_id_override: Option<&str>,
+) -> anyhow::Result<EnrolledNodeCredentials> {
+    let disk_creds = match vesper_node::enroll::load_node_credentials(data_dir).await {
+        Ok(c) => Some(c),
+        Err(NodeError::NotFound(_)) => None,
+        Err(err) => return Err(anyhow!(err)).context("load runner node credentials"),
+    };
+
+    let node_token = if let Some(env_tok) = non_empty_env("RUNNER_NODE_TOKEN") {
+        vesper_node::validate_node_token(&env_tok).context("validate RUNNER_NODE_TOKEN")?
+    } else if let Some(c) = &disk_creds {
+        c.node_token.clone()
+    } else {
+        bail!(
+            "runner node is not enrolled: neither RUNNER_NODE_TOKEN nor {} exists",
+            data_dir.join(NODE_KEY_FILENAME).display()
+        );
+    };
+
+    let server_url = if !server_url_override.trim().is_empty() {
+        server_url_override.trim().trim_end_matches('/').to_string()
+    } else if let Some(env_url) = non_empty_env("RUNNER_SERVER_URL") {
+        env_url.trim_end_matches('/').to_string()
+    } else if let Some(c) = &disk_creds
+        && !c.server_url.trim().is_empty()
+    {
+        c.server_url.trim().trim_end_matches('/').to_string()
+    } else {
+        bail!("missing control-plane server URL: pass --server-url or set RUNNER_SERVER_URL");
+    };
+
+    let node_id = if let Some(id) = node_id_override.map(str::trim).filter(|s| !s.is_empty()) {
+        id.to_string()
+    } else if let Some(env_id) = non_empty_env("RUNNER_NODE_ID") {
+        env_id
+    } else if let Some(c) = &disk_creds
+        && !c.node_id.trim().is_empty()
+    {
+        c.node_id.trim().to_string()
+    } else {
+        format!("node-{}", detect_hostname())
+    };
+
+    let workspace_id = disk_creds.map(|c| c.workspace_id).unwrap_or_default();
+
+    Ok(EnrolledNodeCredentials {
+        node_id,
+        workspace_id,
+        server_url,
+        node_token,
+    })
+}
+
+pub async fn run_runner_cli(args: RunnerCliArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    enforce_zero_db_env()?;
+
+    match args.action {
+        Some(RunnerSubcommand::Enroll(enroll_args)) => run_enroll(enroll_args).await,
+        Some(RunnerSubcommand::Drain(drain_args)) => run_drain(drain_args, shutdown).await,
+        Some(RunnerSubcommand::Connect(connect_args)) => run_connect(connect_args, shutdown).await,
+        None => {
+            let default_connect = RunnerConnectArgs {
+                server_url: non_empty_env("RUNNER_SERVER_URL").unwrap_or_default(),
+                data_dir: non_empty_env("RUNNER_DATA_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(DEFAULT_RUNNER_DATA_DIR)),
+                node_id: non_empty_env("RUNNER_NODE_ID"),
+            };
+            run_connect(default_connect, shutdown).await
+        }
+    }
+}
+
+async fn run_enroll(args: RunnerEnrollArgs) -> anyhow::Result<()> {
+    let mut enroll_token = read_enroll_token_from_env()?;
+    let mut req = EnrollNodeRequest::detect(&args.data_dir);
+    if let Some(node_id) = args
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        req.node_id = node_id.to_string();
+        req.name = node_id.to_string();
+    }
+    if let Some(name) = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        req.name = name.to_string();
+    }
+    req.slot_limit = args.slots.max(1);
+    req.ac_only = args.ac_only;
+    if let Some(backend) = non_empty_env("RUNNER_BACKEND") {
+        req.capabilities.push(format!("backend:{backend}"));
+    }
+
+    let enroll_res = vesper_node::enroll::enroll_node(&args.server_url, &enroll_token, &req).await;
+    vesper_node::zeroize_string(&mut enroll_token);
+    let creds = enroll_res.context("enroll runner node")?;
+
+    tracing::info!(
+        node_id = %creds.node_id,
+        workspace_id = %creds.workspace_id,
+        server_url = %creds.server_url,
+        key_path = %args.data_dir.join(NODE_KEY_FILENAME).display(),
+        "enrolled zero-DB runner node"
+    );
+    Ok(())
+}
+
+async fn run_drain(args: RunnerDrainArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    let creds =
+        resolve_enrolled_credentials(&args.data_dir, &args.server_url, args.node_id.as_deref())
+            .await?;
+
+    let timeout = Duration::from_secs(args.timeout_secs);
+    let drain_fut = vesper_node::enroll::wait_for_node_drained(
+        &creds.server_url,
+        &creds.node_token,
+        &creds.node_id,
+        timeout,
+    );
+
+    let status = tokio::select! {
+        res = drain_fut => res.context("drain runner node")?,
+        () = shutdown.wait() => bail!("drain interrupted by shutdown signal"),
+    };
+
+    if status.active_slots > 0 {
+        bail!(
+            "runner node {} still has {} active slot(s) after {}s drain timeout",
+            status.node_id,
+            status.active_slots,
+            args.timeout_secs
+        );
+    }
+
+    tracing::info!(
+        node_id = %status.node_id,
+        admin_state = %status.admin_state,
+        "runner node drained cleanly (active_slots=0)"
+    );
+    Ok(())
+}
+
+async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    let creds =
+        resolve_enrolled_credentials(&args.data_dir, &args.server_url, args.node_id.as_deref())
+            .await?;
+
+    let slot_limit = non_empty_env("RUNNER_MAX_CONCURRENT")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(4)
+        .max(1);
+    let ac_only = non_empty_env("RUNNER_AC_ONLY")
+        .and_then(|v| v.parse::<bool>().ok())
+        .unwrap_or(false);
+
+    let blob_client = Arc::new(
+        NodeCasBlobClient::new(NodeCasBlobConfig::new(
+            &args.data_dir,
+            &creds.server_url,
+            &creds.node_token,
+        ))
+        .context("initialize CAS blob client")?,
+    );
+    let executor = Arc::new(ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&args.data_dir),
+        Some(blob_client),
+    ));
+
+    let mut link_cfg = NodeLinkConfig::new(&creds.server_url, &creds.node_token, &creds.node_id)
+        .with_slot_limit(slot_limit);
+    link_cfg.ac_only = ac_only;
+    if let Some(name) = non_empty_env("RUNNER_NODE_NAME") {
+        link_cfg.name = name;
+    }
+    if let Some(backend) = non_empty_env("RUNNER_BACKEND") {
+        link_cfg.capabilities.push(format!("backend:{backend}"));
+    }
+
+    let client = NodeLinkClient::new(link_cfg, executor).context("build NodeLinkClient")?;
+    tracing::info!(
+        node_id = %creds.node_id,
+        ws_url = %client.ws_url(),
+        slot_limit,
+        "starting zero-DB runner Node Link client"
+    );
+
+    let cancel = shutdown_to_token(shutdown);
+    client
+        .run_until_shutdown(cancel)
+        .await
+        .context("zero-DB Node Link session terminated with error")
+}
+
+/// Handle to an in-process loopback [`NodeLinkClient`] spawned via
+/// [`spawn_loopback_node_link`].
+#[allow(dead_code)]
+pub struct LoopbackNodeLinkHandle {
+    node_id: String,
+    ws_url: Url,
+    cancel: CancellationToken,
+    active_slots_rx: watch::Receiver<u32>,
+    drained_rx: watch::Receiver<bool>,
+    join_handle: JoinHandle<Result<(), NodeError>>,
+}
+
+#[allow(dead_code)]
+impl LoopbackNodeLinkHandle {
+    #[must_use]
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    #[must_use]
+    pub fn ws_url(&self) -> &Url {
+        &self.ws_url
+    }
+
+    #[must_use]
+    pub fn subscribe_active_slots(&self) -> watch::Receiver<u32> {
+        self.active_slots_rx.clone()
+    }
+
+    #[must_use]
+    pub fn subscribe_drained(&self) -> watch::Receiver<bool> {
+        self.drained_rx.clone()
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub async fn shutdown(self) -> anyhow::Result<()> {
+        self.cancel.cancel();
+        let res = self
+            .join_handle
+            .await
+            .context("join loopback NodeLinkClient task")?;
+        res.context("loopback NodeLinkClient returned error")
+    }
+}
+
+fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
+    let trimmed = server_url.trim().trim_end_matches('/');
+    let parsed = Url::parse(trimmed)
+        .with_context(|| format!("invalid loopback server_url {server_url:?}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("loopback server_url missing host: {server_url:?}"))?;
+    if !vesper_node::is_loopback_target_host(host) {
+        bail!(
+            "spawn_loopback_node_link requires a loopback host (127.0.0.1, localhost, or ::1), got {host:?}"
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
+/// using the built-in [`ProcessTurnExecutor`] + [`NodeCasBlobClient`], suitable for
+/// `vesper app` desktop mode or E2E integration tests.
+#[allow(dead_code)]
+pub async fn spawn_loopback_node_link(
+    server_url: &str,
+    node_token: &str,
+    node_id: &str,
+    data_dir: PathBuf,
+    slot_limit: u32,
+) -> anyhow::Result<LoopbackNodeLinkHandle> {
+    let base_url = validate_loopback_server_url(server_url)?;
+    tokio::fs::create_dir_all(&data_dir)
+        .await
+        .with_context(|| format!("create loopback runner data_dir {}", data_dir.display()))?;
+    let blob_client = Arc::new(
+        NodeCasBlobClient::new(NodeCasBlobConfig::new(&data_dir, &base_url, node_token))
+            .context("create loopback NodeCasBlobClient")?,
+    );
+    let executor: Arc<dyn TurnExecutor> = Arc::new(ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir),
+        Some(blob_client),
+    ));
+    spawn_loopback_node_link_with_executor(&base_url, node_token, node_id, slot_limit, executor)
+        .await
+}
+
+/// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
+/// with a caller-supplied [`TurnExecutor`].
+#[allow(dead_code)]
+pub async fn spawn_loopback_node_link_with_executor(
+    server_url: &str,
+    node_token: &str,
+    node_id: &str,
+    slot_limit: u32,
+    executor: Arc<dyn TurnExecutor>,
+) -> anyhow::Result<LoopbackNodeLinkHandle> {
+    let base_url = validate_loopback_server_url(server_url)?;
+    let cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
+        .with_slot_limit(slot_limit.max(1))
+        .with_reconnect_delay(Duration::from_millis(50), Duration::from_secs(1));
+    let client = NodeLinkClient::new(cfg, executor).context("build loopback NodeLinkClient")?;
+    let ws_url = client.ws_url().clone();
+    let active_slots_rx = client.subscribe_active_slots();
+    let drained_rx = client.subscribe_drained();
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let join_handle = tokio::spawn(async move { client.run_until_shutdown(task_cancel).await });
+
+    Ok(LoopbackNodeLinkHandle {
+        node_id: node_id.to_string(),
+        ws_url,
+        cancel,
+        active_slots_rx,
+        drained_rx,
+        join_handle,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser, Debug)]
+    struct TestRunnerCli {
+        #[command(flatten)]
+        runner: RunnerCliArgs,
+    }
+
+    #[test]
+    fn enroll_cli_matches_entrypoint_contract_and_forbids_token_flag() {
+        let parsed = TestRunnerCli::try_parse_from([
+            "vesper-runner",
+            "enroll",
+            "--server-url",
+            "https://vesper.example.com",
+            "--data-dir",
+            "/var/lib/vesper-runner",
+        ])
+        .expect("parse enroll matching vesper-runner-entrypoint.sh");
+
+        match parsed.runner.action {
+            Some(RunnerSubcommand::Enroll(args)) => {
+                assert_eq!(args.server_url, "https://vesper.example.com");
+                assert_eq!(args.data_dir, PathBuf::from("/var/lib/vesper-runner"));
+                assert_eq!(args.slots, 4);
+                assert!(!args.ac_only);
+            }
+            other => panic!("expected Enroll, got {other:?}"),
+        }
+
+        // Passing --token on CLI argv must be rejected so enrollment tokens never leak in /proc/<pid>/cmdline.
+        let bad = TestRunnerCli::try_parse_from([
+            "vesper-runner",
+            "enroll",
+            "--server-url",
+            "https://vesper.example.com",
+            "--token",
+            "vre_leaked",
+        ]);
+        assert!(bad.is_err(), "--token flag must not exist on CLI argv");
+    }
+
+    #[test]
+    fn zero_db_env_guard_refuses_database_url_and_secrets_key_unless_legacy_override() {
+        let clean: HashMap<&str, &str> = HashMap::new();
+        enforce_zero_db_env_with(|k| clean.get(k).map(|v| (*v).to_string()))
+            .expect("clean env allowed");
+
+        let mut with_db = HashMap::new();
+        with_db.insert("DATABASE_URL", "postgres://vesper@db/vesper");
+        let err_db = enforce_zero_db_env_with(|k| with_db.get(k).map(|v| (*v).to_string()))
+            .expect_err("DATABASE_URL must be rejected");
+        assert!(err_db.to_string().contains("DATABASE_URL"));
+
+        let mut with_secret = HashMap::new();
+        with_secret.insert("SECRETS_KEY", "base64-secret");
+        let err_sec = enforce_zero_db_env_with(|k| with_secret.get(k).map(|v| (*v).to_string()))
+            .expect_err("SECRETS_KEY must be rejected");
+        assert!(err_sec.to_string().contains("SECRETS_KEY"));
+
+        with_db.insert("VESPER_ALLOW_LEGACY_DB_RUNNER", "1");
+        with_db.insert("SECRETS_KEY", "base64-secret");
+        enforce_zero_db_env_with(|k| with_db.get(k).map(|v| (*v).to_string()))
+            .expect("legacy override permits DATABASE_URL and SECRETS_KEY");
+    }
+
+    #[tokio::test]
+    async fn spawn_loopback_node_link_rejects_non_loopback_urls() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let res = spawn_loopback_node_link(
+            "https://vesper.production.example.com",
+            "vrn_test_token_123",
+            "loopback-1",
+            tmp.path().to_path_buf(),
+            2,
+        )
+        .await;
+        let Err(err) = res else {
+            panic!("non-loopback URL must be rejected");
+        };
+        assert!(err.to_string().contains("loopback"));
+    }
+}

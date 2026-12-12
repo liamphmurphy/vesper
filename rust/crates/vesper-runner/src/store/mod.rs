@@ -27,6 +27,7 @@ pub mod learning;
 pub mod library;
 pub mod mail;
 pub mod models;
+pub mod node_scheduler;
 pub mod personas;
 pub mod playgrounds;
 pub mod pr_feedback;

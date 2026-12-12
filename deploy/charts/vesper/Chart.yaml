@@ -1,0 +1,30 @@
+apiVersion: v2
+name: vesper
+description: Umbrella Helm chart for Vesper Three-Plane Architecture (Control Plane and Zero-DB Execution Plane)
+type: application
+version: 0.1.0
+appVersion: "0.7.4"
+kubeVersion: ">=1.26.0-0"
+home: https://github.com/liamphmurphy/vesper
+keywords:
+  - vesper
+  - control-plane
+  - execution-plane
+  - ai-agents
+  - mcp
+  - kubernetes
+maintainers:
+  - name: Vesper Authors
+annotations:
+  category: DeveloperTools
+dependencies:
+  - name: vesper-control-plane
+    alias: controlPlane
+    version: "0.1.0"
+    repository: "file://../vesper-control-plane"
+    condition: controlPlane.enabled
+  - name: vesper-runner
+    alias: runner
+    version: "0.1.0"
+    repository: "file://../vesper-runner"
+    condition: runner.enabled
