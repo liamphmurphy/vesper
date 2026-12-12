@@ -21,6 +21,8 @@ mod commands;
 mod companion_tls;
 mod harness_creds;
 mod logging;
+mod migrate_cutover_cmd;
+mod runner_node_cmd;
 mod serve;
 mod subcommands;
 mod vz;
@@ -32,6 +34,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use commands::Shutdown;
+use migrate_cutover_cmd::MigrateArgs;
+use runner_node_cmd::RunnerCliArgs;
 use subcommands::{AppArgs, AppImportArgs, DoctorArgs, ExportArgs, ImportArgs, PackArgs};
 
 #[derive(Parser, Debug, PartialEq, Eq)]
@@ -49,10 +53,10 @@ enum Command {
     App(AppArgs),
     /// Inspect or import a backup archive into Vesper desktop storage.
     AppImport(AppImportArgs),
-    /// Run migrations and exit.
-    Migrate,
-    /// Execute dispatched runs until shutdown.
-    Runner,
+    /// Run migrations and exit (or migrate instance to a remote server with `--to https://...`).
+    Migrate(MigrateArgs),
+    /// Execute dispatched runs until shutdown (or `enroll` / `drain` / `connect` a zero-DB runner node).
+    Runner(RunnerCliArgs),
     /// Exit 0 if the local API reports healthy (for container probes).
     Healthcheck,
     /// Write every table and stored object to one archive (-o FILE|-).
@@ -166,8 +170,20 @@ fn main() -> ExitCode {
             Command::Serve => serve::serve(shutdown).await,
             Command::App(args) => subcommands::run_app(args, shutdown).await,
             Command::AppImport(args) => subcommands::run_app_import(args, shutdown).await,
-            Command::Migrate => commands::migrate_only(shutdown).await,
-            Command::Runner => subcommands::run_runner(shutdown).await,
+            Command::Migrate(args) => {
+                if args.to.is_some() {
+                    migrate_cutover_cmd::run_migrate_cutover(args, shutdown).await
+                } else {
+                    commands::migrate_only(shutdown).await
+                }
+            }
+            Command::Runner(args) => {
+                if runner_node_cmd::should_use_zero_db_runner(&args) {
+                    runner_node_cmd::run_runner_cli(args, shutdown).await
+                } else {
+                    subcommands::run_runner(shutdown).await
+                }
+            }
             Command::Healthcheck => commands::healthcheck().await,
             Command::Export(args) => subcommands::run_export(args, shutdown).await,
             Command::Import(args) => subcommands::run_import(args, shutdown).await,
@@ -212,13 +228,13 @@ mod tests {
             Cli::try_parse_from(["vesper", "migrate"])
                 .expect("migrate")
                 .command,
-            Some(Command::Migrate)
+            Some(Command::Migrate(MigrateArgs::default()))
         );
         assert_eq!(
             Cli::try_parse_from(["vesper", "runner"])
                 .expect("runner")
                 .command,
-            Some(Command::Runner)
+            Some(Command::Runner(RunnerCliArgs::default()))
         );
         assert_eq!(
             Cli::try_parse_from(["vesper", "healthcheck"])

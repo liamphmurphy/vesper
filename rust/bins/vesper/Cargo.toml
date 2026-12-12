@@ -20,6 +20,7 @@ vesper-comms.workspace = true
 vesper-customapps.workspace = true
 vesper-dev.workspace = true
 vesper-mcp.workspace = true
+vesper-node.workspace = true
 vesper-proto.workspace = true
 vesper-realtime.workspace = true
 vesper-runner.workspace = true
