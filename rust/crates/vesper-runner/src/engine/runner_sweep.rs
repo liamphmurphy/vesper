@@ -48,9 +48,11 @@ impl Runner {
         // Go's deferred passes, last deferred first.
         Box::pin(self.process_skill_mining(ctx)).await;
         Box::pin(self.process_mail_triage(ctx, Utc::now())).await;
-        Box::pin(self.advance_workflows(ctx)).await;
-        Box::pin(self.advance_research(ctx)).await;
-        Box::pin(self.advance_learning(ctx)).await;
+        if self.workflows.is_some() || self.scheduled.is_some() {
+            Box::pin(self.advance_workflows(ctx)).await;
+            Box::pin(self.advance_research(ctx)).await;
+            Box::pin(self.advance_learning(ctx)).await;
+        }
         Box::pin(self.sweep_playgrounds(ctx)).await;
     }
 
@@ -110,10 +112,12 @@ impl Runner {
         Box::pin(self.enforce_runs_disk_budget(ctx)).await;
         Box::pin(self.prune_nix_cache_lru(ctx)).await;
         Box::pin(self.refresh_nixpkgs_pins(ctx)).await;
-        Box::pin(self.sweep_link_previews(ctx)).await;
-        Box::pin(self.sweep_chat_videos(ctx)).await;
-        Box::pin(self.sweep_temporary_chats(ctx)).await;
-        Box::pin(self.sweep_chat_attachments(ctx)).await;
+        if self.workflows.is_some() || self.scheduled.is_some() {
+            Box::pin(self.sweep_link_previews(ctx)).await;
+            Box::pin(self.sweep_chat_videos(ctx)).await;
+            Box::pin(self.sweep_temporary_chats(ctx)).await;
+            Box::pin(self.sweep_chat_attachments(ctx)).await;
+        }
     }
 
     /// Reconciles `StateDir/runs/` against Postgres and reaps orphaned run

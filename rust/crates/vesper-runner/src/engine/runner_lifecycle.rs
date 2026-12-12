@@ -613,6 +613,22 @@ impl Runner {
         self
     }
 
+    /// Configures scheduled-task execution on this runner (primarily for
+    /// standalone runner tests; `AppWorkers` owns control-plane scheduling in
+    /// `vesper serve` and `vesper app`).
+    pub fn with_scheduled(mut self, scheduled: runs::Service) -> Self {
+        self.scheduled = Some(scheduled);
+        self
+    }
+
+    /// Configures workflow advancement on this runner (primarily for standalone
+    /// runner tests; `AppWorkers` owns control-plane orchestration in `vesper serve`
+    /// and `vesper app`).
+    pub fn with_workflows(mut self, workflows: Arc<WorkflowEngine>) -> Self {
+        self.workflows = Some(workflows);
+        self
+    }
+
     /// Returns `true` when an attached local runner (`vesper-tui --local`)
     /// currently holds an active lease for `chat_id`.
     pub fn is_locally_leased(&self, chat_id: Uuid) -> bool {
@@ -636,6 +652,14 @@ impl Runner {
             return s.clone();
         }
         let mut s = runs::Service::new(self.pool.clone());
+        s.secrets = self.secrets.clone();
+        s.require_harness_key = self.cfg.require_harness_key;
+        if self.cfg.require_harness_key {
+            s.plan_models = Some(
+                Arc::new(crate::chatmodels::QueuedListings::new(self.pool.clone()))
+                    .plan_models_fn(),
+            );
+        }
         s.poll = self.cfg.tool_approval_poll;
         s.chat_refs = self.chat_refs.clone();
         s
@@ -1387,14 +1411,16 @@ impl Runner {
         {
             self.cleanup(&background, c.run.id).await;
         }
-        if purpose == PURPOSE_RESEARCH {
-            self.advance_research(&background).await;
-        }
-        if matches!(purpose, PURPOSE_RESEARCH | PURPOSE_LEARNING) {
-            self.advance_learning(&background).await;
-        }
-        if purpose == PURPOSE_WORKFLOW {
-            self.advance_workflows(&background).await;
+        if self.workflows.is_some() || self.scheduled.is_some() {
+            if purpose == PURPOSE_RESEARCH {
+                self.advance_research(&background).await;
+            }
+            if matches!(purpose, PURPOSE_RESEARCH | PURPOSE_LEARNING) {
+                self.advance_learning(&background).await;
+            }
+            if purpose == PURPOSE_WORKFLOW {
+                self.advance_workflows(&background).await;
+            }
         }
     }
 
