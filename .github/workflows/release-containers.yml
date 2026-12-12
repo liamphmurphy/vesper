@@ -14,6 +14,7 @@ on:
     paths:
       - ".dockerignore"
       - "deploy/docker/**"
+      - "deploy/charts/**"
       - ".github/workflows/release-containers.yml"
   workflow_dispatch:
     inputs:
@@ -338,3 +339,277 @@ jobs:
           MANIFEST_DIGEST: ${{ steps.manifest.outputs.digest }}
         run: |
           cosign sign --yes "${IMAGE_NAME}@${MANIFEST_DIGEST}"
+
+  verify-and-publish-charts:
+    name: Verify, kind E2E smoke & publish OCI Helm charts
+    needs: [packaging-checks, smoke]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Run chart and provider overlay verification suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh deploy/charts/vesper-control-plane/tests/verify-chart.sh
+          sh deploy/charts/vesper-runner/tests/verify-chart.sh
+          sh deploy/charts/vesper/tests/verify-chart.sh
+          sh deploy/charts/tests/verify-overlays.sh
+
+      - name: Run helm lint and helm template across all 4 provider overlays
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          helm dependency update deploy/charts/vesper
+
+          # Detect optional required runner values (enrollment existingSecret / serverUrl)
+          # in deploy/charts/vesper-runner/values.yaml so umbrella lint/template succeeds.
+          runner_extra_args=()
+          runner_vals="deploy/charts/vesper-runner/values.yaml"
+          if yq -e '.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.enrollment.existingSecret=vesper-runner-enroll)
+          elif yq -e '.auth | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.auth.existingSecret=vesper-runner-enroll)
+          elif yq -e '.controlPlane | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.controlPlane.existingSecret=vesper-runner-enroll)
+          elif yq -e '.runner.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.runner.enrollment.existingSecret=vesper-runner-enroll)
+          fi
+          if yq -e 'has("serverUrl") and (.serverUrl == "")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.serverUrl=https://vesper.example.com)
+          elif yq -e '(.controlPlane | has("url")) and (.controlPlane.url == "")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.controlPlane.url=https://vesper.example.com)
+          elif yq -e '(.runner | has("serverUrl")) and (.runner.serverUrl == "")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_extra_args+=(--set vesperRunner.runner.serverUrl=https://vesper.example.com)
+          fi
+
+          for overlay in \
+            deploy/charts/overlays/values-eks.yaml \
+            deploy/charts/overlays/values-gke.yaml \
+            deploy/charts/overlays/values-aks.yaml \
+            deploy/charts/overlays/values-generic.yaml; do
+            echo "==> Validating overlay ${overlay}"
+            cp_tmp="$(mktemp)"
+            yq '.vesperControlPlane' "${overlay}" > "${cp_tmp}"
+            helm lint deploy/charts/vesper-control-plane -f "${cp_tmp}"
+            helm template vesper-cp deploy/charts/vesper-control-plane -f "${cp_tmp}" >/dev/null
+            rm -f "${cp_tmp}"
+
+            helm lint deploy/charts/vesper -f "${overlay}" "${runner_extra_args[@]}"
+            helm template vesper deploy/charts/vesper -f "${overlay}" "${runner_extra_args[@]}" >/dev/null
+          done
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Load vesper control-plane image for kind E2E
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper.Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: vesper:kind
+          cache-from: type=gha,scope=oci-vesper-linux-arm64
+
+      - name: Load vesper-runner execution-plane image for kind E2E
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper-runner.Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: vesper-runner:kind
+          cache-from: type=gha,scope=oci-vesper-runner-linux-arm64
+
+      - name: Create kind Kubernetes cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: vesper-e2e
+          wait: 120s
+
+      - name: Run kind E2E smoke test (vesper-control-plane + vesper-runner enrollment)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kind load docker-image vesper:kind --name vesper-e2e
+          kind load docker-image vesper-runner:kind --name vesper-e2e
+
+          ns="vesper-smoke"
+          kubectl create namespace "${ns}"
+
+          pf_pid=""
+          cleanup_kind_debug() {
+            if [[ -n "${pf_pid}" ]]; then
+              kill "${pf_pid}" >/dev/null 2>&1 || true
+            fi
+            kubectl -n "${ns}" get pods,svc,pvc -o wide || true
+            kubectl -n "${ns}" logs -l app.kubernetes.io/name=vesper-control-plane --all-containers --tail=80 || true
+            kubectl -n "${ns}" logs -l app.kubernetes.io/name=vesper-runner --all-containers --tail=80 || true
+          }
+          trap cleanup_kind_debug EXIT
+
+          kubectl -n "${ns}" create secret generic vesper-auth \
+            --from-literal=SECRETS_KEY="$(openssl rand -base64 32)"
+
+          helm upgrade --install vesper-cp deploy/charts/vesper-control-plane \
+            --namespace "${ns}" \
+            --set image.repository=vesper \
+            --set image.tag=kind \
+            --set image.pullPolicy=Never \
+            --set auth.existingSecret=vesper-auth \
+            --set postgresql.enabled=true \
+            --set postgresql.persistence.size=1Gi \
+            --set persistence.size=1Gi \
+            --set publicUrl=http://localhost:8000 \
+            --set dev.noSignin=true \
+            --set dev.allowLoopbackNoSignin=true \
+            --set config.seed=true \
+            --wait --timeout 180s
+
+          cp_svc="$(kubectl -n "${ns}" get svc -l app.kubernetes.io/name=vesper-control-plane -o jsonpath='{.items[0].metadata.name}')"
+          kubectl -n "${ns}" port-forward "svc/${cp_svc}" 18080:8000 >/tmp/vesper-pf.log 2>&1 &
+          pf_pid="$!"
+
+          healthy=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/api/v1/health >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "${healthy}" -ne 1 ]]; then
+            echo "ERROR: kind vesper-control-plane failed /api/v1/health probe" >&2
+            exit 1
+          fi
+
+          # Mint a single-use vre_ runner enrollment token via the live control-plane API.
+          mint_json="$(curl -fsS -X POST http://127.0.0.1:18080/api/v1/runner-nodes/enrollment-tokens \
+            -H 'Content-Type: application/json' \
+            -d '{"label":"kind-e2e"}')"
+          enroll_token="$(jq -r '.token // .enrollment_token // .plaintext_token // .code // empty' <<< "${mint_json}")"
+          if [[ ! "${enroll_token}" =~ ^vre_ ]]; then
+            echo "ERROR: failed to mint vre_ enrollment token from control plane" >&2
+            exit 1
+          fi
+
+          kubectl -n "${ns}" create secret generic vesper-runner-enroll \
+            --from-literal=RUNNER_ENROLL_TOKEN="${enroll_token}" \
+            --from-literal=ENROLL_TOKEN="${enroll_token}" \
+            --from-literal=token="${enroll_token}"
+
+          cp_cluster_url="http://${cp_svc}.${ns}.svc.cluster.local:8000"
+          runner_vals="deploy/charts/vesper-runner/values.yaml"
+          runner_args=(
+            --set image.repository=vesper-runner
+            --set image.tag=kind
+            --set image.pullPolicy=Never
+            --set replicaCount=1
+          )
+          # Configure RUNNER_BACKEND=fake (or bwrap) and disable KVM device plugin in kind.
+          if yq -e 'has("backend")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set backend=fake)
+          elif yq -e '.runner | has("backend")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set runner.backend=fake)
+          elif yq -e '.config | has("backend")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set config.backend=fake)
+          fi
+          if yq -e '.kvm | has("enabled")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set kvm.enabled=false)
+          elif yq -e '.runner.kvm | has("enabled")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set runner.kvm.enabled=false)
+          fi
+          if yq -e 'has("serverUrl")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set "serverUrl=${cp_cluster_url}")
+          elif yq -e '.controlPlane | has("url")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set "controlPlane.url=${cp_cluster_url}")
+          elif yq -e '.runner | has("serverUrl")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set "runner.serverUrl=${cp_cluster_url}")
+          fi
+          if yq -e '.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set enrollment.existingSecret=vesper-runner-enroll)
+          elif yq -e '.auth | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set auth.existingSecret=vesper-runner-enroll)
+          elif yq -e '.controlPlane | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set controlPlane.existingSecret=vesper-runner-enroll)
+          elif yq -e '.runner.enrollment | has("existingSecret")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set runner.enrollment.existingSecret=vesper-runner-enroll)
+          fi
+          if yq -e '.persistence | has("size")' "${runner_vals}" >/dev/null 2>&1; then
+            runner_args+=(--set persistence.size=1Gi)
+          fi
+
+          helm upgrade --install vesper-runner deploy/charts/vesper-runner \
+            --namespace "${ns}" \
+            "${runner_args[@]}" \
+            --wait --timeout 180s
+
+          enrolled=0
+          for _ in $(seq 1 45); do
+            nodes_json="$(curl -fsS http://127.0.0.1:18080/api/v1/runner-nodes || echo '{}')"
+            active_count="$(jq '[(.nodes // .runner_nodes // .)[]? | select(.state == "active")] | length' <<< "${nodes_json}" 2>/dev/null || echo 0)"
+            if [[ "${active_count}" -ge 1 ]]; then
+              enrolled=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "${enrolled}" -ne 1 ]]; then
+            echo "ERROR: vesper-runner failed to enroll and report active status in kind E2E" >&2
+            exit 1
+          fi
+
+      - name: Install Cosign for OCI Helm chart signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@v4
+
+      - name: Package, push, and Cosign-sign OCI Helm charts
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REGISTRY_URI: oci://ghcr.io/${{ github.repository_owner }}/charts
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          owner_lc="$(printf '%s' "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          oci_repo="oci://ghcr.io/${owner_lc}/charts"
+          chart_version="${GITHUB_REF_NAME#v}"
+
+          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io \
+            --username "${GH_ACTOR}" \
+            --password-stdin
+
+          pkg_dir="$(mktemp -d)"
+          helm dependency update deploy/charts/vesper
+
+          for chart in vesper-control-plane vesper-runner vesper; do
+            helm package "deploy/charts/${chart}" \
+              --version "${chart_version}" \
+              --app-version "${chart_version}" \
+              --destination "${pkg_dir}"
+
+            tgz_path="${pkg_dir}/${chart}-${chart_version}.tgz"
+            push_out="$(helm push "${tgz_path}" "${oci_repo}" 2>&1)"
+            printf '%s\n' "${push_out}"
+
+            chart_digest="$(awk '/^Digest:/ { print $2; exit }' <<< "${push_out}")"
+            if [[ ! "${chart_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: failed to parse OCI digest after helm push for ${chart}" >&2
+              exit 1
+            fi
+
+            cosign sign --yes "ghcr.io/${owner_lc}/charts/${chart}@${chart_digest}"
+          done

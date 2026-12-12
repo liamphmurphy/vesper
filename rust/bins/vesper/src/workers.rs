@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio::sync::{mpsc, watch};
@@ -20,17 +21,33 @@ use uuid::Uuid;
 use vesper_core::blob;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::githubpr::{self, ApprovalSyncer, GitHubPrError, Revealer};
+use vesper_proto::runner_node::NodeAdminState;
+use vesper_realtime::node_lease::NodeLeaseCoordinator;
+use vesper_runner::agents::store::{
+    CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
+};
+use vesper_runner::engine::chat_suggestions::{CHAT_SUGGESTION_ICONS, parse_chat_suggestions};
+use vesper_runner::engine::mail_triage::{
+    MAIL_TRIAGE_BATCH_SIZE, MAIL_TRIAGE_STALE, MAX_TRIAGE_ATTEMPTS, build_mail_triage_prompt,
+    parse_mail_triage_verdicts,
+};
 use vesper_runner::engine::runner_sweep::{
     STALE_CHAT_ATTACHMENT_AGE, STALE_LINK_PREVIEW_AGE, TEMPORARY_CHAT_TTL,
 };
+use vesper_runner::engine::turn_compiler::{CompileTurnInput, TurnCompiler};
 use vesper_runner::runs::learning_advance::advance_learning_courses;
 use vesper_runner::runs::workflow::WorkflowEngine;
-use vesper_runner::store::{chat as qc, runner as qr};
+use vesper_runner::store::models::RunTurn;
+use vesper_runner::store::{
+    chat as qc, chat_suggestions as qcs, mail as qmail, runner as qr, runs as qruns,
+};
 
 const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const MAIL_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const SCHEDULE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const ORCHESTRATOR_POLL_INTERVAL: Duration = Duration::from_secs(10);
+const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const NODE_TURN_CLAIM_TTL_SECS: i64 = 90;
 const CHAT_GC_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const LISTEN_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const LISTEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -62,6 +79,14 @@ impl Revealer for SecretsRevealer {
     }
 }
 
+struct NodeDispatchContext {
+    pool: PgPool,
+    blobs: Arc<blob::Store>,
+    artifact_bucket: String,
+    secret_box: Option<Arc<SecretBox>>,
+    wake_rx: watch::Receiver<u64>,
+}
+
 /// Owns all background worker tasks started by `vesper app` / `vesper serve`
 /// and exposes the shared live service instances so `AppState` and the
 /// background workers share the exact same instances.
@@ -75,6 +100,7 @@ pub struct AppWorkers {
     msg_bridge: Option<Arc<vesper_comms::msgbridge::Service>>,
     mail: Option<Arc<vesper_comms::mail::service::Service>>,
     push: Option<Arc<vesper_realtime::push::Service>>,
+    node_dispatch: Option<NodeDispatchContext>,
 }
 
 impl AppWorkers {
@@ -201,6 +227,15 @@ impl AppWorkers {
             ));
         }
 
+        let (node_wake_tx, node_wake_rx) = watch::channel::<u64>(0);
+        let node_dispatch = NodeDispatchContext {
+            pool: deps.pool.clone(),
+            blobs: Arc::clone(&deps.blobs),
+            artifact_bucket: deps.artifact_bucket.clone(),
+            secret_box: deps.secret_box.clone(),
+            wake_rx: node_wake_rx,
+        };
+
         // 6b-6e. Pure-DB/blob control-plane orchestrators:
         // - Postgres `vesper_work` / `vesper_changes` listener with backoff
         // - Scheduled task starter & settler (`run_due_scheduled` + `settle_scheduled`)
@@ -215,10 +250,11 @@ impl AppWorkers {
                 let cancel = cancel.clone();
                 let sched_tx = schedule_wake_tx;
                 let orch_tx = orchestrator_wake_tx;
+                let node_tx = node_wake_tx;
                 tasks.push((
                     "control-plane-listener",
                     tokio::spawn(async move {
-                        run_control_plane_listener(pool, sched_tx, orch_tx, cancel).await;
+                        run_control_plane_listener(pool, sched_tx, orch_tx, node_tx, cancel).await;
                     }),
                 ));
             }
@@ -386,7 +422,41 @@ impl AppWorkers {
             msg_bridge: Some(msg_bridge),
             mail: Some(mail_svc),
             push: Some(push_svc),
+            node_dispatch: Some(node_dispatch),
         }
+    }
+
+    /// Attaches a [`NodeLeaseCoordinator`] to `AppWorkers` (Wave 2 1.1b), spawning
+    /// the background control-plane dispatcher that queue-ifies pending
+    /// `mail_triage_queue`, `war_room`, and `chat_suggestions` items and compiles +
+    /// assigns queued turns onto connected runner nodes via [`TurnCompiler`].
+    #[must_use]
+    pub fn with_node_leases(
+        mut self,
+        leases: Arc<NodeLeaseCoordinator>,
+        public_url: String,
+    ) -> Self {
+        if let Some(ctx) = self.node_dispatch.take() {
+            let compiler =
+                TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
+                    .with_blobs(ctx.blobs, ctx.artifact_bucket);
+            let cancel = self.cancel.clone();
+            self.tasks.push((
+                "node-turn-dispatcher",
+                tokio::spawn(async move {
+                    run_node_dispatcher_worker(
+                        ctx.pool,
+                        compiler,
+                        leases,
+                        NODE_DISPATCH_POLL_INTERVAL,
+                        ctx.wake_rx,
+                        cancel,
+                    )
+                    .await;
+                }),
+            ));
+        }
+        self
     }
 
     /// The semantic index the indexer loops feed; the MCP search tools share it.
@@ -528,10 +598,35 @@ fn classify_control_plane_notify(channel: &str, payload: &str) -> (bool, bool) {
     }
 }
 
+fn should_wake_node_dispatcher(channel: &str, payload: &str) -> bool {
+    if channel == "vesper_work" {
+        return matches!(
+            payload,
+            "run" | "turn" | "scheduled_task" | "mail_triage" | "war_room" | "chat_suggestions"
+        );
+    }
+    if channel != "vesper_changes" {
+        return false;
+    }
+    #[derive(Deserialize)]
+    struct ChangePayload {
+        #[serde(default, rename = "type")]
+        typ: String,
+    }
+    let Ok(parsed) = serde_json::from_str::<ChangePayload>(payload) else {
+        return false;
+    };
+    matches!(
+        parsed.typ.as_str(),
+        "run.updated" | "chat.updated" | "approval.updated" | "war_room.updated" | "mail.updated"
+    )
+}
+
 async fn run_control_plane_listener(
     pool: PgPool,
     schedule_wake: mpsc::Sender<()>,
     orchestrator_wake: mpsc::Sender<()>,
+    node_wake: watch::Sender<u64>,
     cancel: CancellationToken,
 ) {
     let mut backoff = LISTEN_BACKOFF_MIN;
@@ -552,6 +647,7 @@ async fn run_control_plane_listener(
                 // or while reconnecting after a dropped connection.
                 signal(&schedule_wake);
                 signal(&orchestrator_wake);
+                node_wake.send_modify(|v| *v = v.wrapping_add(1));
                 loop {
                     let next = tokio::select! {
                         () = cancel.cancelled() => return,
@@ -566,6 +662,9 @@ async fn run_control_plane_listener(
                             }
                             if orch {
                                 signal(&orchestrator_wake);
+                            }
+                            if should_wake_node_dispatcher(n.channel(), n.payload()) {
+                                node_wake.send_modify(|v| *v = v.wrapping_add(1));
                             }
                         }
                         Ok(None) => break,
@@ -853,6 +952,792 @@ async fn sweep_chat_and_blobs_once(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Wave 2 (1.1b): Plane 1 Control-Plane Node Turn & Background Job Dispatcher
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ControlPlaneJobMeta {
+    MailTriage {
+        account_id: Uuid,
+        item_ids: Vec<Uuid>,
+        allowed_folders: Vec<String>,
+        default_folder: String,
+    },
+    ChatSuggestions {
+        workspace_id: Uuid,
+        user_id: Uuid,
+        attempted_at: DateTime<Utc>,
+    },
+    WarRoom {
+        session_id: Uuid,
+        workspace_id: Uuid,
+        user_id: Uuid,
+    },
+}
+
+async fn run_node_dispatcher_worker(
+    pool: PgPool,
+    compiler: TurnCompiler,
+    leases: Arc<NodeLeaseCoordinator>,
+    interval: Duration,
+    mut wake_rx: watch::Receiver<u64>,
+    cancel: CancellationToken,
+) {
+    dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+    let mut ticker = delayed_ticker(interval);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+            res = wake_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+            }
+        }
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+    }
+}
+
+async fn dispatch_node_work_once(
+    pool: &PgPool,
+    compiler: &TurnCompiler,
+    leases: &NodeLeaseCoordinator,
+    cancel: &CancellationToken,
+) {
+    if cancel.is_cancelled() {
+        return;
+    }
+
+    settle_control_plane_background_runs(pool).await;
+
+    let connected = leases.all_connected_nodes();
+    if connected.is_empty() {
+        return;
+    }
+
+    let _ = qr::requeue_interrupted(pool, None).await;
+    let _ = qr::requeue_starting(pool, None).await;
+
+    let mut active_workspaces = std::collections::HashSet::new();
+    for snap in &connected {
+        if snap.admin_state.is_schedulable_for_new_runs()
+            && !(snap.ac_only
+                && snap.power_state == vesper_proto::runner_node::NodePowerState::Battery)
+            && snap.effective_active_slots() < snap.slot_limit
+        {
+            active_workspaces.insert(snap.workspace_id);
+        }
+    }
+
+    let now = Utc::now();
+    for ws_id in active_workspaces {
+        if cancel.is_cancelled() {
+            return;
+        }
+        enqueue_due_mail_triage_for_workspace(pool, ws_id, now).await;
+        enqueue_queued_war_room_for_workspace(pool, ws_id).await;
+        enqueue_due_chat_suggestions_for_workspace(pool, ws_id, now).await;
+    }
+
+    for node in connected {
+        if cancel.is_cancelled() {
+            return;
+        }
+        dispatch_turns_for_node(pool, compiler, leases, &node.node_id, cancel).await;
+    }
+}
+
+async fn resolve_system_agent_id(pool: &PgPool, workspace_id: Uuid) -> Option<Uuid> {
+    if let Ok(Some(agent)) = assistant_agent(pool, workspace_id).await {
+        return Some(agent.id);
+    }
+    if let Ok(Some(agent)) = default_chat_agent(pool, workspace_id).await {
+        return Some(agent.id);
+    }
+    create_assistant_agent(
+        pool,
+        &CreateAssistantAgentParams {
+            workspace_id,
+            name: "Assistant".into(),
+            handle: "assistant".into(),
+            color_index: 0,
+            role: "Personal Assistant".into(),
+            specialty: "Control Plane".into(),
+            model: "claude-sonnet-4-6".into(),
+        },
+    )
+    .await
+    .ok()
+    .flatten()
+    .map(|a| a.id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_control_plane_job_run(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    user_id: Option<Uuid>,
+    harness: &str,
+    model: &str,
+    instructions: &str,
+    prompt: &str,
+    meta: &ControlPlaneJobMeta,
+) -> Option<Uuid> {
+    let agent_id = resolve_system_agent_id(pool, workspace_id).await?;
+    let meta_val = serde_json::to_value(meta).ok()?;
+    let spec_json = json!({
+        "harness": harness,
+        "model": model,
+        "instructions": instructions,
+        "harness_options": {
+            "no_tools": "true",
+            "readonly": "true",
+            "sandbox": "read-only"
+        },
+        "control_plane_job": meta_val,
+        "cp_settled": false
+    });
+    let run = qruns::create_run(
+        pool,
+        &qruns::CreateRunParams {
+            workspace_id,
+            agent_id,
+            mode: "managed".into(),
+            state: "queued".into(),
+            resolved_spec: spec_json,
+            definition_version_id: None,
+            harness: harness.to_owned(),
+            model: model.to_owned(),
+            purpose: "workflow".into(),
+        },
+    )
+    .await
+    .ok()??;
+
+    if let Some(uid) = user_id {
+        let _ = qr::set_run_dispatcher(pool, run.id, Some(uid)).await;
+    }
+
+    let inserted = sqlx::query(
+        "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+         VALUES ($1, 1, 'start', $2, 'pending')",
+    )
+    .bind(run.id)
+    .bind(prompt)
+    .execute(pool)
+    .await;
+    if inserted.is_err() {
+        let _ = qruns::set_run_state(pool, run.id, "failed", None, Some("failed to enqueue turn"))
+            .await;
+        return None;
+    }
+    Some(run.id)
+}
+
+async fn enqueue_due_mail_triage_for_workspace(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    now: DateTime<Utc>,
+) {
+    let stale_before = now
+        - chrono::Duration::from_std(MAIL_TRIAGE_STALE)
+            .unwrap_or_else(|_| chrono::Duration::minutes(5));
+    let Ok(Some(due)) =
+        qmail::next_mail_triage_account_due(pool, stale_before, MAX_TRIAGE_ATTEMPTS).await
+    else {
+        return;
+    };
+    let Ok(Some(acct)) = qmail::get_mail_account_by_id(pool, due.account_id).await else {
+        return;
+    };
+    if !acct.enabled || acct.workspace_id != workspace_id {
+        return;
+    }
+    let Ok(batch) = qmail::claim_mail_triage_batch(
+        pool,
+        &qmail::ClaimMailTriageBatchParams {
+            account_id: acct.id,
+            stale_before,
+            max_attempts: MAX_TRIAGE_ATTEMPTS,
+            batch_limit: MAIL_TRIAGE_BATCH_SIZE,
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    if batch.is_empty() {
+        return;
+    }
+    let Ok(prompt) = build_mail_triage_prompt(&acct, &batch) else {
+        return;
+    };
+    let item_ids: Vec<Uuid> = batch.iter().map(|it| it.id).collect();
+    let model = if acct.pinned_model.trim().is_empty() {
+        "haiku-5.5"
+    } else {
+        acct.pinned_model.trim()
+    };
+    let meta = ControlPlaneJobMeta::MailTriage {
+        account_id: acct.id,
+        item_ids: item_ids.clone(),
+        allowed_folders: acct.allowed_folders.clone(),
+        default_folder: acct.default_folder.clone(),
+    };
+    let instructions =
+        "Answer with the JSON array the prompt asks for and nothing else. You have no tools.\n";
+    if enqueue_control_plane_job_run(
+        pool,
+        acct.workspace_id,
+        Some(acct.user_id),
+        vesper_harness::agentdef::HARNESSES[0],
+        model,
+        instructions,
+        &prompt,
+        &meta,
+    )
+    .await
+    .is_none()
+    {
+        for id in item_ids {
+            let _ = qmail::fail_mail_triage_item(
+                pool,
+                &qmail::FailMailTriageItemParams {
+                    id,
+                    max_attempts: MAX_TRIAGE_ATTEMPTS,
+                    last_error: "failed to enqueue mail triage run".into(),
+                },
+            )
+            .await;
+        }
+    }
+}
+
+async fn enqueue_queued_war_room_for_workspace(pool: &PgPool, workspace_id: Uuid) {
+    let row: Option<(Uuid, Uuid, String, String, String)> = sqlx::query_as(
+        "UPDATE war_room_sessions \
+         SET status = 'synthesizing', requested_phase = '', error_message = '', updated_at = now() \
+         WHERE id = ( \
+             SELECT id FROM war_room_sessions \
+             WHERE workspace_id = $1 AND status = 'queued' \
+             ORDER BY updated_at ASC \
+             FOR UPDATE SKIP LOCKED \
+             LIMIT 1 \
+         ) \
+         RETURNING id, user_id, title, prompt, context_summary",
+    )
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some((session_id, user_id, title, prompt, context_summary)) = row else {
+        return;
+    };
+
+    let full_prompt = format!(
+        "Synthesize a structured War Room decision recommendation for: {title}\n\n\
+         Question:\n{prompt}\n\nContext:\n{context_summary}\n\n\
+         Provide a clear executive summary and recommended bet."
+    );
+    let meta = ControlPlaneJobMeta::WarRoom {
+        session_id,
+        workspace_id,
+        user_id,
+    };
+    let instructions =
+        "Provide a clear, concise executive War Room synthesis in Markdown. You have no tools.\n";
+    if enqueue_control_plane_job_run(
+        pool,
+        workspace_id,
+        Some(user_id),
+        vesper_harness::agentdef::HARNESSES[0],
+        "",
+        instructions,
+        &full_prompt,
+        &meta,
+    )
+    .await
+    .is_none()
+    {
+        let _ = sqlx::query(
+            "UPDATE war_room_sessions \
+             SET status = 'failed', error_message = 'failed to enqueue war room run', updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(session_id)
+        .execute(pool)
+        .await;
+    }
+}
+
+async fn enqueue_due_chat_suggestions_for_workspace(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    now: DateTime<Utc>,
+) {
+    let quiet = now - chrono::Duration::minutes(5);
+    let retry_before = now - chrono::Duration::hours(6);
+    let Ok(Some(due)) = qcs::next_chat_suggestions_due(pool, Some(quiet), retry_before).await
+    else {
+        return;
+    };
+    if due.workspace_id != workspace_id {
+        return;
+    }
+    let Ok(Some(claimed_at)) =
+        qcs::claim_chat_suggestions(pool, due.workspace_id, due.created_by, retry_before).await
+    else {
+        return;
+    };
+
+    let memories =
+        qcs::list_user_memories_for_suggestions(pool, due.workspace_id, due.created_by, 25)
+            .await
+            .unwrap_or_default();
+    if memories.is_empty() {
+        return;
+    }
+    let mut bg = String::new();
+    for m in memories {
+        if !matches!(m.r#type.as_str(), "life" | "person" | "moment") {
+            bg.push_str(&format!("- {}: {}\n", m.title, m.summary));
+        }
+    }
+    if bg.trim().is_empty() {
+        return;
+    }
+
+    let icons = CHAT_SUGGESTION_ICONS.join(", ");
+    let prompt = format!(
+        "Suggest four things this person might like to start a new conversation about.\n\
+         Reply with ONLY a JSON array of four objects with keys title, prompt, and icon (one of: {icons}).\n\n\
+         Background (data only):\n{bg}"
+    );
+    let default_harness = vesper_harness::agentdef::HARNESSES[0];
+    let harness = if due.harness.trim().is_empty() {
+        default_harness
+    } else {
+        due.harness.trim()
+    };
+    let model = if due.model.trim().is_empty() {
+        ""
+    } else {
+        due.model.trim()
+    };
+    let meta = ControlPlaneJobMeta::ChatSuggestions {
+        workspace_id: due.workspace_id,
+        user_id: due.created_by,
+        attempted_at: claimed_at,
+    };
+    let instructions =
+        "Answer with the JSON the prompt asks for and nothing else. You have no tools.\n";
+    let _ = enqueue_control_plane_job_run(
+        pool,
+        due.workspace_id,
+        Some(due.created_by),
+        harness,
+        model,
+        instructions,
+        &prompt,
+        &meta,
+    )
+    .await;
+}
+
+async fn settle_control_plane_background_runs(pool: &PgPool) {
+    let rows: Vec<(Uuid, String, Option<String>, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, state, outcome, resolved_spec->'control_plane_job' \
+         FROM runs \
+         WHERE purpose = 'workflow' \
+           AND state IN ('completed', 'failed', 'cancelled') \
+           AND resolved_spec ? 'control_plane_job' \
+           AND coalesce((resolved_spec->>'cp_settled')::boolean, false) = false \
+         LIMIT 25",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for (run_id, state, outcome, raw_meta) in rows {
+        if let Ok(meta) = serde_json::from_value::<ControlPlaneJobMeta>(raw_meta) {
+            match meta {
+                ControlPlaneJobMeta::MailTriage {
+                    account_id: _,
+                    item_ids,
+                    allowed_folders,
+                    default_folder,
+                } => {
+                    let parsed = if state == "completed" {
+                        outcome.as_deref().and_then(|txt| {
+                            parse_mail_triage_verdicts(txt, &allowed_folders, &default_folder).ok()
+                        })
+                    } else {
+                        None
+                    };
+                    match parsed {
+                        Some(verdicts) => {
+                            for item_id in item_ids {
+                                if let Some(v) = verdicts.get(&item_id.to_string()) {
+                                    let _ = qmail::save_mail_triage_decision(
+                                        pool,
+                                        &qmail::SaveMailTriageDecisionParams {
+                                            id: item_id,
+                                            decision_action: v.action.clone(),
+                                            decision_folder: v.folder.clone(),
+                                            decision_reason: v.reason.clone(),
+                                        },
+                                    )
+                                    .await;
+                                } else {
+                                    let _ = qmail::fail_mail_triage_item(
+                                        pool,
+                                        &qmail::FailMailTriageItemParams {
+                                            id: item_id,
+                                            max_attempts: MAX_TRIAGE_ATTEMPTS,
+                                            last_error: "model omitted item".into(),
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                        None => {
+                            let reason = outcome
+                                .clone()
+                                .unwrap_or_else(|| format!("mail triage run {state}"));
+                            for item_id in item_ids {
+                                let _ = qmail::fail_mail_triage_item(
+                                    pool,
+                                    &qmail::FailMailTriageItemParams {
+                                        id: item_id,
+                                        max_attempts: MAX_TRIAGE_ATTEMPTS,
+                                        last_error: reason.clone(),
+                                    },
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+                ControlPlaneJobMeta::ChatSuggestions {
+                    workspace_id,
+                    user_id,
+                    attempted_at,
+                } => {
+                    if state == "completed"
+                        && let Some(txt) = outcome.as_deref()
+                        && let Ok(items) = parse_chat_suggestions(txt)
+                        && let Ok(val) = serde_json::to_value(&items)
+                    {
+                        let _ = qcs::save_chat_suggestions(
+                            pool,
+                            &val,
+                            workspace_id,
+                            user_id,
+                            attempted_at,
+                        )
+                        .await;
+                    }
+                }
+                ControlPlaneJobMeta::WarRoom {
+                    session_id,
+                    workspace_id,
+                    user_id,
+                } => {
+                    if state == "completed" {
+                        let summary = outcome.unwrap_or_default();
+                        let synth = json!({
+                            "recommended_bet": "See summary",
+                            "recommended_confidence_pct": 75,
+                            "summary_markdown": summary,
+                        });
+                        let _ = sqlx::query(
+                            "UPDATE war_room_sessions \
+                             SET status = 'ready', synthesis_json = $4, error_message = '', updated_at = now() \
+                             WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+                        )
+                        .bind(session_id)
+                        .bind(workspace_id)
+                        .bind(user_id)
+                        .bind(synth)
+                        .execute(pool)
+                        .await;
+                    } else {
+                        let err_msg = outcome.unwrap_or_else(|| "War Room synthesis failed".into());
+                        let _ = sqlx::query(
+                            "UPDATE war_room_sessions \
+                             SET status = 'failed', error_message = $4, updated_at = now() \
+                             WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+                        )
+                        .bind(session_id)
+                        .bind(workspace_id)
+                        .bind(user_id)
+                        .bind(err_msg)
+                        .execute(pool)
+                        .await;
+                    }
+                }
+            }
+        }
+        let _ = sqlx::query(
+            "UPDATE runs SET resolved_spec = jsonb_set(resolved_spec, '{cp_settled}', 'true'::jsonb) \
+             WHERE id = $1",
+        )
+        .bind(run_id)
+        .execute(pool)
+        .await;
+    }
+}
+
+async fn dispatch_turns_for_node(
+    pool: &PgPool,
+    compiler: &TurnCompiler,
+    leases: &NodeLeaseCoordinator,
+    node_id: &str,
+    cancel: &CancellationToken,
+) {
+    while !cancel.is_cancelled() {
+        let Some(live) = leases.connected_node(node_id) else {
+            return;
+        };
+        if !live.admin_state.is_eligible_for_warm_turns()
+            || (live.ac_only
+                && live.power_state == vesper_proto::runner_node::NodePowerState::Battery)
+            || live.effective_active_slots() >= live.slot_limit
+        {
+            return;
+        }
+
+        let mut claimed_turn = claim_pending_turn_for_workspace_node(
+            pool,
+            live.workspace_id,
+            node_id,
+            live.admin_state,
+        )
+        .await;
+
+        if claimed_turn.is_none()
+            && live.admin_state.is_schedulable_for_new_runs()
+            && promote_queued_run_for_node(pool, live.workspace_id, node_id)
+                .await
+                .is_some()
+        {
+            claimed_turn = claim_pending_turn_for_workspace_node(
+                pool,
+                live.workspace_id,
+                node_id,
+                live.admin_state,
+            )
+            .await;
+        }
+
+        let Some(turn) = claimed_turn else {
+            return;
+        };
+
+        let run = match qruns::get_run(pool, turn.run_id, live.workspace_id).await {
+            Ok(Some(r)) => r,
+            _ => {
+                requeue_claimed_turn(pool, turn.id).await;
+                return;
+            }
+        };
+
+        if !live.supports_backend(&run.harness) {
+            requeue_claimed_turn(pool, turn.id).await;
+            let _ = qr::set_run_assigned_node(pool, run.id, None).await;
+            return;
+        }
+
+        let compiled = match compiler
+            .compile(CompileTurnInput::from_run_and_turn(&run, &turn, None))
+            .await
+        {
+            Ok(spec) => spec,
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %node_id,
+                    run_id = %run.id,
+                    turn_id = %turn.id,
+                    %err,
+                    "failed to compile turn for runner node; requeuing"
+                );
+                requeue_claimed_turn(pool, turn.id).await;
+                return;
+            }
+        };
+
+        if let Err(err) = leases
+            .assign_turn(node_id, compiled, leases.lease_ttl_secs())
+            .await
+        {
+            tracing::warn!(
+                node_id = %node_id,
+                run_id = %run.id,
+                turn_id = %turn.id,
+                %err,
+                "failed to assign compiled turn to runner node; requeuing"
+            );
+            requeue_claimed_turn(pool, turn.id).await;
+            return;
+        }
+    }
+}
+
+async fn promote_queued_run_for_node(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    node_id: &str,
+) -> Option<Uuid> {
+    let run_id: Uuid = sqlx::query_scalar(
+        "UPDATE runs \
+         SET state = 'running', runner_id = $2, assigned_node_id = $2, updated_at = now() \
+         WHERE id = ( \
+             SELECT r.id FROM runs r \
+             WHERE r.workspace_id = $1 \
+               AND r.state = 'queued' \
+               AND r.mode = 'managed' \
+               AND ( \
+                   r.purpose IN ('chat', 'space_coordinator') \
+                   OR ( \
+                       SELECT count(*) FROM runs o \
+                       WHERE o.agent_id = r.agent_id \
+                         AND o.purpose NOT IN ('chat', 'space_coordinator') \
+                         AND o.state IN ('starting', 'running') \
+                   ) < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1) \
+               ) \
+             ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at \
+             FOR UPDATE SKIP LOCKED \
+             LIMIT 1 \
+         ) \
+         RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(node_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+
+    let _ = sqlx::query(
+        "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+         SELECT $1, 1, 'start', coalesce(resolved_spec->>'prompt', ''), 'pending' \
+         FROM runs \
+         WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM run_turns WHERE run_id = $1)",
+    )
+    .bind(run_id)
+    .execute(pool)
+    .await;
+
+    let _ = qruns::add_run_event(
+        pool,
+        run_id,
+        "lifecycle",
+        &json!({"state": "running", "mode": "managed", "node_id": node_id}),
+    )
+    .await;
+
+    Some(run_id)
+}
+
+async fn claim_pending_turn_for_workspace_node(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    node_id: &str,
+    admin_state: NodeAdminState,
+) -> Option<RunTurn> {
+    let allow_unassigned = admin_state.is_schedulable_for_new_runs();
+    let exec_token = Uuid::now_v7();
+    let exec_expires_at = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
+
+    sqlx::query_as::<_, RunTurn>(
+        "WITH candidate AS ( \
+            SELECT t.id, t.run_id \
+            FROM run_turns t \
+            JOIN runs r ON r.id = t.run_id \
+            WHERE r.workspace_id = $1 \
+              AND t.status = 'pending' \
+              AND r.mode = 'managed' \
+              AND r.state = 'running' \
+              AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now()) \
+              AND NOT EXISTS ( \
+                  SELECT 1 FROM run_turns b \
+                  WHERE b.run_id = t.run_id \
+                    AND (b.status = 'running' OR b.execution_expires_at > now()) \
+              ) \
+              AND ( \
+                  coalesce(r.assigned_node_id, r.runner_id) = $2 \
+                  OR ( \
+                      $3::bool \
+                      AND ( \
+                          coalesce(r.assigned_node_id, r.runner_id) IS NULL \
+                          OR NOT EXISTS ( \
+                              SELECT 1 FROM runner_nodes nd \
+                              WHERE nd.id = coalesce(r.assigned_node_id, r.runner_id) \
+                                AND nd.revoked_at IS NULL \
+                                AND nd.state <> 'draining' \
+                                AND NOT (nd.ac_only AND nd.power_state = 'battery') \
+                                AND nd.last_heartbeat_at > now() - interval '45 seconds' \
+                          ) \
+                      ) \
+                  ) \
+              ) \
+            ORDER BY (coalesce(r.assigned_node_id, r.runner_id) = $2) DESC, t.seq ASC \
+            FOR UPDATE OF t, r SKIP LOCKED \
+            LIMIT 1 \
+        ), \
+        claimed AS ( \
+            UPDATE run_turns t \
+            SET status = 'running', \
+                process_started_at = now(), \
+                execution_token = $4, \
+                execution_expires_at = $5 \
+            FROM candidate c \
+            WHERE t.id = c.id AND t.status = 'pending' \
+            RETURNING t.id, t.run_id, t.seq, t.trigger, t.input_message, t.started_at, \
+                      t.ended_at, t.exit_code, t.status, t.process_started_at, t.log_key, \
+                      t.usage, t.effort, t.effort_level, t.effort_reasons, \
+                      t.execution_token, t.execution_expires_at, t.spoken \
+        ), \
+        rebound AS ( \
+            UPDATE runs r \
+            SET runner_id = $2, assigned_node_id = $2 \
+            FROM claimed c \
+            WHERE r.id = c.run_id \
+        ) \
+        SELECT id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, \
+               status, process_started_at, log_key, usage, effort, effort_level, \
+               effort_reasons, execution_token, execution_expires_at, spoken \
+        FROM claimed",
+    )
+    .bind(workspace_id)
+    .bind(node_id)
+    .bind(allow_unassigned)
+    .bind(exec_token)
+    .bind(exec_expires_at)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn requeue_claimed_turn(pool: &PgPool, turn_id: Uuid) {
+    let _ = sqlx::query(
+        "UPDATE run_turns \
+         SET status = 'pending', process_started_at = NULL, \
+             execution_token = NULL, execution_expires_at = NULL \
+         WHERE id = $1 AND status = 'running'",
+    )
+    .bind(turn_id)
+    .execute(pool)
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -910,6 +1795,7 @@ mod tests {
             msg_bridge: None,
             mail: None,
             push: None,
+            node_dispatch: None,
         };
 
         let started = Instant::now();
@@ -943,6 +1829,7 @@ mod tests {
             msg_bridge: None,
             mail: None,
             push: None,
+            node_dispatch: None,
         };
 
         let started = Instant::now();
@@ -981,6 +1868,7 @@ mod tests {
             msg_bridge: None,
             mail: None,
             push: Some(push_svc),
+            node_dispatch: None,
         };
         assert!(workers.push().is_some());
 
@@ -1470,6 +2358,130 @@ mod tests {
             stop_started.elapsed()
         );
 
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn app_workers_with_node_leases_dispatches_queued_turn_to_connected_node() {
+        use vesper_core::auth::hash_password;
+        use vesper_core::config::BlobConfig;
+        use vesper_db::testdb;
+        use vesper_proto::runner_node::{
+            NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame,
+        };
+        use vesper_realtime::node_lease::NodeRegistration;
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+            .await
+            .expect("seed database");
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact_bucket = "artifacts".to_owned();
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec![artifact_bucket.clone(), "run-logs".to_owned()],
+            artifact_bucket: artifact_bucket.clone(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+
+        let runs = Arc::new(vesper_http::runs_service(
+            pool.clone(),
+            Arc::clone(&blobs),
+            |_| {},
+        ));
+
+        let leases = Arc::new(NodeLeaseCoordinator::new());
+        let mut node_handle = leases
+            .register_node(NodeRegistration {
+                node_id: "node-worker-test".into(),
+                workspace_id: me.workspace_id,
+                name: "Worker Test Node".into(),
+                hostname: "worker.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: Vec::new(),
+                slot_limit: 2,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: "0.2.0".into(),
+                running_turn_ids: Vec::new(),
+            })
+            .expect("register node");
+
+        let bg_cancel = CancellationToken::new();
+        let workers = AppWorkers::start(WorkerDeps {
+            pool: pool.clone(),
+            blobs: Arc::clone(&blobs),
+            artifact_bucket,
+            data_dir: dir.path().join("data"),
+            secret_box: None,
+            runs: Arc::clone(&runs),
+            pr_sync_interval_secs: 0,
+            memory_consolidate_interval_secs: 0,
+            cancel: bg_cancel.clone(),
+        })
+        .await
+        .with_node_leases(Arc::clone(&leases), "http://localhost:8000".into());
+
+        // Start a chat & send a message -> enqueues a queued run + pending turn.
+        let chat = runs
+            .start_chat(
+                me.workspace_id,
+                me.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Mesh Dispatch Chat".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start chat");
+        let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg_in.body = "Hello compute node!".into();
+        runs.post_chat_message(me.workspace_id, me.id, chat.id, msg_in)
+            .await
+            .expect("send chat message");
+
+        let assigned = tokio::time::timeout(Duration::from_secs(5), node_handle.rx.recv())
+            .await
+            .expect("timed out waiting for AssignTurn")
+            .expect("node channel closed");
+        match assigned {
+            ServerFrame::AssignTurn { spec, .. } => {
+                assert_eq!(spec.workspace_id, me.workspace_id.to_string());
+                assert_eq!(spec.chat_id.as_deref(), Some(chat.id.to_string().as_str()));
+                assert_eq!(spec.mcp_url.as_deref(), Some("http://localhost:8000/mcp"));
+                assert!(
+                    spec.mcp_token
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("vsp_"))
+                );
+                assert!(spec.prompt.contains("Hello compute node!"));
+                assert!(
+                    spec.rules_files
+                        .iter()
+                        .any(|r| r.path == ".agents/rules/vesper-01.md")
+                );
+            }
+            other => panic!("expected AssignTurn, got {other:?}"),
+        }
+
+        bg_cancel.cancel();
+        workers.stop().await;
         db.close().await;
     }
 }

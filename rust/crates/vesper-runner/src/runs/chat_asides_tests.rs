@@ -12,6 +12,7 @@ use vesper_harness::agentdef::{HARNESS_CLAUDE_CODE, HARNESS_CODEX, Mode, OPTION_
 use super::*;
 use crate::chatmodels::{DiscoverError, Model};
 use crate::personas::service as personas;
+use crate::runs::chat_fork::ForkChatInput;
 use crate::runs::spec;
 use crate::store::chat::{AppendChatMessageParams, ListChatsForUserParams, append_chat_message};
 
@@ -711,6 +712,281 @@ async fn chat_second_opinion() {
         "second opinion spec not read-only: {:?} {:?}",
         spec.harness_options,
         spec.scopes
+    );
+
+    // Forking a second opinion adopts the harness and model it was asked on,
+    // pinned, with the parent's settings.
+    let critique = e.messages(aside.id).await;
+    let forked = e
+        .svc
+        .fork_chat(
+            e.ws,
+            e.user,
+            aside.id,
+            ForkChatInput {
+                message_id: critique.last().unwrap().id,
+                ..ForkChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        forked.harness == HARNESS_CODEX && forked.model == "gpt-5.4" && !forked.auto_model,
+        "second opinion fork selection = {}/{} auto={}",
+        forked.harness,
+        forked.model,
+        forked.auto_model
+    );
+    assert_eq!(forked.persona_id, after_parent.persona_id);
+    let divider = e
+        .messages(forked.id)
+        .await
+        .into_iter()
+        .find(|m| m.role == "system")
+        .expect("no divider in the fork");
+    assert!(
+        divider.body_md.contains("a second opinion (codex"),
+        "divider {:?}",
+        divider.body_md
+    );
+}
+
+async fn append(e: &Env, chat: Uuid, role: &str, body: &str) -> ChatMessage {
+    append_chat_message(
+        &e.svc.pool,
+        &AppendChatMessageParams {
+            session_id: chat,
+            role: role.to_owned(),
+            body_md: body.to_owned(),
+            context_refs: json!([]),
+            citations: json!([]),
+            ..AppendChatMessageParams::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// Forking a thread promotes it into a top-level chat: the parent's messages
+/// through the anchor, a divider, then the thread, with the parent's persona,
+/// repositories and full tools, branched from the anchor's commit.
+#[tokio::test]
+async fn fork_thread_into_new_chat() {
+    let Some(e) = env().await else { return };
+    let parent = e.start(Some("compare kokoro and piper")).await;
+    e.end_turn(parent.id, "idle").await;
+    let reply = append(&e, parent.id, "assistant", "Kokoro is smaller.").await;
+    let sha = "abcdef0123456789";
+    qc::set_chat_message_git_ref(&e.svc.pool, reply.id, Some("feat/tts"), Some(sha))
+        .await
+        .unwrap();
+    append(&e, parent.id, "user", "after the thread's anchor").await;
+    let parent = e.chat(parent.id).await;
+
+    let thread = e
+        .svc
+        .start_chat_aside(e.ws, e.user, parent.id, "why smaller?", Some(reply.id))
+        .await
+        .unwrap();
+    e.end_turn(thread.id, "idle").await;
+    let answer = append(&e, thread.id, "assistant", "Fewer parameters.").await;
+
+    // The fork point must be one of the aside's own messages.
+    let r = e
+        .svc
+        .fork_chat(
+            e.ws,
+            e.user,
+            thread.id,
+            ForkChatInput {
+                message_id: reply.id,
+                ..ForkChatInput::default()
+            },
+        )
+        .await;
+    assert!(matches!(r, Err(AppError::NotFound)), "{r:?}");
+
+    let forked = e
+        .svc
+        .fork_chat(
+            e.ws,
+            e.user,
+            thread.id,
+            ForkChatInput {
+                message_id: answer.id,
+                branch_repo: true,
+                ..ForkChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        !forked.hidden && forked.parent_chat_id.is_none() && forked.anchor_message_id.is_none(),
+        "fork is still an aside: {forked:?}"
+    );
+    assert_eq!(forked.forked_from_chat_id, Some(parent.id));
+    assert_eq!(forked.forked_from_message_id, Some(reply.id));
+    assert_eq!(forked.title, "Fork of why smaller?");
+    assert_eq!(forked.persona_id, parent.persona_id);
+    assert_eq!(forked.repo_url, parent.repo_url);
+    assert_eq!(forked.connector_ids, parent.connector_ids);
+    assert_eq!(
+        (
+            forked.harness.as_str(),
+            forked.model.as_str(),
+            forked.auto_model
+        ),
+        (
+            parent.harness.as_str(),
+            parent.model.as_str(),
+            parent.auto_model
+        )
+    );
+
+    let copied: Vec<(String, String)> = e
+        .messages(forked.id)
+        .await
+        .into_iter()
+        .map(|m| (m.role, m.body_md))
+        .collect();
+    let roles: Vec<&str> = copied.iter().map(|(r, _)| r.as_str()).collect();
+    assert_eq!(
+        roles,
+        ["user", "assistant", "system", "user", "assistant"],
+        "{copied:?}"
+    );
+    assert_eq!(copied[1].1, "Kokoro is smaller.");
+    assert!(
+        copied[2].1.contains("a thread about the message above"),
+        "{:?}",
+        copied[2].1
+    );
+    assert_eq!(copied[3].1, "why smaller?");
+    assert_eq!(copied[4].1, "Fewer parameters.");
+    assert_eq!(e.chat(forked.id).await.last_read_seq, 5);
+
+    let repos: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT repo_url, checkpoint_branch, fork_branch FROM chat_repositories WHERE chat_id = $1",
+    )
+    .bind(forked.id)
+    .fetch_all(&e.svc.pool)
+    .await
+    .unwrap();
+    let parent_repos: Vec<(String,)> =
+        sqlx::query_as("SELECT repo_url FROM chat_repositories WHERE chat_id = $1")
+            .bind(parent.id)
+            .fetch_all(&e.svc.pool)
+            .await
+            .unwrap();
+    assert_eq!(repos.len(), parent_repos.len(), "{repos:?}");
+    assert!(!repos.is_empty(), "the parent's repository wasn't attached");
+    assert_eq!(repos[0].1.as_deref(), Some(sha), "{repos:?}");
+    assert!(
+        repos[0]
+            .2
+            .as_deref()
+            .is_some_and(|b| b.starts_with("feat/fork-")),
+        "{repos:?}"
+    );
+
+    // Its first turn is a full session, not a read-only aside, and carries
+    // the forked history.
+    e.svc
+        .post_chat_message(
+            e.ws,
+            e.user,
+            forked.id,
+            ChatMessageInput {
+                body: "now make the switch".to_owned(),
+                ..ChatMessageInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    let forked = e.chat(forked.id).await;
+    let prompt = e.prompt_of(&forked).await;
+    for want in [
+        crate::runs::handoff::FORK_LEAD,
+        "Kokoro is smaller.",
+        "Fewer parameters.",
+        "now make the switch",
+    ] {
+        assert!(prompt.contains(want), "{want:?} missing from {prompt}");
+    }
+    assert!(
+        !prompt.contains("after the thread's anchor"),
+        "a message after the anchor was forked:\n{prompt}"
+    );
+    let spec = e.aside_spec(&forked).await;
+    assert!(
+        !spec.harness_options.contains_key(OPTION_ASIDE)
+            && spec.mode("repo:write") == Mode::Allowed,
+        "fork is still read-only: {:?} {:?}",
+        spec.harness_options,
+        spec.scopes
+    );
+}
+
+/// A live aside forks with the parent's messages saved by the time it was
+/// asked, so the running reply's later messages stay out.
+#[tokio::test]
+async fn fork_live_aside_cuts_parent_at_the_question() {
+    let Some(e) = env().await else { return };
+    let parent = e.start(Some("run the migration")).await;
+    let aside = e
+        .svc
+        .start_chat_aside(e.ws, e.user, parent.id, "which tables first?", None)
+        .await
+        .unwrap();
+    // The main reply lands after the aside was asked.
+    e.end_turn(parent.id, "idle").await;
+    append(&e, parent.id, "assistant", "Migration finished.").await;
+    e.end_turn(aside.id, "idle").await;
+    append(&e, aside.id, "assistant", "users, then orders.").await;
+    let question = e
+        .messages(aside.id)
+        .await
+        .into_iter()
+        .find(|m| m.role == "user")
+        .unwrap();
+
+    // Forking at the question leaves the answer out.
+    let forked = e
+        .svc
+        .fork_chat(
+            e.ws,
+            e.user,
+            aside.id,
+            ForkChatInput {
+                message_id: question.id,
+                title: "Table order".to_owned(),
+                ..ForkChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(forked.title, "Table order");
+    let copied: Vec<(String, String)> = e
+        .messages(forked.id)
+        .await
+        .into_iter()
+        .map(|m| (m.role, m.body_md))
+        .collect();
+    let parent_first = e.messages(parent.id).await[0].id;
+    assert_eq!(forked.forked_from_message_id, Some(parent_first));
+    assert_eq!(copied.len(), 3, "{copied:?}");
+    assert_eq!(
+        copied[0],
+        ("user".to_owned(), "run the migration".to_owned())
+    );
+    assert!(
+        copied[1].0 == "system" && copied[1].1.contains("an aside asked during the reply"),
+        "{copied:?}"
+    );
+    assert_eq!(
+        copied[2],
+        ("user".to_owned(), "which tables first?".to_owned())
     );
 }
 

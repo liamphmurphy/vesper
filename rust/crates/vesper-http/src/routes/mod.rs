@@ -13,7 +13,9 @@ pub mod desktop_plugins;
 pub mod desktops;
 pub mod dev_infra;
 pub mod dev_phase2;
+pub mod folder_sync_remote;
 pub mod github_prs;
+pub mod instance_migrate;
 pub mod knowledge;
 pub mod knowledge_wiki;
 pub mod library_spaces;
@@ -26,6 +28,7 @@ pub mod mux_extras;
 pub mod palette_search;
 pub mod personas_workflows;
 pub mod runner_blobs;
+pub mod runner_nodes;
 pub mod secrets_backup;
 pub mod sessions_research;
 pub mod sheets_ext;
@@ -61,6 +64,9 @@ pub fn router() -> Router<AppState> {
         .merge(github_prs::router())
         .merge(mux_extras::router())
         .merge(runner_blobs::router())
+        .merge(runner_nodes::router())
+        .merge(folder_sync_remote::router())
+        .merge(instance_migrate::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered across all Phase 3a

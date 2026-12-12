@@ -286,10 +286,7 @@ struct ChatDetailView: View {
         }
         .sheet(item: $forkTarget) { target in
             ChatForkSheet(connection: connection, chatId: chatId, session: session, message: target.message) { created in
-                AppRouter.shared.pendingChat = CompanionChatFilterLogic.NavigationTarget(
-                    chatId: created.id,
-                    initialTitle: created.title.isEmpty ? "Chat" : created.title
-                )
+                ChatForkSheet.open(created)
             }
         }
         .sheet(item: $threadTarget) { target in

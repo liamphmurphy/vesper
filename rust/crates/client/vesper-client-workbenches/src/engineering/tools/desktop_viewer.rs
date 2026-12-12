@@ -711,23 +711,6 @@ pub fn dt_pty_ws_url(base_url: String, desktop_id: String, cols: u16, rows: u16)
     ))
 }
 
-/// Converts a Step Into Run terminal URL (e.g. `http://127.0.0.1:41234` or
-/// `ws://127.0.0.1:41234/ws`) into its sibling `/display` binary WebSocket URL.
-#[uniffi::export]
-pub fn dt_step_into_run_display_ws_url(terminal_url: String) -> Option<String> {
-    let ws_base = ws_base_url(&terminal_url)?;
-    let trimmed = ws_base
-        .split('?')
-        .next()
-        .unwrap_or(&ws_base)
-        .trim_end_matches('/');
-    let root = trimmed.strip_suffix("/ws").unwrap_or(trimmed);
-    if root.is_empty() {
-        return None;
-    }
-    Some(format!("{root}/display"))
-}
-
 fn ws_base_url(base_url: &str) -> Option<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -963,15 +946,6 @@ mod tests {
         let ping = dt_encode_ping(42);
         assert_eq!(ping[0], MSG_PING);
         assert_eq!(u32::from_be_bytes([ping[2], ping[3], ping[4], ping[5]]), 8);
-
-        assert_eq!(
-            dt_step_into_run_display_ws_url("http://127.0.0.1:49100".into()),
-            Some("ws://127.0.0.1:49100/display".into())
-        );
-        assert_eq!(
-            dt_step_into_run_display_ws_url("wss://host.ts.net:49100/ws?cols=120".into()),
-            Some("wss://host.ts.net:49100/display".into())
-        );
 
         let hello_wan = dt_encode_client_hello_with_options(1920, 1080, 200, 2, true);
         assert_eq!(hello_wan[0], MSG_CLIENT_HELLO);

@@ -710,184 +710,118 @@ extension ChatScreen {
         }
     }
 
-    // MARK: - Step Into Run
+    // MARK: - Open in Desktop
 
-    private func openStepIntoRunPane(chatId: String) {
-        let path = "/dev/chat/\(chatId)"
-        if let controller = context.window(), controller.canSplitPane {
-            controller.splitPane(axis: .horizontal, withPath: path)
-        } else {
-            context.openInNewTab(path)
-        }
+    static func hasDesktopRepositoryOrBranch(_ session: API.ChatSession) -> Bool {
+        !(session.repoUrl ?? "").isEmpty
+            || !(session.repositories ?? []).isEmpty
+            || !(session.workBranches ?? []).isEmpty
     }
 
-    func stepIntoRun(chatId: String, devSession: API.ChatDevSession?) {
-        guard !model.steppingIntoRun else { return }
-        if let devSession, DevTerminalLogic.isChatSessionActive(devSession) {
-            openStepIntoRunPane(chatId: chatId)
-            return
+    static func desktopRepositoryAndBranch(for session: API.ChatSession) -> (repoUrl: String?, branch: String?) {
+        let primaryRepo = (session.repoUrl ?? "").isEmpty ? nil : session.repoUrl
+        let resolvedRepo = primaryRepo
+            ?? session.repositories?.first(where: { !$0.repoUrl.isEmpty })?.repoUrl
+        let matchingRepoBranch = resolvedRepo.flatMap { url in
+            session.repositories?
+                .first(where: { $0.repoUrl == url })?
+                .workBranches
+                .last(where: { !$0.isEmpty })
         }
-        model.steppingIntoRun = true
+        let fallbackBranch = session.workBranches?.last(where: { !$0.isEmpty })
+            ?? session.repositories?.compactMap { $0.workBranches.last(where: { !$0.isEmpty }) }.last
+        return (resolvedRepo, matchingRepoBranch ?? fallbackBranch)
+    }
+
+    func openBranchInDesktop(repoUrl: String?, branch: String?) {
+        guard !model.openingInDesktop else { return }
+        model.openingInDesktop = true
+        let activeChatId = chatId
         Task {
-            defer { model.steppingIntoRun = false }
-            do {
-                let attached = try await context.store.mutate(
-                    API.attachChatDevSession(id: chatId, body: .init()),
-                    invalidating: QueryInvalidation(resources: ["chats"])
-                )
-                context.store.setData(attached, for: API.getChatDevSession(id: chatId))
-                openStepIntoRunPane(chatId: chatId)
-            } catch {
-                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
-                context.showToast(ToastItemModel(id: "chat.step_into_run.attach", title: "Couldn\u{2019}t step into run", description: msg, tone: .error))
-            }
+            defer { model.openingInDesktop = false }
+            await Self.performOpenBranchInDesktop(
+                context: context,
+                chatId: activeChatId,
+                repoUrl: repoUrl,
+                branch: branch
+            )
         }
     }
 
-    private func handBackStepIntoRun(chatId: String, revert: Bool, runGates: Bool) {
-        guard !model.handingBackDevSession else { return }
-        model.handingBackDevSession = true
-        Task {
-            defer { model.handingBackDevSession = false }
-            do {
-                let updated = try await context.store.mutate(
-                    API.handBackChatDevSession(
-                        id: chatId,
-                        body: .init(message: nil, revert: revert, runGates: runGates)
-                    ),
-                    invalidating: QueryInvalidation(resources: ["chats"])
+    static func performOpenBranchInDesktop(
+        context: NativeScreenContext,
+        chatId: String?,
+        repoUrl: String?,
+        branch: String?,
+        navigateToChatFirst: Bool = false
+    ) async {
+        guard let client = context.store.client else { return }
+        do {
+            let list = try await client.get("/api/v1/desktops", as: DesktopListDTO.self)
+            let targetId: String
+            let runningMatch = list.desktops.first(where: {
+                $0.state == "running" && !(chatId ?? "").isEmpty && $0.chatId == chatId
+            }) ?? list.desktops.first(where: { $0.state == "running" })
+
+            if let runningMatch {
+                targetId = runningMatch.id
+            } else if let stopped = list.desktops.first(where: {
+                !(chatId ?? "").isEmpty && $0.chatId == chatId
+            }) ?? list.desktops.first {
+                _ = try await client.request("POST", "/api/v1/desktops/\(stopped.id)/start", timeout: 60)
+                targetId = stopped.id
+            } else if list.capabilities.available {
+                let createPayload: [String: Any] = [
+                    "name": "Workspace",
+                    "os": "linux",
+                    "default_mode": "terminal",
+                    "cpus": 4,
+                    "memory_mb": 4096,
+                    "nix_packages": [] as [String],
+                    "host_shares": [] as [String],
+                    "auto_start": true,
+                ]
+                let createBody = try JSONSerialization.data(withJSONObject: createPayload)
+                let data = try await client.request("POST", "/api/v1/desktops", body: createBody, timeout: 60)
+                let created = try JSONDecoder().decode(DesktopVmDTO.self, from: data)
+                targetId = created.id
+            } else {
+                context.navigate("/desktops")
+                return
+            }
+
+            if let repoUrl, !repoUrl.isEmpty {
+                let branchPayload: [String: Any] = [
+                    "repo_url": repoUrl,
+                    "branch": branch ?? "",
+                ]
+                let branchBody = try JSONSerialization.data(withJSONObject: branchPayload)
+                _ = try await client.request(
+                    "POST",
+                    "/api/v1/desktops/\(targetId)/open-branch",
+                    body: branchBody,
+                    timeout: 60
                 )
-                context.store.setData(updated, for: API.getChatDevSession(id: chatId))
-                context.showToast(ToastItemModel(
-                    id: "chat.step_into_run.handback",
-                    title: revert ? "Reverted human edits" : (runGates ? "Handed back to run PR gates" : "Handed back to persona"),
-                    tone: .success
-                ))
-            } catch {
-                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
-                context.showToast(ToastItemModel(id: "chat.step_into_run.handback", title: msg, tone: .error))
             }
+
+            let path = "/desktops/\(targetId)"
+            if navigateToChatFirst, let chatId, !chatId.isEmpty {
+                context.navigate("/chat/\(chatId)")
+            }
+            if let controller = context.window(), !controller.isSplitActive, controller.canSplitPane {
+                controller.splitPane(axis: .horizontal, withPath: path)
+            } else {
+                context.openInNewTab(path)
+            }
+        } catch {
+            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+            context.showToast(ToastItemModel(
+                id: "chat.open_in_desktop",
+                title: "Couldn\u{2019}t open in Desktop",
+                description: msg,
+                tone: .error
+            ))
         }
-    }
-
-    private func detachStepIntoRun(chatId: String) {
-        guard !model.handingBackDevSession else { return }
-        model.handingBackDevSession = true
-        Task {
-            defer { model.handingBackDevSession = false }
-            do {
-                let updated = try await context.store.mutate(
-                    API.detachChatDevSession(id: chatId),
-                    invalidating: QueryInvalidation(resources: ["chats"])
-                )
-                context.store.setData(updated, for: API.getChatDevSession(id: chatId))
-            } catch {
-                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
-                context.showToast(ToastItemModel(id: "chat.step_into_run.detach", title: msg, tone: .error))
-            }
-        }
-    }
-
-    @ViewBuilder
-    func stepIntoRunBanner(chatId: String, devSession: API.ChatDevSession) -> some View {
-        let p = theme.palette
-        let isError = devSession.state == .error
-        let busy = DevTerminalLogic.isChatSessionBusy(devSession) || model.handingBackDevSession
-        let tint: Color = isError
-            ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-            : theme.swiftUIColor("state-waiting", fallback: p.accent)
-        let sha = DevTerminalLogic.shortSha(devSession.baseSha)
-
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: isError ? "exclamationmark.triangle.fill" : (busy ? "hourglass" : "lock.fill"))
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(DevTerminalLogic.chatSessionLabel(devSession))
-                }
-                .font(.system(size: theme.pointSize(.micro), weight: .bold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
-
-                if devSession.checkpointSeq > 0 || !sha.isEmpty {
-                    Text(sha.isEmpty ? "Checkpoint #\(devSession.checkpointSeq)" : "Checkpoint #\(devSession.checkpointSeq) · \(sha)")
-                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                        .foregroundStyle(p.secondaryText)
-                        .lineLimit(1)
-                }
-
-                Text(DevTerminalLogic.editedSummary(devSession.editedFiles))
-                    .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
-                    .foregroundStyle(devSession.editedFiles.isEmpty ? p.tertiaryText : p.text)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 6) {
-                    if devSession.state == .attached {
-                        Button("Open /dev") { openStepIntoRunPane(chatId: chatId) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        if !devSession.editedFiles.isEmpty {
-                            Button("Revert Mine") { handBackStepIntoRun(chatId: chatId, revert: true, runGates: false) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(busy)
-                        }
-                        Button("Run PR Gates") { handBackStepIntoRun(chatId: chatId, revert: false, runGates: true) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(busy)
-                        Button("Hand Back & Resume") { handBackStepIntoRun(chatId: chatId, revert: false, runGates: false) }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(busy)
-                    }
-                    Button("Detach") { detachStepIntoRun(chatId: chatId) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                        .foregroundStyle(p.secondaryText)
-                        .disabled(busy)
-                }
-            }
-
-            if isError, let err = devSession.error?.value, !err.isEmpty {
-                Text(err)
-                    .font(.system(size: theme.pointSize(.small)))
-                    .foregroundStyle(tint)
-                    .lineLimit(2)
-            } else if !devSession.editedFiles.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(Array(devSession.editedFiles.prefix(3)), id: \.path) { file in
-                        HStack(spacing: 4) {
-                            Text((file.path as NSString).lastPathComponent)
-                                .foregroundStyle(p.text)
-                            Text("+\(file.additions) −\(file.deletions)")
-                                .foregroundStyle(p.secondaryText)
-                        }
-                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(p.border, lineWidth: 1))
-                        .lineLimit(1)
-                    }
-                    if devSession.editedFiles.count > 3 {
-                        Text("+\(devSession.editedFiles.count - 3) more")
-                            .font(.system(size: theme.pointSize(.micro)))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.40), lineWidth: 1))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 6)
     }
 
     @ViewBuilder

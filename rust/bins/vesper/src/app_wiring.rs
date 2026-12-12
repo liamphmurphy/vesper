@@ -46,7 +46,6 @@ use vesper_runner::engine::microvm_customapp::{
 };
 use vesper_runner::engine::microvm_trust::load_extra_ca_certs;
 use vesper_runner::engine::playgrounds::PlaygroundAuth;
-use vesper_runner::engine::terminal_shared::TerminalAuth;
 use vesper_runner::heartbeat::Notifier as HeartbeatNotifier;
 use vesper_runner::runs::image_engine::GeminiImageStatusFn;
 
@@ -296,8 +295,8 @@ impl DesignDraftPublisher for DesignDraftsAdapter {
     }
 }
 
-/// Validates browser session cookies for playground gateways and dev-workspace
-/// terminals via [`vesper_http::session::valid_session`].
+/// Validates browser session cookies for playground gateways via
+/// [`vesper_http::session::valid_session`].
 pub struct SessionAuthAdapter(pub PgPool);
 
 impl PlaygroundAuth for SessionAuthAdapter {
@@ -306,16 +305,6 @@ impl PlaygroundAuth for SessionAuthAdapter {
             vesper_http::session::valid_session(&self.0, token)
                 .await
                 .map_err(AppError::internal)
-        })
-    }
-}
-
-impl TerminalAuth for SessionAuthAdapter {
-    fn valid_session<'a>(&'a self, token: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            vesper_http::session::valid_session(&self.0, token)
-                .await
-                .unwrap_or(false)
         })
     }
 }

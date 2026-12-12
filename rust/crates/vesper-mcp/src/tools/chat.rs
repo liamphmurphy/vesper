@@ -1,5 +1,5 @@
-//! Chat, history, schedules, local models, and step-into-run tools —
-//! `agentapi/{chat,chat_access,chat_create,chat_history,chat_schedules,local_models,step_into_run}.go`
+//! Chat, history, schedules, and local models tools —
+//! `agentapi/{chat,chat_access,chat_create,chat_history,chat_schedules,local_models}.go`
 //! plus `set_chat_title` (`agentapi/memory.go`).
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +14,6 @@ use vesper_db::models::Connector as DbConnector;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::personas::store as persona_store;
-use vesper_runner::runs::chat_dev_session::{DevSessionEditedFile, parse_dev_session_edited_files};
 use vesper_runner::runs::chat_personas::{
     PersonaCharacterProposalInput, PersonaProposalInput, chat_speaker_id,
 };
@@ -29,7 +28,6 @@ use vesper_runner::store::chat::{
     ChatHistorySessionParams, SearchChatHistoryParams, chat_history_session, chat_session_for_run,
     list_chat_messages, search_chat_history,
 };
-use vesper_runner::store::chat_dev_sessions::get_chat_dev_session;
 use vesper_runner::store::chat_spaces::{get_chat_space, list_chat_spaces};
 use vesper_runner::store::models::{ChatMessage, ChatSession, ChatSpace, ScheduledTask};
 use vesper_runner::store::runs::get_run;
@@ -487,17 +485,6 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         true,
         list_local_models,
-    ));
-
-    reg.register(ToolDef::new(
-        "sync_workspace_edits",
-        "Inspect manual edits made by the person in Step Into Run (/dev attached to this chat's microVM): returns the attached state, checkpoint base SHA, branch, edited files list, and unified diff handed back so you can build on their changes without overwriting them.",
-        json!({
-            "type": "object",
-            "properties": {}
-        }),
-        true,
-        sync_workspace_edits,
     ));
 }
 
@@ -1995,48 +1982,4 @@ async fn list_local_models(ctx: ToolContext, _args: Value) -> Result<Value, McpE
         "chat_local_only": local_only,
         "local_only_source": reason
     }))
-}
-
-// ---------------------------------------------------------------------------
-// sync_workspace_edits (step_into_run.go)
-// ---------------------------------------------------------------------------
-
-async fn sync_workspace_edits(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
-    let Some(run_id) = ctx.caller.run_id else {
-        return Err(McpError::conflict(
-            "sync_workspace_edits is only available inside a chat run",
-        ));
-    };
-    let chat = chat_session_for_run(&ctx.deps.pool, Some(run_id))
-        .await?
-        .ok_or_else(|| {
-            McpError::conflict("sync_workspace_edits is only available inside a chat run")
-        })?;
-    let Some(sess) = get_chat_dev_session(&ctx.deps.pool, chat.id).await? else {
-        let empty_files: Vec<DevSessionEditedFile> = Vec::new();
-        return Ok(json!({
-            "attached": false,
-            "state": "stopped",
-            "base_sha": "",
-            "checkpoint_seq": 0,
-            "edited_files": empty_files,
-            "diff": "",
-            "note": "No Step Into Run (/dev) co-editing session has been started for this chat."
-        }));
-    };
-    let files = parse_dev_session_edited_files(&sess.edited_files);
-    let mut out = Map::new();
-    out.insert("attached".to_owned(), json!(sess.state == "attached"));
-    out.insert("state".to_owned(), json!(sess.state));
-    out.insert("repo_url".to_owned(), json!(sess.repo_url));
-    out.insert("repo_dir".to_owned(), json!(sess.repo_dir));
-    out.insert("branch".to_owned(), json!(sess.branch));
-    out.insert("base_sha".to_owned(), json!(sess.base_sha));
-    out.insert("checkpoint_seq".to_owned(), json!(sess.checkpoint_seq));
-    out.insert("edited_files".to_owned(), json!(files));
-    out.insert("diff".to_owned(), json!(sess.last_handoff_diff));
-    if let Some(at) = sess.last_handoff_at {
-        out.insert("last_handoff_at".to_owned(), json!(at));
-    }
-    Ok(Value::Object(out))
 }

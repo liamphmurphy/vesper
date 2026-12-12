@@ -335,7 +335,6 @@ fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
         batch_prewarm: Some(Arc::clone(mv) as _),
         cache_lru: Some(Arc::clone(mv) as _),
         playground: Some(Arc::clone(mv) as _),
-        run_pty: Some(Arc::clone(mv) as _),
         storage: Some(Arc::clone(mv) as _),
         ..BackendCaps::default()
     }
@@ -761,8 +760,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         semantic: Arc::clone(&runner_semantic),
     }));
     runner.design_drafts = Some(Arc::new(wiring::DesignDraftsAdapter(Arc::new(designs_svc))));
-    runner.playground_auth = Some(Arc::clone(&session_auth) as _);
-    runner.terminal_auth = Some(session_auth as _);
+    runner.playground_auth = Some(session_auth as _);
 
     let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
@@ -1355,7 +1353,8 @@ async fn run_app_with_db(
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
         cancel: bg_cancel.clone(),
     })
-    .await;
+    .await
+    .with_node_leases(Arc::clone(&state.node_leases), cfg.public_url.clone());
 
     if let Some(sb) = &secret_box {
         state = state.with_secret_box(Arc::clone(sb));
@@ -1518,8 +1517,7 @@ async fn run_app_with_db(
                 runner.recall = Some(recall as _);
             }
             runner.design_drafts = Some(designs_adapter as _);
-            runner.playground_auth = Some(Arc::clone(&session_auth) as _);
-            runner.terminal_auth = Some(session_auth as _);
+            runner.playground_auth = Some(session_auth as _);
             runner.on_heartbeat = Some(on_heartbeat);
             let runner = Arc::new(runner);
             let cancel = runner_cancel.clone();
@@ -1553,8 +1551,7 @@ async fn run_app_with_db(
                 runner.recall = Some(recall as _);
             }
             runner.design_drafts = Some(designs_adapter as _);
-            runner.playground_auth = Some(Arc::clone(&session_auth) as _);
-            runner.terminal_auth = Some(session_auth as _);
+            runner.playground_auth = Some(session_auth as _);
             runner.on_heartbeat = Some(on_heartbeat);
             let runner = Arc::new(runner);
             let cancel = runner_cancel.clone();
@@ -1670,8 +1667,7 @@ async fn run_app_with_db(
                     runner.recall = Some(recall as _);
                 }
                 runner.design_drafts = Some(designs_adapter as _);
-                runner.playground_auth = Some(Arc::clone(&session_auth) as _);
-                runner.terminal_auth = Some(session_auth as _);
+                runner.playground_auth = Some(session_auth as _);
                 runner.on_heartbeat = Some(on_heartbeat);
                 let runner = Arc::new(runner);
                 if let Err(err) = runner.run(cancel).await {
@@ -2021,7 +2017,6 @@ mod tests {
         assert!(caps.host_folders.is_some());
         assert!(caps.spares.is_some());
         assert!(caps.playground.is_some());
-        assert!(caps.run_pty.is_some());
     }
 
     #[tokio::test]

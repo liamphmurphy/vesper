@@ -110,7 +110,6 @@ async fn agents_ensure_assistant() {
 fn agents_assistant_coding_chat_says_how_to_screenshot() {
     let coding = assistant_instructions_for(true, false, false);
     assert!(coding.contains(SCREENSHOT_GUIDE) && coding.contains("compare-images"));
-    assert!(coding.contains("sync_workspace_edits"));
     assert!(!assistant_instructions_for(false, false, false).contains(SCREENSHOT_GUIDE));
 }
 

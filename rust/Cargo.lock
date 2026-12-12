@@ -7122,6 +7122,7 @@ dependencies = [
  "vesper-http",
  "vesper-knowledge",
  "vesper-mcp",
+ "vesper-node",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
@@ -7694,6 +7695,32 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
+]
+
+[[package]]
+name = "vesper-node"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "hex",
+ "http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "vesper-harness",
+ "vesper-proto",
 ]
 
 [[package]]

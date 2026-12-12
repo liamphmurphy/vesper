@@ -1475,6 +1475,81 @@ impl Runner {
     }
 }
 
+/// Populates harness-specific API key or OAuth credentials for `canonical_harness`
+/// into a Plane 1 [`vesper_proto::runner_node::PreparedCredentialBundle`].
+pub(super) async fn populate_harness_credentials_into(
+    reader: Option<&std::sync::Arc<dyn crate::chatmodels::SecretReader>>,
+    workspace_id: Uuid,
+    canonical_harness: &str,
+    bundle: &mut vesper_proto::runner_node::PreparedCredentialBundle,
+) -> Result<(), AppError> {
+    let Some(reader) = reader else {
+        return Ok(());
+    };
+    let reveal_opt = |name: &'static str| async move {
+        match reader.reveal(workspace_id, name).await {
+            Ok(v) if !v.is_empty() => Ok(Some(v)),
+            Ok(_) | Err(AppError::NotFound | AppError::NoSecretsKey(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    };
+    match canonical_harness {
+        HARNESS_CLAUDE_CODE => {
+            if let Some(secret) = reveal_opt(key_secret(HARNESS_CLAUDE_CODE)).await? {
+                if claude_oauth_token(&secret) {
+                    bundle.env.insert(CLAUDE_OAUTH_ENV.to_owned(), secret);
+                } else if parse_claude_auth(&secret).is_some() {
+                    bundle
+                        .files
+                        .insert(".claude/.credentials.json".to_owned(), secret.clone());
+                    bundle.env.insert(CLAUDE_AUTH_ENV.to_owned(), secret);
+                    bundle.env.insert(
+                        CLAUDE_AUTH_SCOPE_ENV.to_owned(),
+                        codex_auth_scope(workspace_id, None),
+                    );
+                } else {
+                    bundle.env.insert("ANTHROPIC_API_KEY".to_owned(), secret);
+                }
+            }
+        }
+        HARNESS_CODEX => {
+            if let Some(secret) = reveal_opt(key_secret(HARNESS_CODEX)).await? {
+                if parse_codex_auth(&secret).is_some() {
+                    bundle
+                        .files
+                        .insert(".codex/auth.json".to_owned(), secret.clone());
+                    bundle.env.insert(CODEX_AUTH_ENV.to_owned(), secret);
+                    bundle.env.insert(
+                        CODEX_AUTH_SCOPE_ENV.to_owned(),
+                        codex_auth_scope(workspace_id, None),
+                    );
+                } else {
+                    bundle.env.insert("OPENAI_API_KEY".to_owned(), secret);
+                }
+            }
+        }
+        HARNESS_ANTIGRAVITY => {
+            let google_secret = match reveal_opt(key_secret(HARNESS_ANTIGRAVITY)).await? {
+                Some(v) => Some(v),
+                None => reveal_opt("gemini:api-key").await?,
+            };
+            if let Some(secret) = google_secret {
+                if parse_antigravity_auth(&secret).is_some() {
+                    bundle.env.insert(ANTIGRAVITY_AUTH_ENV.to_owned(), secret);
+                    bundle.env.insert(
+                        ANTIGRAVITY_AUTH_SCOPE_ENV.to_owned(),
+                        codex_auth_scope(workspace_id, None),
+                    );
+                } else {
+                    bundle.env.insert("GEMINI_API_KEY".to_owned(), secret);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "prepare_tests.rs"]
 mod tests;

@@ -73,6 +73,18 @@ fn default_fork_title_names_the_source() {
     assert_eq!(long.chars().count(), MAX_FORK_TITLE_RUNES);
 }
 
+#[test]
+fn default_aside_fork_title_drops_the_aside_prefix() {
+    assert_eq!(default_aside_fork_title("Aside: why?"), "Fork of why?");
+    assert_eq!(default_aside_fork_title("Thread: why?"), "Fork of why?");
+    assert_eq!(
+        default_aside_fork_title("Second opinion: is this safe?"),
+        "Fork of is this safe?"
+    );
+    assert_eq!(default_aside_fork_title("Plain"), "Fork of Plain");
+    assert_eq!(default_aside_fork_title("Aside: "), "Forked chat");
+}
+
 #[tokio::test]
 async fn fork_chat_prefix_and_branch_repo() {
     let Some(e) = env().await else { return };

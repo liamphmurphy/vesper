@@ -1,0 +1,1104 @@
+//! Plane 2 capability, OS/arch, sticky affinity, and `ac_only` power-aware
+//! compute node scheduler with cold GitHub-checkpoint failover.
+
+use std::cmp::Reverse;
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+use vesper_db::models::RunnerNode;
+pub use vesper_db::runner_nodes::NODE_HEARTBEAT_STALE_SECS;
+
+use super::models::RunTurn;
+
+const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
+     capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
+     disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
+
+const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at, ended_at, \
+     exit_code, status, process_started_at, log_key, usage, effort, effort_level, \
+     effort_reasons, execution_token, execution_expires_at, spoken";
+
+/// Hard capability, platform, backend, and affinity policy constraints for placing a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeScheduleRequirements {
+    /// Required execution backend (e.g. `"microvm"`, `"docker"`, `"local"`), matched against
+    /// `runner_nodes.backends`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_backend: Option<String>,
+    /// Required capability selectors (e.g. `"vm:mac"`, `"vm:docker"`, `"inference:mlx"`,
+    /// `"inference:ollama:*"`, `"inference:ollama:qwen2.5-coder:32b"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
+    /// Optional hard host OS filter (e.g. `"macos"`, `"linux"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_os: Option<String>,
+    /// Optional hard host architecture filter (e.g. `"aarch64"`, `"x86_64"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_arch: Option<String>,
+    /// Allows warm sticky turns already bound to a `cordoned` node to finish on that node.
+    /// `draining` nodes always block new turns and trigger failover regardless of this flag.
+    #[serde(default = "default_true")]
+    pub allow_cordoned_warm_affinity: bool,
+    /// If `true`, a healthy warm-assigned node with `active_slots >= slot_limit` triggers
+    /// cold failover to an idle peer instead of waiting for a slot on the warm node.
+    #[serde(default)]
+    pub failover_when_full: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for NodeScheduleRequirements {
+    fn default() -> Self {
+        Self {
+            required_backend: None,
+            required_capabilities: Vec::new(),
+            required_os: None,
+            required_arch: None,
+            allow_cordoned_warm_affinity: true,
+            failover_when_full: false,
+        }
+    }
+}
+
+impl NodeScheduleRequirements {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_backend(mut self, backend: impl Into<String>) -> Self {
+        let b = backend.into();
+        if !b.trim().is_empty() {
+            self.required_backend = Some(b);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_capability(mut self, capability: impl Into<String>) -> Self {
+        let c = capability.into();
+        if !c.trim().is_empty() {
+            self.required_capabilities.push(c);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_capabilities<I, S>(mut self, capabilities: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for cap in capabilities {
+            let c = cap.into();
+            if !c.trim().is_empty() {
+                self.required_capabilities.push(c);
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_os(mut self, os: impl Into<String>) -> Self {
+        let o = os.into();
+        if !o.trim().is_empty() {
+            self.required_os = Some(o);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_arch(mut self, arch: impl Into<String>) -> Self {
+        let a = arch.into();
+        if !a.trim().is_empty() {
+            self.required_arch = Some(a);
+        }
+        self
+    }
+
+    /// Merges explicit requirements with fallback constraints declared in `runs.resolved_spec`.
+    #[must_use]
+    pub fn merged_with_resolved_spec(&self, resolved_spec: &Value) -> Self {
+        let mut merged = self.clone();
+        if merged.required_backend.is_none()
+            && let Some(b) = resolved_spec
+                .get("required_backend")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            merged.required_backend = Some(b.to_owned());
+        }
+        if merged.required_os.is_none()
+            && let Some(os) = resolved_spec
+                .get("required_os")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            merged.required_os = Some(os.to_owned());
+        }
+        if merged.required_arch.is_none()
+            && let Some(arch) = resolved_spec
+                .get("required_arch")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            merged.required_arch = Some(arch.to_owned());
+        }
+        for key in ["required_capabilities", "node_capabilities"] {
+            if let Some(arr) = resolved_spec.get(key).and_then(Value::as_array) {
+                for item in arr.iter().filter_map(Value::as_str) {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty()
+                        && !merged
+                            .required_capabilities
+                            .iter()
+                            .any(|existing| existing.trim().eq_ignore_ascii_case(trimmed))
+                    {
+                        merged.required_capabilities.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        merged
+    }
+}
+
+/// Ranking score for comparing eligible peer compute nodes.
+///
+/// Ordered lexicographically by:
+/// 1. `free_slots` (`slot_limit - active_slots`),
+/// 2. `platform_affinity` (`2` = matching `os` + `arch`, `1` = matching `os`, `0` = otherwise),
+/// 3. `available_disk_bytes` (extracted from `disk_stats`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct NodeCandidateScore {
+    pub free_slots: i32,
+    pub platform_affinity: u8,
+    pub available_disk_bytes: u64,
+}
+
+/// Outcome of scheduling a turn onto an enrolled [`RunnerNode`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduleDecision {
+    pub node: RunnerNode,
+    /// `true` when the run kept its existing `assigned_node_id` without failing over.
+    pub warm_affinity: bool,
+    /// `true` when the run failed over from a previous `assigned_node_id` and the new node
+    /// must cold-hydrate the workspace from its GitHub checkpoint branch.
+    pub hydrate_from_checkpoint: bool,
+    /// Previous `assigned_node_id` when cold checkpoint failover occurred.
+    pub failover_from_node_id: Option<String>,
+    /// Computed headroom and affinity score of the selected node.
+    pub score: NodeCandidateScore,
+}
+
+/// Atomically claimed [`RunTurn`] paired with its compute-node [`ScheduleDecision`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaimedNodeTurn {
+    pub turn: RunTurn,
+    pub workspace_id: Uuid,
+    pub checkpoint_branch: Option<String>,
+    pub decision: ScheduleDecision,
+}
+
+/// Extracts free disk bytes reported in `runner_nodes.disk_stats`.
+#[must_use]
+pub fn extract_available_disk_bytes(disk_stats: &Value) -> u64 {
+    disk_stats
+        .get("available_bytes")
+        .and_then(Value::as_u64)
+        .or_else(|| disk_stats.get("free_bytes").and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
+/// Whether `node.last_heartbeat_at` is strictly within the 45-second liveness window.
+#[must_use]
+pub fn is_node_heartbeat_fresh(node: &RunnerNode, now: DateTime<Utc>) -> bool {
+    let cutoff = now - Duration::seconds(NODE_HEARTBEAT_STALE_SECS);
+    node.last_heartbeat_at.is_some_and(|hb| hb > cutoff)
+}
+
+/// Whether `node` is currently paused due to battery power under an `ac_only` policy.
+#[must_use]
+pub fn is_node_battery_paused(node: &RunnerNode) -> bool {
+    node.ac_only && node.power_state.trim().eq_ignore_ascii_case("battery")
+}
+
+/// Evaluates a single required capability selector against a [`RunnerNode`].
+///
+/// Rules:
+/// - `"vm:mac"` matches `node.os == "macos"` or `"vm:mac"` in `node.capabilities`.
+/// - `"vm:docker"` matches `"docker"` or `"vm:docker"` in `node.capabilities`.
+/// - `"inference:mlx"` matches `"inference:mlx"` or `"inference:mlx:*"` in `node.capabilities`.
+/// - Wildcard selectors ending in `":*"` (e.g. `"inference:ollama:*"`) match any capability
+///   sharing that prefix (e.g. `"inference:ollama:qwen2.5-coder:32b"` or `"inference:ollama"`).
+/// - Exact tokens match case-insensitively against `node.capabilities` (or an advertised `":*"`
+///   wildcard capability covering that namespace).
+#[must_use]
+pub fn node_matches_capability(node: &RunnerNode, required: &str) -> bool {
+    let req = required.trim().to_ascii_lowercase();
+    if req.is_empty() {
+        return true;
+    }
+
+    if req == "vm:mac" {
+        return node.os.trim().eq_ignore_ascii_case("macos")
+            || node
+                .capabilities
+                .iter()
+                .any(|c| c.trim().eq_ignore_ascii_case("vm:mac"));
+    }
+
+    if req == "vm:docker" {
+        return node.capabilities.iter().any(|c| {
+            let cap = c.trim();
+            cap.eq_ignore_ascii_case("docker") || cap.eq_ignore_ascii_case("vm:docker")
+        });
+    }
+
+    if let Some(base) = req.strip_suffix(":*") {
+        let prefix = format!("{base}:");
+        return node.capabilities.iter().any(|c| {
+            let cap = c.trim().to_ascii_lowercase();
+            cap == base || cap == req || cap.starts_with(&prefix)
+        });
+    }
+
+    if req == "inference:mlx" {
+        return node.capabilities.iter().any(|c| {
+            let cap = c.trim().to_ascii_lowercase();
+            cap == "inference:mlx" || cap.starts_with("inference:mlx:")
+        });
+    }
+
+    node.capabilities.iter().any(|c| {
+        let cap = c.trim().to_ascii_lowercase();
+        if cap == req {
+            return true;
+        }
+        if let Some(adv_base) = cap.strip_suffix(":*") {
+            let adv_prefix = format!("{adv_base}:");
+            return req == adv_base || req.starts_with(&adv_prefix);
+        }
+        false
+    })
+}
+
+/// Checks whether `node` satisfies all hard OS, arch, backend, and capability requirements.
+#[must_use]
+pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequirements) -> bool {
+    if let Some(req_os) = reqs
+        .required_os
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !node.os.trim().eq_ignore_ascii_case(req_os)
+    {
+        return false;
+    }
+
+    if let Some(req_arch) = reqs
+        .required_arch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !node.arch.trim().eq_ignore_ascii_case(req_arch)
+    {
+        return false;
+    }
+
+    if let Some(req_backend) = reqs
+        .required_backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !node
+            .backends
+            .iter()
+            .any(|b| b.trim().eq_ignore_ascii_case(req_backend))
+    {
+        return false;
+    }
+
+    reqs.required_capabilities
+        .iter()
+        .all(|cap| node_matches_capability(node, cap))
+}
+
+/// Computes the headroom and platform-affinity score for `node`.
+#[must_use]
+pub fn score_candidate_node(
+    node: &RunnerNode,
+    reference_node: Option<&RunnerNode>,
+) -> NodeCandidateScore {
+    let free_slots = node.slot_limit.saturating_sub(node.active_slots).max(0);
+    let platform_affinity = match reference_node {
+        Some(prev) => {
+            let os_matches =
+                !prev.os.trim().is_empty() && node.os.trim().eq_ignore_ascii_case(prev.os.trim());
+            let arch_matches = !prev.arch.trim().is_empty()
+                && node.arch.trim().eq_ignore_ascii_case(prev.arch.trim());
+            if os_matches && arch_matches {
+                2
+            } else if os_matches {
+                1
+            } else {
+                0
+            }
+        }
+        None => 0,
+    };
+    let available_disk_bytes = extract_available_disk_bytes(&node.disk_stats);
+    NodeCandidateScore {
+        free_slots,
+        platform_affinity,
+        available_disk_bytes,
+    }
+}
+
+fn is_eligible_new_or_failover_peer(
+    node: &RunnerNode,
+    reqs: &NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> bool {
+    node.revoked_at.is_none()
+        && node.state.trim() == "active"
+        && is_node_heartbeat_fresh(node, now)
+        && !is_node_battery_paused(node)
+        && node.active_slots < node.slot_limit
+        && node_satisfies_requirements(node, reqs)
+}
+
+/// Pure scheduling decision across a workspace's enrolled [`RunnerNode`]s:
+///
+/// 1. **Warm sticky affinity:** If `assigned_node_id` names a non-revoked, fresh-heartbeat,
+///    non-battery-paused node that satisfies `reqs` and is `"active"` (or `"cordoned"` when
+///    `reqs.allow_cordoned_warm_affinity` is `true`; `"draining"` is always excluded), returns
+///    that node with `hydrate_from_checkpoint: false`.
+/// 2. **Cold checkpoint failover:** If `assigned_node_id` is `Some(prev)` and `prev` is stale,
+///    `draining`, revoked, missing, incompatible, or paused on battery (`ac_only && battery`),
+///    selects the highest-scoring `"active"` peer node with `hydrate_from_checkpoint: true` and
+///    `failover_from_node_id: Some(prev)`.
+/// 3. **Initial placement:** If `assigned_node_id` is `None`, selects the highest-scoring
+///    `"active"` node with `hydrate_from_checkpoint: false`.
+#[must_use]
+pub fn evaluate_schedule_decision(
+    nodes: &[RunnerNode],
+    assigned_node_id: Option<&str>,
+    reqs: &NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> Option<ScheduleDecision> {
+    let assigned = assigned_node_id.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(prev_id) = assigned {
+        let prev_node = nodes.iter().find(|n| n.id == prev_id);
+
+        if let Some(prev) = prev_node {
+            let state = prev.state.trim();
+            let admin_state_allows_warm =
+                state == "active" || (state == "cordoned" && reqs.allow_cordoned_warm_affinity);
+            let healthy_for_warm = prev.revoked_at.is_none()
+                && admin_state_allows_warm
+                && is_node_heartbeat_fresh(prev, now)
+                && !is_node_battery_paused(prev)
+                && node_satisfies_requirements(prev, reqs);
+
+            if healthy_for_warm {
+                if prev.active_slots < prev.slot_limit {
+                    let score = score_candidate_node(prev, Some(prev));
+                    return Some(ScheduleDecision {
+                        node: prev.clone(),
+                        warm_affinity: true,
+                        hydrate_from_checkpoint: false,
+                        failover_from_node_id: None,
+                        score,
+                    });
+                }
+                if !reqs.failover_when_full {
+                    // Warm owner is alive and eligible, just temporarily at slot capacity;
+                    // preserve sticky affinity rather than cold-migrating the workspace.
+                    return None;
+                }
+            }
+        }
+
+        // Cold checkpoint failover to the highest-headroom eligible peer node.
+        let (best, score) = nodes
+            .iter()
+            .filter(|n| n.id != prev_id && is_eligible_new_or_failover_peer(n, reqs, now))
+            .map(|n| (n, score_candidate_node(n, prev_node)))
+            .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))?;
+
+        return Some(ScheduleDecision {
+            node: best.clone(),
+            warm_affinity: false,
+            hydrate_from_checkpoint: true,
+            failover_from_node_id: Some(prev_id.to_owned()),
+            score,
+        });
+    }
+
+    let (best, score) = nodes
+        .iter()
+        .filter(|n| is_eligible_new_or_failover_peer(n, reqs, now))
+        .map(|n| (n, score_candidate_node(n, None)))
+        .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))?;
+
+    Some(ScheduleDecision {
+        node: best.clone(),
+        warm_affinity: false,
+        hydrate_from_checkpoint: false,
+        failover_from_node_id: None,
+        score,
+    })
+}
+
+/// Selects an eligible [`RunnerNode`] for `run_id` and atomically updates
+/// `runs.assigned_node_id` on initial placement or cold checkpoint failover.
+pub async fn select_runner_node_for_turn(
+    pool: &PgPool,
+    run_id: Uuid,
+    reqs: &NodeScheduleRequirements,
+) -> sqlx::Result<Option<ScheduleDecision>> {
+    let mut tx = pool.begin().await?;
+
+    let run_row: Option<(Uuid, Option<String>, Value, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT workspace_id, assigned_node_id, resolved_spec, now() \
+         FROM runs WHERE id = $1 FOR UPDATE",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((workspace_id, assigned_node_id, resolved_spec, db_now)) = run_row else {
+        return Ok(None);
+    };
+
+    let effective_reqs = reqs.merged_with_resolved_spec(&resolved_spec);
+    let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
+         WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
+    )))
+    .bind(workspace_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let Some(decision) =
+        evaluate_schedule_decision(&nodes, assigned_node_id.as_deref(), &effective_reqs, db_now)
+    else {
+        return Ok(None);
+    };
+
+    if assigned_node_id.as_deref() != Some(decision.node.id.as_str()) {
+        sqlx::query(
+            "UPDATE runs SET assigned_node_id = $2, runner_id = $2, updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(run_id)
+        .bind(&decision.node.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Some(decision))
+}
+
+#[derive(sqlx::FromRow)]
+struct PendingTurnCandidate {
+    turn_id: Uuid,
+    run_id: Uuid,
+    workspace_id: Uuid,
+    assigned_node_id: Option<String>,
+    checkpoint_branch: Option<String>,
+    resolved_spec: Value,
+    db_now: DateTime<Utc>,
+}
+
+/// Scans pending turns of active managed runs, finds the first turn whose workspace has an
+/// eligible [`RunnerNode`] matching `reqs`, and atomically claims the turn, updates
+/// `runs.assigned_node_id` (recording cold checkpoint failover if rebound), and reserves a slot
+/// on the chosen node.
+pub async fn claim_turn_for_eligible_node(
+    pool: &PgPool,
+    reqs: &NodeScheduleRequirements,
+    execution_token: Option<Uuid>,
+    execution_expires_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<Option<ClaimedNodeTurn>> {
+    let mut tx = pool.begin().await?;
+
+    let candidates: Vec<PendingTurnCandidate> = sqlx::query_as(
+        r#"SELECT t.id AS turn_id,
+                  r.id AS run_id,
+                  r.workspace_id,
+                  r.assigned_node_id,
+                  r.checkpoint_branch,
+                  r.resolved_spec,
+                  now() AS db_now
+           FROM run_turns t
+           JOIN runs r ON r.id = t.run_id
+           WHERE t.status = 'pending'
+             AND r.mode = 'managed'
+             AND r.state = 'running'
+             AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
+             AND NOT EXISTS (
+                 SELECT 1 FROM run_turns b
+                 WHERE b.run_id = t.run_id
+                   AND (b.status = 'running' OR b.execution_expires_at > now())
+             )
+           ORDER BY t.seq ASC, t.started_at ASC
+           FOR UPDATE OF t, r SKIP LOCKED
+           LIMIT 32"#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for candidate in candidates {
+        let effective_reqs = reqs.merged_with_resolved_spec(&candidate.resolved_spec);
+        let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
+             WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
+        )))
+        .bind(candidate.workspace_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let Some(mut decision) = evaluate_schedule_decision(
+            &nodes,
+            candidate.assigned_node_id.as_deref(),
+            &effective_reqs,
+            candidate.db_now,
+        ) else {
+            continue;
+        };
+
+        let claimed_turn: Option<RunTurn> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "UPDATE run_turns \
+             SET status = 'running', \
+                 process_started_at = now(), \
+                 execution_token = $2, \
+                 execution_expires_at = $3 \
+             WHERE id = $1 AND status = 'pending' \
+             RETURNING {TURN_COLUMNS}"
+        )))
+        .bind(candidate.turn_id)
+        .bind(execution_token)
+        .bind(execution_expires_at)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(turn) = claimed_turn else {
+            continue;
+        };
+
+        sqlx::query(
+            "UPDATE runs \
+             SET assigned_node_id = $2, \
+                 runner_id = $2, \
+                 updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(candidate.run_id)
+        .bind(&decision.node.id)
+        .execute(&mut *tx)
+        .await?;
+
+        let updated_node: RunnerNode = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "UPDATE runner_nodes \
+             SET active_slots = active_slots + 1 \
+             WHERE id = $1 \
+             RETURNING {RUNNER_NODE_COLUMNS}"
+        )))
+        .bind(&decision.node.id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        decision.node = updated_node;
+        tx.commit().await?;
+
+        return Ok(Some(ClaimedNodeTurn {
+            turn,
+            workspace_id: candidate.workspace_id,
+            checkpoint_branch: candidate.checkpoint_branch,
+            decision,
+        }));
+    }
+
+    Ok(None)
+}
+
+/// Decrements `active_slots` (floored at 0) on `node_id` when a turn settles between heartbeats.
+pub async fn release_node_turn_slot(pool: &PgPool, node_id: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE runner_nodes SET active_slots = GREATEST(active_slots - 1, 0) WHERE id = $1",
+    )
+    .bind(node_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration as StdDuration;
+    use vesper_db::runner_nodes::{
+        MintEnrollmentTokenParams, NodeHeartbeatUpdate, RedeemEnrollmentParams,
+        mint_enrollment_token, record_node_heartbeat, redeem_enrollment_token, revoke_runner_node,
+        set_node_admin_state,
+    };
+    use vesper_db::testdb;
+
+    fn sample_node(id: &str, now: DateTime<Utc>) -> RunnerNode {
+        RunnerNode {
+            id: id.into(),
+            workspace_id: Uuid::nil(),
+            name: id.into(),
+            hostname: format!("{id}.local"),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: vec!["microvm".into(), "docker".into()],
+            capabilities: vec!["docker".into()],
+            slot_limit: 4,
+            active_slots: 0,
+            power_state: "ac".into(),
+            ac_only: false,
+            state: "active".into(),
+            tailscale_addrs: vec!["100.64.0.1".into()],
+            disk_stats: json!({ "available_bytes": 100_000_000_000_u64 }),
+            version: "0.1.0".into(),
+            token_hash: vec![0_u8; 32],
+            enrolled_at: now - Duration::minutes(10),
+            last_heartbeat_at: Some(now - Duration::seconds(5)),
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn capability_matching_covers_vm_mac_docker_and_inference_wildcards() {
+        let now = Utc::now();
+        let mut mac_node = sample_node("mac-1", now);
+        mac_node.os = "macos".into();
+        mac_node.arch = "aarch64".into();
+        mac_node.capabilities = vec![
+            "apple_hv".into(),
+            "inference:mlx".into(),
+            "inference:ollama:qwen2.5-coder:32b".into(),
+        ];
+
+        let linux_node = sample_node("linux-1", now);
+
+        // vm:mac matches os == "macos" even without explicit "vm:mac" capability token.
+        assert!(node_matches_capability(&mac_node, "vm:mac"));
+        assert!(!node_matches_capability(&linux_node, "vm:mac"));
+
+        let mut linux_with_mac_cap = linux_node.clone();
+        linux_with_mac_cap.capabilities.push("vm:mac".into());
+        assert!(node_matches_capability(&linux_with_mac_cap, "vm:mac"));
+
+        // vm:docker matches "docker" or "vm:docker" in capabilities.
+        assert!(node_matches_capability(&linux_node, "vm:docker"));
+        assert!(!node_matches_capability(&mac_node, "vm:docker"));
+
+        // inference:mlx & inference:ollama:* wildcards and exact model selectors.
+        assert!(node_matches_capability(&mac_node, "inference:mlx"));
+        assert!(node_matches_capability(&mac_node, "inference:ollama:*"));
+        assert!(node_matches_capability(
+            &mac_node,
+            "inference:ollama:qwen2.5-coder:32b"
+        ));
+        assert!(!node_matches_capability(
+            &mac_node,
+            "inference:ollama:llama3.3:70b"
+        ));
+        assert!(!node_matches_capability(&linux_node, "inference:ollama:*"));
+    }
+
+    #[test]
+    fn pure_scoring_warm_sticky_cordoned_draining_and_battery_failover() {
+        let now = Utc::now();
+
+        let mut mac_primary = sample_node("mac-primary", now);
+        mac_primary.os = "macos".into();
+        mac_primary.arch = "aarch64".into();
+        mac_primary.slot_limit = 4;
+        mac_primary.active_slots = 3; // only 1 free slot
+        mac_primary.ac_only = true;
+        mac_primary.power_state = "ac".into();
+
+        let mut mac_peer_low_disk = sample_node("mac-peer-a", now);
+        mac_peer_low_disk.os = "macos".into();
+        mac_peer_low_disk.arch = "aarch64".into();
+        mac_peer_low_disk.slot_limit = 4;
+        mac_peer_low_disk.active_slots = 1; // 3 free slots
+        mac_peer_low_disk.disk_stats = json!({ "available_bytes": 200_000_u64 });
+
+        let mut mac_peer_high_disk = sample_node("mac-peer-b", now);
+        mac_peer_high_disk.os = "macos".into();
+        mac_peer_high_disk.arch = "aarch64".into();
+        mac_peer_high_disk.slot_limit = 4;
+        mac_peer_high_disk.active_slots = 1; // 3 free slots (ties with peer-a on slots & os/arch)
+        mac_peer_high_disk.disk_stats = json!({ "available_bytes": 900_000_u64 });
+
+        let mut linux_peer_same_slots = sample_node("linux-peer", now);
+        linux_peer_same_slots.os = "linux".into();
+        linux_peer_same_slots.arch = "x86_64".into();
+        linux_peer_same_slots.slot_limit = 4;
+        linux_peer_same_slots.active_slots = 1; // 3 free slots, huge disk, but mismatched os/arch
+        linux_peer_same_slots.disk_stats = json!({ "available_bytes": 9_000_000_u64 });
+
+        let nodes = vec![
+            mac_primary.clone(),
+            mac_peer_low_disk.clone(),
+            mac_peer_high_disk.clone(),
+            linux_peer_same_slots.clone(),
+        ];
+
+        // 1. Warm sticky affinity wins over peers with more free slots!
+        let reqs = NodeScheduleRequirements::new();
+        let warm = evaluate_schedule_decision(&nodes, Some("mac-primary"), &reqs, now).unwrap();
+        assert_eq!(warm.node.id, "mac-primary");
+        assert!(warm.warm_affinity);
+        assert!(!warm.hydrate_from_checkpoint);
+        assert_eq!(warm.failover_from_node_id, None);
+
+        // 2. Cordoned node rejects new runs, but allows warm continuation!
+        let mut cordoned_nodes = nodes.clone();
+        cordoned_nodes[0].state = "cordoned".into();
+        let new_on_cordoned = evaluate_schedule_decision(
+            &cordoned_nodes[..1],
+            None,
+            &NodeScheduleRequirements::new(),
+            now,
+        );
+        assert!(new_on_cordoned.is_none());
+
+        let warm_on_cordoned =
+            evaluate_schedule_decision(&cordoned_nodes, Some("mac-primary"), &reqs, now).unwrap();
+        assert_eq!(warm_on_cordoned.node.id, "mac-primary");
+        assert!(warm_on_cordoned.warm_affinity);
+        assert!(!warm_on_cordoned.hydrate_from_checkpoint);
+
+        // 3. Draining always evicts warm runs -> cold checkpoint failover to highest-headroom
+        // matching os/arch + highest disk peer ("mac-peer-b").
+        let mut draining_nodes = nodes.clone();
+        draining_nodes[0].state = "draining".into();
+        let drained =
+            evaluate_schedule_decision(&draining_nodes, Some("mac-primary"), &reqs, now).unwrap();
+        assert_eq!(drained.node.id, "mac-peer-b");
+        assert!(!drained.warm_affinity);
+        assert!(drained.hydrate_from_checkpoint);
+        assert_eq!(
+            drained.failover_from_node_id.as_deref(),
+            Some("mac-primary")
+        );
+
+        // 4. Battery transition under ac_only triggers cold checkpoint failover.
+        let mut battery_nodes = nodes.clone();
+        battery_nodes[0].power_state = "battery".into();
+        let battery_failover =
+            evaluate_schedule_decision(&battery_nodes, Some("mac-primary"), &reqs, now).unwrap();
+        assert_eq!(battery_failover.node.id, "mac-peer-b");
+        assert!(battery_failover.hydrate_from_checkpoint);
+        assert_eq!(
+            battery_failover.failover_from_node_id.as_deref(),
+            Some("mac-primary")
+        );
+
+        // 5. Stale heartbeat (exact 45s boundary is considered stale: last_heartbeat_at <= now - 45s).
+        let mut stale_nodes = nodes;
+        stale_nodes[0].last_heartbeat_at = Some(now - Duration::seconds(NODE_HEARTBEAT_STALE_SECS));
+        let stale_failover =
+            evaluate_schedule_decision(&stale_nodes, Some("mac-primary"), &reqs, now).unwrap();
+        assert_eq!(stale_failover.node.id, "mac-peer-b");
+        assert!(stale_failover.hydrate_from_checkpoint);
+    }
+
+    async fn enroll_test_node(
+        pool: &PgPool,
+        workspace_id: Uuid,
+        params: RedeemEnrollmentParams,
+    ) -> RunnerNode {
+        let minted = mint_enrollment_token(
+            pool,
+            &MintEnrollmentTokenParams {
+                workspace_id,
+                created_by_user_id: None,
+                label: params.node_id.clone(),
+                ttl: Some(StdDuration::from_secs(300)),
+            },
+        )
+        .await
+        .unwrap();
+        redeem_enrollment_token(pool, &minted.plaintext_token, &params)
+            .await
+            .unwrap()
+            .node
+    }
+
+    #[tokio::test]
+    async fn db_scheduler_vm_mac_battery_failover_cordoned_draining_and_headroom() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let me = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let ws = me.workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Sched Agent', 'sched-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        // Enroll 1 Linux node and 2 macOS nodes with differing slot/disk headroom.
+        enroll_test_node(
+            pool,
+            ws,
+            RedeemEnrollmentParams {
+                node_id: "linux-box".into(),
+                name: "Linux Worker".into(),
+                hostname: "linux.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["docker".into(), "local".into()],
+                capabilities: vec!["vm:docker".into()],
+                slot_limit: 8,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec!["100.64.0.10".into()],
+                disk_stats: json!({"available_bytes": 900_000_000_000_u64}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await;
+
+        enroll_test_node(
+            pool,
+            ws,
+            RedeemEnrollmentParams {
+                node_id: "mac-laptop".into(),
+                name: "MacBook Pro".into(),
+                hostname: "mbp.local".into(),
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                backends: vec!["microvm".into(), "local".into()],
+                capabilities: vec!["apple_hv".into(), "inference:mlx".into()],
+                slot_limit: 4,
+                power_state: "ac".into(),
+                ac_only: true,
+                tailscale_addrs: vec!["100.64.0.11".into()],
+                disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await;
+
+        enroll_test_node(
+            pool,
+            ws,
+            RedeemEnrollmentParams {
+                node_id: "mac-studio".into(),
+                name: "Mac Studio".into(),
+                hostname: "studio.local".into(),
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                backends: vec!["microvm".into(), "local".into()],
+                capabilities: vec!["apple_hv".into(), "inference:mlx".into()],
+                slot_limit: 2,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec!["100.64.0.12".into()],
+                disk_stats: json!({"available_bytes": 800_000_000_000_u64}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await;
+
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, checkpoint_branch) \
+             VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'chat', 'vesper/checkpoints/run-1') \
+             RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        // Turn 1 requires vm:mac + microvm: Linux (8 slots) must be skipped; mac-laptop (4 free slots)
+        // beats mac-studio (2 free slots) on slot headroom.
+        let turn_1: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 1, 'comment', 'build mac app', 'pending') RETURNING id",
+        )
+        .bind(run_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let mac_reqs = NodeScheduleRequirements::new()
+            .with_backend("microvm")
+            .with_capability("vm:mac");
+
+        let claimed_1 = claim_turn_for_eligible_node(pool, &mac_reqs, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed_1.turn.id, turn_1);
+        assert_eq!(claimed_1.decision.node.id, "mac-laptop");
+        assert_eq!(claimed_1.decision.node.active_slots, 1);
+        assert!(!claimed_1.decision.warm_affinity);
+        assert!(!claimed_1.decision.hydrate_from_checkpoint);
+        assert_eq!(claimed_1.decision.failover_from_node_id, None);
+
+        // Finish turn 1 and cordon mac-laptop: Turn 2 must stay sticky on cordoned mac-laptop.
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn_1)
+            .execute(pool)
+            .await
+            .unwrap();
+        release_node_turn_slot(pool, "mac-laptop").await.unwrap();
+        set_node_admin_state(pool, ws, "mac-laptop", "cordoned")
+            .await
+            .unwrap();
+
+        let turn_2: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 2, 'comment', 'warm follow-up', 'pending') RETURNING id",
+        )
+        .bind(run_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let claimed_2 = claim_turn_for_eligible_node(pool, &mac_reqs, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed_2.turn.id, turn_2);
+        assert_eq!(claimed_2.decision.node.id, "mac-laptop");
+        assert!(claimed_2.decision.warm_affinity);
+        assert!(!claimed_2.decision.hydrate_from_checkpoint);
+
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn_2)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        // Unplug mac-laptop (ac_only = true, power_state = "battery") and restore state = active:
+        // Turn 3 must cold-failover to mac-studio with hydrate_from_checkpoint == true!
+        set_node_admin_state(pool, ws, "mac-laptop", "active")
+            .await
+            .unwrap();
+        record_node_heartbeat(
+            pool,
+            "mac-laptop",
+            &NodeHeartbeatUpdate {
+                active_slots: 0,
+                power_state: Some("battery".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let turn_3: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 3, 'comment', 'continue on ac peer', 'pending') RETURNING id",
+        )
+        .bind(run_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let claimed_3 = claim_turn_for_eligible_node(pool, &mac_reqs, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed_3.turn.id, turn_3);
+        assert_eq!(claimed_3.decision.node.id, "mac-studio");
+        assert!(!claimed_3.decision.warm_affinity);
+        assert!(claimed_3.decision.hydrate_from_checkpoint);
+        assert_eq!(
+            claimed_3.decision.failover_from_node_id.as_deref(),
+            Some("mac-laptop")
+        );
+
+        let stored_assigned: Option<String> =
+            sqlx::query_scalar("SELECT assigned_node_id FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_assigned.as_deref(), Some("mac-studio"));
+
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn_3)
+            .execute(pool)
+            .await
+            .unwrap();
+        release_node_turn_slot(pool, "mac-studio").await.unwrap();
+
+        // Put mac-laptop back on AC, then drain mac-studio: Turn 4 must fail over back to mac-laptop!
+        record_node_heartbeat(
+            pool,
+            "mac-laptop",
+            &NodeHeartbeatUpdate {
+                active_slots: 0,
+                power_state: Some("ac".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        set_node_admin_state(pool, ws, "mac-studio", "draining")
+            .await
+            .unwrap();
+
+        let decision_4 = select_runner_node_for_turn(pool, run_id, &mac_reqs)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision_4.node.id, "mac-laptop");
+        assert!(decision_4.hydrate_from_checkpoint);
+        assert_eq!(
+            decision_4.failover_from_node_id.as_deref(),
+            Some("mac-studio")
+        );
+
+        // Revoking mac-laptop leaves no eligible vm:mac nodes when mac-studio is draining.
+        revoke_runner_node(pool, ws, "mac-laptop").await.unwrap();
+        assert!(
+            select_runner_node_for_turn(pool, run_id, &mac_reqs)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        db.close().await;
+    }
+}

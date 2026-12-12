@@ -1,11 +1,10 @@
 //! DB-backed integration tests for Phase 0/1 chat, space, history, schedule,
-//! local model, and Step-Into-Run MCP tools registered in `tools::chat`.
+//! and local model MCP tools registered in `tools::chat`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -29,7 +28,6 @@ struct Harness {
     persona: Uuid,
     other_persona: Uuid,
     space: Uuid,
-    chat_id: Uuid,
     run_id: Uuid,
 }
 
@@ -118,7 +116,7 @@ impl Harness {
         .await
         .unwrap();
 
-        let chat_id: Uuid = sqlx::query_scalar(
+        let _: Uuid = sqlx::query_scalar(
             "INSERT INTO chat_sessions \
              (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id, space_id) \
              VALUES ($1, '', $2, $3, 'claude', 'sonnet', $4, 'running', $5, $6) \
@@ -153,7 +151,6 @@ impl Harness {
             persona,
             other_persona,
             space,
-            chat_id,
             run_id,
         })
     }
@@ -212,7 +209,6 @@ fn registry_has_expected_chat_tools_and_read_only_flags() {
         ("update_scheduled_task", false),
         ("delete_scheduled_task", false),
         ("list_local_models", true),
-        ("sync_workspace_edits", true),
         ("send_channel_notification", false),
     ];
     for (name, read_only) in expected {
@@ -573,54 +569,6 @@ async fn list_local_models_reports_providers_and_privacy_lock() {
     let models = res["models"].as_array().unwrap();
     assert_eq!(models.len(), 1);
     assert_eq!(models[0]["model_id"], "llama3.2");
-}
-
-#[tokio::test]
-async fn sync_workspace_edits_returns_stopped_then_handoff_state() {
-    let Some(h) = Harness::new().await else {
-        return;
-    };
-
-    // Before any /dev session exists.
-    let initial = h.call("sync_workspace_edits", json!({})).await.unwrap();
-    assert_eq!(initial["attached"], false);
-    assert_eq!(initial["state"], "stopped");
-    assert_eq!(initial["checkpoint_seq"], 0);
-    assert!(initial["edited_files"].as_array().unwrap().is_empty());
-    assert!(initial["note"].as_str().unwrap().contains("Step Into Run"));
-
-    // Insert a chat_dev_sessions row with edited files and handoff diff.
-    let now = Utc::now();
-    sqlx::query(
-        "INSERT INTO chat_dev_sessions \
-         (chat_id, workspace_id, user_id, run_id, repo_url, repo_dir, branch, state, \
-          base_sha, checkpoint_seq, edited_files, last_handoff_diff, last_handoff_at) \
-         VALUES ($1, $2, $3, $4, 'https://github.com/acme/demo', '/workspace/demo', 'feat/dev', \
-                 'attached', 'abc1234', 3, $5, $6, $7)",
-    )
-    .bind(h.chat_id)
-    .bind(h.ws)
-    .bind(h.user)
-    .bind(h.run_id)
-    .bind(json!([
-        {"path": "src/main.rs", "additions": 4, "deletions": 1, "status": "modified"}
-    ]))
-    .bind("--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n")
-    .bind(now)
-    .execute(&h.pool)
-    .await
-    .unwrap();
-
-    let after = h.call("sync_workspace_edits", json!({})).await.unwrap();
-    assert_eq!(after["attached"], true);
-    assert_eq!(after["state"], "attached");
-    assert_eq!(after["branch"], "feat/dev");
-    assert_eq!(after["base_sha"], "abc1234");
-    assert_eq!(after["checkpoint_seq"], 3);
-    assert_eq!(after["edited_files"].as_array().unwrap().len(), 1);
-    assert_eq!(after["edited_files"][0]["path"], "src/main.rs");
-    assert!(after["diff"].as_str().unwrap().contains("+new"));
-    assert!(after["last_handoff_at"].is_string());
 }
 
 #[tokio::test]

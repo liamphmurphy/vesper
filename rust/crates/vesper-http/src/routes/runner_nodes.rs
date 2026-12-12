@@ -1,0 +1,1801 @@
+//! Compute runner node enrollment, outbound WebSocket link (`/api/v1/runner-nodes/{ws,connect}`),
+//! and owner mesh management REST routes.
+
+use std::str::FromStr as _;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::{Extensions, HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use chrono::{DateTime, Utc};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+use vesper_db::identity::User;
+use vesper_db::models::RunnerNode;
+use vesper_db::runner_nodes::{
+    MintEnrollmentTokenParams, NodeHeartbeatUpdate, RUNNER_TOKEN_PREFIX, RedeemEnrollmentParams,
+    RunnerNodeError, authenticate_node_token, list_workspace_runner_nodes, mint_enrollment_token,
+    record_node_heartbeat, redeem_enrollment_token, revoke_runner_node, set_node_admin_state,
+    set_node_power_policy,
+};
+use vesper_proto::error::ErrorCode;
+use vesper_proto::runner_node::{
+    ClientFrame, NodeAdminState, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, ServerFrame,
+};
+use vesper_realtime::companion::{authenticate_device_token, is_owner_device_platform};
+use vesper_realtime::node_lease::{
+    CompleteNodeTurnInput, CompletedNodeTurn, ConnectedNodeSnapshot, NodeConnectionHandle,
+    NodeHeartbeatInput, NodeRegistration, OrphanedNodeTurn,
+};
+use vesper_runner::store::{chat as qchat, runner as qrunner, runs as qruns};
+
+use crate::error::{ApiError, json_response};
+use crate::middleware::{
+    CompanionAuth, companion_bearer_token, cross_origin_refused, cross_origin_write,
+};
+use crate::session::{session_token, valid_session};
+use crate::signin::SIGN_IN_MESSAGE;
+use crate::{AppState, acting_user};
+
+/// Alias WebSocket connection path alongside [`RUNNER_NODE_WS_PATH`].
+pub const RUNNER_NODE_CONNECT_PATH: &str = "/api/v1/runner-nodes/connect";
+
+const MAX_JSON_BODY_BYTES: usize = 64 * 1024;
+const MAX_ENROLLMENT_TTL_SECS: u64 = 7 * 24 * 3600;
+const TURN_EXECUTION_LEASE_SECS: i64 = 90;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/runner-nodes", get(handle_list_runner_nodes))
+        .route(
+            "/api/v1/runner-nodes/enrollment-tokens",
+            post(handle_mint_enrollment_token),
+        )
+        .route(RUNNER_NODE_ENROLL_PATH, post(handle_enroll_runner_node))
+        .route(RUNNER_NODE_WS_PATH, get(handle_runner_node_ws))
+        .route(RUNNER_NODE_CONNECT_PATH, get(handle_runner_node_ws))
+        .route(
+            "/api/v1/runner-nodes/{id}",
+            patch(handle_patch_runner_node).delete(handle_delete_runner_node),
+        )
+}
+
+fn default_slot_limit() -> i32 {
+    4
+}
+
+fn default_power_state() -> String {
+    "unknown".to_owned()
+}
+
+/// Request payload for `POST /api/v1/runner-nodes/enroll`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct EnrollNodeRequest {
+    #[serde(alias = "token")]
+    pub enrollment_token: Option<String>,
+    pub node_id: String,
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub backends: Vec<String>,
+    pub capabilities: Vec<String>,
+    #[serde(default = "default_slot_limit")]
+    pub slot_limit: i32,
+    #[serde(default = "default_power_state")]
+    pub power_state: String,
+    pub ac_only: bool,
+    pub tailscale_addrs: Vec<String>,
+    pub disk_stats: serde_json::Value,
+    pub version: String,
+}
+
+/// Response payload for `POST /api/v1/runner-nodes/enroll`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollNodeResponse {
+    pub node_id: String,
+    pub workspace_id: String,
+    pub node_token: String,
+    pub ws_url: String,
+    pub server_version: String,
+}
+
+/// Request payload for `POST /api/v1/runner-nodes/enrollment-tokens`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MintEnrollmentTokenRequest {
+    pub label: String,
+    pub ttl_secs: Option<u64>,
+}
+
+/// Response payload for `POST /api/v1/runner-nodes/enrollment-tokens`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MintEnrollmentTokenResponse {
+    pub id: String,
+    pub label: String,
+    pub enrollment_token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Request payload for `PATCH /api/v1/runner-nodes/{id}`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PatchRunnerNodeRequest {
+    pub state: Option<String>,
+    pub ac_only: Option<bool>,
+    pub grace_period_secs: Option<u64>,
+    pub reason: Option<String>,
+}
+
+/// Wire representation of an enrolled compute node enriched with live `NodeLeaseCoordinator` state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerNodeDto {
+    pub id: String,
+    pub node_id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub backends: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub slot_limit: i32,
+    pub active_slots: i32,
+    pub live_active_slots: u32,
+    pub connected: bool,
+    pub power_state: String,
+    pub ac_only: bool,
+    pub state: String,
+    pub tailscale_addrs: Vec<String>,
+    pub disk_stats: serde_json::Value,
+    pub version: String,
+    pub enrolled_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_heartbeat_at: Option<DateTime<Utc>>,
+}
+
+impl RunnerNodeDto {
+    fn from_row(row: RunnerNode, live: Option<&ConnectedNodeSnapshot>) -> Self {
+        let connected = live.is_some();
+        let live_active_slots = live.map_or(0, ConnectedNodeSnapshot::effective_active_slots);
+        let power_state = live.map_or_else(
+            || row.power_state.clone(),
+            |snap| snap.power_state.as_str().to_owned(),
+        );
+        let last_heartbeat_at = match (row.last_heartbeat_at, live.map(|s| s.last_heartbeat_at)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let node_id = row.id.clone();
+        Self {
+            id: row.id,
+            node_id,
+            workspace_id: row.workspace_id.to_string(),
+            name: row.name,
+            hostname: row.hostname,
+            os: row.os,
+            arch: row.arch,
+            backends: row.backends,
+            capabilities: row.capabilities,
+            slot_limit: row.slot_limit,
+            active_slots: row.active_slots,
+            live_active_slots,
+            connected,
+            power_state,
+            ac_only: row.ac_only,
+            state: row.state,
+            tailscale_addrs: row.tailscale_addrs,
+            disk_stats: row.disk_stats,
+            version: row.version,
+            enrolled_at: row.enrolled_at,
+            last_heartbeat_at,
+        }
+    }
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let prefix = raw.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("Bearer ") {
+        return None;
+    }
+    let token = raw.get(7..)?.trim();
+    (!token.is_empty()).then_some(token)
+}
+
+async fn load_local_user(pool: &PgPool) -> Result<User, ApiError> {
+    match vesper_db::identity::get_local_user(pool).await {
+        Ok(Some(user)) => Ok(user),
+        Ok(None) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::NoUser,
+            "no workspace user yet: restart the API to seed one",
+        )),
+        Err(err) => Err(ApiError::internal("local user lookup", err)),
+    }
+}
+
+/// Authenticates owner/admin REST endpoints under `/api/v1/runner-nodes*`.
+///
+/// Remember `/api/v1/runner-nodes/*` (with trailing slash) bypasses `middleware::signed_in`
+/// and `middleware::local_user` so node-facing `vre_`/`vrn_` routes don't require a browser
+/// session. This helper seamlessly authenticates:
+/// 1. `acting_user(&ext)` if middleware or a test already injected `User` (rejecting non-owner mobile companions),
+/// 2. `state.anonymous_api` (`VESPER_NO_SIGNIN=1`),
+/// 3. Owner-scoped `vcd_` device bearer tokens (`macos-owner` / `desktop-owner`),
+/// 4. Valid `vesper_session` browser cookies.
+async fn authenticate_owner_request(
+    state: &AppState,
+    method: &Method,
+    headers: &HeaderMap,
+    ext: &Extensions,
+) -> Result<User, ApiError> {
+    if cross_origin_write(method, headers) {
+        return Err(cross_origin_refused());
+    }
+
+    if let Ok(user) = acting_user(ext) {
+        if ext.get::<CompanionAuth>().is_some_and(|c| !c.owner_scope) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "companion devices are not permitted to access this endpoint",
+            ));
+        }
+        return Ok(user.clone());
+    }
+
+    if state.anonymous_api {
+        return load_local_user(&state.pool).await;
+    }
+
+    if let Some(bearer) = companion_bearer_token(headers) {
+        let dev = authenticate_device_token(&state.pool, &bearer)
+            .await
+            .map_err(|e| ApiError::internal("companion device token lookup", e))?;
+        let Some(dev) = dev else {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthenticated,
+                "paired device token is invalid or revoked",
+            ));
+        };
+        if !is_owner_device_platform(&dev.platform) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "companion devices are not permitted to access this endpoint",
+            ));
+        }
+        return load_local_user(&state.pool).await;
+    }
+
+    let cookie_tok = session_token(headers);
+    match valid_session(&state.pool, &cookie_tok).await {
+        Ok(true) => load_local_user(&state.pool).await,
+        Ok(false) => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            SIGN_IN_MESSAGE,
+        )),
+        Err(err) => Err(ApiError::internal("browser session lookup", err)),
+    }
+}
+
+async fn read_json_body<T: serde::de::DeserializeOwned + Default>(
+    body: Body,
+    allow_empty_default: bool,
+) -> Result<T, ApiError> {
+    let bytes = to_bytes(body, MAX_JSON_BODY_BYTES).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "request body is too large or unreadable",
+        )
+    })?;
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        if allow_empty_default {
+            return Ok(T::default());
+        }
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "request body must be valid JSON",
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(|err| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("invalid JSON body: {err}"),
+        )
+    })
+}
+
+fn public_ws_url(public_url: &str) -> String {
+    let base = public_url.trim().trim_end_matches('/');
+    if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}{RUNNER_NODE_WS_PATH}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}{RUNNER_NODE_WS_PATH}")
+    } else if base.starts_with("wss://") || base.starts_with("ws://") {
+        format!("{base}{RUNNER_NODE_WS_PATH}")
+    } else {
+        format!("ws://{base}{RUNNER_NODE_WS_PATH}")
+    }
+}
+
+fn map_runner_node_error(what: &str, err: RunnerNodeError) -> ApiError {
+    match err {
+        RunnerNodeError::InvalidEnrollmentToken => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            "invalid, expired, or already redeemed enrollment token",
+        ),
+        RunnerNodeError::InvalidNodeId(reason) => {
+            if reason.contains("another workspace") {
+                ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, reason)
+            } else {
+                ApiError::with_field(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::Invalid,
+                    reason,
+                    "node_id",
+                )
+            }
+        }
+        RunnerNodeError::InvalidField { field, reason } => ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            reason,
+            field,
+        ),
+        other => ApiError::internal(what, other),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Owner / Admin REST handlers
+// ---------------------------------------------------------------------------
+
+async fn handle_list_runner_nodes(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Result<Response, ApiError> {
+    let user = authenticate_owner_request(&state, &method, &headers, &ext).await?;
+    let rows = list_workspace_runner_nodes(&state.pool, user.workspace_id)
+        .await
+        .map_err(|e| ApiError::internal("list workspace runner nodes", e))?;
+
+    let live_map: std::collections::HashMap<String, ConnectedNodeSnapshot> = state
+        .node_leases
+        .connected_nodes(user.workspace_id)
+        .into_iter()
+        .map(|s| (s.node_id.clone(), s))
+        .collect();
+
+    let nodes: Vec<RunnerNodeDto> = rows
+        .into_iter()
+        .map(|row| {
+            let live = live_map.get(&row.id);
+            RunnerNodeDto::from_row(row, live)
+        })
+        .collect();
+
+    Ok(json_response(StatusCode::OK, &json!({ "nodes": nodes })))
+}
+
+async fn handle_mint_enrollment_token(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    ext: Extensions,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let user = authenticate_owner_request(&state, &method, &headers, &ext).await?;
+    let req: MintEnrollmentTokenRequest = read_json_body(body, true).await?;
+
+    let ttl = match req.ttl_secs {
+        Some(0) => {
+            return Err(ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                "ttl_secs must be greater than 0",
+                "ttl_secs",
+            ));
+        }
+        Some(s) if s > MAX_ENROLLMENT_TTL_SECS => {
+            return Err(ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                "ttl_secs exceeds maximum 7-day enrollment window",
+                "ttl_secs",
+            ));
+        }
+        Some(s) => Some(Duration::from_secs(s)),
+        None => None,
+    };
+
+    let minted = mint_enrollment_token(
+        &state.pool,
+        &MintEnrollmentTokenParams {
+            workspace_id: user.workspace_id,
+            created_by_user_id: Some(user.id),
+            label: req.label,
+            ttl,
+        },
+    )
+    .await
+    .map_err(|e| map_runner_node_error("mint enrollment token", e))?;
+
+    Ok(json_response(
+        StatusCode::CREATED,
+        &MintEnrollmentTokenResponse {
+            id: minted.record.id.to_string(),
+            label: minted.record.label,
+            enrollment_token: minted.plaintext_token,
+            expires_at: minted.record.expires_at,
+        },
+    ))
+}
+
+async fn handle_patch_runner_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    ext: Extensions,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let node_id = id.trim().to_owned();
+    if node_id.is_empty() {
+        return Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "node id is required",
+            "id",
+        ));
+    }
+    let req: PatchRunnerNodeRequest = read_json_body(body, false).await?;
+    if req.state.is_none() && req.ac_only.is_none() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "at least one of 'state' or 'ac_only' must be provided",
+        ));
+    }
+
+    let parsed_state = match req.state.as_deref() {
+        Some(raw) => Some(NodeAdminState::from_str(raw).map_err(|msg| {
+            ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                msg,
+                "state",
+            )
+        })?),
+        None => None,
+    };
+
+    // Allow a node to cordon/drain itself with its own `vrn_…` bearer credential
+    // (for `vesper runner drain`), otherwise require owner authentication.
+    let workspace_id = if let Some(bearer) = extract_bearer_token(&headers)
+        && bearer.starts_with(RUNNER_TOKEN_PREFIX)
+    {
+        let authed = authenticate_node_token(&state.pool, bearer)
+            .await
+            .map_err(|e| ApiError::internal("authenticate runner node token", e))?
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorCode::Unauthenticated,
+                    "invalid or revoked runner node token",
+                )
+            })?;
+        let self_drain_only = authed.id == node_id
+            && req.ac_only.is_none()
+            && matches!(
+                parsed_state,
+                Some(NodeAdminState::Cordoned | NodeAdminState::Draining)
+            );
+        if !self_drain_only {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "runner node tokens may only cordon or drain their own node",
+            ));
+        }
+        authed.workspace_id
+    } else {
+        authenticate_owner_request(&state, &method, &headers, &ext)
+            .await?
+            .workspace_id
+    };
+
+    let mut updated_row: Option<RunnerNode> = None;
+    if let Some(admin_state) = parsed_state {
+        let row = set_node_admin_state(&state.pool, workspace_id, &node_id, admin_state.as_str())
+            .await
+            .map_err(|e| map_runner_node_error("set runner node admin state", e))?;
+        let Some(row) = row else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "runner node not found",
+            ));
+        };
+        updated_row = Some(row);
+    }
+
+    if let Some(ac_only) = req.ac_only {
+        let row = set_node_power_policy(&state.pool, workspace_id, &node_id, ac_only)
+            .await
+            .map_err(|e| ApiError::internal("set runner node power policy", e))?;
+        let Some(row) = row else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "runner node not found",
+            ));
+        };
+        updated_row = Some(row);
+    }
+
+    let Some(row) = updated_row else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "runner node not found",
+        ));
+    };
+
+    state
+        .node_leases
+        .update_node_policy(&node_id, parsed_state, req.ac_only);
+
+    if let Some(admin_state) = parsed_state
+        && matches!(
+            admin_state,
+            NodeAdminState::Cordoned | NodeAdminState::Draining
+        )
+    {
+        let _ = state
+            .node_leases
+            .send_drain(&node_id, admin_state, req.grace_period_secs, req.reason)
+            .await;
+    }
+
+    let live = state.node_leases.connected_node(&node_id);
+    Ok(json_response(
+        StatusCode::OK,
+        &RunnerNodeDto::from_row(row, live.as_ref()),
+    ))
+}
+
+async fn handle_delete_runner_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Result<Response, ApiError> {
+    let user = authenticate_owner_request(&state, &method, &headers, &ext).await?;
+    let node_id = id.trim();
+    if node_id.is_empty() {
+        return Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "node id is required",
+            "id",
+        ));
+    }
+
+    let revoked = revoke_runner_node(&state.pool, user.workspace_id, node_id)
+        .await
+        .map_err(|e| ApiError::internal("revoke runner node", e))?;
+    if revoked.is_none() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "runner node not found",
+        ));
+    }
+
+    let _ = state
+        .node_leases
+        .send_drain(
+            node_id,
+            NodeAdminState::Draining,
+            Some(0),
+            Some("node revoked".to_owned()),
+        )
+        .await;
+    let orphaned = state.node_leases.unregister_node(node_id);
+    requeue_orphaned_turns(&state.pool, &orphaned).await;
+
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Node-facing enrollment & WebSocket handlers
+// ---------------------------------------------------------------------------
+
+async fn handle_enroll_runner_node(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let req: EnrollNodeRequest = read_json_body(body, false).await?;
+    let token = req
+        .enrollment_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| extract_bearer_token(&headers))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthenticated,
+                "missing runner enrollment token",
+            )
+        })?;
+
+    let redeemed = redeem_enrollment_token(
+        &state.pool,
+        token,
+        &RedeemEnrollmentParams {
+            node_id: req.node_id,
+            name: req.name,
+            hostname: req.hostname,
+            os: req.os,
+            arch: req.arch,
+            backends: req.backends,
+            capabilities: req.capabilities,
+            slot_limit: req.slot_limit,
+            power_state: req.power_state,
+            ac_only: req.ac_only,
+            tailscale_addrs: req.tailscale_addrs,
+            disk_stats: req.disk_stats,
+            version: req.version,
+        },
+    )
+    .await
+    .map_err(|e| map_runner_node_error("redeem enrollment token", e))?;
+
+    Ok(json_response(
+        StatusCode::CREATED,
+        &EnrollNodeResponse {
+            node_id: redeemed.node.id,
+            workspace_id: redeemed.node.workspace_id.to_string(),
+            node_token: redeemed.node_token,
+            ws_url: public_ws_url(&state.public_url),
+            server_version: state.version.to_string(),
+        },
+    ))
+}
+
+async fn handle_runner_node_ws(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            "missing runner node bearer token",
+        ));
+    };
+
+    let node = authenticate_node_token(&state.pool, token)
+        .await
+        .map_err(|e| ApiError::internal("authenticate runner node token", e))?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthenticated,
+                "invalid or revoked runner node token",
+            )
+        })?;
+
+    Ok(ws.on_upgrade(move |socket| run_node_ws_session(socket, node, state)))
+}
+
+async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppState) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+
+    let Some(handle) = await_node_hello(&mut ws_tx, &mut ws_rx, &db_node, &state).await else {
+        return;
+    };
+
+    if !handle.orphaned_turns.is_empty() {
+        requeue_orphaned_turns(&state.pool, &handle.orphaned_turns).await;
+    }
+
+    let connection_id = handle.connection_id;
+    let node_id = handle.node_id;
+    let mut outbound_rx = handle.rx;
+
+    loop {
+        tokio::select! {
+            maybe_out = outbound_rx.recv() => {
+                let Some(frame) = maybe_out else {
+                    let _ = close_ws(&mut ws_tx, 1000, "session closed").await;
+                    break;
+                };
+                if send_server_frame(&mut ws_tx, &frame).await.is_err() {
+                    break;
+                }
+            }
+            maybe_in = ws_rx.next() => {
+                match maybe_in {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if ws_tx.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Binary(bytes))) => {
+                        tracing::debug!(
+                            node_id = %node_id,
+                            len = bytes.len(),
+                            "received binary tunnel frame from runner node"
+                        );
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        if !handle_node_text_frame(&mut ws_tx, &node_id, &state, text.as_str()).await {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let orphaned = state
+        .node_leases
+        .unregister_connection(&node_id, connection_id);
+    if !orphaned.is_empty() {
+        tracing::warn!(
+            node_id = %node_id,
+            orphaned_count = orphaned.len(),
+            "runner node disconnected with active turn leases; requeuing"
+        );
+        requeue_orphaned_turns(&state.pool, &orphaned).await;
+    }
+    let _ = record_node_heartbeat(
+        &state.pool,
+        &node_id,
+        &NodeHeartbeatUpdate {
+            active_slots: 0,
+            ..NodeHeartbeatUpdate::default()
+        },
+    )
+    .await;
+}
+
+async fn await_node_hello(
+    ws_tx: &mut SplitSink<WebSocket, Message>,
+    ws_rx: &mut SplitStream<WebSocket>,
+    db_node: &RunnerNode,
+    state: &AppState,
+) -> Option<NodeConnectionHandle> {
+    while let Some(msg) = ws_rx.next().await {
+        match msg {
+            Err(_) | Ok(Message::Close(_)) => return None,
+            Ok(Message::Ping(payload)) => {
+                if ws_tx.send(Message::Pong(payload)).await.is_err() {
+                    return None;
+                }
+            }
+            Ok(Message::Pong(_) | Message::Binary(_)) => {}
+            Ok(Message::Text(text)) => {
+                let frame: ClientFrame = match serde_json::from_str(text.as_str()) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        tracing::warn!(node_id = %db_node.id, %err, "invalid NodeHello JSON");
+                        let _ = close_ws(ws_tx, 1008, "invalid frame").await;
+                        return None;
+                    }
+                };
+
+                let admin_state = NodeAdminState::from_str(&db_node.state).unwrap_or_default();
+                let reg = match NodeRegistration::from_hello(
+                    db_node.workspace_id,
+                    admin_state,
+                    db_node.ac_only,
+                    &frame,
+                ) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        tracing::warn!(node_id = %db_node.id, %err, "rejected NodeHello");
+                        let _ = close_ws(ws_tx, 1008, "invalid node_hello").await;
+                        return None;
+                    }
+                };
+
+                if reg.node_id != db_node.id {
+                    tracing::warn!(
+                        expected = %db_node.id,
+                        actual = %reg.node_id,
+                        "runner node_hello node_id mismatch"
+                    );
+                    let _ = close_ws(ws_tx, 1008, "node_id mismatch").await;
+                    return None;
+                }
+
+                let hb_update = NodeHeartbeatUpdate {
+                    active_slots: i32::try_from(reg.active_slots).unwrap_or(i32::MAX),
+                    slot_limit: Some(i32::try_from(reg.slot_limit).unwrap_or(i32::MAX)),
+                    power_state: Some(reg.power_state.as_str().to_owned()),
+                    ac_only: None,
+                    backends: Some(reg.backends.clone()),
+                    capabilities: Some(reg.capabilities.clone()),
+                    tailscale_addrs: Some(reg.tailscale_addrs.clone()),
+                    disk_stats: serde_json::to_value(&reg.disk_stats).ok(),
+                    version: (!reg.version.is_empty()).then(|| reg.version.clone()),
+                };
+                match record_node_heartbeat(&state.pool, &db_node.id, &hb_update).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        let _ = close_ws(ws_tx, 1008, "node revoked").await;
+                        return None;
+                    }
+                    Err(err) => {
+                        tracing::warn!(node_id = %db_node.id, %err, "record initial node heartbeat");
+                    }
+                }
+
+                let handle = match state.node_leases.register_node(reg) {
+                    Ok(h) => h,
+                    Err(err) => {
+                        tracing::warn!(node_id = %db_node.id, %err, "register_node failed");
+                        let _ = close_ws(ws_tx, 1008, "registration failed").await;
+                        return None;
+                    }
+                };
+
+                if send_server_frame(ws_tx, &handle.welcome).await.is_err() {
+                    state
+                        .node_leases
+                        .unregister_connection(&db_node.id, handle.connection_id);
+                    return None;
+                }
+                return Some(handle);
+            }
+        }
+    }
+    None
+}
+
+/// Processes a single JSON `ClientFrame` after `NodeHello`. Returns `false` if the
+/// WebSocket session should terminate.
+async fn handle_node_text_frame(
+    ws_tx: &mut SplitSink<WebSocket, Message>,
+    authed_node_id: &str,
+    state: &AppState,
+    text: &str,
+) -> bool {
+    let frame: ClientFrame = match serde_json::from_str(text) {
+        Ok(f) => f,
+        Err(err) => {
+            tracing::warn!(node_id = %authed_node_id, %err, "malformed runner node frame");
+            let _ = close_ws(ws_tx, 1008, "invalid frame").await;
+            return false;
+        }
+    };
+
+    match frame {
+        ClientFrame::NodeHello { .. } => {
+            let _ = close_ws(ws_tx, 1008, "duplicate node_hello").await;
+            false
+        }
+        ClientFrame::Heartbeat {
+            node_id: _,
+            active_slots,
+            slot_limit,
+            power_state,
+            ac_only,
+            disk_stats,
+            running_turn_ids,
+            tailscale_addrs,
+        } => {
+            let db_update = NodeHeartbeatUpdate {
+                active_slots: i32::try_from(active_slots).unwrap_or(i32::MAX),
+                slot_limit: Some(i32::try_from(slot_limit).unwrap_or(i32::MAX)),
+                power_state: Some(power_state.as_str().to_owned()),
+                ac_only: None,
+                backends: None,
+                capabilities: None,
+                tailscale_addrs: (!tailscale_addrs.is_empty()).then(|| tailscale_addrs.clone()),
+                disk_stats: serde_json::to_value(&disk_stats).ok(),
+                version: None,
+            };
+            match record_node_heartbeat(&state.pool, authed_node_id, &db_update).await {
+                Ok(Some(fresh_row)) => {
+                    let db_state = NodeAdminState::from_str(&fresh_row.state).ok();
+                    state.node_leases.update_node_policy(
+                        authed_node_id,
+                        db_state,
+                        Some(fresh_row.ac_only),
+                    );
+                }
+                Ok(None) => {
+                    let _ = close_ws(ws_tx, 1008, "node revoked").await;
+                    return false;
+                }
+                Err(err) => {
+                    tracing::warn!(node_id = %authed_node_id, %err, "record node heartbeat");
+                }
+            }
+
+            renew_running_turn_ttls(&state.pool, &running_turn_ids).await;
+
+            match state.node_leases.handle_heartbeat(NodeHeartbeatInput {
+                node_id: authed_node_id.to_owned(),
+                active_slots,
+                slot_limit,
+                power_state,
+                ac_only,
+                disk_stats,
+                running_turn_ids,
+                tailscale_addrs,
+            }) {
+                Ok(ack) => send_server_frame(ws_tx, &ack).await.is_ok(),
+                Err(_) => false,
+            }
+        }
+        ClientFrame::LeaseAccept {
+            turn_id,
+            run_id,
+            lease_id,
+        } => {
+            if let Err(err) =
+                state
+                    .node_leases
+                    .handle_lease_accept(authed_node_id, &turn_id, &run_id, &lease_id)
+            {
+                tracing::warn!(node_id = %authed_node_id, %turn_id, %err, "lease_accept rejected");
+                return true;
+            }
+            if let Ok(run_uuid) = Uuid::parse_str(&run_id) {
+                let _ = qrunner::set_run_assigned_node(&state.pool, run_uuid, Some(authed_node_id))
+                    .await;
+                let _ = sqlx::query(
+                    "UPDATE runs SET state = 'running', runner_id = $2, updated_at = now() \
+                     WHERE id = $1 AND state IN ('queued', 'starting')",
+                )
+                .bind(run_uuid)
+                .bind(authed_node_id)
+                .execute(&state.pool)
+                .await;
+            }
+            renew_running_turn_ttls(&state.pool, std::slice::from_ref(&turn_id)).await;
+            true
+        }
+        ClientFrame::LeaseReject {
+            turn_id,
+            run_id,
+            lease_id,
+            reason,
+            retryable,
+        } => {
+            match state.node_leases.handle_lease_reject(
+                authed_node_id,
+                &turn_id,
+                &run_id,
+                &lease_id,
+                reason,
+                retryable,
+            ) {
+                Ok(rejected) => {
+                    persist_lease_rejection(&state.pool, &rejected).await;
+                }
+                Err(err) => {
+                    tracing::warn!(node_id = %authed_node_id, %turn_id, %err, "lease_reject ignored");
+                }
+            }
+            true
+        }
+        ClientFrame::TurnEvents {
+            turn_id,
+            lease_id,
+            batch_seq,
+            items,
+        } => {
+            let ack = state
+                .node_leases
+                .handle_turn_events(&state.hub, &turn_id, &lease_id, batch_seq, &items);
+            send_server_frame(ws_tx, &ack).await.is_ok()
+        }
+        ClientFrame::TurnCheckpoint {
+            turn_id,
+            run_id,
+            lease_id,
+            checkpoint_branch,
+            commit_sha,
+            error,
+        } => {
+            if let Ok(cp) = state.node_leases.handle_turn_checkpoint(
+                authed_node_id,
+                &turn_id,
+                &run_id,
+                &lease_id,
+                checkpoint_branch,
+                commit_sha,
+                error,
+            ) && let Ok(run_uuid) = Uuid::parse_str(&cp.run_id)
+            {
+                if let Some(err_msg) = cp.error.as_deref().filter(|s| !s.is_empty()) {
+                    let _ = qrunner::set_run_checkpoint_error(&state.pool, Some(err_msg), run_uuid)
+                        .await;
+                } else if cp.checkpoint_branch.is_some() {
+                    let _ = qrunner::set_run_checkpoint(
+                        &state.pool,
+                        cp.checkpoint_branch.as_deref(),
+                        run_uuid,
+                    )
+                    .await;
+                }
+            }
+            true
+        }
+        ClientFrame::TurnComplete {
+            turn_id,
+            run_id,
+            lease_id,
+            session_id,
+            exit_code,
+            usage,
+            final_text,
+            checkpoint_branch,
+            error,
+        } => {
+            match state.node_leases.handle_turn_complete(
+                Some(&state.hub),
+                CompleteNodeTurnInput {
+                    node_id: authed_node_id.to_owned(),
+                    turn_id,
+                    run_id,
+                    lease_id,
+                    session_id,
+                    exit_code,
+                    usage,
+                    final_text,
+                    checkpoint_branch,
+                    error,
+                },
+            ) {
+                Ok(settled) => {
+                    persist_turn_completion(&state.pool, &settled).await;
+                }
+                Err(err) => {
+                    tracing::warn!(node_id = %authed_node_id, %err, "turn_complete ignored");
+                }
+            }
+            true
+        }
+        ClientFrame::WorkloadStatus {
+            workload_id,
+            kind,
+            state: wl_state,
+            ..
+        } => {
+            tracing::debug!(
+                node_id = %authed_node_id,
+                %workload_id,
+                ?kind,
+                ?wl_state,
+                "runner node workload status"
+            );
+            true
+        }
+        ClientFrame::TunnelOpenAck {
+            tunnel_id,
+            accepted,
+            error,
+        } => {
+            tracing::debug!(
+                node_id = %authed_node_id,
+                %tunnel_id,
+                accepted,
+                ?error,
+                "runner node tunnel_open_ack"
+            );
+            true
+        }
+        ClientFrame::TunnelClose(close) => {
+            tracing::debug!(
+                node_id = %authed_node_id,
+                tunnel_id = %close.tunnel_id,
+                reason = ?close.reason,
+                "runner node tunnel_close"
+            );
+            true
+        }
+    }
+}
+
+async fn renew_running_turn_ttls(pool: &PgPool, turn_ids: &[String]) {
+    let uuids: Vec<Uuid> = turn_ids
+        .iter()
+        .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+        .collect();
+    if uuids.is_empty() {
+        return;
+    }
+    let expires_at = Utc::now() + chrono::Duration::seconds(TURN_EXECUTION_LEASE_SECS);
+    let _ = sqlx::query(
+        "UPDATE run_turns SET execution_expires_at = $2 \
+         WHERE id = ANY($1::uuid[]) AND status = 'running'",
+    )
+    .bind(&uuids)
+    .bind(expires_at)
+    .execute(pool)
+    .await;
+}
+
+async fn requeue_orphaned_turns(pool: &PgPool, orphaned: &[OrphanedNodeTurn]) {
+    for item in orphaned {
+        if let Ok(turn_uuid) = Uuid::parse_str(&item.turn_id) {
+            let _ = sqlx::query(
+                "UPDATE run_turns \
+                 SET status = 'pending', process_started_at = NULL, \
+                     execution_token = NULL, execution_expires_at = NULL \
+                 WHERE id = $1 AND status = 'running'",
+            )
+            .bind(turn_uuid)
+            .execute(pool)
+            .await;
+        }
+    }
+}
+
+async fn persist_lease_rejection(
+    pool: &PgPool,
+    rejected: &vesper_realtime::node_lease::RejectedNodeTurn,
+) {
+    let turn_uuid = Uuid::parse_str(&rejected.turn_id).ok();
+    let run_uuid = Uuid::parse_str(&rejected.run_id).ok();
+
+    if rejected.retryable {
+        if let Some(tid) = turn_uuid {
+            let _ = sqlx::query(
+                "UPDATE run_turns \
+                 SET status = 'pending', process_started_at = NULL, \
+                     execution_token = NULL, execution_expires_at = NULL \
+                 WHERE id = $1 AND status = 'running'",
+            )
+            .bind(tid)
+            .execute(pool)
+            .await;
+        }
+        if let Some(rid) = run_uuid {
+            let _ = qrunner::set_run_assigned_node(pool, rid, None).await;
+        }
+        return;
+    }
+
+    if let Some(tid) = turn_uuid {
+        let _ = qrunner::finish_turn(pool, tid, Some(1), None, &json!({})).await;
+    }
+    if let Some(rid) = run_uuid {
+        let _ = qruns::set_run_state(pool, rid, "failed", None, Some(&rejected.reason)).await;
+        if let Ok(Some(chat)) = qruns::chat_session_of_run(pool, rid).await {
+            let _ = qchat::set_chat_run_state(pool, chat.id, Some(rid), "idle").await;
+        }
+    }
+}
+
+async fn persist_turn_completion(pool: &PgPool, settled: &CompletedNodeTurn) {
+    let turn_uuid = Uuid::parse_str(&settled.turn_id).ok();
+    let mut run_uuid = Uuid::parse_str(&settled.run_id).ok();
+    if run_uuid.is_none()
+        && let Some(tid) = turn_uuid
+        && let Ok(Some(turn_row)) = qrunner::get_turn(pool, tid).await
+    {
+        run_uuid = Some(turn_row.run_id);
+    }
+
+    let usage_json = serde_json::to_value(&settled.usage).unwrap_or_else(|_| json!({}));
+    if let Some(tid) = turn_uuid {
+        let exit_code = settled
+            .exit_code
+            .or_else(|| Some(if settled.error.is_some() { 1 } else { 0 }));
+        let _ = qrunner::finish_turn(pool, tid, exit_code, None, &usage_json).await;
+    }
+
+    let Some(rid) = run_uuid else {
+        return;
+    };
+
+    if let Some(sid) = settled.session_id.as_deref().filter(|s| !s.is_empty()) {
+        let _ = qrunner::set_run_session(pool, rid, Some(sid)).await;
+    }
+    if let Some(branch) = settled
+        .checkpoint_branch
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        let _ = qrunner::set_run_checkpoint(pool, Some(branch), rid).await;
+    }
+
+    let cost_micros = (settled.usage.cost_usd * 1_000_000.0) as i64;
+    let _ = qruns::add_run_usage(
+        pool,
+        &qruns::AddRunUsageParams {
+            id: rid,
+            tool_calls: 0,
+            input_tokens: settled.usage.input_tokens,
+            output_tokens: settled.usage.output_tokens,
+            cost_usd_micros: cost_micros.max(0),
+            cost_source: (cost_micros > 0).then(|| "harness".to_owned()),
+        },
+    )
+    .await;
+
+    let chat = qruns::chat_session_of_run(pool, rid).await.ok().flatten();
+    let failed = settled
+        .error
+        .as_deref()
+        .is_some_and(|e| !e.trim().is_empty())
+        || settled.exit_code.is_some_and(|code| code != 0);
+
+    if !failed
+        && !settled.final_text.trim().is_empty()
+        && let Some(chat_row) = &chat
+    {
+        let _ = sqlx::query(
+            "INSERT INTO chat_messages (session_id, seq, role, body_md, harness, model, run_id, run_turn_id) \
+             SELECT $1, (SELECT coalesce(max(seq), 0) + 1 FROM chat_messages WHERE session_id = $1), \
+                    'assistant', $2, $3, $4, $5, $6 \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM chat_messages \
+                 WHERE session_id = $1 AND role = 'assistant' AND run_turn_id IS NOT DISTINCT FROM $6 \
+                   AND $6 IS NOT NULL \
+             )",
+        )
+        .bind(chat_row.id)
+        .bind(&settled.final_text)
+        .bind(&chat_row.harness)
+        .bind(&chat_row.model)
+        .bind(rid)
+        .bind(turn_uuid)
+        .execute(pool)
+        .await;
+    }
+
+    if failed {
+        let outcome = settled
+            .error
+            .as_deref()
+            .unwrap_or("runner node turn failed");
+        let _ = qruns::set_run_state(pool, rid, "failed", None, Some(outcome)).await;
+        if let Some(chat_row) = &chat {
+            let _ = qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "idle").await;
+        }
+        return;
+    }
+
+    let has_more_turns = qrunner::has_pending_turn(pool, rid).await.unwrap_or(false);
+    if has_more_turns {
+        let _ = qruns::set_run_state(pool, rid, "running", None, None).await;
+    } else if let Some(chat_row) = &chat {
+        let _ = qruns::set_run_state(pool, rid, "waiting", Some("human_reply"), None).await;
+        let _ = qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "idle").await;
+    } else {
+        let outcome =
+            (!settled.final_text.trim().is_empty()).then_some(settled.final_text.as_str());
+        let _ = qruns::set_run_state(pool, rid, "completed", None, outcome).await;
+    }
+}
+
+async fn send_server_frame(
+    ws_tx: &mut SplitSink<WebSocket, Message>,
+    frame: &ServerFrame,
+) -> Result<(), axum::Error> {
+    let raw = match serde_json::to_string(frame) {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::error!(%err, "serialize runner node ServerFrame");
+            return Ok(());
+        }
+    };
+    ws_tx.send(Message::Text(raw.into())).await
+}
+
+async fn close_ws(
+    ws_tx: &mut SplitSink<WebSocket, Message>,
+    code: u16,
+    reason: &'static str,
+) -> Result<(), axum::Error> {
+    ws_tx
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    use axum::http::Request;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tower::ServiceExt as _;
+    use vesper_core::blob;
+    use vesper_db::testdb::{self, TestDb};
+    use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
+    use vesper_proto::runner_node::{
+        NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
+        TurnEventItem,
+    };
+    use vesper_realtime::companion::mint_device_token;
+    use vesper_realtime::hub::Hub;
+    use vesper_runner::agents::store::{CreateAgentParams, create_agent};
+
+    use super::*;
+
+    struct TestApp {
+        db: TestDb,
+        state: AppState,
+        app: Router,
+        user: User,
+        _blob_dir: tempfile::TempDir,
+    }
+
+    async fn setup_test_app(anonymous_api: bool) -> Option<TestApp> {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return None,
+            Err(e) => panic!("{e}"),
+        };
+        vesper_db::seed::run(
+            &db.pool,
+            &vesper_db::seed::Options::default(),
+            vesper_core::auth::hash_password,
+        )
+        .await
+        .unwrap();
+        let user = vesper_db::identity::get_local_user(&db.pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let blob_dir = tempfile::tempdir().unwrap();
+        let blobs = Arc::new(blob::Store::with_dir(
+            blob_dir.path(),
+            vec!["artifacts".into(), "run-logs".into()],
+        ));
+        blobs.ensure_buckets().await.unwrap();
+
+        let mut state = AppState::new(db.pool.clone(), Hub::new(), blobs, "0.2.0-test")
+            .with_urls("http://127.0.0.1:8000", "http://127.0.0.1:8000");
+        state.anonymous_api = anonymous_api;
+        state.companion_enabled = true;
+        let app = crate::router(state.clone());
+        Some(TestApp {
+            db,
+            state,
+            app,
+            user,
+            _blob_dir: blob_dir,
+        })
+    }
+
+    async fn read_ws_frame(
+        stream: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> ServerFrame {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(3), stream.next())
+                .await
+                .expect("timed out waiting for ws frame")
+                .expect("ws stream ended")
+                .expect("ws error");
+            if let WsMsg::Text(t) = msg {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn public_ws_url_converts_http_and_https_cleanly() {
+        assert_eq!(
+            public_ws_url("http://localhost:8000/"),
+            "ws://localhost:8000/api/v1/runner-nodes/ws"
+        );
+        assert_eq!(
+            public_ws_url("https://vesper.tailnet.ts.net"),
+            "wss://vesper.tailnet.ts.net/api/v1/runner-nodes/ws"
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_auth_modes_enroll_ws_connect_patch_drain_and_revoke() {
+        let Some(env) = setup_test_app(false).await else {
+            return;
+        };
+
+        // 1. Unauthenticated owner calls are rejected with 401.
+        let unauth_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enrollment-tokens")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"label":"Mac Mini"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Non-owner mobile companion vcd_ token is rejected with 403 Forbidden.
+        let (_, ios_tok) = mint_device_token(&env.db.pool, env.user.id, "Liam iPhone", "ios")
+            .await
+            .unwrap();
+        let ios_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enrollment-tokens")
+                    .header(header::AUTHORIZATION, format!("Bearer {ios_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"label":"Blocked"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ios_resp.status(), StatusCode::FORBIDDEN);
+
+        // 3. Owner vcd_ token (`macos-owner`) mints a one-time `vre_…` enrollment code.
+        let (_, owner_tok) =
+            mint_device_token(&env.db.pool, env.user.id, "Liam Mac", "macos-owner")
+                .await
+                .unwrap();
+        let mint_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enrollment-tokens")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"label":"Studio Node","ttl_secs":600}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mint_resp.status(), StatusCode::CREATED);
+        let minted: MintEnrollmentTokenResponse =
+            serde_json::from_slice(&to_bytes(mint_resp.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+        assert!(minted.enrollment_token.starts_with("vre_"));
+        assert_eq!(minted.label, "Studio Node");
+
+        // 4. Redeem `vre_…` via POST /api/v1/runner-nodes/enroll -> 201 Created + `vrn_…`.
+        let enroll_body = json!({
+            "enrollment_token": minted.enrollment_token,
+            "node_id": "node-studio-1",
+            "name": "Studio M2",
+            "hostname": "studio.local",
+            "os": "macos",
+            "arch": "aarch64",
+            "backends": ["claude-code", "codex"],
+            "capabilities": ["apple_hv"],
+            "slot_limit": 4,
+            "power_state": "ac",
+            "ac_only": false
+        });
+        let enroll_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enroll")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(enroll_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(enroll_resp.status(), StatusCode::CREATED);
+        let enrolled: EnrollNodeResponse =
+            serde_json::from_slice(&to_bytes(enroll_resp.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(enrolled.node_id, "node-studio-1");
+        assert!(enrolled.node_token.starts_with("vrn_"));
+        assert_eq!(
+            enrolled.ws_url,
+            "ws://127.0.0.1:8000/api/v1/runner-nodes/ws"
+        );
+
+        // Replaying spent `vre_…` fails with 401.
+        let replay_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/runner-nodes/enroll")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(enroll_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 5. Boot real TCP listener to exercise WebSocket `/api/v1/runner-nodes/connect` alias,
+        // turn events, turn settlement, PATCH drain push, and DELETE revocation.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let app_for_server = env.app.clone();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_for_server).await;
+        });
+
+        let mut ws_req = format!("ws://{addr}/api/v1/runner-nodes/connect")
+            .into_client_request()
+            .unwrap();
+        ws_req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", enrolled.node_token).parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(ws_req).await.unwrap();
+
+        let hello = ClientFrame::NodeHello {
+            protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+            node_id: "node-studio-1".into(),
+            name: "Studio M2".into(),
+            hostname: "studio.local".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: vec!["claude-code".into()],
+            capabilities: vec!["apple_hv".into()],
+            slot_limit: 4,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            tailscale_addrs: vec!["100.64.0.2".into()],
+            disk_stats: NodeDiskStats::default(),
+            version: "0.2.0".into(),
+        };
+        ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::Welcome { ref node_id, .. } if node_id == "node-studio-1"
+        ));
+
+        // Create a managed run + running turn, assign via `node_leases`, and settle via `TurnComplete`.
+        let agent = create_agent(
+            &env.db.pool,
+            &CreateAgentParams {
+                workspace_id: env.user.workspace_id,
+                name: "MeshWorker".into(),
+                handle: "mesh-worker".into(),
+                color_index: 1,
+                role: "Worker".into(),
+                specialty: "Mesh".into(),
+                model: "claude-sonnet-4-6".into(),
+                status: "idle".into(),
+                kind: None,
+            },
+        )
+        .await
+        .unwrap();
+        let run = qruns::create_run(
+            &env.db.pool,
+            &qruns::CreateRunParams {
+                workspace_id: env.user.workspace_id,
+                agent_id: agent.id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: json!({}),
+                definition_version_id: None,
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4-6".into(),
+                purpose: "workflow".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let turn_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 1, 'start', 'Solve ticket', 'running') RETURNING id",
+        )
+        .bind(run.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+
+        let lease_id = env
+            .state
+            .node_leases
+            .assign_turn(
+                "node-studio-1",
+                PreparedTurnSpec {
+                    turn_id: turn_id.to_string(),
+                    run_id: run.id.to_string(),
+                    workspace_id: env.user.workspace_id.to_string(),
+                    seq: 1,
+                    backend: "claude-code".into(),
+                    prompt: "Solve ticket".into(),
+                    ..PreparedTurnSpec::default()
+                },
+                45,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::AssignTurn { .. }
+        ));
+
+        // Browser session cookie lists nodes -> sees `connected: true` and `live_active_slots: 1`.
+        let browser_tok = crate::session::new_session(&env.db.pool).await.unwrap();
+        let list_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/runner-nodes")
+                    .header(header::COOKIE, format!("vesper_session={browser_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(list_resp.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(list_json["nodes"][0]["connected"], true);
+        assert_eq!(list_json["nodes"][0]["live_active_slots"], 1);
+
+        // Send TurnEvents + TurnComplete over WS and verify DB settlement!
+        let ev_frame = ClientFrame::TurnEvents {
+            turn_id: turn_id.to_string(),
+            lease_id: lease_id.clone(),
+            batch_seq: 1,
+            items: vec![TurnEventItem::new(
+                1,
+                LocalTurnEvent::TextDelta {
+                    delta: "Working...".into(),
+                },
+            )],
+        };
+        ws.send(WsMsg::Text(
+            serde_json::to_string(&ev_frame).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::TurnEventsAck {
+                turn_id: turn_id.to_string(),
+                batch_seq: 1,
+                accepted: true,
+            }
+        );
+
+        let done_frame = ClientFrame::TurnComplete {
+            turn_id: turn_id.to_string(),
+            run_id: run.id.to_string(),
+            lease_id,
+            session_id: Some("sess-mesh-1".into()),
+            exit_code: Some(0),
+            usage: LocalTurnUsage {
+                input_tokens: 250,
+                output_tokens: 120,
+                cost_usd: 0.01,
+                ..LocalTurnUsage::default()
+            },
+            final_text: "Ticket solved cleanly.".into(),
+            checkpoint_branch: Some("vesper/cp/mesh-1".into()),
+            error: None,
+        };
+        ws.send(WsMsg::Text(
+            serde_json::to_string(&done_frame).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let updated = qruns::get_run(&env.db.pool, run.id, env.user.workspace_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if updated.state == "completed" {
+                    assert_eq!(updated.harness_session_id.as_deref(), Some("sess-mesh-1"));
+                    assert_eq!(
+                        updated.checkpoint_branch.as_deref(),
+                        Some("vesper/cp/mesh-1")
+                    );
+                    assert_eq!(updated.input_tokens, 250);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // PATCH /api/v1/runner-nodes/{id} updates DB state + pushes DrainNode to connected WS!
+        let patch_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri("/api/v1/runner-nodes/node-studio-1")
+                    .header(header::COOKIE, format!("vesper_session={browser_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"state":"cordoned","ac_only":true,"reason":"upgrading"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::DrainNode {
+                admin_state: NodeAdminState::Cordoned,
+                ..
+            }
+        ));
+
+        // DELETE /api/v1/runner-nodes/{id} revokes credential and disconnects node.
+        let del_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/v1/runner-nodes/node-studio-1")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+        assert!(!env.state.node_leases.is_node_connected("node-studio-1"));
+
+        server_task.abort();
+        env.db.close().await;
+    }
+}

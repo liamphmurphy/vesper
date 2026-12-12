@@ -17,7 +17,6 @@ pub mod chat_audio;
 pub mod chat_checklists;
 pub mod chat_classifiers;
 pub mod chat_compact;
-pub mod chat_dev_session;
 pub mod chat_edit;
 pub mod chat_followups;
 pub mod chat_fork;

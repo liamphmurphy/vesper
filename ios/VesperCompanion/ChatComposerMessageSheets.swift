@@ -85,12 +85,23 @@ struct ChatEditMessageSheet: View {
 // MARK: - Fork From Message
 
 /// Starts a new chat seeded with every message up to this one (desktop `ChatForkSheetView`).
+/// From an aside, `chatId` is the aside, `session` its parent and `asideTitle` the aside's title:
+/// the fork is a full chat seeded with the parent's conversation and the aside's exchange.
 struct ChatForkSheet: View {
     let connection: CompanionConnectionManager
     let chatId: String
     let session: API.ChatSession?
     let message: API.ChatMessage
+    let asideTitle: String?
     let onForked: (API.ChatSession) -> Void
+
+    /// Opens a chat a fork created.
+    static func open(_ created: API.ChatSession) {
+        AppRouter.shared.pendingChat = CompanionChatFilterLogic.NavigationTarget(
+            chatId: created.id,
+            initialTitle: created.title.isEmpty ? "Chat" : created.title
+        )
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
@@ -106,17 +117,23 @@ struct ChatForkSheet: View {
         chatId: String,
         session: API.ChatSession?,
         message: API.ChatMessage,
+        asideTitle: String? = nil,
         onForked: @escaping (API.ChatSession) -> Void
     ) {
         self.connection = connection
         self.chatId = chatId
         self.session = session
         self.message = message
+        self.asideTitle = asideTitle
         self.onForked = onForked
         let option = CompanionChatActionsLogic.forkBranchOption(session: session, message: message)
         branchOffered = option.offered
         _branchRepo = State(initialValue: option.defaultOn)
-        _title = State(initialValue: CompanionChatActionsLogic.forkDefaultTitle(chatTitle: session?.title ?? ""))
+        if let asideTitle {
+            _title = State(initialValue: CompanionChatActionsLogic.asideForkDefaultTitle(asideTitle: asideTitle))
+        } else {
+            _title = State(initialValue: CompanionChatActionsLogic.forkDefaultTitle(chatTitle: session?.title ?? ""))
+        }
     }
 
     var body: some View {
@@ -127,11 +144,13 @@ struct ChatForkSheet: View {
                 } header: {
                     Text("Title")
                 } footer: {
-                    Text("Starts a new independent conversation seeded with every message up to this point.")
+                    Text(asideTitle == nil
+                        ? "Starts a new independent conversation seeded with every message up to this point."
+                        : "Starts a new chat with full tools, seeded with the conversation up to this aside and the aside’s exchange.")
                 }
                 if branchOffered {
                     Section {
-                        Toggle("Branch repository from this turn", isOn: $branchRepo)
+                        Toggle(asideTitle == nil ? "Branch repository from this turn" : "Branch repository from before the aside", isOn: $branchRepo)
                         if branchRepo {
                             TextField("Branch name (optional)", text: $branchName)
                                 .textInputAutocapitalization(.never)
@@ -145,7 +164,7 @@ struct ChatForkSheet: View {
                     }
                 }
             }
-            .navigationTitle("Fork from Here")
+            .navigationTitle(asideTitle == nil ? "Fork from Here" : "Fork into New Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

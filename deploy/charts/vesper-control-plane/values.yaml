@@ -171,7 +171,7 @@ service:
 #   is enabled on ingress-nginx and an explicit `configuration-snippet` is needed)
 # - Unbuffered SSE on `/events`
 # - >= 3600s read/send/idle timeouts for SSE & WebSocket streams (`/events`,
-#   `/api/v1/runner-nodes/connect`, `/api/v1/chats/*/dev/ws`,
+#   `/api/v1/runner-nodes/connect`, `/api/v1/chats/*/local-runner`,
 #   `/api/v1/desktops/*/stream`)
 # - Unlimited / unbuffered streaming request bodies for large blob & backup
 #   uploads (`/api/v1/runner-nodes/blobs/*`, `/api/v1/instance/import/*`)

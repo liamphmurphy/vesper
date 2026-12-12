@@ -89,10 +89,6 @@ final class DesktopViewerTests: XCTestCase {
             dtPtyWsUrl(baseUrl: "http://127.0.0.1:8000", desktopId: "dt-1", cols: 120, rows: 36),
             "ws://127.0.0.1:8000/api/v1/desktops/dt-1/pty?cols=120&rows=36"
         )
-        XCTAssertEqual(
-            dtStepIntoRunDisplayWsUrl(terminalUrl: "ws://127.0.0.1:49100/ws?cols=120&rows=36"),
-            "ws://127.0.0.1:49100/display"
-        )
         let wanHello = dtEncodeClientHelloWithOptions(
             width: 1280,
             height: 800,
@@ -186,17 +182,5 @@ final class DesktopViewerTests: XCTestCase {
         )
         let timeoutErr: Error = APIError.timeout
         XCTAssertEqual(timeoutErr.localizedDescription, "Vesper didn't answer in time.")
-    }
-
-    func testStepIntoRunSyncCommandFormatting() {
-        let base = URL(string: "https://vesper.tailnet.ts.net:8443")!
-        XCTAssertEqual(
-            DevTerminalLogic.syncCommand(base: base, port: 4102, chatId: "chat-abc"),
-            "vesper sync --url https://vesper.tailnet.ts.net:4102 --dir ."
-        )
-        XCTAssertEqual(
-            DevTerminalLogic.syncCommand(base: base, port: nil, chatId: "chat-abc"),
-            "vesper sync --api-url https://vesper.tailnet.ts.net:8443 --chat chat-abc --attach --dir ."
-        )
     }
 }

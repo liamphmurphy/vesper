@@ -643,7 +643,6 @@ async fn summary_loads_chats_and_pending_pushes() {
     let s = svc.summary(ws, user, "Liam", LENS_ALL, now).await.unwrap();
     assert_eq!(s.counts.active_runs, 1);
     assert_eq!(s.active_runs[0].branch, "feat/x");
-    assert!(s.active_runs[0].step_into_run_available);
     assert_eq!(s.recent_coding_chats[0].repo_label, "feat/x");
     assert_eq!(s.recent_coding_chats[0].chat_id, chat);
 

@@ -4,7 +4,61 @@ import SwiftTerm
 import SwiftUI
 import VesperCore
 
-/// Secure Keyboard Entry, as Terminal.app has it: while it's on and a Dev terminal has the keyboard,
+/// The terminal session behind Desktop VM terminals: the emulator view and its PTY socket.
+@MainActor
+@Observable
+final class DevTerminalModel {
+    var connection: DevTerminalLogic.Connection = .disconnected
+
+    @ObservationIgnored private(set) weak var view: DevTerminalNSView?
+    @ObservationIgnored let socket = DevTerminalConnection()
+
+    init() {
+        socket.onStateChange = { [weak self] state in self?.socketChanged(state) }
+        socket.onOutput = { [weak self] bytes in self?.view?.output(bytes) }
+    }
+
+    /// Attaches to a unified Desktop/Workspace VM's authenticated PTY WebSocket
+    /// (`/api/v1/desktops/{id}/pty`).
+    func attach(_ view: DevTerminalNSView, desktopId: String, client: APIClient?) {
+        self.view = view
+        guard let client else { return }
+        let size = view.size
+        let cols = UInt16(max(20, min(size.cols, 600)))
+        let rows = UInt16(max(8, min(size.rows, 200)))
+        guard let urlStr = dtPtyWsUrl(
+            baseUrl: client.baseURL.absoluteString,
+            desktopId: desktopId,
+            cols: cols,
+            rows: rows
+        ), let url = URL(string: urlStr) else {
+            return
+        }
+        socket.connect(url: url, origin: DevTerminalLogic.origin(of: client.baseURL), client: client)
+    }
+
+    func detach(_ view: DevTerminalNSView) {
+        guard self.view === view else { return }
+        socket.close()
+        self.view = nil
+    }
+
+    func focus() {
+        guard let view else { return }
+        view.window?.makeFirstResponder(view)
+    }
+
+    private func socketChanged(_ state: DevTerminalLogic.Connection) {
+        connection = state
+        // As the web's onopen: the PTY starts at the URL's size, so send the laid-out size and focus.
+        if state == .connected, let size = view?.size {
+            socket.resize(cols: size.cols, rows: size.rows)
+            focus()
+        }
+    }
+}
+
+/// Secure Keyboard Entry, as Terminal.app has it: while it's on and a terminal has the keyboard,
 /// macOS keeps other processes from reading keystrokes (`EnableSecureEventInput`). The choice is
 /// remembered in the app's defaults and toggled from the Vesper menu or the screen's title menu.
 @MainActor
@@ -175,26 +229,12 @@ final class DevTerminalNSView: TerminalView {
     }
 }
 
-/// Hosts the SwiftTerm view; a new `id` (port, desktop PTY URL, or Reconnect) makes a fresh emulator and socket.
+/// Hosts the SwiftTerm view; a new `id` (desktop PTY URL or Reconnect) makes a fresh emulator and socket.
 struct DevTerminalRepresentable: NSViewRepresentable {
     let model: DevTerminalModel
-    let port: Int?
-    let desktopId: String?
+    let desktopId: String
     let client: APIClient?
     let onFullscreenShortcut: () -> Void
-
-    init(
-        model: DevTerminalModel,
-        port: Int,
-        client: APIClient?,
-        onFullscreenShortcut: @escaping () -> Void
-    ) {
-        self.model = model
-        self.port = port
-        self.desktopId = nil
-        self.client = client
-        self.onFullscreenShortcut = onFullscreenShortcut
-    }
 
     init(
         model: DevTerminalModel,
@@ -203,7 +243,6 @@ struct DevTerminalRepresentable: NSViewRepresentable {
         onFullscreenShortcut: @escaping () -> Void
     ) {
         self.model = model
-        self.port = nil
         self.desktopId = desktopId
         self.client = client
         self.onFullscreenShortcut = onFullscreenShortcut
@@ -215,11 +254,7 @@ struct DevTerminalRepresentable: NSViewRepresentable {
         let view = DevTerminalNSView()
         view.terminalDelegate = context.coordinator
         view.onFullscreenShortcut = onFullscreenShortcut
-        if let desktopId {
-            model.attach(view, desktopId: desktopId, client: client)
-        } else if let port {
-            model.attach(view, port: port, client: client)
-        }
+        model.attach(view, desktopId: desktopId, client: client)
         return view
     }
 

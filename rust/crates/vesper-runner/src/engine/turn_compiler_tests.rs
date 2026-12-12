@@ -1,0 +1,396 @@
+use std::collections::HashMap;
+
+use super::*;
+
+struct MapSecretReader {
+    entries: HashMap<String, String>,
+}
+
+impl MapSecretReader {
+    fn arc(items: impl IntoIterator<Item = (&'static str, &'static str)>) -> Arc<dyn SecretReader> {
+        Arc::new(Self {
+            entries: items
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        })
+    }
+}
+
+impl SecretReader for MapSecretReader {
+    fn reveal<'a>(&'a self, _ws: Uuid, name: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+        let val = self.entries.get(name).cloned();
+        Box::pin(async move { val.ok_or(AppError::NotFound) })
+    }
+}
+
+fn sample_repo() -> RepoCheckoutSpec {
+    RepoCheckoutSpec {
+        repo_id: "repo-1".into(),
+        name: "acme/vesper".into(),
+        clone_url: "https://github.com/acme/vesper.git".into(),
+        target_dir: ".".into(),
+        default_branch: Some("main".into()),
+        checkout_ref: Some("feat/wave2".into()),
+        checkpoint_branch: Some("vesper/checkpoints/run-1".into()),
+        writable: true,
+    }
+}
+
+#[test]
+fn mcp_url_formats_trailing_slashes_cleanly() {
+    assert_eq!(
+        format_mcp_url("https://vesper.example.com"),
+        "https://vesper.example.com/mcp"
+    );
+    assert_eq!(
+        format_mcp_url("https://vesper.example.com/"),
+        "https://vesper.example.com/mcp"
+    );
+    assert_eq!(
+        format_mcp_url("http://localhost:8000///"),
+        "http://localhost:8000/mcp"
+    );
+    assert_eq!(
+        format_mcp_url("http://localhost:8000/mcp/"),
+        "http://localhost:8000/mcp"
+    );
+}
+
+#[tokio::test]
+async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
+    let ws = Uuid::now_v7();
+    let reader = MapSecretReader::arc([
+        ("SECRETS_KEY", "master-encryption-key-must-never-leak"),
+        ("harness:anthropic", "test-anthropic-secret"),
+        ("harness:openai", "test-openai-secret"),
+        ("harness:google", "test-gemini-secret"),
+        ("git:pat", "test-git-pat-123"),
+        ("git:ssh_key", "mock-git-ssh-key-fixture\n"),
+        ("db:staging", "postgres://staging-secret"),
+        ("stripe:live", "test_stripe_unrelated"),
+    ]);
+    let broker = JitSecretBroker::new(Some(reader));
+
+    // 1. Claude turn WITHOUT repos: gets ONLY ANTHROPIC_API_KEY, no OpenAI/Gemini, no git creds, no SECRETS_KEY.
+    let claude_no_repo = broker
+        .broker_for_turn(
+            ws,
+            "claude-code",
+            &[],
+            Some(("Alice".into(), "alice@example.com".into())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        claude_no_repo
+            .env
+            .get("ANTHROPIC_API_KEY")
+            .map(String::as_str),
+        Some("test-anthropic-secret")
+    );
+    assert!(!claude_no_repo.env.contains_key("OPENAI_API_KEY"));
+    assert!(!claude_no_repo.env.contains_key("GEMINI_API_KEY"));
+    assert!(!claude_no_repo.env.contains_key("GH_TOKEN"));
+    assert!(!claude_no_repo.env.contains_key("GITHUB_TOKEN"));
+    assert!(!claude_no_repo.env.contains_key("SECRETS_KEY"));
+    assert!(claude_no_repo.ssh_private_key.is_none());
+    assert_eq!(claude_no_repo.git_author_name.as_deref(), Some("Alice"));
+    assert_eq!(
+        claude_no_repo.git_author_email.as_deref(),
+        Some("alice@example.com")
+    );
+    let serialized = serde_json::to_string(&claude_no_repo).unwrap();
+    assert!(!serialized.contains("master-encryption-key"));
+    assert!(!serialized.contains("test-openai-secret"));
+    assert!(!serialized.contains("test-gemini-secret"));
+    assert!(!serialized.contains("staging-secret"));
+    assert!(!serialized.contains("test_stripe_unrelated"));
+
+    // 2. Codex turn WITH attached repo: gets OPENAI_API_KEY + git PAT + git SSH key, no Claude/Gemini/SECRETS_KEY.
+    let codex_with_repo = broker
+        .broker_for_turn(ws, "codex", &[sample_repo()], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        codex_with_repo
+            .env
+            .get("OPENAI_API_KEY")
+            .map(String::as_str),
+        Some("test-openai-secret")
+    );
+    assert_eq!(
+        codex_with_repo.env.get("GH_TOKEN").map(String::as_str),
+        Some("test-git-pat-123")
+    );
+    assert_eq!(
+        codex_with_repo.env.get("GITHUB_TOKEN").map(String::as_str),
+        Some("test-git-pat-123")
+    );
+    assert!(
+        codex_with_repo
+            .ssh_private_key
+            .as_deref()
+            .is_some_and(|k| k.contains("mock-git-ssh-key-fixture"))
+    );
+    assert!(
+        codex_with_repo
+            .known_hosts
+            .as_deref()
+            .is_some_and(|kh| kh.contains("github.com ssh-ed25519"))
+    );
+    assert!(!codex_with_repo.env.contains_key("ANTHROPIC_API_KEY"));
+    assert!(!codex_with_repo.env.contains_key("GEMINI_API_KEY"));
+    assert!(!codex_with_repo.env.contains_key("SECRETS_KEY"));
+
+    // 3. Antigravity turn: gets GEMINI_API_KEY only.
+    let agy_bundle = broker
+        .broker_for_turn(ws, "antigravity", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        agy_bundle.env.get("GEMINI_API_KEY").map(String::as_str),
+        Some("test-gemini-secret")
+    );
+    assert!(!agy_bundle.env.contains_key("ANTHROPIC_API_KEY"));
+    assert!(!agy_bundle.env.contains_key("OPENAI_API_KEY"));
+    assert!(!agy_bundle.env.contains_key("SECRETS_KEY"));
+}
+
+#[tokio::test]
+async fn claude_oauth_token_maps_to_claude_code_oauth_env() {
+    let ws = Uuid::now_v7();
+    let oauth_tok = "sk-ant-oat01-x";
+    let reader = MapSecretReader::arc([("harness:anthropic", oauth_tok)]);
+    let broker = JitSecretBroker::new(Some(reader));
+
+    let bundle = broker
+        .broker_for_turn(ws, "claude-code", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        bundle
+            .env
+            .get("CLAUDE_CODE_OAUTH_TOKEN")
+            .map(String::as_str),
+        Some(oauth_tok)
+    );
+    assert!(!bundle.env.contains_key("ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn assemble_turn_spec_builds_rules_checkpoint_mcp_and_scrubs_secrets_key() {
+    let run_id = Uuid::now_v7();
+    let turn_id = Uuid::now_v7();
+    let workspace_id = Uuid::now_v7();
+    let chat_id = Uuid::now_v7();
+
+    let mut env = BTreeMap::new();
+    env.insert("SECRETS_KEY".into(), "forbidden-env-leak".into());
+    env.insert("VESPER_SECRETS_KEY".into(), "forbidden-env-leak-2".into());
+    env.insert("RUST_BACKTRACE".into(), "1".into());
+
+    let mut creds = PreparedCredentialBundle::default();
+    creds
+        .env
+        .insert("SECRETS_KEY".into(), "forbidden-cred-leak".into());
+    creds
+        .env
+        .insert("ANTHROPIC_API_KEY".into(), "test-ant-valid".into());
+    creds.git_author_name = Some("Liam".into());
+    creds.git_author_email = Some("liam@vesper.dev".into());
+
+    let att = AttachmentDigest {
+        attachment_id: Uuid::now_v7().to_string(),
+        filename: "diagram.png".into(),
+        disk_path: ".vesper-run/attachments/turn-2/1-diagram.png".into(),
+        content_type: "image/png".into(),
+        size_bytes: 4096,
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+        download_url: Some(
+            "https://cp.vesper.dev/api/v1/runner-nodes/blobs/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                .into(),
+        ),
+    };
+
+    let spec = assemble_turn_spec(AssembleTurnParams {
+        run_id,
+        turn_id,
+        workspace_id,
+        chat_id: Some(chat_id),
+        seq: 2,
+        harness: "claude".into(),
+        model: Some("claude-sonnet-4-6".into()),
+        effort: Some("high".into()),
+        prompt: "Implement the control plane".into(),
+        instructions_markdown: "# Vesper Rules\nFollow workspace conventions.\n".into(),
+        system_append: None,
+        resume_session_id: Some("sess-42".into()),
+        checkpoint_branch: Some("vesper/cp/123".into()),
+        public_url: "https://cp.vesper.dev/".into(),
+        mcp_token: "vsp_test_scoped_run_token".into(),
+        scopes: vec!["chat".into(), "repo:write".into()],
+        repo_checkouts: vec![sample_repo()],
+        attachment_digests: vec![att.clone()],
+        credentials: creds,
+        env,
+        policy_mode: LocalPolicyMode::VmAuto,
+        timeout_secs: Some(600),
+    });
+
+    assert_eq!(spec.run_id, run_id.to_string());
+    assert_eq!(spec.turn_id, turn_id.to_string());
+    assert_eq!(spec.workspace_id, workspace_id.to_string());
+    assert_eq!(spec.chat_id.as_deref(), Some(chat_id.to_string().as_str()));
+    assert_eq!(spec.seq, 2);
+    assert_eq!(spec.backend, "claude-code");
+    assert_eq!(spec.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(spec.effort.as_deref(), Some("high"));
+    assert_eq!(spec.mcp_url.as_deref(), Some("https://cp.vesper.dev/mcp"));
+    assert_eq!(spec.mcp_token.as_deref(), Some("vsp_test_scoped_run_token"));
+    assert!(spec.hydrate_from_checkpoint);
+    assert_eq!(spec.checkpoint_branch.as_deref(), Some("vesper/cp/123"));
+    assert_eq!(spec.resume_session_id.as_deref(), Some("sess-42"));
+    assert_eq!(spec.attachment_digests, vec![att]);
+    assert_eq!(spec.repo_checkouts.len(), 1);
+    assert!(
+        spec.rules_files
+            .iter()
+            .any(|r| r.path == ".agents/rules/vesper-01.md"
+                && r.content.contains("Follow workspace conventions."))
+    );
+    assert!(!spec.env.contains_key("SECRETS_KEY"));
+    assert!(!spec.env.contains_key("VESPER_SECRETS_KEY"));
+    assert!(!spec.credentials.env.contains_key("SECRETS_KEY"));
+    assert_eq!(
+        spec.env.get("GIT_AUTHOR_NAME").map(String::as_str),
+        Some("Liam")
+    );
+    assert_eq!(
+        spec.env.get("GIT_AUTHOR_EMAIL").map(String::as_str),
+        Some("liam@vesper.dev")
+    );
+    let wire = serde_json::to_string(&spec).unwrap();
+    assert!(!wire.contains("forbidden-env-leak"));
+    assert!(!wire.contains("forbidden-cred-leak"));
+}
+
+#[tokio::test]
+async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
+    let db = match vesper_db::testdb::new().await {
+        Ok(db) => db,
+        Err(e) if e.is_skip() => return,
+        Err(e) => panic!("{e}"),
+    };
+    vesper_db::seed::run(
+        &db.pool,
+        &vesper_db::seed::Options::default(),
+        vesper_core::auth::hash_password,
+    )
+    .await
+    .unwrap();
+    let user = vesper_db::identity::get_local_user(&db.pool)
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = crate::agents::store::create_agent(
+        &db.pool,
+        &crate::agents::store::CreateAgentParams {
+            workspace_id: user.workspace_id,
+            name: "CompilerAgent".into(),
+            handle: "compiler-agent".into(),
+            color_index: 0,
+            role: "Engineer".into(),
+            specialty: "Rust".into(),
+            model: "claude-sonnet-4-6".into(),
+            status: "idle".into(),
+            kind: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let run = qs::create_run(
+        &db.pool,
+        &qs::CreateRunParams {
+            workspace_id: user.workspace_id,
+            agent_id: agent.id,
+            mode: "managed".into(),
+            state: "running".into(),
+            resolved_spec: serde_json::json!({
+                "harness": "claude-code",
+                "model": "claude-sonnet-4-6",
+                "instructions": "Compile cleanly.",
+                "scopes": [{"scope": "repo:write", "mode": "allowed"}]
+            }),
+            definition_version_id: None,
+            harness: "claude-code".into(),
+            model: "claude-sonnet-4-6".into(),
+            purpose: "workflow".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let turn_id = Uuid::now_v7();
+    let reader = MapSecretReader::arc([
+        ("SECRETS_KEY", "never-expose-this"),
+        ("harness:anthropic", "test-ant-compiled"),
+        ("harness:openai", "test-openai-excluded"),
+    ]);
+    let compiler = TurnCompiler::new(db.pool.clone(), Some(reader), "https://api.vesper.test/");
+
+    let spec = compiler
+        .compile(CompileTurnInput {
+            run_id: run.id,
+            turn_id,
+            workspace_id: user.workspace_id,
+            agent_id: Some(agent.id),
+            chat_id: None,
+            dispatched_by_user_id: Some(user.id),
+            seq: 1,
+            prompt: "Ship Wave 2".into(),
+            harness: "claude-code".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some("medium".into()),
+            system_append: None,
+            resume_session_id: None,
+            checkpoint_branch: Some("vesper/checkpoint/abc".into()),
+            scopes: Vec::new(),
+            policy_mode: LocalPolicyMode::VmAuto,
+            timeout_secs: None,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(spec.mcp_url.as_deref(), Some("https://api.vesper.test/mcp"));
+    let minted_tok = spec.mcp_token.as_deref().unwrap();
+    assert!(minted_tok.starts_with("vsp_"));
+
+    let mut conn = db.pool.acquire().await.unwrap();
+    let caller = crate::agents::tokens::resolve_token(&mut conn, minted_tok)
+        .await
+        .unwrap();
+    assert_eq!(caller.kind, TOKEN_KIND_RUN);
+    assert_eq!(caller.run_id, Some(run.id));
+    drop(conn);
+
+    assert_eq!(
+        spec.credentials
+            .env
+            .get("ANTHROPIC_API_KEY")
+            .map(String::as_str),
+        Some("test-ant-compiled")
+    );
+    assert!(!spec.credentials.env.contains_key("OPENAI_API_KEY"));
+    assert!(!spec.credentials.env.contains_key("SECRETS_KEY"));
+    assert!(spec.hydrate_from_checkpoint);
+    assert!(
+        spec.rules_files
+            .iter()
+            .any(|r| r.path == ".agents/rules/vesper-01.md")
+    );
+
+    db.close().await;
+}

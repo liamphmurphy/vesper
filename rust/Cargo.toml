@@ -28,6 +28,7 @@ members = [
     "crates/vesper-mcp",
     "crates/vesper-guest-proto",
     "crates/vesper-harness",
+    "crates/vesper-node",
     "crates/vesper-runner",
     "crates/vesper-customapps",
     "crates/vesper-dev",
@@ -101,6 +102,7 @@ vesper-http = { path = "crates/vesper-http" }
 vesper-mcp = { path = "crates/vesper-mcp" }
 vesper-guest-proto = { path = "crates/vesper-guest-proto" }
 vesper-harness = { path = "crates/vesper-harness" }
+vesper-node = { path = "crates/vesper-node" }
 vesper-runner = { path = "crates/vesper-runner" }
 vesper-customapps = { path = "crates/vesper-customapps" }
 vesper-dev = { path = "crates/vesper-dev" }

@@ -36,9 +36,9 @@ pub fn sh_nav_native_screen_host_group(screen: String) -> String {
 pub fn sh_nav_native_screen_area(screen: String) -> Option<String> {
     let area = match screen.as_str() {
         "home" | "workflows" | "workflowEditor" | "workflowRun" | "scheduled" | "learn"
-        | "learnCourse" | "reports" | "http" | "dev" | "appsRedirect" | "customApp"
-        | "recorder" | "evals" | "prWorkbench" | "prWorkbenchDetail" | "warRoom"
-        | "warRoomDetail" | "desktops" | "desktopDetail" => "home",
+        | "learnCourse" | "reports" | "http" | "appsRedirect" | "customApp" | "recorder"
+        | "evals" | "prWorkbench" | "prWorkbenchDetail" | "warRoom" | "warRoomDetail"
+        | "desktops" | "desktopDetail" => "home",
         "chat" | "chatDetail" | "rootLanding" => "chat",
         "spacesHome" | "spaceNew" | "spaceDetail" => "spaces",
         "knowledge" | "knowledgeGraph" | "knowledgePage" | "slidesEditor" | "designEditor" => {
@@ -196,6 +196,7 @@ mod tests {
             Some("knowledge".into())
         );
         assert_eq!(sh_nav_native_screen_area("browser".into()), None);
+        assert_eq!(sh_nav_native_screen_area("dev".into()), None);
         assert_eq!(sh_nav_native_screen_area("calendar".into()), None);
         assert_eq!(sh_nav_native_screen_area("sheetDetail".into()), None);
         assert_eq!(sh_nav_native_screen_area("inbox".into()), None);

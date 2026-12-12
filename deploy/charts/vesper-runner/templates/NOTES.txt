@@ -1,0 +1,22 @@
+Vesper Execution Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .Chart.AppVersion }}) has been deployed!
+
+1. Zero-DB Runner Topology
+   - StatefulSet:   {{ include "vesper-runner.fullname" . }} (replicas={{ int .Values.replicaCount }}, profile={{ .Values.runner.profile }}, backend={{ include "vesper-runner.backend" . }})
+   - Namespace:     {{ .Release.Namespace }}
+   - Control Plane: {{ .Values.controlPlane.serverUrl }} (outbound WS /api/v1/runner-nodes/ws + CAS HTTP)
+   - Inbound Ports: None (zero Kubernetes Service, outbound-only NetworkPolicy={{ .Values.networkPolicy.enabled }})
+   {{- if eq .Values.runner.profile "kvm" }}
+   - KVM Device:    {{ .Values.runner.kvm.devicePluginResource }}: {{ int .Values.runner.kvm.deviceCount }}
+   {{- else }}
+   - Bubblewrap:    Rootless user namespaces (`RUNNER_BACKEND=bwrap`). Ensure worker nodes permit unprivileged userns (`kernel.unprivileged_userns_clone=1` / AppArmor userns profile) and `CLONE_NEWUSER` under your node seccomp policy.
+   {{- end }}
+   {{- if .Values.persistence.enabled }}
+   - Runner Data:   volumeClaimTemplates `runner-data` ({{ .Values.persistence.size }}) -> {{ .Values.runner.dataDir }}
+   {{- else }}
+   - Runner Data:   ephemeral `emptyDir` -> {{ .Values.runner.dataDir }}
+   {{- end }}
+   - Graceful Drain: preStop `vesper runner drain --timeout-secs {{ int .Values.lifecycle.drainTimeoutSeconds }}` (terminationGracePeriodSeconds={{ int .Values.lifecycle.terminationGracePeriodSeconds }})
+
+2. Verify Rollout & Node Registration
+   kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "vesper-runner.fullname" . }}
+   kubectl -n {{ .Release.Namespace }} logs statefulset/{{ include "vesper-runner.fullname" . }}

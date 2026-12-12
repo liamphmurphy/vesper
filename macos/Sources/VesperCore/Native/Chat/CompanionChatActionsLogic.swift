@@ -94,6 +94,22 @@ public enum CompanionChatActionsLogic {
 
     // MARK: Asides
 
+    /// The default title of a chat forked from an aside: "Fork of" its question, without the
+    /// "Aside: "/"Thread: "/"Second opinion: " prefix.
+    public static func asideForkDefaultTitle(asideTitle: String) -> String {
+        ccChatAsideForkDefaultTitle(asideTitle: asideTitle)
+    }
+
+    /// The aside message "Fork into new chat" forks at: its latest message from the person or
+    /// persona, or nil while it is still answering or has none.
+    public static func asideForkMessage(_ messages: [API.ChatMessage], running: Bool) -> API.ChatMessage? {
+        guard let id = ccChatAsideForkMessageId(
+            messages: messages.map { CcChatAsideForkMessageInput(id: $0.id, isSystem: $0.role == .system) },
+            running: running
+        ) else { return nil }
+        return messages.last(where: { $0.id == id })
+    }
+
     /// The thread anchored on a message: its newest aside that isn't a second opinion
     /// (desktop `ChatThreadInspectorView`).
     public static func thread(for messageId: String, asides: [API.ChatSession]) -> API.ChatSession? {

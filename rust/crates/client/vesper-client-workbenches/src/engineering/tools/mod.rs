@@ -43,10 +43,10 @@ mod tests {
         assert!(http.contains("red"));
 
         let term = en_tools_call(
-            "terminal.short_sha".to_string(),
-            r#"{"value":"9f3a1bcdef123456"}"#.to_string(),
+            "terminal.resize_message".to_string(),
+            r#"{"cols":120,"rows":36}"#.to_string(),
         );
-        assert!(term.contains("9f3a1bc"));
+        assert!(term.contains("resize"));
 
         let vm = en_tools_call(
             "vm_deps.format_bytes".to_string(),

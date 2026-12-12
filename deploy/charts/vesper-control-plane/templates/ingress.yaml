@@ -103,8 +103,8 @@ spec:
 {{- if and (eq .Values.ingress.provider "nginx") .Values.ingress.splitRouteIngresses }}
 ---
 # Dedicated NGINX Ingress for unbuffered SSE (/events) and long-lived WebSocket
-# tunnels (/api/v1/runner-nodes/connect, /api/v1/chats/*/dev/ws,
-# /api/v1/chats/*/local-runner, /api/v1/desktops/*/stream) with >= 3600s timeouts.
+# tunnels (/api/v1/runner-nodes/connect, /api/v1/chats/*/local-runner,
+# /api/v1/desktops/*/stream) with >= 3600s timeouts.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -155,7 +155,7 @@ spec:
                 name: {{ $fullName }}
                 port:
                   number: {{ $svcPort }}
-          - path: /api/v1/chats/[^/]+/(dev/ws|local-runner)
+          - path: /api/v1/chats/[^/]+/local-runner
             pathType: ImplementationSpecific
             backend:
               service:

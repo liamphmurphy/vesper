@@ -14,6 +14,13 @@ struct SettingsRunnersPane: View {
     @State private var pinChannelDraft = ""
     @State private var pinRevDraft = ""
     @State private var repoNewPkgDrafts: [String: String] = [:]
+    @State private var meshNodes: [RunnerMeshNodeItem] = []
+    @State private var meshLoading = false
+    @State private var meshError: String?
+    @State private var showingMintEnrollment = false
+    @State private var enrollmentLabelDraft = ""
+    @State private var mintedEnrollment: MintedEnrollmentCodeInfo?
+    @State private var copiedEnrollmentField: String?
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var statusMessage: String?
@@ -42,6 +49,7 @@ struct SettingsRunnersPane: View {
                         await store?.refetch(API.listChatModels())
                         await store?.refetch(envRequest)
                         await store?.refetch(API.listTestEnvironments())
+                        await loadRunnerMeshNodes()
                     }
                 }
             }
@@ -145,6 +153,9 @@ struct SettingsRunnersPane: View {
                     Task { await store?.refetch(API.getRunnerStatus()) }
                 }
             }
+
+            // MARK: Compute Runner Mesh (/api/v1/runner-nodes)
+            computeRunnerMeshCard()
 
             // MARK: Runner environment (/settings/runner)
             if navigation.runnerRunId != nil {
@@ -387,6 +398,7 @@ struct SettingsRunnersPane: View {
             store?.load(API.listChatModels())
             store?.load(envRequest)
             store?.load(API.listTestEnvironments())
+            await loadRunnerMeshNodes()
         }
     }
 
@@ -1155,6 +1167,582 @@ struct SettingsRunnersPane: View {
             } catch {
                 errorMessage = settingsErrorText(error)
             }
+        }
+    }
+
+    // MARK: - Compute Runner Mesh Card & Operations
+
+    @ViewBuilder
+    private func computeRunnerMeshCard() -> some View {
+        SettingsCard(
+            "Compute Runner Mesh",
+            subtitle: "Enrolled remote and contributed local compute nodes connected over outbound WebSockets and Tailscale."
+        ) {
+            Button(showingMintEnrollment ? "Close Enrollment" : "Mint Enrollment Code…") {
+                showingMintEnrollment.toggle()
+                copiedEnrollmentField = nil
+            }
+            .disabled(busy)
+        } content: {
+            if showingMintEnrollment {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("Optional node label (e.g. Studio Mac, Linux Build Box)", text: $enrollmentLabelDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout)
+                            .onSubmit { mintRunnerEnrollmentCode() }
+                        Button("Generate vre_ Code") {
+                            mintRunnerEnrollmentCode()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy)
+                    }
+                    Text("Single-use vre_ enrollment codes expire in 15 minutes and exchange for a revocable vrn_ node credential.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let minted = mintedEnrollment {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Label("One-time Enrollment Code", systemImage: "key.horizontal.fill")
+                            .font(.callout.weight(.semibold))
+                        if let exp = minted.expiresAt, !exp.isEmpty {
+                            Text("Expires \(SettingsDateFormatter.relative(exp))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(copiedEnrollmentField == "token" ? "Copied Code" : "Copy Code") {
+                            SettingsFilePanels.copyToPasteboard(minted.token)
+                            copiedEnrollmentField = "token"
+                        }
+                        .controlSize(.small)
+                        Button("Dismiss") {
+                            mintedEnrollment = nil
+                            copiedEnrollmentField = nil
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Text(minted.token)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                        .textSelection(.enabled)
+
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(minted.enrollCommand)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                            .textSelection(.enabled)
+
+                        Button(copiedEnrollmentField == "cmd" ? "Copied" : "Copy Command") {
+                            SettingsFilePanels.copyToPasteboard(minted.enrollCommand)
+                            copiedEnrollmentField = "cmd"
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(12)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.3)))
+            }
+
+            if let meshError {
+                Text(meshError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if meshLoading && meshNodes.isEmpty {
+                ProgressView("Loading enrolled compute nodes…")
+                    .controlSize(.small)
+            } else if meshNodes.isEmpty {
+                Text("No enrolled compute runner nodes yet. Mint a one-time vre_ enrollment code to attach a remote Linux/macOS runner or contribute a laptop runner.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(meshNodes) { node in
+                    runnerMeshNodeRow(node)
+                    if node.id != meshNodes.last?.id {
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func runnerMeshNodeRow(_ node: RunnerMeshNodeItem) -> some View {
+        let live = node.isLiveConnected
+        let powerLabel = node.powerBadgeLabel
+        let powerTone = node.powerBadgeTone
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(node.displayName)
+                            .font(.callout.weight(.semibold))
+                        if node.displayName != node.id {
+                            Text(node.id)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        SettingsBadge(
+                            label: live ? "Connected" : "Offline",
+                            tone: live ? .done : .neutral
+                        )
+                        SettingsBadge(
+                            label: node.adminStateLabel,
+                            tone: node.adminStateTone
+                        )
+                        SettingsBadge(
+                            label: node.osArchLabel,
+                            tone: .neutral
+                        )
+                        SettingsBadge(
+                            label: powerLabel,
+                            tone: powerTone
+                        )
+                    }
+
+                    HStack(spacing: 10) {
+                        if !node.hostname.isEmpty {
+                            Text(node.hostname)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        if !node.backends.isEmpty {
+                            Text("Backends: \(node.backends.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !node.version.isEmpty {
+                            Text("v\(node.version)")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        if let hb = node.lastHeartbeatAt, !hb.isEmpty {
+                            Text("Heartbeat \(SettingsDateFormatter.relative(hb))")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    if !node.tailscaleAddrs.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text("Tailscale: \(node.tailscaleAddrs.joined(separator: ", "))")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("\(node.activeSlots) / \(node.slotLimit) slots")
+                        .font(.callout.monospaced().weight(.medium))
+                    Toggle(
+                        "AC-Only",
+                        isOn: Binding(
+                            get: { node.acOnly },
+                            set: { next in patchRunnerMeshNode(id: node.id, state: nil, acOnly: next) }
+                        )
+                    )
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption)
+                    .disabled(busy)
+                }
+            }
+
+            HStack(spacing: 8) {
+                if node.state == "active" {
+                    Button("Cordon") {
+                        patchRunnerMeshNode(id: node.id, state: "cordoned", acOnly: nil)
+                    }
+                    .controlSize(.small)
+                    .disabled(busy)
+                } else {
+                    Button("Resume") {
+                        patchRunnerMeshNode(id: node.id, state: "active", acOnly: nil)
+                    }
+                    .controlSize(.small)
+                    .disabled(busy)
+                }
+
+                if node.state != "draining" {
+                    Button("Drain") {
+                        patchRunnerMeshNode(id: node.id, state: "draining", acOnly: nil)
+                    }
+                    .controlSize(.small)
+                    .disabled(busy)
+                }
+
+                Spacer()
+
+                Button("Revoke", role: .destructive) {
+                    revokeRunnerMeshNode(node)
+                }
+                .controlSize(.small)
+                .disabled(busy)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func loadRunnerMeshNodes() async {
+        guard let client = aux.client() else { return }
+        meshLoading = true
+        defer { meshLoading = false }
+        do {
+            let data = try await client.request("GET", "/api/v1/runner-nodes", timeout: 15)
+            let decoded = try JSONDecoder().decode(RunnerMeshListEnvelope.self, from: data)
+            meshNodes = decoded.nodes
+            meshError = nil
+        } catch APIError.http(let status, _) where status == 404 {
+            meshNodes = []
+            meshError = nil
+        } catch {
+            meshError = settingsErrorText(error)
+        }
+    }
+
+    private func mintRunnerEnrollmentCode() {
+        guard let client = aux.client() else {
+            errorMessage = "Vesper server is not connected."
+            return
+        }
+        let cleanLabel = enrollmentLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let reqBody = MintEnrollmentCodeRequest(label: cleanLabel)
+                let bodyData = try JSONEncoder().encode(reqBody)
+                let raw = try await client.request(
+                    "POST",
+                    "/api/v1/runner-nodes/enrollment-tokens",
+                    body: bodyData,
+                    timeout: 15
+                )
+                let parsed = try JSONDecoder().decode(MintedEnrollmentResponseEnvelope.self, from: raw)
+                let serverURL = client.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let cmd = parsed.enrollCommand
+                    ?? "vesper runner enroll --server \(serverURL) --token \(parsed.token)"
+                mintedEnrollment = MintedEnrollmentCodeInfo(
+                    token: parsed.token,
+                    expiresAt: parsed.expiresAt,
+                    enrollCommand: cmd
+                )
+                enrollmentLabelDraft = ""
+                showingMintEnrollment = false
+                copiedEnrollmentField = nil
+                statusMessage = "Minted one-time runner enrollment code."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func patchRunnerMeshNode(id: String, state: String?, acOnly: Bool?) {
+        guard let client = aux.client() else { return }
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let patch = PatchRunnerMeshNodeRequest(state: state, acOnly: acOnly)
+                let payload = try JSONEncoder().encode(patch)
+                _ = try await client.request(
+                    "PATCH",
+                    "/api/v1/runner-nodes/\(escaped)",
+                    body: payload,
+                    timeout: 15
+                )
+                await loadRunnerMeshNodes()
+                await store?.refetch(API.getRunnerStatus())
+                if let state {
+                    statusMessage = "Updated runner node \(id) state to \(state)."
+                } else if let acOnly {
+                    statusMessage = acOnly
+                        ? "Enabled AC-only battery pause for \(id)."
+                        : "Allowed battery execution for \(id)."
+                }
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func revokeRunnerMeshNode(_ node: RunnerMeshNodeItem) {
+        guard SettingsFilePanels.confirm(
+            title: "Revoke compute runner “\(node.displayName)”?",
+            message: "Its vrn_ bearer credential is immediately invalidated and active leases drain safely.",
+            confirmLabel: "Revoke"
+        ) else { return }
+        guard let client = aux.client() else { return }
+        let escaped = node.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? node.id
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await client.request(
+                    "DELETE",
+                    "/api/v1/runner-nodes/\(escaped)",
+                    timeout: 15
+                )
+                await loadRunnerMeshNodes()
+                await store?.refetch(API.getRunnerStatus())
+                statusMessage = "Revoked runner node \(node.displayName)."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+}
+
+// MARK: - Compute Runner Mesh Wire DTOs
+
+private struct MintEnrollmentCodeRequest: Encodable {
+    let label: String
+}
+
+private struct PatchRunnerMeshNodeRequest: Encodable {
+    let state: String?
+    let acOnly: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case state
+        case acOnly = "ac_only"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let state {
+            try container.encode(state, forKey: .state)
+        }
+        if let acOnly {
+            try container.encode(acOnly, forKey: .acOnly)
+        }
+    }
+}
+
+private struct MintedEnrollmentCodeInfo {
+    let token: String
+    let expiresAt: String?
+    let enrollCommand: String
+}
+
+private struct MintedEnrollmentResponseEnvelope: Decodable {
+    let token: String
+    let expiresAt: String?
+    let enrollCommand: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case token
+        case enrollmentToken = "enrollment_token"
+        case plaintextToken = "plaintext_token"
+        case code
+        case expiresAt = "expires_at"
+        case enrollCommand = "enroll_command"
+        case command
+        case record
+        case enrollment
+    }
+
+    private struct NestedRecord: Decodable {
+        let expiresAt: String?
+        enum CodingKeys: String, CodingKey {
+            case expiresAt = "expires_at"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedToken = (try? c.decode(String.self, forKey: .token))
+            ?? (try? c.decode(String.self, forKey: .enrollmentToken))
+            ?? (try? c.decode(String.self, forKey: .plaintextToken))
+            ?? (try? c.decode(String.self, forKey: .code))
+            ?? ""
+        guard !resolvedToken.isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .token,
+                in: c,
+                debugDescription: "Missing vre_ token in enrollment response"
+            )
+        }
+        self.token = resolvedToken
+        let nestedRecord = (try? c.decode(NestedRecord.self, forKey: .record))
+            ?? (try? c.decode(NestedRecord.self, forKey: .enrollment))
+        self.expiresAt = (try? c.decode(String.self, forKey: .expiresAt)) ?? nestedRecord?.expiresAt
+        self.enrollCommand = (try? c.decode(String.self, forKey: .enrollCommand))
+            ?? (try? c.decode(String.self, forKey: .command))
+    }
+}
+
+private struct RunnerMeshListEnvelope: Decodable {
+    let nodes: [RunnerMeshNodeItem]
+
+    private enum CodingKeys: String, CodingKey {
+        case nodes
+        case runnerNodes = "runner_nodes"
+    }
+
+    init(from decoder: Decoder) throws {
+        if let keyed = try? decoder.container(keyedBy: CodingKeys.self) {
+            if let list = try? keyed.decode([RunnerMeshNodeItem].self, forKey: .nodes) {
+                self.nodes = list
+                return
+            }
+            if let list = try? keyed.decode([RunnerMeshNodeItem].self, forKey: .runnerNodes) {
+                self.nodes = list
+                return
+            }
+        }
+        let single = try decoder.singleValueContainer()
+        self.nodes = (try? single.decode([RunnerMeshNodeItem].self)) ?? []
+    }
+}
+
+private struct RunnerMeshNodeItem: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let hostname: String
+    let os: String
+    let arch: String
+    let backends: [String]
+    let slotLimit: Int
+    let activeSlots: Int
+    let powerState: String
+    let acOnly: Bool
+    let state: String
+    let tailscaleAddrs: [String]
+    let version: String
+    let lastHeartbeatAt: String?
+    let explicitConnected: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case nodeId = "node_id"
+        case name
+        case hostname
+        case os
+        case arch
+        case backends
+        case slotLimit = "slot_limit"
+        case maxSlots = "max_slots"
+        case activeSlots = "active_slots"
+        case powerState = "power_state"
+        case acOnly = "ac_only"
+        case state
+        case tailscaleAddrs = "tailscale_addrs"
+        case tailscaleAddresses = "tailscale_addresses"
+        case version
+        case lastHeartbeatAt = "last_heartbeat_at"
+        case connected
+        case online
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = (try? c.decode(String.self, forKey: .id))
+            ?? (try? c.decode(String.self, forKey: .nodeId))
+            ?? UUID().uuidString
+        self.id = rawId
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? rawId
+        self.hostname = (try? c.decode(String.self, forKey: .hostname)) ?? ""
+        self.os = (try? c.decode(String.self, forKey: .os)) ?? ""
+        self.arch = (try? c.decode(String.self, forKey: .arch)) ?? ""
+        self.backends = (try? c.decode([String].self, forKey: .backends)) ?? []
+        self.slotLimit = (try? c.decode(Int.self, forKey: .slotLimit))
+            ?? (try? c.decode(Int.self, forKey: .maxSlots))
+            ?? 0
+        self.activeSlots = (try? c.decode(Int.self, forKey: .activeSlots)) ?? 0
+        self.powerState = (try? c.decode(String.self, forKey: .powerState)) ?? "unknown"
+        self.acOnly = (try? c.decode(Bool.self, forKey: .acOnly)) ?? false
+        self.state = (try? c.decode(String.self, forKey: .state)) ?? "active"
+        self.tailscaleAddrs = (try? c.decode([String].self, forKey: .tailscaleAddrs))
+            ?? (try? c.decode([String].self, forKey: .tailscaleAddresses))
+            ?? []
+        self.version = (try? c.decode(String.self, forKey: .version)) ?? ""
+        self.lastHeartbeatAt = try? c.decode(String.self, forKey: .lastHeartbeatAt)
+        self.explicitConnected = (try? c.decode(Bool.self, forKey: .connected))
+            ?? (try? c.decode(Bool.self, forKey: .online))
+    }
+
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? id : trimmed
+    }
+
+    var osArchLabel: String {
+        switch (os.isEmpty, arch.isEmpty) {
+        case (false, false): return "\(os)/\(arch)"
+        case (false, true): return os
+        case (true, false): return arch
+        case (true, true): return "host"
+        }
+    }
+
+    var isLiveConnected: Bool {
+        if let explicitConnected { return explicitConnected }
+        guard let hb = SettingsDateFormatter.parse(lastHeartbeatAt) else { return false }
+        return Date().timeIntervalSince(hb) <= 45
+    }
+
+    var adminStateLabel: String {
+        switch state {
+        case "cordoned": return "Cordoned"
+        case "draining": return "Draining"
+        default: return "Active"
+        }
+    }
+
+    var adminStateTone: SettingsBadgeTone {
+        switch state {
+        case "cordoned": return .human
+        case "draining": return .blocked
+        default: return .done
+        }
+    }
+
+    var powerBadgeLabel: String {
+        switch powerState {
+        case "ac":
+            return acOnly ? "AC Power (AC-Only)" : "AC Power"
+        case "battery":
+            return acOnly ? "Battery (Paused)" : "Battery"
+        default:
+            return acOnly ? "Power Unknown (AC-Only)" : "Power Unknown"
+        }
+    }
+
+    var powerBadgeTone: SettingsBadgeTone {
+        switch powerState {
+        case "ac": return .done
+        case "battery": return acOnly ? .human : .neutral
+        default: return .neutral
         }
     }
 }

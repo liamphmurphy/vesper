@@ -7,7 +7,6 @@ extension ChatScreen {
 
     func headerBar(
         session: API.ChatSession?,
-        devSession: API.ChatDevSession?,
         personas: [API.Persona],
         activePersona: API.Persona?,
         messages: [API.ChatMessage],
@@ -176,31 +175,28 @@ extension ChatScreen {
                 }
             }
 
-            if let session,
-               (devSession?.available == true || !(session.repoUrl ?? "").isEmpty || session.currentRunId != nil) {
-                let isSteppedIn = devSession.map(DevTerminalLogic.isChatSessionActive) ?? false
+            if let session, Self.hasDesktopRepositoryOrBranch(session) {
+                let target = Self.desktopRepositoryAndBranch(for: session)
                 Button {
-                    stepIntoRun(chatId: session.id, devSession: devSession)
+                    openBranchInDesktop(repoUrl: target.repoUrl, branch: target.branch)
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isSteppedIn ? "terminal.fill" : "terminal")
+                        Image(systemName: "desktopcomputer")
                             .imageScale(.small)
-                        Text(isSteppedIn ? "Stepped In · /dev" : "Step Into Run")
+                        Text("Open in Desktop")
                             .lineLimit(1)
                     }
-                    .font(.system(size: theme.pointSize(.small), weight: isSteppedIn ? .semibold : .medium))
-                    .foregroundStyle(isSteppedIn ? p.accent : p.text)
+                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                    .foregroundStyle(p.text)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(isSteppedIn ? p.accent.opacity(0.14) : p.surface, in: Capsule())
-                    .overlay(Capsule().stroke(isSteppedIn ? p.accent.opacity(0.55) : p.border, lineWidth: 1))
+                    .background(p.surface, in: Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(model.steppingIntoRun)
-                .help(isSteppedIn
-                      ? "Focus the /dev split pane attached to this chat\u{2019}s microVM"
-                      : "Pause the turn and attach a tmux terminal directly into this chat run\u{2019}s microVM")
+                .disabled(model.openingInDesktop)
+                .help("Open this chat\u{2019}s repository branch in a Desktop VM")
             }
 
             if let session {
@@ -623,9 +619,10 @@ extension ChatScreen {
                         onOpenRollback: {
                             rollbackSheetTarget = ChatRollbackTarget(chatId: currentChatId, turnArg: nil)
                         },
-                        onStepIntoRun: {
-                            let currentDev = context.store.entry(API.getChatDevSession(id: currentChatId)).data
-                            stepIntoRun(chatId: currentChatId, devSession: currentDev)
+                        onOpenInDesktop: {
+                            guard let currentSession = context.store.entry(API.getChat(id: currentChatId)).data else { return }
+                            let target = Self.desktopRepositoryAndBranch(for: currentSession)
+                            openBranchInDesktop(repoUrl: target.repoUrl, branch: target.branch)
                         },
                         onOpenPlaygroundURL: { url in
                             NSWorkspace.shared.open(url)

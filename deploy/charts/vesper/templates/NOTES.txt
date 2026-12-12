@@ -1,0 +1,21 @@
+{{- if and (not .Values.controlPlane.enabled) (not .Values.runner.enabled) -}}
+{{- fail "vesper: at least one of controlPlane.enabled or runner.enabled must be true" -}}
+{{- end -}}
+Vesper Umbrella Release ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .Chart.AppVersion }}) has been deployed to namespace `{{ .Release.Namespace }}`!
+
+Enabled Planes:
+{{- if .Values.controlPlane.enabled }}
+  - Plane 1 (Control Plane `vesper-control-plane`): ENABLED
+    Public URL: {{ .Values.controlPlane.publicUrl }}
+{{- else }}
+  - Plane 1 (Control Plane `vesper-control-plane`): DISABLED (`controlPlane.enabled=false`)
+{{- end }}
+{{- if .Values.runner.enabled }}
+  - Plane 2 (Zero-DB Execution Plane `vesper-runner`): ENABLED
+    Replicas: {{ int .Values.runner.replicaCount }} | Profile: {{ .Values.runner.runner.profile }} | Outbound Target: {{ .Values.runner.controlPlane.serverUrl }}
+{{- else }}
+  - Plane 2 (Zero-DB Execution Plane `vesper-runner`): DISABLED (`runner.enabled=false`)
+{{- end }}
+
+Quick Status Check:
+  kubectl -n {{ .Release.Namespace }} get pods,sts,deploy,pvc
