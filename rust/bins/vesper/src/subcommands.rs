@@ -33,7 +33,7 @@ use vesper_dev::transfer::{
 };
 use vesper_http::{
     AppState, ApplicationServices, ApplicationServicesConfig, CompanionRuntimeInfo,
-    router as http_router, runs_service, session,
+    router as http_router, session,
 };
 use vesper_realtime::hub::Hub;
 use vesper_runner::codegraph::NativeCodeGraphEngine;
@@ -50,7 +50,6 @@ use vesper_runner::engine::runner_lifecycle::{
 use vesper_runner::engine::warm_session::DEFAULT_WARM_SESSION_TTL;
 use vesper_runner::microvm::kvm::{KvmDriver, KvmDriverConfig, KvmVmmKind, check_kvm_device};
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
-use vesper_runner::runs::Service as RunsService;
 use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelResolver};
 
 use crate::commands::{Shutdown, connect};
@@ -518,13 +517,6 @@ async fn build_microvm_backend_with_rootfs(
     Ok((mv, vz_proc, rootfs_path))
 }
 
-/// Gives a runner the runs service that starts its scheduled tasks and
-/// advances its workflows (Go `Runner.Scheduled` and `Runner.Workflows`).
-fn configure_runner_runs(runner: &mut Runner, runs: &RunsService) {
-    runner.scheduled = Some(runs.clone());
-    runner.workflows = Some(Arc::new(runs.workflows()));
-}
-
 pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let cfg = Config::from_env()?;
     let pool = connect(&cfg, shutdown.clone()).await?;
@@ -750,7 +742,6 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     if let Some(mv) = &microvm_handle {
         runner.host_git = Some(Arc::clone(mv) as _);
     }
-    let blob_store = Arc::clone(&blobs);
     let blob_adapter = Arc::new(BlobAdapter(blobs));
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
@@ -764,7 +755,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     if isolated {
         runner.nixpkgs_resolver = Some(Arc::new(HydraChannelResolver::new()));
     }
-    runner.media = Some(Arc::new(wiring::MediaAdapter(Arc::clone(&media_svc))));
+    runner.media = Some(Arc::new(wiring::MediaAdapter(media_svc)));
     runner.recall = Some(Arc::new(wiring::RecallAdapter {
         pool: pool.clone(),
         semantic: Arc::clone(&runner_semantic),
@@ -772,19 +763,6 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     runner.design_drafts = Some(Arc::new(wiring::DesignDraftsAdapter(Arc::new(designs_svc))));
     runner.playground_auth = Some(Arc::clone(&session_auth) as _);
     runner.terminal_auth = Some(session_auth as _);
-    // Go builds `Scheduled` and `Workflows` the way `serve` builds its API's
-    // service, so scheduled tasks start and workflows advance here too.
-    let runs = runs_service(pool.clone(), Arc::clone(&blob_store), |runs| {
-        configure_runs(
-            runs,
-            &harness_secrets,
-            &pool,
-            isolates_backend(&backend_name),
-        );
-        runs.rollover_context_tokens = cfg.rollover_context_tokens;
-        runs.gemini_image_status = Some(wiring::gemini_image_status_fn(Arc::clone(&media_svc)));
-    });
-    configure_runner_runs(&mut runner, &runs);
 
     let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
@@ -1407,9 +1385,6 @@ async fn run_app_with_db(
     let desktop_vm = Arc::clone(&state.desktop_vm);
     let nixpkgs_rev_hook = Arc::clone(&state.nixpkgs_rev_hook);
     let companion_info = Arc::clone(&state.companion_info);
-    // The runner starts scheduled tasks and advances workflows through the
-    // API's configured service (Go `Scheduled` and `Workflows`).
-    let runner_runs = Arc::clone(&state.runs);
     let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
     // Mount `/api/v1/system/vm-image` outside auth middleware so the native shell
     // can poll VM image readiness during startup (matching Go's `buildAppMux`).
@@ -1537,7 +1512,6 @@ async fn run_app_with_db(
                 &crate::wiring::github_api_url_from_env(),
             );
             configure_runner(&mut runner, &harness_secrets);
-            configure_runner_runs(&mut runner, &runner_runs);
             runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
             runner.media = Some(media_adapter as _);
             if let Some(recall) = recall_adapter {
@@ -1573,7 +1547,6 @@ async fn run_app_with_db(
                 &crate::wiring::github_api_url_from_env(),
             );
             configure_runner(&mut runner, &harness_secrets);
-            configure_runner_runs(&mut runner, &runner_runs);
             runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
             runner.media = Some(media_adapter as _);
             if let Some(recall) = recall_adapter {
@@ -1690,7 +1663,6 @@ async fn run_app_with_db(
                     &crate::wiring::github_api_url_from_env(),
                 );
                 configure_runner(&mut runner, &harness_secrets);
-                configure_runner_runs(&mut runner, &runner_runs);
                 runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
                 runner.nixpkgs_resolver = Some(nixpkgs_resolver);
                 runner.media = Some(media_adapter as _);
