@@ -356,6 +356,11 @@ fn configure_child(
                     return Err(std::io::Error::last_os_error());
                 }
             }
+            // Turns never need to gain privileges (setuid/file caps):
+            // prctl is a plain syscall, async-signal-safe.
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             if tty {
                 if libc::setsid() < 0 {
                     return Err(std::io::Error::last_os_error());
