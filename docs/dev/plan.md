@@ -1,5 +1,7 @@
 # Vesper — Implementation Plan
 
+> **Historical.** This plan predates the Rust backend and the native Swift macOS app. It describes a Go API, a Next.js web app and docker-compose, none of which are current. For the current state see [native-mac-app.md](native-mac-app.md) and the repository's `AGENTS.md`; the backend is Rust under `rust/`, and the UI is the Swift app in `macos/`.
+
 Vesper is an issue tracker for autonomous coding agents. It holds projects, epics, tickets, agent assignments, approvals and the context documents (PRDs, specs, ADRs, reports) that agents read and write.
 
 The visual source of truth is `docs/design-system/`. `DESIGN.md` there wins over the HTML mockups. This file covers everything else: architecture, data, APIs, infrastructure and the order we build in.

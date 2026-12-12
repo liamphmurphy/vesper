@@ -7,8 +7,8 @@
   - Contract and findings: [antigravity.md](antigravity.md)
   - Captured `--version`, `--help`, `agy models` and the model's tool declarations:
     [antigravity-cli-1.5.8.txt](antigravity-cli-1.5.8.txt)
-  - Recorded streams: `server/internal/harness/testdata/antigravity-{turn,error}.jsonl`
-  - Probe: `TestAgyProbe` in `server/internal/harness/antigravity_probe_test.go`
+  - Recorded streams: `rust/crates/vesper-harness/testdata/antigravity-{turn,error}.jsonl`
+  - Probe: `TestAgyProbe` in `server/internal/harness/antigravity_probe_test.go` (Go era, since ported to Rust)
 - **Modelled on:** ADR-020 (OpenCode baseline) and the wiki pattern "Verify harness
   adapters against the real CLI safely".
 
@@ -37,7 +37,7 @@ skips when `AGY_PROBE`/`AGY_BIN` aren't set.
 
 1. **Headless invocation (bidirectional ACP stdio):**
    `python3 .lazyagents/agy-launch.py [--config <cfg>] agy acp --stdio --disable-telemetry`
-   (`SessionInvocation` / `RunSession` in `server/internal/harness/antigravity_session.go`, with `LAZYAGENTS_AGY_ACP=1`).
+   (`SessionInvocation` / `RunSession` in `rust/crates/vesper-harness/src/antigravity/session.rs`, with `LAZYAGENTS_AGY_ACP=1`).
    Legacy `-p <prompt> --output-format stream-json` remains on `Antigravity.Invocation` for non-session callers; never pass `--dangerously-skip-permissions`.
    Tagged subagent runs (`ConfigTag != ""`) set `isolated_home: true` so `agy_launch.py` creates a symlinked temporary `$HOME` sharing credentials/history while isolating `settings.json`, `mcp_config.json`, and `hooks.json`.
 2. **ACP prompt completion & errors:** Turns end on the `session/prompt` JSON-RPC response, checking both RPC errors and `agent executor error:` text updates.

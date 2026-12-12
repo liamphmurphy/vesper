@@ -1,12 +1,12 @@
-//! vesper-db: the Rust server's Postgres layer, ported from
-//! `server/internal/db`, `server/internal/testdb` and the identity sqlc
-//! queries in `server/internal/store`.
+//! vesper-db: the Rust server's Postgres layer. It was ported from the
+//! Go-era `server/internal/db`, `server/internal/testdb` and the sqlc
+//! queries in `server/internal/store`; the Go server is retired.
 //!
-//! - [`pool`]: [`open`] mirrors Go's `db.Open` (pgxpool defaults, retry until
-//!   reachable).
-//! - [`migrate`](mod@migrate): a goose-v3-compatible runner over the same
-//!   `server/migrations/*.sql` files the Go binary embeds, so either server
-//!   can open a database the other migrated.
+//! - [`pool`]: [`open`] sets pgxpool-style defaults and retries until the
+//!   database is reachable.
+//! - [`migrate`](mod@migrate): a goose-v3-compatible runner over the top-level
+//!   `migrations/*.sql` files, so tooling that expects goose's version table
+//!   can still open the database.
 //! - [`identity`]: users, browser sign-in codes and sessions.
 //! - [`seed`]: the first workspace on a fresh install.
 //! - `testdb` (feature `testdb`): template-cloned throwaway databases.

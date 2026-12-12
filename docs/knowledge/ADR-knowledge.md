@@ -3,7 +3,7 @@
 - **Status:** Accepted. Liam approved it via the relayed review reply, conditional on the changes recorded in §6 (2 GB import limit; a reversible Docs migration that keeps the canvases).
 - **Ticket:** [[LAZYAGENTS-174]], the first ticket of the epic "Knowledge: one store for Docs and the wiki, a Zettelkasten, Obsidian import".
 - **Plan:** canvas `01a1d1ee-bd4f-7c2d-9ace-42812e262274`, sections 1, 2 and 7 (requirement ids R-A, R-I, R-P, R-V, R-M below are the plan's).
-- **Evidence:** `server/internal/wiki/resolve_nested_test.go` (§5), run against `TEST_DATABASE_URL`.
+- **Evidence:** `rust/crates/vesper-knowledge/src/wiki/wiki_tests.rs` (§5), run against `TEST_DATABASE_URL`.
 - **Modelled on:** `docs/design/ADR-designs.md` (its §3.7 proposals are one of the inputs to §3.5 here).
 
 ## 1. Context
@@ -13,7 +13,7 @@ Vesper has two places for long-form text:
 | | Docs app | Wiki |
 |---|---|---|
 | Table | `chat_canvases` (`kind='text'`) + `chat_canvas_versions` (00059) | `artifacts` (`type='note'`, `path`) + `artifact_versions` |
-| Owner / audience | One person: the canvas belongs to a chat session, which belongs to its creator. Docs are the canvases in the person's `chat_spaces.app='docs'` space (`server/internal/docs/docs.go`). | Everyone in the workspace, every persona chat and every ticket or epic run. No audience column exists. |
+| Owner / audience | One person: the canvas belongs to a chat session, which belongs to its creator. Docs are the canvases in the person's `chat_spaces.app='docs'` space (`rust/crates/vesper-knowledge/src/docs/service.rs`). | Everyone in the workspace, every persona chat and every ticket or epic run. No audience column exists. |
 | Persona edits | Applied directly with `canvas_patch`, reviewed afterwards per change against `reviewed_seq` (client-side diff in `web/lib/doc-review`, `doc-review.tsx`); a rejection writes the document back as the person's edit. | Run writes follow `wiki:write`: direct, or a whole-version **suggestion** (`artifact_versions.state='suggested'`, `based_on_version_id`), accepted or rejected as a whole (`wiki.DecideSuggestion`). |
 | Comments | `chat_canvas_comments` (anchored, with agent suggestions) | none |
 | Links | none | `[[links]]` in `knowledge_links`, backlinks, graph, outline in `artifact_sections`, old paths in `artifact_aliases` |
@@ -213,7 +213,7 @@ Personas and runs use one set: `search_knowledge`, `read_page`, `get_backlinks`,
 
 Callers are named by who ultimately triggers them: **P** a person over REST/UI, **C** a persona (assistant) chat over MCP, **R** a ticket or epic run (lead or delegated) over MCP or the runner, **PL** a planning run, **S** the system. "Rule" is what §3.2 requires; *viewer* means `artifact_visible(audience, owner_user_id, viewer)` with the viewer of §3.2 (`NULL` for R/PL). Today every row filters by workspace only, unless stated.
 
-### 4.1 SQL queries (`server/internal/store/queries/`)
+### 4.1 SQL queries (`rust/crates/vesper-db/src/`)
 
 | Query | Reads | Callers | Rule |
 |---|---|---|---|
@@ -283,7 +283,7 @@ Callers are named by who ultimately triggers them: **P** a person over REST/UI, 
 
 ## 5. How a bare `[[Note]]` resolves today (measured)
 
-`server/internal/wiki/resolve_nested_test.go` (`TestBareLinkToNestedPage`) ran against `TEST_DATABASE_URL` on 2026-11-12 and passes: `go test ./internal/wiki -run TestBareLinkToNestedPage` → `ok`. It shows:
+`server/internal/wiki/resolve_nested_test.go` (Go era, since ported to Rust) (`TestBareLinkToNestedPage`) ran against `TEST_DATABASE_URL` on 2026-11-12 and passes: `go test ./internal/wiki -run TestBareLinkToNestedPage` → `ok`. It shows:
 
 | Link | Page(s) | Resolves to | vs Obsidian |
 |---|---|---|---|

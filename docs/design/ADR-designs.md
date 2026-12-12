@@ -126,7 +126,7 @@ Asset      { mime: "image/png"|"image/jpeg", w, h, alt? }    // bytes in the blo
 - Ids are the unit of diffing, merging, undo, proposals, comment anchors and Send to ticket.
 
 **Validation and normalisation** follow the pattern "Validate overrides in normalize, cap in one place".
-- `server/internal/design.Normalize` runs from `canvas.normalize` for kind `design`.
+- `rust/crates/vesper-knowledge/src/design` (`Normalize`) runs from `canvas.normalize` for kind `design`.
 - `web/lib/designs/schema.ts` mirrors it, so the editor never sends a body the server would refuse.
 - **Normalisation:**
   - round numbers to 0.01;
@@ -148,7 +148,7 @@ Asset      { mime: "image/png"|"image/jpeg", w, h, alt? }    // bytes in the blo
   - links go to a top-level frame, and `after-delay` needs `delay_ms`. A link whose target no longer exists (a merge removed the frame) stays valid but **broken**: the Prototype tab flags it, Present and `design_flows` skip it ([[LAZYAGENTS-149]]). A target that exists but isn't a top-level frame is still refused.
 - **Shared test cases:** the Go and TS validators run the same table of invalid bodies (the §5.1 list, kept as `web/lib/designs/fixtures/invalid/*.json`).
 
-**Caps** (one constant each, in `server/internal/design`; `canvas.maxBodyFor(kind)` is the single place the body cap is applied):
+**Caps** (one constant each, in `rust/crates/vesper-knowledge/src/design`; `canvas.maxBodyFor(kind)` is the single place the body cap is applied):
 
 | Cap | Value | Why |
 |---|---|---|
@@ -459,8 +459,8 @@ At most 10 frames. A render failure becomes a note in the `.md` file and doesn't
   - `ContextFiles`;
   - the exact MCP tool lists in `httpapi/mcp_profiles_test.go` and `chat_tools_test.go`.
 - **New:**
-  - `server/internal/design` (normalize, ops, proposals, settings, frame links, the worker client);
-  - `server/internal/httpapi/designs.go`;
+  - `rust/crates/vesper-knowledge/src/design` (normalize, ops, proposals, settings, frame links, the worker client);
+  - `server/internal/httpapi/designs.go` (Go era, since ported to Rust);
   - `web/lib/designs/*`;
   - `web/app/(app)/apps/designs/**`;
   - `web/design-worker/*` and `web/app/internal/designs/preview` (the render-parity page);
