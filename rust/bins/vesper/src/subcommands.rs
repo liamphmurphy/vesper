@@ -1270,7 +1270,7 @@ impl MicroVmNodeTurnExecutor {
     /// legacy runner's `ensure_chat_nix_packages` did. Failures are reported
     /// as lifecycle events and never fail the turn.
     async fn ensure_nix_packages(&self, ctx: &vesper_node::TurnExecutionContext) {
-        use vesper_proto::local_runner::LocalTurnEvent;
+        use vesper_proto::runner_node::RunnerTurnEvent;
         use vesper_runner::engine::vm_deps::missing_nix_packages;
         use vesper_runner::vmdeps::{MAX_REQUEST_PACKAGES, default_workspace_config};
 
@@ -1345,7 +1345,7 @@ impl MicroVmNodeTurnExecutor {
         } else {
             ("nix_packages_failed", failed.join(" "))
         };
-        let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+        let _ = ctx.event_tx.send(RunnerTurnEvent::Lifecycle {
             state: state.to_string(),
             detail: Some(detail),
         });
@@ -1353,9 +1353,9 @@ impl MicroVmNodeTurnExecutor {
 
     fn map_mv_harness_event(
         ev: &vesper_harness::core::Event,
-    ) -> Option<vesper_proto::local_runner::LocalTurnEvent> {
+    ) -> Option<vesper_proto::runner_node::RunnerTurnEvent> {
         use vesper_harness::core::EventBody;
-        use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
+        use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
         match ev.as_body()? {
             EventBody::AssistantMessage {
@@ -1364,24 +1364,24 @@ impl MicroVmNodeTurnExecutor {
                 streaming: _,
             } => {
                 let chunk = delta.unwrap_or(text);
-                (!chunk.is_empty()).then_some(LocalTurnEvent::TextDelta { delta: chunk })
+                (!chunk.is_empty()).then_some(RunnerTurnEvent::TextDelta { delta: chunk })
             }
             EventBody::Thinking { text } => {
-                (!text.is_empty()).then_some(LocalTurnEvent::ThinkingDelta { delta: text })
+                (!text.is_empty()).then_some(RunnerTurnEvent::ThinkingDelta { delta: text })
             }
-            EventBody::ToolCall(tc) => Some(LocalTurnEvent::ToolCall {
+            EventBody::ToolCall(tc) => Some(RunnerTurnEvent::ToolCall {
                 call_id: tc.id,
                 tool: tc.tool,
                 input: tc.input,
             }),
-            EventBody::ToolResult(tr) => Some(LocalTurnEvent::ToolResult {
+            EventBody::ToolResult(tr) => Some(RunnerTurnEvent::ToolResult {
                 call_id: tr.id,
                 tool: tr.tool,
                 output: serde_json::Value::String(tr.output),
                 is_error: tr.is_error,
             }),
-            EventBody::Usage(u) => Some(LocalTurnEvent::Usage {
-                usage: LocalTurnUsage {
+            EventBody::Usage(u) => Some(RunnerTurnEvent::Usage {
+                usage: RunnerTurnUsage {
                     input_tokens: u.input_tokens,
                     output_tokens: u.output_tokens,
                     cache_read_tokens: u.cached_tokens.unwrap_or(0),
@@ -1389,26 +1389,26 @@ impl MicroVmNodeTurnExecutor {
                     cost_usd: u.cost_usd.unwrap_or(0.0),
                 },
             }),
-            EventBody::Error { message } => Some(LocalTurnEvent::Error { message }),
+            EventBody::Error { message } => Some(RunnerTurnEvent::Error { message }),
             EventBody::HarnessStarted {
                 harness,
                 model,
                 session_id,
-            } => Some(LocalTurnEvent::Lifecycle {
+            } => Some(RunnerTurnEvent::Lifecycle {
                 state: "harness_started".to_string(),
                 detail: Some(format!(
                     "harness={harness} model={model} session_id={session_id}"
                 )),
             }),
-            EventBody::HarnessNotice { code, message } => Some(LocalTurnEvent::Lifecycle {
+            EventBody::HarnessNotice { code, message } => Some(RunnerTurnEvent::Lifecycle {
                 state: format!("notice:{code}"),
                 detail: Some(message),
             }),
-            EventBody::Activity { phase, detail } => Some(LocalTurnEvent::Lifecycle {
+            EventBody::Activity { phase, detail } => Some(RunnerTurnEvent::Lifecycle {
                 state: format!("activity:{}", phase.as_str()),
                 detail,
             }),
-            EventBody::ReplyBlock { kind } => Some(LocalTurnEvent::Lifecycle {
+            EventBody::ReplyBlock { kind } => Some(RunnerTurnEvent::Lifecycle {
                 state: format!("reply_block:{kind}"),
                 detail: None,
             }),
@@ -1417,7 +1417,7 @@ impl MicroVmNodeTurnExecutor {
                     .into_iter()
                     .filter_map(|s| serde_json::to_value(s).ok())
                     .collect();
-                Some(LocalTurnEvent::PlanUpdate { steps: vals })
+                Some(RunnerTurnEvent::PlanUpdate { steps: vals })
             }
         }
     }
@@ -1501,7 +1501,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             use vesper_harness::core::{
                 ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
             };
-            use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
+            use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
             use vesper_runner::engine::backend::ExecSpec;
             use vesper_runner::engine::prepare::{
                 SSH_KEY_ENV, chat_repo_setup_script, turn_wrapper,
@@ -1659,7 +1659,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
             vesper_node::zeroize_bundle(&mut cred_bundle);
 
-            let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+            let _ = ctx.event_tx.send(RunnerTurnEvent::Lifecycle {
                 state: "workspace_ready".to_string(),
                 detail: Some(vm_ws_dir.clone()),
             });
@@ -1819,7 +1819,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                     }
                     maybe_steer = ctx.steer_rx.recv() => {
                         if let Some(msg) = maybe_steer {
-                            let _ = ctx.event_tx.send(LocalTurnEvent::Lifecycle {
+                            let _ = ctx.event_tx.send(RunnerTurnEvent::Lifecycle {
                                 state: "steered".to_string(),
                                 detail: Some(msg.clone()),
                             });
@@ -1863,7 +1863,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
 
             let parsed = parser.result();
-            let usage = LocalTurnUsage {
+            let usage = RunnerTurnUsage {
                 input_tokens: parsed.usage.input_tokens,
                 output_tokens: parsed.usage.output_tokens,
                 cache_read_tokens: parsed.usage.cached_tokens,

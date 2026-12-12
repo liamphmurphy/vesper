@@ -24,9 +24,9 @@ use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::githubpr::{self, ApprovalSyncer, GitHubPrError, Revealer};
 use vesper_harness::agentdef::{HARNESS_LOCAL, HARNESSES, Mode, Resolved};
-use vesper_proto::local_runner::{LocalPolicyMode, TurnOfferPayload};
+use vesper_proto::local_runner::TurnOfferPayload;
 use vesper_proto::runner_node::{
-    NodePowerState, RepoCheckoutSpec, ServerFrame, TurnJobKind, TurnJobRequest,
+    NodePowerState, RepoCheckoutSpec, RunnerPolicyMode, ServerFrame, TurnJobKind, TurnJobRequest,
 };
 use vesper_realtime::local_lease::{LeaseError, LocalLeaseCoordinator};
 use vesper_realtime::node_lease::{ConnectedNodeSnapshot, NodeLeaseCoordinator, NodeLeaseError};
@@ -1303,7 +1303,7 @@ async fn dispatch_local_lease_turns(
         };
 
         let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &turn, Some(chat_id));
-        compile_in.policy_mode = LocalPolicyMode::InteractivePrompt;
+        compile_in.policy_mode = RunnerPolicyMode::InteractivePrompt;
         let compiled = match compiler.compile(compile_in).await {
             Ok(spec) => spec,
             Err(AppError::Conflict { message, .. }) => {

@@ -14,18 +14,95 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::local_runner::{
-    LocalPolicyDecision, LocalPolicyMode, LocalTurnEvent, LocalTurnUsage, TurnOfferPayload,
-};
+pub use crate::local_runner::TurnOfferPayload;
 
-/// Compatibility alias for [`LocalPolicyMode`] across runner node consumers.
-pub type RunnerPolicyMode = LocalPolicyMode;
-/// Compatibility alias for [`LocalPolicyDecision`] across runner node consumers.
-pub type RunnerPolicyDecision = LocalPolicyDecision;
-/// Compatibility alias for [`LocalTurnEvent`] across runner node consumers.
-pub type RunnerTurnEvent = LocalTurnEvent;
-/// Compatibility alias for [`LocalTurnUsage`] across runner node consumers.
-pub type RunnerTurnUsage = LocalTurnUsage;
+/// Policy enforcement mode for a local runner turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerPolicyMode {
+    /// Default-deny mutating/shell tools until approved in the TUI.
+    #[default]
+    InteractivePrompt,
+    /// Auto-allow all tool calls (`--yolo`).
+    Yolo,
+    /// Automatically enforce run scopes (microVM parity mode).
+    VmAuto,
+}
+
+/// Interactive tool approval verdict returned by the TUI user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum RunnerPolicyDecision {
+    AllowOnce,
+    AllowSession,
+    Deny {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+/// Token / cost usage summary reported when a local turn finishes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunnerTurnUsage {
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
+    #[serde(default)]
+    pub cost_usd: f64,
+}
+
+/// A single normalized event emitted during a local turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunnerTurnEvent {
+    Lifecycle {
+        state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    TextDelta {
+        delta: String,
+    },
+    ThinkingDelta {
+        delta: String,
+    },
+    ToolCall {
+        call_id: String,
+        tool: String,
+        #[serde(default)]
+        input: Value,
+    },
+    ToolResult {
+        call_id: String,
+        tool: String,
+        #[serde(default)]
+        output: Value,
+        #[serde(default)]
+        is_error: bool,
+    },
+    PlanUpdate {
+        steps: Vec<Value>,
+    },
+    Usage {
+        usage: RunnerTurnUsage,
+    },
+    ApprovalRequired {
+        call_id: String,
+        tool: String,
+        #[serde(default)]
+        input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+}
 
 /// Current wire protocol version spoken between control plane and compute nodes.
 pub const RUNNER_NODE_PROTOCOL_VERSION: u32 = 1;
@@ -253,7 +330,7 @@ pub struct PreparedTurnSpec {
     #[serde(default)]
     pub credentials: PreparedCredentialBundle,
     #[serde(default)]
-    pub policy_mode: LocalPolicyMode,
+    pub policy_mode: RunnerPolicyMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
     /// Bare nixpkgs attributes to have in the run VM's profile before the
@@ -342,11 +419,11 @@ pub struct TurnEventItem {
     pub seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<String>,
-    pub event: LocalTurnEvent,
+    pub event: RunnerTurnEvent,
 }
 
 impl TurnEventItem {
-    pub fn new(seq: u64, event: LocalTurnEvent) -> Self {
+    pub fn new(seq: u64, event: RunnerTurnEvent) -> Self {
         Self {
             seq,
             timestamp: None,
@@ -355,13 +432,13 @@ impl TurnEventItem {
     }
 }
 
-impl From<(u64, LocalTurnEvent)> for TurnEventItem {
-    fn from((seq, event): (u64, LocalTurnEvent)) -> Self {
+impl From<(u64, RunnerTurnEvent)> for TurnEventItem {
+    fn from((seq, event): (u64, RunnerTurnEvent)) -> Self {
         Self::new(seq, event)
     }
 }
 
-impl From<TurnEventItem> for LocalTurnEvent {
+impl From<TurnEventItem> for RunnerTurnEvent {
     fn from(item: TurnEventItem) -> Self {
         item.event
     }
@@ -582,7 +659,7 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
         #[serde(default)]
-        usage: LocalTurnUsage,
+        usage: RunnerTurnUsage,
         #[serde(default)]
         final_text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -607,107 +684,6 @@ pub enum ClientFrame {
     },
     TunnelClose(TunnelClose),
     TurnJobResult(TurnJobResult),
-}
-
-impl ClientFrame {
-    /// Converts a compatible [`crate::local_runner::ClientFrame`] into a compute-node [`ClientFrame`].
-    pub fn from_local_runner(
-        frame: crate::local_runner::ClientFrame,
-        run_id: impl Into<String>,
-    ) -> Option<Self> {
-        let run_id = run_id.into();
-        match frame {
-            crate::local_runner::ClientFrame::Register {
-                runner_id,
-                hostname,
-                backends,
-                ..
-            } => Some(Self::NodeHello {
-                protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
-                node_id: runner_id.clone(),
-                name: runner_id,
-                hostname,
-                os: String::new(),
-                arch: String::new(),
-                backends,
-                capabilities: vec!["local_tui".into()],
-                slot_limit: 1,
-                active_slots: 0,
-                power_state: NodePowerState::Unknown,
-                ac_only: false,
-                tailscale_addrs: Vec::new(),
-                disk_stats: NodeDiskStats::default(),
-                version: String::new(),
-            }),
-            crate::local_runner::ClientFrame::Heartbeat { lease_id } => Some(Self::Heartbeat {
-                node_id: lease_id,
-                active_slots: 0,
-                slot_limit: 1,
-                power_state: NodePowerState::Unknown,
-                ac_only: false,
-                disk_stats: NodeDiskStats::default(),
-                running_turn_ids: Vec::new(),
-                tailscale_addrs: Vec::new(),
-                capabilities: Vec::new(),
-            }),
-            crate::local_runner::ClientFrame::TurnAccept { turn_id, lease_id } => {
-                Some(Self::LeaseAccept {
-                    turn_id,
-                    run_id,
-                    lease_id,
-                })
-            }
-            crate::local_runner::ClientFrame::TurnReject {
-                turn_id,
-                lease_id,
-                reason,
-            } => Some(Self::LeaseReject {
-                turn_id,
-                run_id,
-                lease_id,
-                reason,
-                retryable: false,
-            }),
-            crate::local_runner::ClientFrame::TurnEvents {
-                turn_id,
-                lease_id,
-                seq,
-                events,
-            } => {
-                let base = seq.saturating_mul(1000);
-                let items = events
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, ev)| TurnEventItem::new(base.saturating_add(idx as u64), ev))
-                    .collect();
-                Some(Self::TurnEvents {
-                    turn_id,
-                    lease_id,
-                    batch_seq: seq,
-                    items,
-                })
-            }
-            crate::local_runner::ClientFrame::TurnComplete {
-                turn_id,
-                lease_id,
-                session_id,
-                usage,
-                final_text,
-                error,
-            } => Some(Self::TurnComplete {
-                turn_id,
-                run_id,
-                lease_id,
-                session_id,
-                exit_code: Some(if error.is_some() { 1 } else { 0 }),
-                usage,
-                final_text,
-                checkpoint_branch: None,
-                error,
-            }),
-            crate::local_runner::ClientFrame::PolicyDecision { .. } => None,
-        }
-    }
 }
 
 /// Frames sent from `vesper serve` Control Plane to a compute runner node.
@@ -909,13 +885,13 @@ mod tests {
                     TurnEventItem {
                         seq: 10,
                         timestamp: Some("2026-12-12T02:46:31Z".into()),
-                        event: LocalTurnEvent::TextDelta {
+                        event: RunnerTurnEvent::TextDelta {
                             delta: "Inspecting workspace".into(),
                         },
                     },
                     TurnEventItem::from((
                         11,
-                        LocalTurnEvent::ToolCall {
+                        RunnerTurnEvent::ToolCall {
                             call_id: "call-1".into(),
                             tool: "shell".into(),
                             input: serde_json::json!({"cmd": "cargo test"}),
@@ -937,7 +913,7 @@ mod tests {
                 lease_id: "lease-1".into(),
                 session_id: Some("sess-42".into()),
                 exit_code: Some(0),
-                usage: LocalTurnUsage {
+                usage: RunnerTurnUsage {
                     input_tokens: 1200,
                     output_tokens: 340,
                     cache_read_tokens: 800,
@@ -1050,7 +1026,7 @@ mod tests {
                 git_author_name: Some("Ada Lovelace".into()),
                 git_author_email: Some("ada@example.com".into()),
             },
-            policy_mode: LocalPolicyMode::VmAuto,
+            policy_mode: RunnerPolicyMode::VmAuto,
             timeout_secs: Some(1800),
             nix_packages: vec!["cargo".into(), "rustc".into()],
             nix_flake_ref: Some("github:NixOS/nixpkgs/nixos-unstable".into()),
@@ -1177,7 +1153,7 @@ mod tests {
             mcp_token: Some("tok_123".into()),
             scopes: vec!["chat".into()],
             resume_session_id: Some("sess-100".into()),
-            policy_mode: LocalPolicyMode::InteractivePrompt,
+            policy_mode: RunnerPolicyMode::InteractivePrompt,
         };
 
         let prepared = PreparedTurnSpec::from_turn_offer(offer.clone(), "ws-42", 3);
@@ -1197,29 +1173,6 @@ mod tests {
             assign.to_local_runner(),
             Some(crate::local_runner::ServerFrame::TurnOffer(offer))
         );
-
-        let local_events = crate::local_runner::ClientFrame::TurnEvents {
-            turn_id: "t-100".into(),
-            lease_id: "l-100".into(),
-            seq: 2,
-            events: vec![LocalTurnEvent::TextDelta { delta: "ok".into() }],
-        };
-        let node_events = ClientFrame::from_local_runner(local_events, "r-100").unwrap();
-        match node_events {
-            ClientFrame::TurnEvents {
-                turn_id,
-                lease_id,
-                batch_seq,
-                items,
-            } => {
-                assert_eq!(turn_id, "t-100");
-                assert_eq!(lease_id, "l-100");
-                assert_eq!(batch_seq, 2);
-                assert_eq!(items.len(), 1);
-                assert_eq!(items[0].seq, 2000);
-            }
-            other => panic!("unexpected converted frame: {other:?}"),
-        }
     }
 }
 

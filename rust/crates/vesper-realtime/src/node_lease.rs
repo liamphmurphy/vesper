@@ -17,12 +17,12 @@ use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
-use vesper_proto::local_runner::{LocalTurnEvent, LocalTurnUsage};
 use vesper_proto::runner_node::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS, NodeAdminState,
     NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, ServerFrame,
     TurnEventItem,
 };
+use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::hub::Hub;
 
@@ -298,7 +298,7 @@ pub struct CompleteNodeTurnInput {
     pub lease_id: String,
     pub session_id: Option<String>,
     pub exit_code: Option<i32>,
-    pub usage: LocalTurnUsage,
+    pub usage: RunnerTurnUsage,
     pub final_text: String,
     pub checkpoint_branch: Option<String>,
     pub error: Option<String>,
@@ -315,7 +315,7 @@ pub struct CompletedNodeTurn {
     pub lease_id: String,
     pub session_id: Option<String>,
     pub exit_code: Option<i32>,
-    pub usage: LocalTurnUsage,
+    pub usage: RunnerTurnUsage,
     pub final_text: String,
     pub checkpoint_branch: Option<String>,
     pub error: Option<String>,
@@ -1231,7 +1231,7 @@ fn publish_turn_event_items(
     for item in items {
         let seq_val = if item.seq > 0 { item.seq } else { batch_seq };
         match &item.event {
-            LocalTurnEvent::TextDelta { delta } => {
+            RunnerTurnEvent::TextDelta { delta } => {
                 let ids = if chat_str.is_empty() {
                     vec![effective_run_id.clone()]
                 } else {
@@ -1251,15 +1251,15 @@ fn publish_turn_event_items(
             }
             other => {
                 let event_type = match other {
-                    LocalTurnEvent::Lifecycle { .. } => "lifecycle",
-                    LocalTurnEvent::ThinkingDelta { .. } => "thinking",
-                    LocalTurnEvent::ToolCall { .. } => "tool_call",
-                    LocalTurnEvent::ToolResult { .. } => "tool_result",
-                    LocalTurnEvent::PlanUpdate { .. } => "plan_update",
-                    LocalTurnEvent::Usage { .. } => "usage",
-                    LocalTurnEvent::ApprovalRequired { .. } => "approval_required",
-                    LocalTurnEvent::Error { .. } => "error",
-                    LocalTurnEvent::TextDelta { .. } => "text_delta",
+                    RunnerTurnEvent::Lifecycle { .. } => "lifecycle",
+                    RunnerTurnEvent::ThinkingDelta { .. } => "thinking",
+                    RunnerTurnEvent::ToolCall { .. } => "tool_call",
+                    RunnerTurnEvent::ToolResult { .. } => "tool_result",
+                    RunnerTurnEvent::PlanUpdate { .. } => "plan_update",
+                    RunnerTurnEvent::Usage { .. } => "usage",
+                    RunnerTurnEvent::ApprovalRequired { .. } => "approval_required",
+                    RunnerTurnEvent::Error { .. } => "error",
+                    RunnerTurnEvent::TextDelta { .. } => "text_delta",
                 };
                 let raw_str = serde_json::to_string(other).unwrap_or_else(|_| "{}".to_owned());
                 if let Ok(payload) = RawValue::from_string(raw_str) {
@@ -1413,13 +1413,13 @@ mod tests {
         let items = vec![
             TurnEventItem::new(
                 1,
-                LocalTurnEvent::TextDelta {
+                RunnerTurnEvent::TextDelta {
                     delta: "Hello mesh".into(),
                 },
             ),
             TurnEventItem::new(
                 2,
-                LocalTurnEvent::ToolCall {
+                RunnerTurnEvent::ToolCall {
                     call_id: "c1".into(),
                     tool: "Bash".into(),
                     input: json!({"command": "cargo test"}),
@@ -1541,10 +1541,10 @@ mod tests {
                     lease_id: lease_id.clone(),
                     session_id: Some("sess-99".into()),
                     exit_code: Some(0),
-                    usage: LocalTurnUsage {
+                    usage: RunnerTurnUsage {
                         input_tokens: 100,
                         output_tokens: 50,
-                        ..LocalTurnUsage::default()
+                        ..RunnerTurnUsage::default()
                     },
                     final_text: "All tests pass.".into(),
                     checkpoint_branch: Some("vesper/cp/run-1".into()),

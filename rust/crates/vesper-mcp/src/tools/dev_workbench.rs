@@ -1,4 +1,4 @@
-//! Phase 3b Dev domain MCP tools & connector/secret bridges (`vesper-dev`).
+//! Dev workbench MCP tools & connector/secret bridges (`vesper-dev`).
 //!
 //! Ports the `vesper-dev`-backed Agent API / MCP tools and secret/connector/file
 //! bridges from Go `server/internal/agentapi/`:

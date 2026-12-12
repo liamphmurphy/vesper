@@ -12,7 +12,7 @@ pub mod customapps;
 pub mod desktop_plugins;
 pub mod desktops;
 pub mod dev_infra;
-pub mod dev_phase2;
+pub mod dev_workbench;
 pub mod folder_sync_remote;
 pub mod github_prs;
 pub mod instance_migrate;
@@ -51,7 +51,7 @@ pub fn router() -> Router<AppState> {
         .merge(customapps::router())
         .merge(desktop_plugins::router())
         .merge(desktops::router())
-        .merge(dev_phase2::router())
+        .merge(dev_workbench::router())
         .merge(local_runner::router())
         .merge(secrets_backup::router())
         .merge(media_voice::router())
@@ -83,7 +83,7 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(comms::OPENAPI_ROUTES);
     out.extend_from_slice(customapps::OPENAPI_ROUTES);
     out.extend_from_slice(desktop_plugins::OPENAPI_ROUTES);
-    out.extend_from_slice(dev_phase2::OPENAPI_ROUTES);
+    out.extend_from_slice(dev_workbench::OPENAPI_ROUTES);
     out.extend_from_slice(secrets_backup::OPENAPI_ROUTES);
     out.extend_from_slice(media_voice::OPENAPI_ROUTES);
     out.extend_from_slice(sessions_research::OPENAPI_ROUTES);

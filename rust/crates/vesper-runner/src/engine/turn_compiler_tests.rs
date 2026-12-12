@@ -234,7 +234,7 @@ fn assemble_turn_spec_builds_rules_checkpoint_mcp_and_scrubs_secrets_key() {
         attachment_digests: vec![att.clone()],
         credentials: creds,
         env,
-        policy_mode: LocalPolicyMode::VmAuto,
+        policy_mode: RunnerPolicyMode::VmAuto,
         timeout_secs: Some(600),
     });
 
@@ -358,7 +358,7 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
             resume_session_id: None,
             checkpoint_branch: Some("vesper/checkpoint/abc".into()),
             scopes: Vec::new(),
-            policy_mode: LocalPolicyMode::VmAuto,
+            policy_mode: RunnerPolicyMode::VmAuto,
             timeout_secs: None,
         })
         .await

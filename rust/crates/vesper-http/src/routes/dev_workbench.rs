@@ -1,4 +1,4 @@
-//! Phase 3b Dev domain HTTP routes (`vesper-dev` + `vesper-knowledge` folder syncs).
+//! Dev workbench HTTP routes (`vesper-dev` + `vesper-knowledge` folder syncs).
 //!
 //! Ported from `server/internal/httpapi/{github_reviews,playgrounds,war_room,browser_extension,browser_copilot,evals,skill_proposals,checkpoints,folder_sync,packs}.go`.
 

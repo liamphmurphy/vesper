@@ -11,8 +11,8 @@ use vesper_harness::agentdef::{
 };
 use vesper_harness::registry;
 use vesper_proto::local_runner::{
-    ClientFrame, DEFAULT_HEARTBEAT_INTERVAL_SECS, LocalPolicyDecision, LocalPolicyMode,
-    LocalTurnEvent, LocalTurnUsage, ServerFrame, TurnOfferPayload,
+    ClientFrame, DEFAULT_HEARTBEAT_INTERVAL_SECS, RunnerPolicyDecision, RunnerPolicyMode,
+    RunnerTurnEvent, RunnerTurnUsage, ServerFrame, TurnOfferPayload,
 };
 use vesper_transport::Profile;
 use vesper_transport::ws::LocalRunnerWsClient;
@@ -28,12 +28,12 @@ pub enum PolicyVerdict {
 /// Tool-call approval policy for `vesper-tui --local`.
 #[derive(Debug, Clone)]
 pub struct LocalPolicy {
-    mode: LocalPolicyMode,
+    mode: RunnerPolicyMode,
     session_allowlist: HashSet<String>,
 }
 
 impl LocalPolicy {
-    pub fn new(mode: LocalPolicyMode) -> Self {
+    pub fn new(mode: RunnerPolicyMode) -> Self {
         Self {
             mode,
             session_allowlist: HashSet::new(),
@@ -42,19 +42,19 @@ impl LocalPolicy {
 
     pub fn from_yolo(yolo: bool) -> Self {
         let mode = if yolo {
-            LocalPolicyMode::Yolo
+            RunnerPolicyMode::Yolo
         } else {
-            LocalPolicyMode::InteractivePrompt
+            RunnerPolicyMode::InteractivePrompt
         };
         Self::new(mode)
     }
 
-    pub fn mode(&self) -> LocalPolicyMode {
+    pub fn mode(&self) -> RunnerPolicyMode {
         self.mode
     }
 
     pub fn is_yolo(&self) -> bool {
-        self.mode == LocalPolicyMode::Yolo
+        self.mode == RunnerPolicyMode::Yolo
     }
 
     /// Checks whether `tool` is allowed without prompting.
@@ -67,14 +67,14 @@ impl LocalPolicy {
     }
 
     /// Applies an interactive user decision for `tool`.
-    pub fn apply_decision(&mut self, tool: &str, decision: &LocalPolicyDecision) -> PolicyVerdict {
+    pub fn apply_decision(&mut self, tool: &str, decision: &RunnerPolicyDecision) -> PolicyVerdict {
         match decision {
-            LocalPolicyDecision::AllowOnce => PolicyVerdict::Allow,
-            LocalPolicyDecision::AllowSession => {
+            RunnerPolicyDecision::AllowOnce => PolicyVerdict::Allow,
+            RunnerPolicyDecision::AllowSession => {
                 self.session_allowlist.insert(tool.to_string());
                 PolicyVerdict::Allow
             }
-            LocalPolicyDecision::Deny { reason } => PolicyVerdict::Deny {
+            RunnerPolicyDecision::Deny { reason } => PolicyVerdict::Deny {
                 reason: reason
                     .clone()
                     .unwrap_or_else(|| "denied by local user".to_string()),
@@ -93,7 +93,7 @@ impl LocalPolicy {
 pub struct TurnEventBatcher {
     next_seq: u64,
     last_acked_seq: u64,
-    pending: Vec<LocalTurnEvent>,
+    pending: Vec<RunnerTurnEvent>,
 }
 
 impl TurnEventBatcher {
@@ -105,7 +105,7 @@ impl TurnEventBatcher {
         }
     }
 
-    pub fn push(&mut self, event: LocalTurnEvent) {
+    pub fn push(&mut self, event: RunnerTurnEvent) {
         self.pending.push(event);
     }
 
@@ -154,7 +154,7 @@ pub struct LocalRunnerConfig {
     pub git_root: Option<PathBuf>,
     pub hostname: String,
     pub backends: Vec<String>,
-    pub policy_mode: LocalPolicyMode,
+    pub policy_mode: RunnerPolicyMode,
     pub heartbeat_interval: Duration,
 }
 
@@ -167,9 +167,9 @@ impl LocalRunnerConfig {
             .unwrap_or_else(|_| "localhost".to_string());
         let runner_id = format!("tui-{hostname}-{}", std::process::id());
         let policy_mode = if yolo {
-            LocalPolicyMode::Yolo
+            RunnerPolicyMode::Yolo
         } else {
-            LocalPolicyMode::InteractivePrompt
+            RunnerPolicyMode::InteractivePrompt
         };
         Self {
             runner_id,
@@ -205,7 +205,7 @@ pub enum TurnControl {
     Steer(String),
     ApprovalDecision {
         call_id: String,
-        decision: LocalPolicyDecision,
+        decision: RunnerPolicyDecision,
     },
     Interrupt,
 }
@@ -230,12 +230,12 @@ struct ActiveTurn {
 enum LocalTurnMsg {
     Event {
         turn_id: String,
-        event: LocalTurnEvent,
+        event: RunnerTurnEvent,
     },
     Complete {
         turn_id: String,
         session_id: Option<String>,
-        usage: LocalTurnUsage,
+        usage: RunnerTurnUsage,
         final_text: String,
         error: Option<String>,
     },
@@ -326,7 +326,7 @@ impl LocalRunnerSession {
     pub fn send_approval_decision(
         &self,
         call_id: impl Into<String>,
-        decision: LocalPolicyDecision,
+        decision: RunnerPolicyDecision,
     ) -> bool {
         if let Some(active) = &self.active_turn {
             active
@@ -541,7 +541,7 @@ impl LocalRunnerSession {
 }
 
 /// Evaluates `action` against `policy`. When interactive approval is required,
-/// emits [`LocalTurnEvent::ApprovalRequired`] and awaits a matching
+/// emits [`RunnerTurnEvent::ApprovalRequired`] and awaits a matching
 /// [`TurnControl::ApprovalDecision`] (or [`TurnControl::Interrupt`]).
 async fn gate_tool_action(
     turn_id: &str,
@@ -556,7 +556,7 @@ async fn gate_tool_action(
         PolicyVerdict::Prompt => {
             let _ = tx.send(LocalTurnMsg::Event {
                 turn_id: turn_id.to_string(),
-                event: LocalTurnEvent::ApprovalRequired {
+                event: RunnerTurnEvent::ApprovalRequired {
                     call_id: action.call_id.clone(),
                     tool: action.tool.clone(),
                     input: action.input.clone(),
@@ -590,7 +590,7 @@ async fn execute_local_turn(
     let turn_id = offer.turn_id.clone();
     let _ = tx.send(LocalTurnMsg::Event {
         turn_id: turn_id.clone(),
-        event: LocalTurnEvent::Lifecycle {
+        event: RunnerTurnEvent::Lifecycle {
             state: "started".to_string(),
             detail: Some(format!("backend={} cwd={}", offer.backend, cwd.display())),
         },
@@ -601,7 +601,7 @@ async fn execute_local_turn(
         let _ = tx.send(LocalTurnMsg::Complete {
             turn_id,
             session_id: offer.resume_session_id,
-            usage: LocalTurnUsage::default(),
+            usage: RunnerTurnUsage::default(),
             final_text: String::new(),
             error: Some("interrupted".to_string()),
         });
@@ -612,7 +612,7 @@ async fn execute_local_turn(
         if let Ok(TurnControl::Interrupt) = control_rx.try_recv() {
             let _ = tx.send(LocalTurnMsg::Event {
                 turn_id: turn_id.clone(),
-                event: LocalTurnEvent::Lifecycle {
+                event: RunnerTurnEvent::Lifecycle {
                     state: "interrupted".to_string(),
                     detail: Some("cancelled before tool execution".to_string()),
                 },
@@ -620,7 +620,7 @@ async fn execute_local_turn(
             let _ = tx.send(LocalTurnMsg::Complete {
                 turn_id,
                 session_id: offer.resume_session_id,
-                usage: LocalTurnUsage::default(),
+                usage: RunnerTurnUsage::default(),
                 final_text: String::new(),
                 error: Some("interrupted".to_string()),
             });
@@ -631,7 +631,7 @@ async fn execute_local_turn(
             Ok(PolicyVerdict::Allow) => {
                 let _ = tx.send(LocalTurnMsg::Event {
                     turn_id: turn_id.clone(),
-                    event: LocalTurnEvent::ToolCall {
+                    event: RunnerTurnEvent::ToolCall {
                         call_id: action.call_id.clone(),
                         tool: action.tool.clone(),
                         input: action.input.clone(),
@@ -639,7 +639,7 @@ async fn execute_local_turn(
                 });
                 let _ = tx.send(LocalTurnMsg::Event {
                     turn_id: turn_id.clone(),
-                    event: LocalTurnEvent::ToolResult {
+                    event: RunnerTurnEvent::ToolResult {
                         call_id: action.call_id,
                         tool: action.tool,
                         output: serde_json::json!({ "status": "ok" }),
@@ -650,7 +650,7 @@ async fn execute_local_turn(
             Ok(PolicyVerdict::Deny { reason }) => {
                 let _ = tx.send(LocalTurnMsg::Event {
                     turn_id: turn_id.clone(),
-                    event: LocalTurnEvent::ToolResult {
+                    event: RunnerTurnEvent::ToolResult {
                         call_id: action.call_id,
                         tool: action.tool,
                         output: serde_json::json!({ "error": reason }),
@@ -662,7 +662,7 @@ async fn execute_local_turn(
             Err(()) => {
                 let _ = tx.send(LocalTurnMsg::Event {
                     turn_id: turn_id.clone(),
-                    event: LocalTurnEvent::Lifecycle {
+                    event: RunnerTurnEvent::Lifecycle {
                         state: "interrupted".to_string(),
                         detail: Some("cancelled while awaiting approval".to_string()),
                     },
@@ -670,7 +670,7 @@ async fn execute_local_turn(
                 let _ = tx.send(LocalTurnMsg::Complete {
                     turn_id,
                     session_id: offer.resume_session_id,
-                    usage: LocalTurnUsage::default(),
+                    usage: RunnerTurnUsage::default(),
                     final_text: String::new(),
                     error: Some("interrupted".to_string()),
                 });
@@ -682,7 +682,7 @@ async fn execute_local_turn(
     let _ = tx.send(LocalTurnMsg::Complete {
         turn_id,
         session_id: offer.resume_session_id,
-        usage: LocalTurnUsage::default(),
+        usage: RunnerTurnUsage::default(),
         final_text: String::new(),
         error: None,
     });
@@ -743,14 +743,14 @@ mod tests {
 
         // AllowOnce allows without persisting to session allowlist.
         assert_eq!(
-            policy.apply_decision("Bash", &LocalPolicyDecision::AllowOnce),
+            policy.apply_decision("Bash", &RunnerPolicyDecision::AllowOnce),
             PolicyVerdict::Allow
         );
         assert_eq!(policy.check("Bash"), PolicyVerdict::Prompt);
 
         // AllowSession persists to session allowlist.
         assert_eq!(
-            policy.apply_decision("Bash", &LocalPolicyDecision::AllowSession),
+            policy.apply_decision("Bash", &RunnerPolicyDecision::AllowSession),
             PolicyVerdict::Allow
         );
         assert!(policy.is_session_allowed("Bash"));
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(
             policy.apply_decision(
                 "Write",
-                &LocalPolicyDecision::Deny {
+                &RunnerPolicyDecision::Deny {
                     reason: Some("read-only mode".into()),
                 }
             ),
@@ -786,10 +786,10 @@ mod tests {
         assert_eq!(batcher.last_acked_seq(), 0);
         assert!(batcher.take_frame("t-1", "l-1").is_none());
 
-        batcher.push(LocalTurnEvent::TextDelta {
+        batcher.push(RunnerTurnEvent::TextDelta {
             delta: "hello ".into(),
         });
-        batcher.push(LocalTurnEvent::TextDelta {
+        batcher.push(RunnerTurnEvent::TextDelta {
             delta: "world".into(),
         });
         let frame1 = batcher.take_frame("t-1", "l-1").unwrap();
@@ -800,10 +800,10 @@ mod tests {
                 lease_id: "l-1".into(),
                 seq: 1,
                 events: vec![
-                    LocalTurnEvent::TextDelta {
+                    RunnerTurnEvent::TextDelta {
                         delta: "hello ".into()
                     },
-                    LocalTurnEvent::TextDelta {
+                    RunnerTurnEvent::TextDelta {
                         delta: "world".into()
                     },
                 ],
@@ -812,7 +812,7 @@ mod tests {
         assert!(batcher.is_empty());
         assert_eq!(batcher.next_seq(), 2);
 
-        batcher.push(LocalTurnEvent::Lifecycle {
+        batcher.push(RunnerTurnEvent::Lifecycle {
             state: "done".into(),
             detail: None,
         });
@@ -840,7 +840,7 @@ mod tests {
             mcp_token: None,
             scopes: Vec::new(),
             resume_session_id: Some("sess-1".into()),
-            policy_mode: LocalPolicyMode::InteractivePrompt,
+            policy_mode: RunnerPolicyMode::InteractivePrompt,
         }
     }
 
@@ -877,7 +877,7 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::Lifecycle { ref state, .. },
+                event: RunnerTurnEvent::Lifecycle { ref state, .. },
                 ..
             }) if state == "started"
         ));
@@ -886,28 +886,28 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::ApprovalRequired { ref call_id, ref tool, .. },
+                event: RunnerTurnEvent::ApprovalRequired { ref call_id, ref tool, .. },
                 ..
             }) if call_id == "call-1" && tool == "Bash"
         ));
         control_tx
             .send(TurnControl::ApprovalDecision {
                 call_id: "call-1".into(),
-                decision: LocalPolicyDecision::AllowOnce,
+                decision: RunnerPolicyDecision::AllowOnce,
             })
             .unwrap();
 
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::ToolCall { ref call_id, ref tool, .. },
+                event: RunnerTurnEvent::ToolCall { ref call_id, ref tool, .. },
                 ..
             }) if call_id == "call-1" && tool == "Bash"
         ));
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::ToolResult { ref call_id, is_error: false, .. },
+                event: RunnerTurnEvent::ToolResult { ref call_id, is_error: false, .. },
                 ..
             }) if call_id == "call-1"
         ));
@@ -916,14 +916,14 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::ApprovalRequired { ref call_id, ref tool, .. },
+                event: RunnerTurnEvent::ApprovalRequired { ref call_id, ref tool, .. },
                 ..
             }) if call_id == "call-2" && tool == "Write"
         ));
         control_tx
             .send(TurnControl::ApprovalDecision {
                 call_id: "call-2".into(),
-                decision: LocalPolicyDecision::Deny {
+                decision: RunnerPolicyDecision::Deny {
                     reason: Some("blocked by user".into()),
                 },
             })
@@ -932,7 +932,7 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::ToolResult { ref call_id, is_error: true, ref output, .. },
+                event: RunnerTurnEvent::ToolResult { ref call_id, is_error: true, ref output, .. },
                 ..
             }) if call_id == "call-2" && output["error"] == "blocked by user"
         ));
@@ -971,7 +971,7 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::ApprovalRequired { ref call_id, .. },
+                event: RunnerTurnEvent::ApprovalRequired { ref call_id, .. },
                 ..
             }) if call_id == "call-int"
         ));
@@ -982,7 +982,7 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(LocalTurnMsg::Event {
-                event: LocalTurnEvent::Lifecycle { ref state, .. },
+                event: RunnerTurnEvent::Lifecycle { ref state, .. },
                 ..
             }) if state == "interrupted"
         ));

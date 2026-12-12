@@ -16,7 +16,7 @@ use vesper_harness::agentdef::{HarnessKind, Mode, Resolved};
 use vesper_harness::instructions::{
     AGENTS_SECTION_PATH, chat_agents_md_in_space, instruction_files, persona_agents_md,
 };
-use vesper_proto::local_runner::LocalPolicyMode;
+use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
     AttachmentDigest, PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };
@@ -203,7 +203,7 @@ pub struct CompileTurnInput {
     pub checkpoint_branch: Option<String>,
     pub hydrate_from_checkpoint_override: Option<bool>,
     pub scopes: Vec<String>,
-    pub policy_mode: LocalPolicyMode,
+    pub policy_mode: RunnerPolicyMode,
     pub timeout_secs: Option<u64>,
 }
 
@@ -226,7 +226,7 @@ impl Default for CompileTurnInput {
             checkpoint_branch: None,
             hydrate_from_checkpoint_override: None,
             scopes: Vec::new(),
-            policy_mode: LocalPolicyMode::VmAuto,
+            policy_mode: RunnerPolicyMode::VmAuto,
             timeout_secs: None,
         }
     }
@@ -259,7 +259,7 @@ impl CompileTurnInput {
             checkpoint_branch: run.checkpoint_branch.clone(),
             hydrate_from_checkpoint_override: None,
             scopes: Vec::new(),
-            policy_mode: LocalPolicyMode::VmAuto,
+            policy_mode: RunnerPolicyMode::VmAuto,
             timeout_secs: None,
         }
     }
@@ -289,7 +289,7 @@ pub struct AssembleTurnParams {
     pub attachment_digests: Vec<AttachmentDigest>,
     pub credentials: PreparedCredentialBundle,
     pub env: BTreeMap<String, String>,
-    pub policy_mode: LocalPolicyMode,
+    pub policy_mode: RunnerPolicyMode,
     pub timeout_secs: Option<u64>,
 }
 
@@ -1110,7 +1110,7 @@ mod legacy_tests_shim {
         pub resume_session_id: Option<String>,
         pub checkpoint_branch: Option<String>,
         pub scopes: Vec<String>,
-        pub policy_mode: LocalPolicyMode,
+        pub policy_mode: RunnerPolicyMode,
         pub timeout_secs: Option<u64>,
     }
 
