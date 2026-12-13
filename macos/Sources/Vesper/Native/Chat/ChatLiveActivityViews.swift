@@ -1178,6 +1178,7 @@ struct ChatLiveActivityCardView: View {
         let persistedEvents = waitingForMessages ? [] : (entry?.data?.events ?? []).map(ChatRunEvent.init)
         let mergedEvents = waitingForMessages ? [] : context.chatStreams.mergedEvents(persisted: persistedEvents, runId: runId)
         let activity = ChatTurnActivity.fold(events: mergedEvents, since: since, now: now)
+        let diffSummary = ChatLiveDiffSummary.fold(events: mergedEvents)
         let speakerName = speaker?.name ?? fallbackSpeakerName
         let folded = ChatTurnActivity.foldSteps(activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown
@@ -1447,6 +1448,10 @@ struct ChatLiveActivityCardView: View {
                         } else {
                             bottomStage
                         }
+                    }
+
+                    if !diffSummary.isEmpty {
+                        ChatLiveDiffChipView(summary: diffSummary, live: !isStopping && !isSettling)
                     }
 
                     if let recalled = activity.recalledContext, !recalled.items.isEmpty {

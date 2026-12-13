@@ -20,6 +20,12 @@ enum ChatLiveTurn {
         return ChatTurnActivity.fold(events: events.map(ChatRunEvent.init), since: since)
     }
 
+    static func diffSummary(store: QueryStore, runId: String, since: String?) -> ChatLiveDiffSummary? {
+        let events = store.entry(ChatTurnActivity.liveEventsRequest(runId: runId, since: since)).data?.events ?? []
+        guard !events.isEmpty else { return nil }
+        return ChatLiveDiffSummary.fold(events: events.map(ChatRunEvent.init))
+    }
+
     static func planProgress(store: QueryStore, runId: String, since: String?) -> ChatPlanProgress? {
         activity(store: store, runId: runId, since: since)
             .flatMap { ChatTurnActivity.planProgress(steps: $0.steps, planned: $0.planned) }
