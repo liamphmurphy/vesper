@@ -15,6 +15,8 @@ needed to run it; start with the [README](../../README.md) and the
   `microvm` runner backend.
 - [test-environments.md](test-environments.md) and [playgrounds.md](playgrounds.md):
   ADRs for per-turn test environments and live playground previews.
+- [changed-only-gates.md](changed-only-gates.md): how inferred PR gates for Go,
+  Python, JS/TS and Java check only what a change can affect (`vesper_changed`).
 - [handoff-log.md](handoff-log.md): the running handoff log agents kept while
   building phases 0–8. It's a historical record, not current instructions.
 - [verification/](verification/): evidence and requirement matrices for
