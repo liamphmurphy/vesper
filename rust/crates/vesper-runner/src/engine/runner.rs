@@ -25,7 +25,7 @@ use vesper_harness::registry::for_configured;
 use vesper_harness::session::{
     PersistentSessionHarness, PolicyFn, SessionCallbacks, SessionIo, StrCallback,
 };
-use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills};
+use vesper_harness::skills::merge_skills;
 
 use super::backend::{ExecSpec, Process};
 use super::chat::ChatTurnCode;
@@ -686,14 +686,7 @@ impl Runner {
             }
         };
         files.extend(inv.files);
-        let (placed, exclude) = instruction_files(&c.spec.harness, &section);
-        files.extend(placed);
-        if !exclude.is_empty() {
-            files
-                .entry(SKILLS_EXCLUDE_FILE.to_string())
-                .or_default()
-                .extend(format!("{}\n", exclude.join("\n")).into_bytes());
-        }
+        instruction_files(&c.spec.harness, &section).merge_into(&mut files);
         env.extend(inv.env);
         // Only secrets and the token are scrubbed from events, not every env
         // value (the ticket key is in env too).
