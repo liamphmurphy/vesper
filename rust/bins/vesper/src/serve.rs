@@ -250,7 +250,6 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     .with_node_jobs(
         Arc::clone(&state.node_jobs),
         Arc::clone(&state.node_leases),
-        state.usage.clone(),
         state.nixpkgs_resolver.clone(),
     );
     state.anonymous_api = cfg.no_sign_in;

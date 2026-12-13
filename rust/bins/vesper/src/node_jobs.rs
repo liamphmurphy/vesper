@@ -16,7 +16,7 @@ use vesper_runner::engine::microvm_backend::MicroVm;
 use vesper_runner::engine::microvm_utility::LoginSpec;
 use vesper_runner::engine::signin::{build_antigravity_auth_bundle, is_antigravity_login_file};
 use vesper_runner::engine::storage::RunnerStorageBackend as _;
-use vesper_runner::usage::ProbeError;
+use vesper_runner::engine::usage_checks::node_usage_output;
 
 /// Builds a [`NodeJobRegistry`] with all 10 host job handlers backed by `mv`.
 #[must_use]
@@ -263,35 +263,12 @@ impl NodeJobHandler for UsageCheckJobHandler {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let login = req.secrets.get("login").map(String::as_str).unwrap_or("");
-            match mv
+            let result = mv
                 .probe_usage(&ctx.cancel, harness, login, codex_scope)
-                .await
-            {
-                Ok(snap) => ok_result(
-                    &req,
-                    json!({
-                        "status": "ok",
-                        "plan": snap.plan,
-                        "windows": snap.windows,
-                    }),
-                ),
-                Err(ProbeError::SignedOut(snap)) => ok_result(
-                    &req,
-                    json!({
-                        "status": "signed_out",
-                        "plan": snap.plan,
-                        "message": "provider login is signed out",
-                    }),
-                ),
-                Err(ProbeError::Outdated) => ok_result(
-                    &req,
-                    json!({
-                        "status": "outdated",
-                        "message": "harness CLI is outdated",
-                    }),
-                ),
-                Err(ProbeError::Failed(msg)) => err_result(&req, msg),
-                Err(ProbeError::Io(err)) => err_result(&req, err.to_string()),
+                .await;
+            match node_usage_output(result) {
+                Ok(output) => ok_result(&req, output),
+                Err(msg) => err_result(&req, msg),
             }
         })
     }
