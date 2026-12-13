@@ -383,6 +383,17 @@ struct ActiveTurnLease {
     accepted: bool,
     last_acked_batch_seq: u64,
     lease_ttl_secs: u64,
+    /// Lower-case SHA-256 digests the holding node may read from the runner
+    /// blob API while this lease lives: the spec's attachment digests plus
+    /// whatever the node uploaded while holding the lease.
+    blob_shas: HashSet<String>,
+}
+
+/// Lower-cases and trims a hex digest; `None` unless it is 64 hex characters.
+fn normalize_blob_sha(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| trimmed.to_ascii_lowercase())
 }
 
 #[derive(Debug, Default)]
@@ -504,6 +515,7 @@ impl NodeLeaseCoordinator {
                             accepted: true,
                             last_acked_batch_seq: 0,
                             lease_ttl_secs: self.lease_ttl_secs(),
+                            blob_shas: HashSet::new(),
                         },
                     );
                 }
@@ -636,6 +648,7 @@ impl NodeLeaseCoordinator {
                         accepted: true,
                         last_acked_batch_seq: 0,
                         lease_ttl_secs: ttl,
+                        blob_shas: HashSet::new(),
                     },
                 );
                 if let Some(node_entry) = guard.nodes.get_mut(&hb.node_id) {
@@ -737,6 +750,76 @@ impl NodeLeaseCoordinator {
         guard.leases.values().map(|l| l.run_id.clone()).collect()
     }
 
+    /// Returns the ids of the turns currently leased to `node_id`.
+    #[must_use]
+    pub fn node_leased_turn_ids(&self, node_id: &str) -> Vec<String> {
+        let guard = self.lock();
+        guard
+            .leases
+            .values()
+            .filter(|l| l.node_id == node_id)
+            .map(|l| l.turn_id.clone())
+            .collect()
+    }
+
+    /// Reports whether `sha256` is in the blob read scope of a turn currently
+    /// leased to `node_id` (an attachment digest of its spec, or a blob the
+    /// node uploaded while holding the lease).
+    #[must_use]
+    pub fn node_lease_grants_blob(&self, node_id: &str, sha256: &str) -> bool {
+        let Some(sha) = normalize_blob_sha(sha256) else {
+            return false;
+        };
+        let guard = self.lock();
+        guard
+            .leases
+            .values()
+            .any(|l| l.node_id == node_id && l.blob_shas.contains(&sha))
+    }
+
+    /// Whether `node_id` currently holds a lease on a turn of `run_id`.
+    #[must_use]
+    pub fn node_holds_run(&self, node_id: &str, run_id: &str) -> bool {
+        let run_id = run_id.trim();
+        !run_id.is_empty()
+            && self
+                .lock()
+                .leases
+                .values()
+                .any(|l| l.node_id == node_id && l.run_id == run_id)
+    }
+
+    /// Adds an uploaded `sha256` to the blob read scope of the turns `node_id`
+    /// holds, so the node can read back what it wrote for them. When
+    /// `run_hint` names the run of one or more held leases only those are
+    /// granted; otherwise every lease the node holds is. Returns the number of
+    /// leases granted (0 when the node holds none, or the digest is invalid).
+    pub fn grant_node_blob(&self, node_id: &str, sha256: &str, run_hint: Option<&str>) -> usize {
+        let Some(sha) = normalize_blob_sha(sha256) else {
+            return 0;
+        };
+        let mut guard = self.lock();
+        let hinted = run_hint.map(str::trim).filter(|r| !r.is_empty());
+        let hint_matches = hinted.is_some_and(|run| {
+            guard
+                .leases
+                .values()
+                .any(|l| l.node_id == node_id && l.run_id == run)
+        });
+        let mut granted = 0;
+        for lease in guard.leases.values_mut() {
+            if lease.node_id != node_id {
+                continue;
+            }
+            if hint_matches && hinted != Some(lease.run_id.as_str()) {
+                continue;
+            }
+            lease.blob_shas.insert(sha.clone());
+            granted += 1;
+        }
+        granted
+    }
+
     /// Assigns a compiled [`PreparedTurnSpec`] to `node_id`, recording the lease
     /// and pushing [`ServerFrame::AssignTurn`] without holding any lock across `.await`.
     pub async fn assign_turn(
@@ -777,6 +860,11 @@ impl NodeLeaseCoordinator {
             }
 
             let ws_id = Uuid::parse_str(&spec.workspace_id).unwrap_or(entry.workspace_id);
+            let blob_shas: HashSet<String> = spec
+                .attachment_digests
+                .iter()
+                .filter_map(|att| normalize_blob_sha(&att.sha256))
+                .collect();
             entry.leased_turns.insert(turn_id.clone());
             let tx = entry.tx.clone();
             guard.leases.insert(
@@ -791,6 +879,7 @@ impl NodeLeaseCoordinator {
                     accepted: false,
                     last_acked_batch_seq: 0,
                     lease_ttl_secs: ttl,
+                    blob_shas,
                 },
             );
             tx
@@ -1686,5 +1775,89 @@ mod tests {
             .unwrap();
         assert_eq!(coord.leased_turn_ids(), vec!["turn-a".to_owned()]);
         assert_eq!(coord.leased_run_ids(), vec!["run-1".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn blob_read_scope_follows_leases_and_uploads() {
+        use vesper_proto::runner_node::AttachmentDigest;
+
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let _ha = coord.register_node(sample_reg("node-a", ws_id)).unwrap();
+        let _hb = coord.register_node(sample_reg("node-b", ws_id)).unwrap();
+
+        let attached = "AB".repeat(32);
+        let attached_lower = attached.to_ascii_lowercase();
+        let mut spec = sample_spec("turn-a", "run-a", ws_id, chat_id);
+        spec.attachment_digests = vec![
+            AttachmentDigest {
+                sha256: format!(" {attached} "),
+                ..AttachmentDigest::default()
+            },
+            AttachmentDigest {
+                sha256: "not-a-digest".into(),
+                ..AttachmentDigest::default()
+            },
+        ];
+        let lease_id = coord.assign_turn("node-a", spec, 45).await.unwrap();
+
+        // Attachment digests of the leased spec are readable by the holder only.
+        assert!(coord.node_lease_grants_blob("node-a", &attached_lower));
+        assert!(coord.node_lease_grants_blob("node-a", &attached));
+        assert!(!coord.node_lease_grants_blob("node-b", &attached_lower));
+        assert!(!coord.node_lease_grants_blob("node-a", &"cd".repeat(32)));
+        assert!(!coord.node_lease_grants_blob("node-a", "not-a-digest"));
+        assert_eq!(coord.node_leased_turn_ids("node-a"), vec!["turn-a"]);
+        assert!(coord.node_leased_turn_ids("node-b").is_empty());
+
+        // Uploads join the holder's lease scope; a node without leases grants nothing.
+        let uploaded = "ef".repeat(32);
+        assert_eq!(coord.grant_node_blob("node-b", &uploaded, None), 0);
+        assert!(!coord.node_lease_grants_blob("node-b", &uploaded));
+        assert_eq!(coord.grant_node_blob("node-a", "bogus", None), 0);
+        assert_eq!(coord.grant_node_blob("node-a", &uploaded, Some("run-a")), 1);
+        assert!(coord.node_lease_grants_blob("node-a", &uploaded));
+
+        // A run hint narrows the grant to the matching lease.
+        coord
+            .assign_turn(
+                "node-a",
+                sample_spec("turn-a2", "run-a2", ws_id, chat_id),
+                45,
+            )
+            .await
+            .unwrap();
+        let hinted = "12".repeat(32);
+        assert_eq!(coord.grant_node_blob("node-a", &hinted, Some("run-a2")), 1);
+        let unhinted = "34".repeat(32);
+        assert_eq!(coord.grant_node_blob("node-a", &unhinted, Some("other")), 2);
+
+        // Settling the lease drops its grants.
+        coord
+            .handle_turn_complete(
+                None,
+                CompleteNodeTurnInput {
+                    node_id: "node-a".into(),
+                    turn_id: "turn-a".into(),
+                    run_id: "run-a".into(),
+                    lease_id,
+                    session_id: None,
+                    exit_code: Some(0),
+                    usage: RunnerTurnUsage::default(),
+                    final_text: String::new(),
+                    checkpoint_branch: None,
+                    error: None,
+                },
+            )
+            .unwrap();
+        assert!(!coord.node_lease_grants_blob("node-a", &attached_lower));
+        assert!(!coord.node_lease_grants_blob("node-a", &uploaded));
+        assert!(coord.node_lease_grants_blob("node-a", &hinted));
+        assert!(coord.node_lease_grants_blob("node-a", &unhinted));
+
+        // Disconnecting the node drops the rest.
+        let _ = coord.unregister_node("node-a");
+        assert!(!coord.node_lease_grants_blob("node-a", &hinted));
     }
 }

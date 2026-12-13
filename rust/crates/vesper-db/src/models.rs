@@ -2828,6 +2828,15 @@ pub struct RunTurn {
     pub spoken: bool,
 }
 
+/// A `runner_blob_grants` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct RunnerBlobGrant {
+    pub workspace_id: Uuid,
+    pub run_id: Option<Uuid>,
+    pub sha256: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// A `runner_cache_jobs` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunnerCacheJob {
@@ -3830,6 +3839,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("run_checkpoints", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("run_id", "uuid", true), ("chat_id", "uuid", true), ("repo_url", "text", false), ("branch", "text", false), ("commit_sha", "text", true), ("tree_sha", "text", true), ("source_branch", "text", false), ("has_uncommitted", "bool", false), ("recovered_by_run_id", "uuid", true), ("last_checked_pr_sha", "text", true), ("created_at", "timestamptz", false), ("deleted_at", "timestamptz", true)]),
     ("run_events", &[("id", "uuid", false), ("run_id", "uuid", false), ("seq", "int8", false), ("type", "text", false), ("payload", "jsonb", false), ("at", "timestamptz", false)]),
     ("run_turns", &[("id", "uuid", false), ("run_id", "uuid", false), ("seq", "int4", false), ("trigger", "text", false), ("input_message", "text", false), ("started_at", "timestamptz", false), ("ended_at", "timestamptz", true), ("exit_code", "int4", true), ("status", "text", false), ("process_started_at", "timestamptz", true), ("log_key", "text", true), ("usage", "jsonb", false), ("effort", "text", true), ("effort_level", "text", true), ("effort_reasons", "_text", false), ("execution_token", "uuid", true), ("execution_expires_at", "timestamptz", true), ("spoken", "bool", false)]),
+    ("runner_blob_grants", &[("workspace_id", "uuid", false), ("run_id", "uuid", true), ("sha256", "text", false), ("created_at", "timestamptz", false)]),
     ("runner_cache_jobs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("op", "text", false), ("target", "text", false), ("flake_ref", "text", false), ("status", "text", false), ("result", "jsonb", false), ("error", "text", false), ("created_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
     ("runner_enrollment_tokens", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("created_by_user_id", "uuid", true), ("label", "text", false), ("token_hash", "bytea", false), ("expires_at", "timestamptz", false), ("redeemed_at", "timestamptz", true), ("redeemed_node_id", "text", true), ("created_at", "timestamptz", false)]),
     ("runner_nodes", &[("id", "text", false), ("workspace_id", "uuid", false), ("name", "text", false), ("hostname", "text", false), ("os", "text", false), ("arch", "text", false), ("backends", "_text", false), ("capabilities", "_text", false), ("slot_limit", "int4", false), ("active_slots", "int4", false), ("power_state", "text", false), ("ac_only", "bool", false), ("state", "text", false), ("tailscale_addrs", "_text", false), ("disk_stats", "jsonb", false), ("version", "text", false), ("token_hash", "bytea", false), ("enrolled_at", "timestamptz", false), ("last_heartbeat_at", "timestamptz", true), ("revoked_at", "timestamptz", true)]),

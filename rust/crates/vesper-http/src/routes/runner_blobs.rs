@@ -2,7 +2,11 @@
 //! (`/api/v1/runner-nodes/blobs/*`).
 //!
 //! Authenticates runner-node and active run bearer tokens directly without
-//! browser session cookies or `BLOB_DIR` shared filesystem access.
+//! browser session cookies or `BLOB_DIR` shared filesystem access. Reads by
+//! digest are scoped to the caller's leased turns, run or workspace (see
+//! [`BlobCaller`]); out-of-scope digests answer 404. Writes, deletes and
+//! key resolves are limited to `run-logs/runs/{run_id}/…` keys of a run the
+//! caller holds (see [`ensure_key_writable`]).
 
 use std::io;
 use std::pin::Pin;
@@ -17,6 +21,7 @@ use axum::routing::{get, head};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, ReadBuf};
+use uuid::Uuid;
 use vesper_core::blob::{BlobError, CasInfo, Store};
 use vesper_proto::error::ErrorCode;
 use vesper_runner::agents::tokens::{TokenError, resolve_token};
@@ -82,10 +87,232 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
+/// Who is calling the runner blob API, and therefore which digests it may read.
+///
+/// The CAS store has no owner, so reads by digest are scoped (out-of-scope
+/// digests answer 404, exactly like missing ones, so existence isn't leaked):
+///
+/// - `Node`: a `vrn_` runner node may read the attachment digests of turns
+///   currently leased to it in [`NodeLeaseCoordinator`] (same process as the
+///   node WebSocket that holds the lease) and blobs it uploaded while holding
+///   them. Leases reconciled after a restart carry no spec, so their turns'
+///   chat attachments are looked up in the database instead.
+/// - `Run`: an active run token may read blobs uploaded under that run
+///   (`runner_blob_grants`) and the chat attachments of that run's messages.
+/// - `Agent`: a run-less agent token may read blobs uploaded by any run or
+///   agent token of its workspace (`runner_blob_grants`).
+///
+/// [`NodeLeaseCoordinator`]: vesper_realtime::node_lease::NodeLeaseCoordinator
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlobCaller {
+    Node { node_id: String, workspace_id: Uuid },
+    Run { run_id: Uuid, workspace_id: Uuid },
+    Agent { workspace_id: Uuid },
+}
+
+fn blob_not_found() -> ApiError {
+    map_blob_error("blob scope", BlobError::NotFound)
+}
+
+/// The `{run_id}` of a `runs/{run_id}/…` object key (how nodes key turn
+/// transcripts), used to pin a node upload to the matching lease.
+fn run_hint_from_key(key: &str) -> Option<&str> {
+    let rest = key.trim_start_matches('/').strip_prefix("runs/")?;
+    let run = rest.split('/').next()?.trim();
+    (!run.is_empty()).then_some(run)
+}
+
+/// Whether `sha` (normalized) is the content of one of `refs` in the artifact
+/// bucket. Only attachments whose recorded size equals the blob's size are
+/// hashed, so probing an unrelated digest stays cheap.
+async fn attachment_refs_contain(
+    state: &AppState,
+    refs: &[vesper_db::runner_blob_grants::AttachmentBlobRef],
+    sha: &str,
+) -> Result<bool, ApiError> {
+    if refs.is_empty() {
+        return Ok(false);
+    }
+    // Keys that already are digests (the turn compiler's no-store fallback).
+    if refs
+        .iter()
+        .any(|r| Store::normalize_sha256_hex(&r.blob_key).is_ok_and(|k| k == sha))
+    {
+        return Ok(true);
+    }
+    let size = match state.blobs.head_cas(sha).await {
+        Ok(info) => info.size,
+        Err(BlobError::NotFound) => return Ok(false),
+        Err(err) => return Err(map_blob_error("head cas", err)),
+    };
+    for r in refs {
+        if u64::try_from(r.size_bytes).ok() != Some(size) {
+            continue;
+        }
+        match state
+            .blobs
+            .ensure_cas_for_object(&state.artifact_bucket, &r.blob_key)
+            .await
+        {
+            Ok(cas) if cas.sha256 == sha => return Ok(true),
+            Ok(_) | Err(BlobError::NotFound | BlobError::Invalid(_)) => {}
+            Err(err) => return Err(map_blob_error("resolve attachment cas", err)),
+        }
+    }
+    Ok(false)
+}
+
+/// Fails with 404 unless `caller` may read the blob `sha` (normalized).
+async fn ensure_blob_readable(
+    state: &AppState,
+    caller: &BlobCaller,
+    sha: &str,
+) -> Result<(), ApiError> {
+    let allowed = match caller {
+        BlobCaller::Node {
+            node_id,
+            workspace_id,
+        } => {
+            if state.node_leases.node_lease_grants_blob(node_id, sha) {
+                true
+            } else {
+                let turn_ids: Vec<Uuid> = state
+                    .node_leases
+                    .node_leased_turn_ids(node_id)
+                    .iter()
+                    .filter_map(|t| Uuid::parse_str(t).ok())
+                    .collect();
+                if turn_ids.is_empty() {
+                    false
+                } else {
+                    let refs = vesper_db::runner_blob_grants::turn_attachment_blob_refs(
+                        &state.pool,
+                        *workspace_id,
+                        &turn_ids,
+                    )
+                    .await
+                    .map_err(|e| ApiError::internal("list leased turn attachments", e))?;
+                    attachment_refs_contain(state, &refs, sha).await?
+                }
+            }
+        }
+        BlobCaller::Run {
+            run_id,
+            workspace_id,
+        } => {
+            let granted = vesper_db::runner_blob_grants::run_has_blob_grant(
+                &state.pool,
+                *workspace_id,
+                *run_id,
+                sha,
+            )
+            .await
+            .map_err(|e| ApiError::internal("check run blob grant", e))?;
+            if granted {
+                true
+            } else {
+                let refs = vesper_db::runner_blob_grants::run_attachment_blob_refs(
+                    &state.pool,
+                    *workspace_id,
+                    *run_id,
+                )
+                .await
+                .map_err(|e| ApiError::internal("list run attachments", e))?;
+                attachment_refs_contain(state, &refs, sha).await?
+            }
+        }
+        BlobCaller::Agent { workspace_id } => {
+            vesper_db::runner_blob_grants::workspace_has_blob_grant(&state.pool, *workspace_id, sha)
+                .await
+                .map_err(|e| ApiError::internal("check workspace blob grant", e))?
+        }
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(blob_not_found())
+    }
+}
+
+/// The only bucket runner callers may write, delete or resolve keys in: turn
+/// transcripts (`vesper_node`'s `DEFAULT_TRANSCRIPT_BUCKET`).
+const RUNNER_WRITABLE_BUCKET: &str = "run-logs";
+
+/// Fails with 404 unless `caller` may write, delete or resolve `key` in
+/// `bucket`: only `run-logs/runs/{run_id}/…` keys of a run the caller holds
+/// (a node's leased turn, or a run token's own run). Run-less agent tokens may
+/// not touch keys. Without this, any runner token could overwrite or delete
+/// any workspace's objects (attachments, artifacts) by key.
+fn ensure_key_writable(
+    state: &AppState,
+    caller: &BlobCaller,
+    bucket: &str,
+    key: &str,
+) -> Result<(), ApiError> {
+    let key = key.trim_start_matches('/');
+    let clean = bucket.trim() == RUNNER_WRITABLE_BUCKET
+        && !key
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..");
+    let Some(run) = clean.then(|| run_hint_from_key(key)).flatten() else {
+        return Err(blob_not_found());
+    };
+    let allowed = match caller {
+        BlobCaller::Node { node_id, .. } => state.node_leases.node_holds_run(node_id, run),
+        BlobCaller::Run { run_id, .. } => Uuid::parse_str(run).is_ok_and(|r| r == *run_id),
+        BlobCaller::Agent { .. } => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(blob_not_found())
+    }
+}
+
+/// Puts a freshly uploaded `sha` in `caller`'s read scope.
+async fn record_upload_grant(
+    state: &AppState,
+    caller: &BlobCaller,
+    key: &str,
+    sha: &str,
+) -> Result<(), ApiError> {
+    match caller {
+        BlobCaller::Node { node_id, .. } => {
+            let granted = state
+                .node_leases
+                .grant_node_blob(node_id, sha, run_hint_from_key(key));
+            if granted == 0 {
+                tracing::debug!(
+                    %node_id,
+                    sha256 = %sha,
+                    "runner node uploaded a blob while holding no turn lease; it is not readable back"
+                );
+            }
+            Ok(())
+        }
+        BlobCaller::Run {
+            run_id,
+            workspace_id,
+        } => vesper_db::runner_blob_grants::record_blob_grant(
+            &state.pool,
+            *workspace_id,
+            Some(*run_id),
+            sha,
+        )
+        .await
+        .map_err(|e| ApiError::internal("record run blob grant", e)),
+        BlobCaller::Agent { workspace_id } => {
+            vesper_db::runner_blob_grants::record_blob_grant(&state.pool, *workspace_id, None, sha)
+                .await
+                .map_err(|e| ApiError::internal("record agent blob grant", e))
+        }
+    }
+}
+
 async fn authorize_runner_blob_request(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(), ApiError> {
+) -> Result<BlobCaller, ApiError> {
     let Some(token) = extract_bearer_token(headers) else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -98,14 +325,17 @@ async fn authorize_runner_blob_request(
         let node = vesper_db::runner_nodes::authenticate_node_token(&state.pool, token)
             .await
             .map_err(|e| ApiError::internal("authenticate runner node token", e))?;
-        if node.is_none() {
+        let Some(node) = node else {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 ErrorCode::Unauthenticated,
                 "invalid or revoked runner node token",
             ));
-        }
-        return Ok(());
+        };
+        return Ok(BlobCaller::Node {
+            node_id: node.id,
+            workspace_id: node.workspace_id,
+        });
     }
 
     let caller = {
@@ -126,24 +356,26 @@ async fn authorize_runner_blob_request(
             })?
     };
 
-    if let Some(run_id) = caller.run_id {
-        let run =
-            vesper_runner::store::runs::get_run(&state.pool, run_id, caller.agent.workspace_id)
-                .await
-                .map_err(|e| ApiError::internal("lookup token run", e))?;
-        match run {
-            Some(r) if !matches!(r.state.as_str(), "completed" | "failed" | "cancelled") => {}
-            _ => {
-                return Err(ApiError::new(
-                    StatusCode::UNAUTHORIZED,
-                    ErrorCode::Unauthenticated,
-                    "run token is no longer active",
-                ));
-            }
+    let workspace_id = caller.agent.workspace_id;
+    let Some(run_id) = caller.run_id else {
+        return Ok(BlobCaller::Agent { workspace_id });
+    };
+    let run = vesper_runner::store::runs::get_run(&state.pool, run_id, workspace_id)
+        .await
+        .map_err(|e| ApiError::internal("lookup token run", e))?;
+    match run {
+        Some(r) if !matches!(r.state.as_str(), "completed" | "failed" | "cancelled") => {
+            Ok(BlobCaller::Run {
+                run_id,
+                workspace_id,
+            })
         }
+        _ => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            "run token is no longer active",
+        )),
     }
-
-    Ok(())
 }
 
 fn map_blob_error(what: &str, err: BlobError) -> ApiError {
@@ -273,9 +505,10 @@ async fn handle_head_cas(
     Path(target): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    authorize_runner_blob_request(&state, &headers).await?;
+    let caller = authorize_runner_blob_request(&state, &headers).await?;
     let sha =
         Store::normalize_sha256_hex(&target).map_err(|e| map_blob_error("normalize sha256", e))?;
+    ensure_blob_readable(&state, &caller, &sha).await?;
     let info = state
         .blobs
         .head_cas(&sha)
@@ -290,9 +523,10 @@ async fn handle_get_cas(
     Path(target): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    authorize_runner_blob_request(&state, &headers).await?;
+    let caller = authorize_runner_blob_request(&state, &headers).await?;
     let sha =
         Store::normalize_sha256_hex(&target).map_err(|e| map_blob_error("normalize sha256", e))?;
+    ensure_blob_readable(&state, &caller, &sha).await?;
 
     if let Some(raw_range) = headers.get(header::RANGE) {
         let info = state
@@ -339,7 +573,7 @@ async fn handle_resolve_blob(
     Query(q): Query<KeyQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    authorize_runner_blob_request(&state, &headers).await?;
+    let caller = authorize_runner_blob_request(&state, &headers).await?;
     if q.key.is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -347,6 +581,7 @@ async fn handle_resolve_blob(
             "key query parameter is required",
         ));
     }
+    ensure_key_writable(&state, &caller, &target, &q.key)?;
     let info = state
         .blobs
         .ensure_cas_for_object(&target, &q.key)
@@ -362,7 +597,7 @@ async fn handle_put_blob(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    authorize_runner_blob_request(&state, &headers).await?;
+    let caller = authorize_runner_blob_request(&state, &headers).await?;
     if q.key.is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -370,6 +605,7 @@ async fn handle_put_blob(
             "key query parameter is required",
         ));
     }
+    ensure_key_writable(&state, &caller, &target, &q.key)?;
     let sha = Store::normalize_sha256_hex(&q.sha256)
         .map_err(|e| map_blob_error("normalize sha256", e))?;
     let content_type = headers
@@ -393,6 +629,7 @@ async fn handle_put_blob(
         )
         .await
         .map_err(|e| map_blob_error("put verified blob", e))?;
+    record_upload_grant(&state, &caller, &q.key, &info.sha256).await?;
     Ok(json_response(StatusCode::CREATED, &CasBlobDto::from(info)))
 }
 
@@ -402,7 +639,7 @@ async fn handle_delete_blob(
     Query(q): Query<KeyQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    authorize_runner_blob_request(&state, &headers).await?;
+    let caller = authorize_runner_blob_request(&state, &headers).await?;
     if q.key.is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -410,6 +647,7 @@ async fn handle_delete_blob(
             "key query parameter is required",
         ));
     }
+    ensure_key_writable(&state, &caller, &target, &q.key)?;
     state
         .blobs
         .delete(&target, &q.key)
@@ -523,6 +761,577 @@ mod tests {
 
     fn sha256_hex(bytes: &[u8]) -> String {
         hex::encode(Sha256::digest(bytes))
+    }
+
+    async fn send(app: &Router, method: Method, uri: &str, auth: &str) -> StatusCode {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, auth)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+            .status()
+    }
+
+    async fn get_sha(app: &Router, sha: &str, auth: &str) -> StatusCode {
+        send(
+            app,
+            Method::GET,
+            &format!("/api/v1/runner-nodes/blobs/{sha}"),
+            auth,
+        )
+        .await
+    }
+
+    async fn head_sha(app: &Router, sha: &str, auth: &str) -> StatusCode {
+        send(
+            app,
+            Method::HEAD,
+            &format!("/api/v1/runner-nodes/blobs/{sha}"),
+            auth,
+        )
+        .await
+    }
+
+    /// Uploads `payload` through the API; returns the status and its digest.
+    async fn put_bytes(
+        app: &Router,
+        auth: &str,
+        key: &str,
+        payload: &[u8],
+    ) -> (StatusCode, String) {
+        let sha = sha256_hex(payload);
+        let encoded_key: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+        let status = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri(format!(
+                        "/api/v1/runner-nodes/blobs/run-logs?key={encoded_key}&sha256={sha}"
+                    ))
+                    .header(header::AUTHORIZATION, auth)
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(payload.to_vec()))
+                    .expect("put req"),
+            )
+            .await
+            .expect("put resp")
+            .status();
+        (status, sha)
+    }
+
+    /// Stores `payload` directly in the blob store (as a chat upload would).
+    async fn store_object(env: &TestEnv, bucket: &str, key: &str, payload: &[u8]) -> String {
+        env.state
+            .blobs
+            .put_returning_sha256(
+                bucket,
+                key,
+                payload,
+                payload.len() as u64,
+                "application/octet-stream",
+            )
+            .await
+            .expect("store object")
+    }
+
+    /// Enrolls `node_id` in the env's workspace and connects it to the lease
+    /// coordinator; returns its `Bearer vrn_…` header and the live handle.
+    async fn enroll_and_connect(
+        env: &TestEnv,
+        node_id: &str,
+    ) -> (String, vesper_realtime::node_lease::NodeConnectionHandle) {
+        use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats, NodePowerState};
+        let minted = vesper_db::runner_nodes::mint_enrollment_token(
+            &env.db.pool,
+            &vesper_db::runner_nodes::MintEnrollmentTokenParams {
+                workspace_id: env.workspace_id,
+                created_by_user_id: Some(env.user_id),
+                label: format!("{node_id} label"),
+                ttl: None,
+            },
+        )
+        .await
+        .expect("mint enrollment token");
+        let enrolled = vesper_db::runner_nodes::redeem_enrollment_token(
+            &env.db.pool,
+            &minted.plaintext_token,
+            &vesper_db::runner_nodes::RedeemEnrollmentParams {
+                node_id: node_id.into(),
+                name: node_id.into(),
+                hostname: format!("{node_id}.local"),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: vec![],
+                slot_limit: 4,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec![],
+                disk_stats: json!({}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await
+        .expect("redeem enrollment token");
+        let handle = env
+            .state
+            .node_leases
+            .register_node(vesper_realtime::node_lease::NodeRegistration {
+                node_id: node_id.into(),
+                workspace_id: env.workspace_id,
+                name: node_id.into(),
+                hostname: format!("{node_id}.local"),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: vec![],
+                slot_limit: 4,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: vec![],
+                disk_stats: NodeDiskStats::default(),
+                version: "0.1.0".into(),
+                running_turn_ids: vec![],
+            })
+            .expect("register node");
+        (format!("Bearer {}", enrolled.node_token), handle)
+    }
+
+    fn turn_spec(
+        env: &TestEnv,
+        turn_id: &str,
+        run_id: &str,
+        attachment_shas: &[&str],
+    ) -> vesper_proto::runner_node::PreparedTurnSpec {
+        vesper_proto::runner_node::PreparedTurnSpec {
+            turn_id: turn_id.into(),
+            run_id: run_id.into(),
+            workspace_id: env.workspace_id.to_string(),
+            seq: 1,
+            backend: "claude-code".into(),
+            prompt: "hi".into(),
+            attachment_digests: attachment_shas
+                .iter()
+                .map(|sha| vesper_proto::runner_node::AttachmentDigest {
+                    sha256: (*sha).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    async fn running_run(
+        pool: &sqlx::PgPool,
+        workspace_id: uuid::Uuid,
+        agent_id: uuid::Uuid,
+    ) -> vesper_runner::store::models::Run {
+        create_run(
+            pool,
+            &CreateRunParams {
+                workspace_id,
+                agent_id,
+                mode: "managed".into(),
+                state: "running".into(),
+                resolved_spec: json!({}),
+                definition_version_id: None,
+                harness: "claude-code".into(),
+                model: "sonnet".into(),
+                purpose: "chat".into(),
+            },
+        )
+        .await
+        .expect("create run")
+        .expect("run row")
+    }
+
+    async fn run_bearer(
+        pool: &sqlx::PgPool,
+        agent_id: uuid::Uuid,
+        run_id: uuid::Uuid,
+        user_id: uuid::Uuid,
+    ) -> String {
+        let mut conn = pool.acquire().await.expect("acquire");
+        let (tok, _) = issue_token(
+            &mut conn,
+            agent_id,
+            TOKEN_KIND_RUN,
+            "run",
+            Some(run_id),
+            Some(user_id),
+            None,
+        )
+        .await
+        .expect("issue run token");
+        format!("Bearer {tok}")
+    }
+
+    /// Attaches the artifact object `blob_key` to a new user message of `run_id`
+    /// started by a new turn; returns the turn id.
+    async fn attach_to_new_turn(
+        env: &TestEnv,
+        run_id: uuid::Uuid,
+        blob_key: &str,
+        size: usize,
+    ) -> uuid::Uuid {
+        use vesper_runner::store::chat::{
+            CreateChatAttachmentParams, CreateChatSessionParams, create_chat_attachment,
+            create_chat_session,
+        };
+        let pool = &env.db.pool;
+        let session = create_chat_session(
+            pool,
+            &CreateChatSessionParams {
+                workspace_id: env.workspace_id,
+                title: "blob scope".into(),
+                created_by: env.user_id,
+                agent_id: env.agent_id,
+                harness: "claude-code".into(),
+                model: "sonnet".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create chat")
+        .expect("chat row");
+        let turn = vesper_runner::store::runs::start_turn(pool, run_id, "start", "hi", None)
+            .await
+            .expect("start turn")
+            .expect("turn row");
+        let message_id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id, run_turn_id) \
+             VALUES ($1, 1, 'user', 'see attached', $2, $3) RETURNING id",
+        )
+        .bind(session.id)
+        .bind(run_id)
+        .bind(turn.id)
+        .fetch_one(pool)
+        .await
+        .expect("insert message");
+        let att = create_chat_attachment(
+            pool,
+            &CreateChatAttachmentParams {
+                workspace_id: env.workspace_id,
+                user_id: env.user_id,
+                filename: "notes.txt".into(),
+                content_type: "text/plain".into(),
+                size_bytes: size as i64,
+                blob_key: blob_key.into(),
+            },
+        )
+        .await
+        .expect("create attachment")
+        .expect("attachment row");
+        sqlx::query("UPDATE chat_attachments SET message_id = $1 WHERE id = $2")
+            .bind(message_id)
+            .bind(att.id)
+            .execute(pool)
+            .await
+            .expect("link attachment");
+        turn.id
+    }
+
+    #[test]
+    fn run_hint_parses_runs_prefixed_keys() {
+        assert_eq!(run_hint_from_key("runs/r1/turn-001.jsonl"), Some("r1"));
+        assert_eq!(run_hint_from_key("/runs/r2/turns/t.jsonl"), Some("r2"));
+        assert_eq!(run_hint_from_key("runs//x"), None);
+        assert_eq!(run_hint_from_key("node/cas.bin"), None);
+    }
+
+    #[tokio::test]
+    async fn node_reads_are_scoped_to_its_leased_turns() {
+        let Some(env) = setup().await else {
+            return;
+        };
+        let (node_a, _ha) = enroll_and_connect(&env, "node-scope-a").await;
+        let (node_b, _hb) = enroll_and_connect(&env, "node-scope-b").await;
+
+        let attached = store_object(&env, "artifacts", "chat/a.txt", b"leased attachment").await;
+        let unleased =
+            store_object(&env, "artifacts", "chat/b.txt", b"other turn attachment").await;
+        let missing = sha256_hex(b"never stored");
+
+        let lease_id = env
+            .state
+            .node_leases
+            .assign_turn(
+                "node-scope-a",
+                turn_spec(&env, "turn-scope-1", "run-scope-1", &[attached.as_str()]),
+                45,
+            )
+            .await
+            .expect("assign turn");
+
+        // In scope: an attachment digest of a turn leased to this node.
+        assert_eq!(get_sha(&env.app, &attached, &node_a).await, StatusCode::OK);
+        assert_eq!(head_sha(&env.app, &attached, &node_a).await, StatusCode::OK);
+        // Out of scope: another node, a blob no leased turn references, and a
+        // missing digest all answer the same 404.
+        assert_eq!(
+            get_sha(&env.app, &attached, &node_b).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            head_sha(&env.app, &attached, &node_b).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_sha(&env.app, &unleased, &node_a).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_sha(&env.app, &missing, &node_a).await,
+            StatusCode::NOT_FOUND
+        );
+
+        // A node reads back what it uploaded for a turn it holds; nobody else can.
+        let (status, transcript) = put_bytes(
+            &env.app,
+            &node_a,
+            "runs/run-scope-1/turn-001.jsonl",
+            b"{\"type\":\"done\"}\n",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            get_sha(&env.app, &transcript, &node_a).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get_sha(&env.app, &transcript, &node_b).await,
+            StatusCode::NOT_FOUND
+        );
+
+        // Writes are scoped too: no key of a run the node doesn't hold, and
+        // nothing outside `run-logs/runs/{run}/`.
+        let (status, _) = put_bytes(
+            &env.app,
+            &node_b,
+            "runs/run-scope-1/turn-001.jsonl",
+            b"hijack",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = put_bytes(&env.app, &node_a, "runs/run-scope-1/../x", b"dots").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            send(
+                &env.app,
+                Method::PUT,
+                "/api/v1/runner-nodes/blobs/artifacts?key=chat%2Fa.txt&sha256=00",
+                &node_a
+            )
+            .await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &env.app,
+                Method::DELETE,
+                "/api/v1/runner-nodes/blobs/artifacts?key=chat%2Fa.txt",
+                &node_a
+            )
+            .await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &env.app,
+                Method::GET,
+                "/api/v1/runner-nodes/blobs/artifacts/resolve?key=chat%2Fa.txt",
+                &node_a
+            )
+            .await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &env.app,
+                Method::DELETE,
+                "/api/v1/runner-nodes/blobs/run-logs?key=runs%2Frun-scope-1%2Fturn-001.jsonl",
+                &node_b
+            )
+            .await,
+            StatusCode::NOT_FOUND
+        );
+        assert!(env.state.blobs.get("artifacts", "chat/a.txt").await.is_ok());
+
+        // Once the turn settles, its blobs leave the node's scope.
+        env.state
+            .node_leases
+            .handle_turn_complete(
+                None,
+                vesper_realtime::node_lease::CompleteNodeTurnInput {
+                    node_id: "node-scope-a".into(),
+                    turn_id: "turn-scope-1".into(),
+                    run_id: "run-scope-1".into(),
+                    lease_id,
+                    session_id: None,
+                    exit_code: Some(0),
+                    usage: Default::default(),
+                    final_text: String::new(),
+                    checkpoint_branch: None,
+                    error: None,
+                },
+            )
+            .expect("complete turn");
+        assert_eq!(
+            get_sha(&env.app, &attached, &node_a).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_sha(&env.app, &transcript, &node_a).await,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn node_with_reconciled_lease_reads_turn_attachments_from_db() {
+        let Some(env) = setup().await else {
+            return;
+        };
+        let payload = b"attachment hydrated after a control-plane restart";
+        let sha = store_object(&env, "artifacts", "chat/reconciled.txt", payload).await;
+        let run = running_run(&env.db.pool, env.workspace_id, env.agent_id).await;
+        let turn_id = attach_to_new_turn(&env, run.id, "chat/reconciled.txt", payload.len()).await;
+
+        let (node, _h) = enroll_and_connect(&env, "node-reconciled").await;
+        assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::NOT_FOUND);
+
+        // A heartbeat reporting the running turn reconciles a spec-less lease.
+        env.state
+            .node_leases
+            .handle_heartbeat(vesper_realtime::node_lease::NodeHeartbeatInput {
+                node_id: "node-reconciled".into(),
+                active_slots: 1,
+                slot_limit: 4,
+                power_state: vesper_proto::runner_node::NodePowerState::Ac,
+                ac_only: false,
+                disk_stats: Default::default(),
+                running_turn_ids: vec![turn_id.to_string()],
+                tailscale_addrs: vec![],
+                capabilities: vec![],
+            })
+            .expect("heartbeat");
+        assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn run_token_reads_only_its_own_runs_blobs() {
+        let Some(env) = setup().await else {
+            return;
+        };
+        let pool = &env.db.pool;
+        let run_a = running_run(pool, env.workspace_id, env.agent_id).await;
+        let run_a2 = running_run(pool, env.workspace_id, env.agent_id).await;
+        let auth_a = run_bearer(pool, env.agent_id, run_a.id, env.user_id).await;
+        let auth_a2 = run_bearer(pool, env.agent_id, run_a2.id, env.user_id).await;
+
+        // Another workspace with its own agent and run.
+        let other_ws: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug) VALUES ('blob-other', 'blob-other') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert workspace");
+        let other_agent = create_agent(
+            pool,
+            &CreateAgentParams {
+                workspace_id: other_ws,
+                name: "OtherRunner".into(),
+                handle: "other-runner".into(),
+                color_index: 2,
+                role: "Runner".into(),
+                specialty: "CAS".into(),
+                model: "claude-sonnet-4-6".into(),
+                status: "idle".into(),
+                kind: None,
+            },
+        )
+        .await
+        .expect("create other agent");
+        let run_other = running_run(pool, other_ws, other_agent.id).await;
+        let auth_other = run_bearer(pool, other_agent.id, run_other.id, env.user_id).await;
+
+        // Each run reads back its own upload (200), never another's (404).
+        let (status, own) = put_bytes(
+            &env.app,
+            &auth_a,
+            &format!("runs/{}/out.bin", run_a.id),
+            b"run a output",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(get_sha(&env.app, &own, &auth_a).await, StatusCode::OK);
+        assert_eq!(head_sha(&env.app, &own, &auth_a).await, StatusCode::OK);
+        assert_eq!(
+            get_sha(&env.app, &own, &auth_a2).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_sha(&env.app, &own, &auth_other).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            head_sha(&env.app, &own, &auth_other).await,
+            StatusCode::NOT_FOUND
+        );
+
+        // A run token can't write under another run's prefix.
+        let (status, _) = put_bytes(
+            &env.app,
+            &auth_a2,
+            &format!("runs/{}/out.bin", run_a.id),
+            b"overwrite",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, foreign) = put_bytes(
+            &env.app,
+            &auth_other,
+            &format!("runs/{}/out.bin", run_other.id),
+            b"other workspace output",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            get_sha(&env.app, &foreign, &auth_other).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get_sha(&env.app, &foreign, &auth_a).await,
+            StatusCode::NOT_FOUND
+        );
+        // A run-less agent token of workspace A can't see workspace B's blob either.
+        let agent_auth = format!("Bearer {}", env.bearer);
+        assert_eq!(
+            get_sha(&env.app, &foreign, &agent_auth).await,
+            StatusCode::NOT_FOUND
+        );
+
+        // A chat attachment on the run's own message is readable by that run only.
+        let payload = b"attached to run a";
+        let attached = store_object(&env, "artifacts", "chat/run-a.txt", payload).await;
+        attach_to_new_turn(&env, run_a.id, "chat/run-a.txt", payload.len()).await;
+        assert_eq!(get_sha(&env.app, &attached, &auth_a).await, StatusCode::OK);
+        assert_eq!(
+            get_sha(&env.app, &attached, &auth_a2).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_sha(&env.app, &attached, &auth_other).await,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]
@@ -664,7 +1473,9 @@ mod tests {
         let Some(env) = setup().await else {
             return;
         };
-        let auth = format!("Bearer {}", env.bearer);
+        let run = running_run(&env.db.pool, env.workspace_id, env.agent_id).await;
+        let auth = run_bearer(&env.db.pool, env.agent_id, run.id, env.user_id).await;
+        let key = format!("runs%2F{}%2Fturn-1.txt", run.id);
 
         let chunks: Vec<Bytes> = vec![
             Bytes::from_static(b"0123456789"),
@@ -675,8 +1486,7 @@ mod tests {
         let sha = sha256_hex(full_payload);
 
         let stream = futures_util::stream::iter(chunks.into_iter().map(Ok::<Bytes, io::Error>));
-        let put_uri =
-            format!("/api/v1/runner-nodes/blobs/artifacts?key=chat%2Fturn-1.txt&sha256={sha}");
+        let put_uri = format!("/api/v1/runner-nodes/blobs/run-logs?key={key}&sha256={sha}");
         let put_resp = env
             .app
             .clone()
@@ -875,14 +1685,14 @@ mod tests {
         );
 
         // Resolve bucket+key -> CasBlobDto.
-        let resolve_uri = "/api/v1/runner-nodes/blobs/artifacts/resolve?key=chat%2Fturn-1.txt";
+        let resolve_uri = format!("/api/v1/runner-nodes/blobs/run-logs/resolve?key={key}");
         let resolve_resp = env
             .app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
-                    .uri(resolve_uri)
+                    .uri(&resolve_uri)
                     .header(header::AUTHORIZATION, &auth)
                     .body(Body::empty())
                     .expect("resolve req"),
@@ -899,14 +1709,14 @@ mod tests {
         assert_eq!(resolved, put_dto);
 
         // DELETE bucket+key -> 204 No Content, subsequent resolve -> 404.
-        let del_uri = "/api/v1/runner-nodes/blobs/artifacts?key=chat%2Fturn-1.txt";
+        let del_uri = format!("/api/v1/runner-nodes/blobs/run-logs?key={key}");
         let del_resp = env
             .app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::DELETE)
-                    .uri(del_uri)
+                    .uri(&del_uri)
                     .header(header::AUTHORIZATION, &auth)
                     .body(Body::empty())
                     .expect("del req"),
@@ -921,7 +1731,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
-                    .uri(resolve_uri)
+                    .uri(&resolve_uri)
                     .header(header::AUTHORIZATION, &auth)
                     .body(Body::empty())
                     .expect("resolve after del"),
@@ -936,7 +1746,8 @@ mod tests {
         let Some(env) = setup().await else {
             return;
         };
-        let auth = format!("Bearer {}", env.bearer);
+        let run = running_run(&env.db.pool, env.workspace_id, env.agent_id).await;
+        let auth = run_bearer(&env.db.pool, env.agent_id, run.id, env.user_id).await;
 
         let expected_sha = sha256_hex(b"expected-clean-stream");
         let corrupted_bytes = b"corrupted-wire-stream";
@@ -947,7 +1758,8 @@ mod tests {
             Ok::<Bytes, io::Error>(Bytes::from_static(b"wire-stream")),
         ]);
         let put_uri = format!(
-            "/api/v1/runner-nodes/blobs/artifacts?key=chat%2Fcorrupt.bin&sha256={expected_sha}"
+            "/api/v1/runner-nodes/blobs/run-logs?key=runs%2F{}%2Fcorrupt.bin&sha256={expected_sha}",
+            run.id
         );
         let resp = env
             .app
@@ -965,7 +1777,10 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
         assert!(matches!(
-            env.state.blobs.get("artifacts", "chat/corrupt.bin").await,
+            env.state
+                .blobs
+                .get("run-logs", &format!("runs/{}/corrupt.bin", run.id))
+                .await,
             Err(BlobError::NotFound)
         ));
         assert!(matches!(
@@ -983,44 +1798,24 @@ mod tests {
         let Some(env) = setup().await else {
             return;
         };
-        let minted = vesper_db::runner_nodes::mint_enrollment_token(
-            &env.db.pool,
-            &vesper_db::runner_nodes::MintEnrollmentTokenParams {
-                workspace_id: env.workspace_id,
-                created_by_user_id: Some(env.user_id),
-                label: "CAS compute node".into(),
-                ttl: None,
-            },
-        )
-        .await
-        .expect("mint enrollment token");
-        let enrolled = vesper_db::runner_nodes::redeem_enrollment_token(
-            &env.db.pool,
-            &minted.plaintext_token,
-            &vesper_db::runner_nodes::RedeemEnrollmentParams {
-                node_id: "node-cas-1".into(),
-                name: "CAS Node 1".into(),
-                hostname: "cas-node-1.local".into(),
-                os: "linux".into(),
-                arch: "x86_64".into(),
-                backends: vec!["firecracker".into()],
-                capabilities: vec!["docker".into()],
-                slot_limit: 4,
-                power_state: "ac".into(),
-                ac_only: false,
-                tailscale_addrs: vec![],
-                disk_stats: json!({}),
-                version: "0.1.0".into(),
-            },
-        )
-        .await
-        .expect("redeem enrollment token");
-        let auth = format!("Bearer {}", enrolled.node_token);
+        let (auth, _handle) = enroll_and_connect(&env, "node-cas-1").await;
+        // Reads are scoped to leased turns, so the node holds one while it
+        // uploads and reads back.
+        env.state
+            .node_leases
+            .assign_turn(
+                "node-cas-1",
+                turn_spec(&env, "turn-cas-1", "run-cas-1", &[]),
+                45,
+            )
+            .await
+            .expect("assign turn");
 
         let payload = b"vrn-authenticated-cas-blob";
         let sha = sha256_hex(payload);
-        let put_uri =
-            format!("/api/v1/runner-nodes/blobs/artifacts?key=node%2Fcas.bin&sha256={sha}");
+        let put_uri = format!(
+            "/api/v1/runner-nodes/blobs/run-logs?key=runs%2Frun-cas-1%2Fcas.bin&sha256={sha}"
+        );
         let resp = env
             .app
             .clone()
