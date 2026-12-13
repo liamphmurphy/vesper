@@ -152,9 +152,13 @@ fn vesper_connector(name: String) -> McpServer {
     }
 }
 
+/// Default per-turn runtime limit for chat sessions.
+pub const DEFAULT_CHAT_MAX_RUNTIME: &str = "4h";
+
 /// Freezes a conversation's capabilities after project overrides.
 pub fn chat_spec(r: &Resolved, caps: &ChatCaps) -> Resolved {
     let mut r = r.clone();
+    r.budget.max_runtime = DEFAULT_CHAT_MAX_RUNTIME.to_owned();
     let (wiki_mode, wiki_set) = mode_for(&scope_modes(&r), "wiki:write");
     for s in &mut r.scopes {
         s.mode = Mode::Denied;
