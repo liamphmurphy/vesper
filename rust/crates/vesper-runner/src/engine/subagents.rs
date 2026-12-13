@@ -12,10 +12,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc};
 use uuid::Uuid;
-use vesper_harness::agentdef::{
-    HARNESS_CLAUDE_CODE, HELPER_AGENT, Resolved,
-    caps_of,
-};
+use vesper_harness::agentdef::{HARNESS_CLAUDE_CODE, HELPER_AGENT, Resolved, caps_of};
 use vesper_harness::core::{Event, TurnResult, Usage, Workspace};
 use vesper_harness::registry::for_configured;
 use vesper_harness::session::{SessionCallbacks, SessionControl, SessionIo};

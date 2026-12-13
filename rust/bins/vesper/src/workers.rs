@@ -48,6 +48,10 @@ use vesper_runner::engine::turn_compiler::{
 };
 use vesper_runner::prgates::config::parse_repo_config_json;
 use vesper_runner::runs::learning_advance::advance_learning_courses;
+use vesper_runner::runs::subagents::{
+    DEFAULT_MAX_CONCURRENT_SUBAGENTS, clamp_concurrent_subagents, subagent_policy_token_label,
+    subagent_runs_isolated, subagent_spec_for_job, subagent_system_append,
+};
 use vesper_runner::runs::workflow::WorkflowEngine;
 use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::models::RunTurn;
@@ -60,14 +64,10 @@ use vesper_runner::store::skill_mining::{
     MAX_PENDING_AUTO_MINED, ProposeRequest, SkillMiningStore, build_extraction_prompt,
     fingerprint_of, parse_extraction_response,
 };
-use vesper_runner::runs::subagents::{
-    DEFAULT_MAX_CONCURRENT_SUBAGENTS, clamp_concurrent_subagents, subagent_policy_token_label,
-    subagent_runs_isolated, subagent_spec_for_job, subagent_system_append,
-};
 use vesper_runner::store::subagent_jobs::{
-    FailSubagentJobParams, cancel_pending_subagent_jobs_for_run, claim_next_subagent_job,
-    count_running_subagent_jobs, fail_subagent_job, revoke_run_subagent_policy_tokens,
-    revoke_subagent_policy_token, subagent_lifecycle_payload,
+    FailSubagentJobParams, claim_next_subagent_job, count_running_subagent_jobs,
+    end_subagent_jobs_for_finished_turn, fail_subagent_job, revoke_subagent_policy_token,
+    subagent_lifecycle_payload,
 };
 use vesper_runner::store::{
     chat as qc, chat_suggestions as qcs, mail as qmail, repositories as qrepo, runner as qr,
@@ -1556,35 +1556,29 @@ async fn dispatch_mid_turn_jobs(
         // Jobs only run beside a live parent turn. Once it has ended, what
         // it queued is cancelled, as the legacy runner's worker stop did.
         let Some(turn_id) = active_turn_id else {
-            let _ = cancel_pending_subagent_jobs_for_run(pool, "parent turn ended", run_id).await;
-            let _ = revoke_run_subagent_policy_tokens(pool, run_id).await;
+            let _ = end_subagent_jobs_for_finished_turn(pool, run_id, "parent turn ended").await;
             continue;
         };
         let parent_spec =
             serde_json::from_value::<Resolved>(run.resolved_spec.clone()).unwrap_or_default();
         let limit = workspace_subagent_limit(pool, workspace_id).await;
-        let mut running = count_running_subagent_jobs(pool, run_id)
-            .await
-            .unwrap_or(0);
+        let mut running = count_running_subagent_jobs(pool, run_id).await.unwrap_or(0);
 
         while running < limit {
             let Ok(Some(job)) = claim_next_subagent_job(pool, run_id).await else {
                 break;
             };
             running += 1;
-            let sub_spec = match subagent_spec_for_job(
-                &parent_spec,
-                &job.agent_type,
-                &job.model,
-                &job.effort,
-            ) {
-                Ok(spec) => spec,
-                Err(err) => {
-                    fail_undispatched_subagent(pool, &job, &err).await;
-                    running -= 1;
-                    continue;
-                }
-            };
+            let sub_spec =
+                match subagent_spec_for_job(&parent_spec, &job.agent_type, &job.model, &job.effort)
+                {
+                    Ok(spec) => spec,
+                    Err(err) => {
+                        fail_undispatched_subagent(pool, &job, &err).await;
+                        running -= 1;
+                        continue;
+                    }
+                };
             let Some(policy_token) = mint_subagent_policy_token(pool, &run, job.id).await else {
                 fail_undispatched_subagent(pool, &job, "couldn't issue subagent policy token")
                     .await;
@@ -4613,7 +4607,10 @@ mod tests {
                             && s.contains("Role: Codebase Explorer"))
                 );
                 let spec: Resolved = serde_json::from_value(
-                    req.payload.get("resolved_spec").cloned().expect("resolved_spec"),
+                    req.payload
+                        .get("resolved_spec")
+                        .cloned()
+                        .expect("resolved_spec"),
                 )
                 .expect("resolved_spec parses");
                 assert_eq!(spec.model, "claude-haiku-4-5");

@@ -1301,6 +1301,20 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .get("conflict_files")
                 .and_then(serde_json::Value::as_array)
                 .cloned();
+            let stat = |key: &str| {
+                res.result
+                    .get(key)
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|v| i32::try_from(v.max(0)).ok())
+            };
+            let files_changed = stat("files_changed");
+            let lines_added = stat("lines_added");
+            let lines_removed = stat("lines_removed");
+            let diff_patch = res
+                .result
+                .get("diff_patch")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty());
 
             let updated_rows = if res.ok {
                 let result_text = res
@@ -1320,6 +1334,10 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                          tool_calls = GREATEST(tool_calls, $7), \
                          merge_status = COALESCE($8, merge_status), \
                          conflict_files = COALESCE($9, conflict_files), \
+                         files_changed = COALESCE($10, files_changed), \
+                         lines_added = COALESCE($11, lines_added), \
+                         lines_removed = COALESCE($12, lines_removed), \
+                         diff_patch = COALESCE($13, diff_patch), \
                          completed_at = now() \
                      WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
                 )
@@ -1332,6 +1350,10 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .bind(tool_calls)
                 .bind(merge_status)
                 .bind(conflicts_json)
+                .bind(files_changed)
+                .bind(lines_added)
+                .bind(lines_removed)
+                .bind(diff_patch)
                 .execute(pool)
                 .await
                 .map(|r| r.rows_affected())
@@ -1363,8 +1385,38 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .unwrap_or(0)
             };
 
+            let job_row = qsub::get_subagent_job(pool, job_uuid).await.ok().flatten();
+            if let Some(job) = &job_row {
+                // The job's tool-policy token dies with it.
+                let label = vesper_runner::runs::subagents::subagent_policy_token_label(job.id);
+                let _ = qsub::revoke_subagent_policy_token(pool, job.run_id, &label).await;
+                // A subagent's usage counts toward its run, as the legacy
+                // runner's record_subagent_usage did, even when the job was
+                // cancelled before its result came back.
+                let cost_micros = cost_usd.map_or(0, |c| (c * 1_000_000.0) as i64).max(0);
+                let first_settlement = updated_rows > 0 || job.status == "canceled";
+                if first_settlement
+                    && (input_tokens != 0
+                        || output_tokens != 0
+                        || cost_micros != 0
+                        || tool_calls != 0)
+                {
+                    let _ = qruns::add_run_usage(
+                        pool,
+                        &qruns::AddRunUsageParams {
+                            id: job.run_id,
+                            tool_calls,
+                            input_tokens,
+                            output_tokens,
+                            cost_usd_micros: cost_micros,
+                            cost_source: (cost_micros > 0).then(|| "harness".to_owned()),
+                        },
+                    )
+                    .await;
+                }
+            }
             if updated_rows > 0
-                && let Ok(Some(job)) = qsub::get_subagent_job(pool, job_uuid).await
+                && let Some(job) = job_row
             {
                 let mut pl = qsub::subagent_lifecycle_payload(&job, "subagent_finished", None);
                 if res.ok {
@@ -1395,6 +1447,9 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 if let Some(ms) = merge_status {
                     pl.insert("isolated".into(), json!(true));
                     pl.insert("merge_status".into(), json!(ms));
+                    pl.insert("files_changed".into(), json!(job.files_changed));
+                    pl.insert("lines_added".into(), json!(job.lines_added));
+                    pl.insert("lines_removed".into(), json!(job.lines_removed));
                 }
                 if let Some(ref conflicts) = conflict_files
                     && !conflicts.is_empty()
@@ -1669,6 +1724,14 @@ async fn persist_turn_completion(
         }
         return;
     };
+    // Subagents only run beside their parent turn: the node kills its
+    // running ones as the turn settles, and what is still queued or running
+    // here ends with it (the legacy runner's subagent worker stop).
+    if let Err(err) =
+        qsub::end_subagent_jobs_for_finished_turn(pool, rid, "parent turn ended").await
+    {
+        tracing::warn!(run = %rid, %err, "end subagent jobs at turn end");
+    }
 
     let run = qruns::get_run(pool, rid, settled.workspace_id)
         .await

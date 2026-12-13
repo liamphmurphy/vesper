@@ -31,7 +31,7 @@ use vesper_proto::runner_node::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats,
     NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
     ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent,
-    TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
+    TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -506,6 +506,9 @@ impl NodeLinkConfig {
 struct ActiveTurnHandle {
     lease_id: String,
     cancel: CancellationToken,
+    /// Cancelled with the turn and also when it ends normally: in-turn
+    /// subagents never outlive their parent turn.
+    subagents_cancel: CancellationToken,
     steer_tx: mpsc::UnboundedSender<String>,
 }
 
@@ -646,7 +649,9 @@ impl SessionState {
         lease_id: String,
         result: Result<TurnSettlement, NodeError>,
     ) {
-        self.active_turns.remove(&turn_id);
+        if let Some(turn) = self.active_turns.remove(&turn_id) {
+            turn.subagents_cancel.cancel();
+        }
         if let Some(buf) = self.turn_buffers.get_mut(&turn_id) {
             buf.completed = true;
             if buf.can_retire() {
@@ -1193,11 +1198,28 @@ impl NodeLinkClient {
         let job_cancel = CancellationToken::new();
 
         let shutdown_tok = session_cancel.clone();
-        let turn_tok = req
+        let parent = req
             .turn_id
             .as_deref()
-            .and_then(|tid| state.active_turns.get(tid))
-            .map(|h| h.cancel.clone());
+            .and_then(|tid| state.active_turns.get(tid));
+        let turn_tok = if req.kind == TurnJobKind::Subagent {
+            let Some(parent) = parent else {
+                // The parent turn already ended here: a subagent must not
+                // start without it (nothing would ever stop it).
+                let _ = internal_tx.send(InternalMsg::JobResult(TurnJobResult {
+                    job_id: req.job_id,
+                    run_id: req.run_id,
+                    kind: req.kind,
+                    ok: false,
+                    result: serde_json::Value::Null,
+                    error: Some("parent turn ended before the subagent started".to_string()),
+                }));
+                return;
+            };
+            Some(parent.subagents_cancel.clone())
+        } else {
+            parent.map(|h| h.cancel.clone())
+        };
         let bridge_cancel = job_cancel.clone();
         let cancel_watcher = tokio::spawn(async move {
             match turn_tok {
@@ -1313,6 +1335,7 @@ impl NodeLinkClient {
             ActiveTurnHandle {
                 lease_id: lease_id.clone(),
                 cancel: cancel.clone(),
+                subagents_cancel: cancel.child_token(),
                 steer_tx,
             },
         );

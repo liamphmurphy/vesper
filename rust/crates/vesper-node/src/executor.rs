@@ -195,6 +195,15 @@ struct HarnessProcessInput<'a> {
     image_attachments: Vec<ImageAttachment>,
     custom_command_override: Option<&'a [String]>,
     cancel: &'a CancellationToken,
+    /// Set for a subagent job: its own spec, its policy-only token and id.
+    subagent: Option<SubagentHarness<'a>>,
+}
+
+/// How a subagent job's harness differs from a main turn's.
+struct SubagentHarness<'a> {
+    job_id: &'a str,
+    resolved: Option<&'a Resolved>,
+    policy_token: Option<&'a str>,
 }
 
 impl ProcessTurnExecutor {
@@ -299,6 +308,7 @@ impl ProcessTurnExecutor {
             image_attachments,
             custom_command_override,
             cancel,
+            subagent,
         } = input;
         let cache_dir = self.cache_dir();
         let scratch_root = self.scratch_root();
@@ -313,7 +323,11 @@ impl ProcessTurnExecutor {
         if let Some(mcp_url) = &spec.mcp_url {
             launch_env.insert("VESPER_MCP_URL".to_string(), mcp_url.clone());
         }
-        if let Some(mcp_token) = &spec.mcp_token {
+        if let Some(sub) = &subagent {
+            // The policy endpoint judges a subagent's tools against its own
+            // spec only when the hook sends this id.
+            launch_env.insert("VESPER_SUBAGENT_JOB_ID".to_string(), sub.job_id.to_string());
+        } else if let Some(mcp_token) = &spec.mcp_token {
             launch_env.insert("VESPER_TOKEN".to_string(), mcp_token.clone());
         }
 
@@ -339,9 +353,18 @@ impl ProcessTurnExecutor {
                     .mcp_url
                     .clone()
                     .unwrap_or_else(|| "http://127.0.0.1:8000/mcp".to_string()),
-                token: spec.mcp_token.clone().unwrap_or_default(),
+                // Subagents get no Vesper MCP tools, only a policy token.
+                token: if subagent.is_some() {
+                    String::new()
+                } else {
+                    spec.mcp_token.clone().unwrap_or_default()
+                },
                 token_env: "VESPER_TOKEN".to_string(),
-                policy_token: String::new(),
+                policy_token: subagent
+                    .as_ref()
+                    .and_then(|s| s.policy_token)
+                    .unwrap_or_default()
+                    .to_string(),
                 container_sandbox: true,
                 policy_hook_command: Vec::new(),
             };
@@ -365,13 +388,20 @@ impl ProcessTurnExecutor {
             {
                 harness_options.insert("effort".to_string(), effort.to_string());
             }
-            let resolved = Resolved {
-                harness: kind.as_str().to_string(),
-                model: model_str.clone(),
-                scopes: resolved_scopes,
-                harness_options,
-                ..Resolved::default()
+            let resolved = match subagent.as_ref().and_then(|s| s.resolved) {
+                Some(sub_spec) => Resolved {
+                    harness: kind.as_str().to_string(),
+                    ..sub_spec.clone()
+                },
+                None => Resolved {
+                    harness: kind.as_str().to_string(),
+                    model: model_str.clone(),
+                    scopes: resolved_scopes,
+                    harness_options,
+                    ..Resolved::default()
+                },
             };
+            let model_str = resolved.model.clone();
             // Keep `config_tag` empty on main turns (seq > 0) so harnesses like
             // Antigravity write into the persistent `$HOME` and can resume
             // conversations on follow-up turns; isolate subagents (seq == 0)
@@ -753,6 +783,8 @@ impl ProcessTurnExecutor {
             payload.backend.clone()
         };
 
+        let policy_token = payload.hook_token().map(str::to_string);
+        let resolved_spec = payload.resolved_spec.take();
         let sub_spec = PreparedTurnSpec {
             turn_id: format!("subagent-{}", req.job_id),
             run_id: req.run_id.clone(),
@@ -762,7 +794,7 @@ impl ProcessTurnExecutor {
             prompt: payload.prompt,
             system_append: payload.system_append,
             mcp_url: payload.mcp_url,
-            mcp_token: payload.mcp_token,
+            mcp_token: None,
             scopes: payload.scopes,
             timeout_secs: payload.timeout_secs,
             ..PreparedTurnSpec::default()
@@ -796,6 +828,11 @@ impl ProcessTurnExecutor {
                     image_attachments: Vec::new(),
                     custom_command_override: payload.custom_command.as_deref(),
                     cancel: &cancel,
+                    subagent: Some(SubagentHarness {
+                        job_id: &req.job_id,
+                        resolved: resolved_spec.as_ref(),
+                        policy_token: policy_token.as_deref(),
+                    }),
                 },
                 &mut steer_rx,
                 &raw_event_tx,
@@ -1298,34 +1335,60 @@ impl ProcessTurnExecutor {
     }
 }
 
+/// A `TurnJobKind::Subagent` request's payload, as the control plane's
+/// dispatcher builds it. Shared by the process and microVM executors.
 #[derive(Debug, Default, Deserialize)]
-struct SubagentJobPayload {
+pub struct SubagentJobPayload {
     #[serde(default)]
-    prompt: String,
+    pub prompt: String,
     #[serde(default)]
-    backend: String,
+    pub backend: String,
+    /// `explorer` or `helper`.
     #[serde(default)]
-    model: Option<String>,
+    pub agent_type: String,
     #[serde(default)]
-    effort: Option<String>,
+    pub model: Option<String>,
     #[serde(default)]
-    isolated: bool,
+    pub effort: Option<String>,
+    /// Run in an ephemeral git worktree merged back on success (helpers only).
     #[serde(default)]
-    mcp_url: Option<String>,
+    pub isolated: bool,
     #[serde(default)]
-    mcp_token: Option<String>,
+    pub mcp_url: Option<String>,
+    /// Legacy dispatchers sent the parent run's MCP token. Ignored when a
+    /// `policy_token` is present: subagents get no Vesper MCP tools.
     #[serde(default)]
-    system_append: Option<String>,
+    pub mcp_token: Option<String>,
+    /// A policy-only token for the tool hook, sent with the job id header.
     #[serde(default)]
-    custom_command: Option<Vec<String>>,
+    pub policy_token: Option<String>,
     #[serde(default)]
-    scopes: Vec<String>,
+    pub system_append: Option<String>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    pub custom_command: Option<Vec<String>>,
     #[serde(default)]
-    credentials: PreparedCredentialBundle,
+    pub scopes: Vec<String>,
+    /// The subagent's full harness spec (no MCP, no nested subagents,
+    /// read-only for explorers, scope modes). Preferred over `scopes`.
     #[serde(default)]
-    timeout_secs: Option<u64>,
+    pub resolved_spec: Option<Resolved>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub credentials: PreparedCredentialBundle,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+impl SubagentJobPayload {
+    /// The token the subagent's harness workspace carries: the policy-only
+    /// one when sent, else whatever a legacy dispatcher passed.
+    pub fn hook_token(&self) -> Option<&str> {
+        self.policy_token
+            .as_deref()
+            .or(self.mcp_token.as_deref())
+            .filter(|t| !t.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1691,6 +1754,7 @@ impl TurnExecutor for ProcessTurnExecutor {
                         image_attachments,
                         custom_command_override: None,
                         cancel: &ctx.cancel,
+                        subagent: None,
                     },
                     &mut ctx.steer_rx,
                     &ctx.event_tx,
