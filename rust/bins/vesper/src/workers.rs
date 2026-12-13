@@ -1410,7 +1410,8 @@ async fn dispatch_pinned_chat_turns(
              SET status = 'running', \
                  process_started_at = now(), \
                  execution_token = $2, \
-                 execution_expires_at = $3 \
+                 execution_expires_at = $3, \
+                 leased_node_id = NULL, node_lease_id = NULL \
              WHERE id = ( \
                  SELECT t.id FROM run_turns t \
                  WHERE t.run_id = $1 \

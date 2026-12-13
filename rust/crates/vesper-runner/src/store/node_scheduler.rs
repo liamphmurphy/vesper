@@ -712,7 +712,8 @@ pub async fn claim_turn_for_eligible_node(
                  SET status = 'running', \
                      process_started_at = now(), \
                      execution_token = $2, \
-                     execution_expires_at = $3 \
+                     execution_expires_at = $3, \
+                     leased_node_id = NULL, node_lease_id = NULL \
                  WHERE id = $1 AND status = 'pending' \
                  RETURNING {TURN_COLUMNS}"
             )))

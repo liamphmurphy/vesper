@@ -121,7 +121,9 @@ claimed AS (
   SET status = 'running',
       process_started_at = now(),
       execution_token = $2,
-      execution_expires_at = $3
+      execution_expires_at = $3,
+      leased_node_id = NULL,
+      node_lease_id = NULL
   FROM candidate c
   WHERE t.id = c.id AND t.status = 'pending'
   RETURNING t.id, t.run_id, t.seq, t.trigger, t.input_message, t.started_at, t.ended_at, t.exit_code, t.status, t.process_started_at, t.log_key, t.usage, t.effort, t.effort_level, t.effort_reasons, t.execution_token, t.execution_expires_at, t.spoken
@@ -754,7 +756,7 @@ pub async fn requeue_interrupted<'e>(
 ) -> sqlx::Result<()> {
     sqlx::query(
         r#"UPDATE run_turns SET status = 'pending', process_started_at = NULL, ended_at = NULL, exit_code = NULL,
-  execution_token = NULL, execution_expires_at = NULL
+  execution_token = NULL, execution_expires_at = NULL, leased_node_id = NULL, node_lease_id = NULL
 WHERE status = 'running' AND (
   (execution_token IS NOT NULL AND execution_expires_at <= now()) OR
   (execution_token IS NULL AND run_id IN (
