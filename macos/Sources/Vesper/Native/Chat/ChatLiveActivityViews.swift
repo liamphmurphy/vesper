@@ -283,7 +283,7 @@ struct ChatNarrationCalloutView: View {
 }
 
 /// Live or finished parallel subagent swimlanes rendered directly inside the working card.
-private struct ChatSubagentLanesView: View {
+struct ChatSubagentLanesView: View {
     @Environment(\.vesperTheme) private var theme
 
     let lanes: [ChatSubagentLane]
@@ -485,15 +485,20 @@ private struct ChatSubagentLanesView: View {
 
 // MARK: - Finished Working Card in History
 
-/// What the live working card leaves behind in chat history once a turn finishes (or stops/fails):
-/// a compact one-line strip ("Worked for 2m 14s · Thought for 32s · 7 steps") that expands in place to show the
-/// turn's steps and any subagent lanes, plus an inline collapsible thinking disclosure block when `showLiveThinking` is on.
+/// What the live working card leaves behind in chat history once a turn finishes: the turn's work
+/// log (reasoning when `showLiveThinking` is on, work notes and steps in the order they happened)
+/// folded to a single line ("Worked for 2m 14s · 3 thoughts · 2 notes · 7 steps") that opens in
+/// place, and, as the `.footer` part, the recalled-context and memory-change chips under the reply.
 struct ChatTurnStepsCardView: View {
+    /// Which half of a finished turn's leftovers this draws: the log above the reply, or the chips below it.
+    enum Part { case log, footer }
+
     @Environment(NativeScreenContext.self) private var context
     @AppStorage(ChatLiveThinkingPreference.defaultsKey) private var showLiveThinking = false
 
     let chatId: String
-    let runId: String
+    /// The run's id; nil for a reply whose turn window isn't known, which can still carry notes.
+    let runId: String?
     let outcome: ChatTurnOutcome
     let since: String?
     let until: String?
@@ -501,39 +506,47 @@ struct ChatTurnStepsCardView: View {
     var personaId: String? = nil
     var morphId: String? = nil
     var morphNamespace: Namespace.ID? = nil
+    /// The turn's stored work notes, which the log carries in order with its steps.
+    var notes: [ChatWorkNoteItem] = []
+    var part: Part = .log
 
     var body: some View {
-        let events = context.store.entry(API.listRunEvents(id: runId)).data?.events ?? []
-        let turn = ChatTurnActivity.finishedTurn(
-            runId: runId,
-            events: events,
-            outcome: outcome,
-            since: since,
-            until: until,
-            end: end
-        )
-        let showThinking = showLiveThinking && !turn.thinkingBlocks.isEmpty
-        if showThinking || !turn.steps.isEmpty || !turn.memoryDiffs.isEmpty || turn.recalledContext != nil {
-            VStack(alignment: .leading, spacing: 6) {
-                if !turn.steps.isEmpty {
-                    let card = ChatFinishedTurnCardView(turn: turn, outcome: outcome)
-                    if let morphId, let morphNamespace {
-                        card.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: false)
-                    } else {
-                        card
+        let turn: ChatFinishedTurn = {
+            guard let runId, !runId.isEmpty else { return ChatFinishedTurn() }
+            let events = context.store.entry(API.listRunEvents(id: runId)).data?.events ?? []
+            return ChatTurnActivity.finishedTurn(
+                runId: runId,
+                events: events,
+                outcome: outcome,
+                since: since,
+                until: until,
+                end: end
+            )
+        }()
+        switch part {
+        case .log:
+            let card = ChatFinishedTurnCardView(
+                turn: turn,
+                outcome: outcome,
+                notes: notes.map { ChatWorkLogLogic.storedNote(id: $0.message.id, bodyMd: $0.message.bodyMd, createdAt: $0.message.createdAt) },
+                noteFindRows: Dictionary(notes.map { ($0.message.id, $0.findRow) }, uniquingKeysWith: { first, _ in first }),
+                showsThinking: showLiveThinking
+            )
+            if let morphId, let morphNamespace {
+                card.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: false)
+            } else {
+                card
+            }
+        case .footer:
+            let hasRecalled = turn.recalledContext.map { !$0.items.isEmpty } ?? false
+            if hasRecalled || !turn.memoryDiffs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let recalled = turn.recalledContext, !recalled.items.isEmpty {
+                        ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
                     }
-                }
-                if let recalled = turn.recalledContext, !recalled.items.isEmpty {
-                    ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
-                }
-                if showThinking {
-                    ChatFinishedThinkingDisclosureView(
-                        blocks: turn.thinkingBlocks,
-                        thinkingDurationMs: turn.thinkingDurationMs
-                    )
-                }
-                if !turn.memoryDiffs.isEmpty {
-                    ChatMemoryDiffPillsView(diffs: turn.memoryDiffs, personaId: personaId)
+                    if !turn.memoryDiffs.isEmpty {
+                        ChatMemoryDiffPillsView(diffs: turn.memoryDiffs, personaId: personaId)
+                    }
                 }
             }
         }
@@ -579,15 +592,7 @@ struct ChatEndedTurnSectionView: View {
                     Text(speakerName)
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(theme.palette.text)
-                    if showThinking {
-                        ChatFinishedThinkingDisclosureView(
-                            blocks: turn.thinkingBlocks,
-                            thinkingDurationMs: turn.thinkingDurationMs
-                        )
-                    }
-                    if !turn.steps.isEmpty {
-                        ChatFinishedTurnCardView(turn: turn, outcome: ended.outcome)
-                    }
+                    ChatFinishedTurnCardView(turn: turn, outcome: ended.outcome, showsThinking: showLiveThinking)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -595,340 +600,77 @@ struct ChatEndedTurnSectionView: View {
     }
 }
 
-/// Clean collapsible disclosure block for a finished turn's reasoning blocks when `showLiveThinking` is on.
-struct ChatFinishedThinkingDisclosureView: View {
-    @Environment(\.vesperTheme) private var theme
-
-    let blocks: [ChatThinkingBlock]
-    let thinkingDurationMs: Int?
-
-    @State private var isExpanded = false
-
-    var body: some View {
-        let p = theme.palette
-        let title: String = {
-            if let ms = thinkingDurationMs, ms >= 1000 {
-                return "Thought for \(ChatTurnActivity.formatSpan(ms: ms))"
-            }
-            return "Thinking"
-        }()
-
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "brain.head.profile")
-                        .imageScale(.small)
-                        .foregroundStyle(p.tertiaryText)
-                    Text(title)
-                        .font(.system(size: theme.pointSize(.small), weight: .medium))
-                        .foregroundStyle(p.secondaryText)
-                        .lineLimit(1)
-                    if blocks.count > 1 {
-                        Text("· \(blocks.count) blocks")
-                            .font(.system(size: theme.pointSize(.micro)))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    Spacer(minLength: 12)
-                    HStack(spacing: 4) {
-                        Text(isExpanded ? "Hide" : "Show")
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.system(size: theme.pointSize(.micro)))
-                    .foregroundStyle(p.tertiaryText)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(blocks.enumerated()), id: \.element.id) { idx, block in
-                            if idx > 0 {
-                                Divider()
-                            }
-                            ChatLightweightMarkdownView(text: block.text)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                }
-                .frame(maxHeight: 280)
-            }
-        }
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border))
-    }
-}
-
-/// Live inline reasoning teleprompter shown under the running turn when `showLiveThinking` is enabled.
-struct ChatLiveThinkingStreamView: View {
-    @Environment(\.vesperTheme) private var theme
-
-    let blocks: [ChatThinkingBlock]
-    let activeDetail: String?
-    let isActivelyThinking: Bool
-    let thinkingDurationMs: Int
-
-    @State private var isExpanded = true
-
-    var body: some View {
-        let p = theme.palette
-        let headerTitle = isActivelyThinking ? "Thinking…" : "Thought"
-
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "brain.head.profile")
-                        .imageScale(.small)
-                        .foregroundStyle(isActivelyThinking ? p.accent : p.tertiaryText)
-                    Text(headerTitle)
-                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                        .foregroundStyle(isActivelyThinking ? p.text : p.secondaryText)
-                    if thinkingDurationMs >= 1000 {
-                        Text(ChatTurnActivity.formatSpan(ms: thinkingDurationMs))
-                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    if !isExpanded, let activeDetail, !activeDetail.isEmpty {
-                        Text("· \(activeDetail)")
-                            .font(.system(size: theme.pointSize(.micro)))
-                            .foregroundStyle(p.tertiaryText)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(p.tertiaryText)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider()
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(blocks.enumerated()), id: \.element.id) { idx, block in
-                                if idx > 0 {
-                                    Divider()
-                                }
-                                ChatLightweightMarkdownView(text: block.text)
-                            }
-                            if isActivelyThinking {
-                                HStack(spacing: 6) {
-                                    ChatPulsingStatusDot(color: p.accent, size: 5, active: true)
-                                    Text(activeDetail?.isEmpty == false ? activeDetail! : "Reasoning…")
-                                        .font(.system(size: theme.pointSize(.small)))
-                                        .italic()
-                                        .foregroundStyle(p.tertiaryText)
-                                        .lineLimit(2)
-                                }
-                                .id("live-thinking-tail")
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, blocks.count > 1 ? 14 : 8)
-                        .padding(.bottom, 10)
-                    }
-                    .frame(maxHeight: 196)
-                    // Soft top-edge teleprompter fade when reasoning history scrolls upward.
-                    .mask {
-                        if blocks.isEmpty {
-                            Color.black
-                        } else {
-                            VStack(spacing: 0) {
-                                LinearGradient(
-                                    colors: [.clear, .black],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: 18)
-                                Color.black
-                            }
-                        }
-                    }
-                    .onChange(of: blocks.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            if isActivelyThinking {
-                                proxy.scrollTo("live-thinking-tail", anchor: .bottom)
-                            } else if let last = blocks.last {
-                                proxy.scrollTo(last.id, anchor: .bottom)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface).opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(isActivelyThinking ? p.accent.opacity(0.35) : p.border)
-        )
-    }
-}
-
+/// A finished turn's work log: reasoning, notes and steps in order, folded to one line.
 struct ChatFinishedTurnCardView: View {
     @Environment(\.vesperTheme) private var theme
     @Environment(\.chatRollbackAction) private var envRollbackAction
 
     let turn: ChatFinishedTurn
     let outcome: ChatTurnOutcome
+    var notes: [ChatWorkLogNote] = []
+    var noteFindRows: [String: Int] = [:]
+    /// Include the turn's reasoning blocks (the "show live thinking" preference).
+    var showsThinking = false
     var onRollback: (@MainActor () -> Void)? = nil
 
-    @State private var isExpanded: Bool
     @State private var showAllEarlier = false
-
-    init(turn: ChatFinishedTurn, outcome: ChatTurnOutcome, onRollback: (@MainActor () -> Void)? = nil) {
-        self.turn = turn
-        self.outcome = outcome
-        self.onRollback = onRollback
-        self._isExpanded = State(initialValue: outcome == .failed)
-    }
 
     var body: some View {
         let p = theme.palette
-        let failureFold = outcome == .failed && !showAllEarlier
+        let fold = outcome == .failed && !showAllEarlier
             ? ChatTurnActivity.foldStepsFromFailure(turn.steps)
             : (earlier: 0, shown: turn.steps)
-        let summary = ChatTurnActivity.finishedSummary(
-            outcome: outcome,
-            stepCount: turn.steps.count,
-            durationMs: turn.durationMs,
-            thinkingDurationMs: turn.thinkingDurationMs
-        )
+        // Folding the earlier steps away folds what was said before the first one shown, too.
+        let cutoff = fold.earlier > 0 ? fold.shown.first?.startedAt : nil
+        let thoughts = (showsThinking ? turn.thinkingBlocks : []).filter { cutoff == nil || $0.at >= cutoff! }
+        let shownNotes = notes.filter { cutoff == nil || ($0.at ?? .infinity) >= cutoff! - ChatWorkLogLogic.noteLead }
+        let entries = ChatWorkLogLogic.entries(thoughts: thoughts, notes: shownNotes, steps: fold.shown)
 
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: outcomeIcon)
-                            .imageScale(.small)
-                            .foregroundStyle(outcomeColor(palette: p))
-                        Text(summary)
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.secondaryText)
-                            .lineLimit(1)
-                        if !turn.subagents.isEmpty {
-                            Text("· \(turn.subagents.count) \(turn.subagents.count == 1 ? "worker" : "workers")")
-                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                                .foregroundStyle(p.tertiaryText)
-                        }
-                        Spacer(minLength: 12)
-                        if let rollback = onRollback ?? envRollbackAction, turn.steps.contains(where: {
-                            switch $0.sceneKind {
-                            case .writingCode, .terminal, .wiki, .commit, .install: true
-                            default: false
-                            }
-                        }) {
-                            Button {
-                                rollback()
-                            } label: {
-                                Label("Roll back", systemImage: "arrow.uturn.backward")
-                                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                                    .foregroundStyle(Color.orange)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Color.orange.opacity(0.12), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        HStack(spacing: 4) {
-                            Text(isExpanded ? "Hide steps" : "Show steps")
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ChatWorkLogView(
+                    entries: entries,
+                    phase: .finished(outcome: outcome, durationMs: turn.durationMs),
+                    defaultExpanded: outcome == .failed,
+                    earlierSteps: fold.earlier,
+                    onShowEarlier: { showAllEarlier = true },
+                    script: { turn.script(for: $0) },
+                    subagents: turn.subagents,
+                    noteFindRows: noteFindRows,
+                    accessory: rollbackButton,
+                    maxBodyHeight: 420
+                )
+
+                if outcome == .stopped {
+                    Text("Stopped before it replied.")
                         .font(.system(size: theme.pointSize(.micro)))
+                        .italic()
                         .foregroundStyle(p.tertiaryText)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-
-                if isExpanded {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            if failureFold.earlier > 0 {
-                                Button("Show \(failureFold.earlier) earlier step\(failureFold.earlier == 1 ? "" : "s")") {
-                                    showAllEarlier = true
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: theme.pointSize(.micro)))
-                                .foregroundStyle(p.accent)
-                            }
-                            ForEach(failureFold.shown, id: \.key) { step in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    ChatTurnStepRowView(step: step, live: false)
-                                    if let script = turn.script(for: step) {
-                                        // Aligned with the row's title, past its status icon.
-                                        ChatScriptStepDetailView(script: script)
-                                            .padding(.leading, 20)
-                                    }
-                                }
-                            }
-                        }
-
-                        if !turn.subagents.isEmpty {
-                            Divider()
-                            ChatSubagentLanesView(lanes: turn.subagents, now: nil, live: false)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-            }
-            .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(outcome == .failed ? theme.swiftUIColor("pill-blocked-fg", fallback: .red).opacity(0.4) : p.border)
-            )
-
-            if outcome == .stopped {
-                Text("Stopped before it replied.")
-                    .font(.system(size: theme.pointSize(.micro)))
-                    .italic()
-                    .foregroundStyle(p.tertiaryText)
             }
         }
     }
 
-    private var outcomeIcon: String {
-        switch outcome {
-        case .done: "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
-        case .stopped: "pause.circle.fill"
-        }
-    }
-
-    private func outcomeColor(palette p: NativePalette) -> Color {
-        switch outcome {
-        case .done: theme.swiftUIColor("state-done", fallback: .green)
-        case .failed: theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-        case .stopped: p.tertiaryText
-        }
+    private var rollbackButton: AnyView? {
+        guard let rollback = onRollback ?? envRollbackAction, turn.steps.contains(where: {
+            switch $0.sceneKind {
+            case .writingCode, .terminal, .wiki, .commit, .install: true
+            default: false
+            }
+        }) else { return nil }
+        return AnyView(
+            Button {
+                rollback()
+            } label: {
+                Label("Roll back", systemImage: "arrow.uturn.backward")
+                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                    .foregroundStyle(Color.orange)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        )
     }
 }
 
@@ -937,6 +679,11 @@ struct ChatTurnStepRowView: View {
 
     let step: ChatTurnStep
     var live: Bool = true
+    /// The status icon leads the title (a plain steps list); false trails it, for rows that already
+    /// have a glyph on the work log's rail.
+    var leadingStatus: Bool = true
+    /// False when the log already shows this step's intent as a note.
+    var showsIntent: Bool = true
 
     var body: some View {
         let p = theme.palette
@@ -946,16 +693,8 @@ struct ChatTurnStepRowView: View {
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Group {
-                    if step.state == .active && live {
-                        ChatPulsingStatusDot(color: p.accent, size: 6, active: true)
-                            .frame(width: 14)
-                    } else {
-                        Image(systemName: stepIcon(step.state))
-                            .imageScale(.small)
-                            .foregroundStyle(stepColor(step.state, palette: p, doneColor: doneColor, failedColor: failedColor))
-                            .frame(width: 14)
-                    }
+                if leadingStatus {
+                    statusIcon(palette: p, doneColor: doneColor, failedColor: failedColor)
                 }
                 Text(step.title)
                     .font(.system(size: theme.pointSize(.small), weight: step.state == .active ? .medium : .regular))
@@ -979,9 +718,16 @@ struct ChatTurnStepRowView: View {
                             .foregroundStyle(p.tertiaryText)
                     }
                 }
+                if !leadingStatus {
+                    if step.state == .planned {
+                        EmptyView()
+                    } else {
+                        statusIcon(palette: p, doneColor: doneColor, failedColor: failedColor)
+                    }
+                }
             }
 
-            if let intent = step.intent, !intent.isEmpty {
+            if showsIntent, let intent = step.intent, !intent.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let tag = step.tag {
                         let color = tag == .approach ? p.accent : warmColor
@@ -997,8 +743,21 @@ struct ChatTurnStepRowView: View {
                         .foregroundStyle(p.tertiaryText)
                         .lineLimit(2)
                 }
-                .padding(.leading, 20)
+                .padding(.leading, leadingStatus ? 20 : 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func statusIcon(palette p: NativePalette, doneColor: Color, failedColor: Color) -> some View {
+        if step.state == .active && live {
+            ChatPulsingStatusDot(color: p.accent, size: 6, active: true)
+                .frame(width: 14)
+        } else {
+            Image(systemName: stepIcon(step.state))
+                .imageScale(.small)
+                .foregroundStyle(stepColor(step.state, palette: p, doneColor: doneColor, failedColor: failedColor))
+                .frame(width: 14)
         }
     }
 
@@ -1161,7 +920,9 @@ struct ChatLiveActivityCardView: View {
     @State private var watchedKey: QueryKey?
     @State private var now = Date()
     @State private var showAllSteps = false
-    @State private var ribbonStepsExpanded = false
+    /// When the client first saw each of the turn's text segments close, by index: where a note
+    /// that closed mid-turn sits among the steps in the work log.
+    @State private var noteSeenAt: [Int: TimeInterval] = [:]
     @State private var cancellingTurn = false
 
     /// Fallback refetch interval when SSE `run.events` has been quiet; normal updates arrive immediately via SSE.
@@ -1236,7 +997,7 @@ struct ChatLiveActivityCardView: View {
             isQuietOrStuck: isQuietOrStuck,
             stepsExpandedByUser: false
         )
-        let useCompactRibbon = canCompactToRibbon && !ribbonStepsExpanded
+        let useCompactRibbon = canCompactToRibbon
         let secondaryTimingLine: String? = {
             var parts: [String] = []
             if let total = activity.elapsedMs, let phase = activity.phaseElapsedMs, total - phase >= 1000 {
@@ -1258,12 +1019,36 @@ struct ChatLiveActivityCardView: View {
             if case .thinking(let detail) = activity.activePhase { return detail }
             return nil
         }()
-        let shouldShowLiveThinking = showLiveThinking && (!activity.thinkingBlocks.isEmpty || activity.timingPhase == .thinking)
         // The pinned bar folds persisted events only; dedupe only once it can show the plan.
         let deduplicatePlanSteps = activity.planned && pinsPlanBar && {
             let pinned = ChatTurnActivity.fold(events: persistedEvents, since: since, now: now)
             return ChatTurnActivity.planProgress(steps: pinned.steps, planned: pinned.planned) != nil
         }()
+
+        // The work log: reasoning, the notes the persona has said so far, and tool steps, in order.
+        // It folds to one line as soon as the reply starts.
+        let isReplying = isDraftingProse || isSettling || activity.timingPhase == .writingReply
+        let settledNotes = ChatLiveCaptionLogic.streamBlocks(
+            closedSegments: streamTurn?.closedSegments ?? [],
+            liveText: streamTurn?.rawText ?? "",
+            confirmedOpening: activity.openingLine
+        ).settled
+        let foldedCutoff: TimeInterval? = showAllSteps || folded.earlier == 0 ? nil : displaySteps.first?.startedAt
+        let logThoughts = showLiveThinking
+            ? activity.thinkingBlocks.filter { foldedCutoff == nil || $0.at >= foldedCutoff! }
+            : []
+        let logNotes = ChatWorkLogLogic.liveNotes(settled: settledNotes, seenAt: noteSeenAt)
+            .filter { foldedCutoff == nil || ($0.at ?? .infinity) >= foldedCutoff! - ChatWorkLogLogic.noteLead }
+        let logEntries = ChatWorkLogLogic.entries(
+            thoughts: logThoughts,
+            notes: logNotes,
+            // The pinned plan bar already shows the plan's steps.
+            steps: deduplicatePlanSteps ? [] : displaySteps
+        )
+        let isThinkingNow = showLiveThinking && activity.timingPhase == .thinking && !isStopping && !isSettling
+        let logPhase: ChatWorkLogPhase = isStopping
+            ? .finished(outcome: .stopped, durationMs: activity.elapsedMs)
+            : (isReplying ? .finished(outcome: .done, durationMs: activity.elapsedMs) : .working(elapsedMs: activity.elapsedMs))
 
         let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
 
@@ -1317,6 +1102,25 @@ struct ChatLiveActivityCardView: View {
                 // 3B Text-First + Bottom Diorama: streamed text stays pinned at the top while
                 // the animated diorama rides cleanly underneath (0 pt vertical drift on prose).
                 VStack(alignment: .leading, spacing: 10) {
+                    if !logEntries.isEmpty || isThinkingNow {
+                        let log = ChatWorkLogView(
+                            entries: logEntries,
+                            phase: logPhase,
+                            defaultExpanded: !isReplying && !isStopping,
+                            live: !isReplying && !isStopping,
+                            isThinking: isThinkingNow,
+                            thinkingDetail: activeThinkingDetail,
+                            earlierSteps: showAllSteps ? 0 : folded.earlier,
+                            onShowEarlier: { showAllSteps = true },
+                            maxBodyHeight: 240
+                        )
+                        if let morphId, let morphNamespace {
+                            log.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: true)
+                        } else {
+                            log
+                        }
+                    }
+
                     ChatLiveStreamCanvasView(
                         chatId: chatId,
                         runId: runId,
@@ -1325,6 +1129,7 @@ struct ChatLiveActivityCardView: View {
                         isSettling: isSettling,
                         timingPhase: activity.timingPhase,
                         railGutter: resolvedAvatarSize.gutterSpacing,
+                        hoistsSettledNotes: true,
                         suppressInlineMaps: suppressInlineMaps,
                         onTextGrowth: onLiveTextGrowth
                     )
@@ -1345,8 +1150,7 @@ struct ChatLiveActivityCardView: View {
                                 activity: activity,
                                 stageTint: stageTint,
                                 palette: p,
-                                hasVisibleText: hasVisibleText,
-                                canCollapseToRibbon: canCompactToRibbon && ribbonStepsExpanded
+                                hasVisibleText: hasVisibleText
                             )
                         }
 
@@ -1373,27 +1177,6 @@ struct ChatLiveActivityCardView: View {
                             ChatRunnerNoticeBannersView(notices: alertNotices)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                        }
-
-                        // Smart plan deduplication: when ChatPinnedPlanChecklistBar is already visible
-                        // directly above the composer, omit the echoed plan row here and show only planless steps.
-                        if !deduplicatePlanSteps && !displaySteps.isEmpty {
-                            Divider()
-                            VStack(alignment: .leading, spacing: 5) {
-                                if !showAllSteps && folded.earlier > 0 {
-                                    Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
-                                        showAllSteps = true
-                                    }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: theme.pointSize(.micro)))
-                                    .foregroundStyle(p.accent)
-                                }
-                                ForEach(displaySteps, id: \.key) { step in
-                                    ChatTurnStepRowView(step: step, live: !isStopping)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -1442,24 +1225,11 @@ struct ChatLiveActivityCardView: View {
                         }
                         .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.88), value: useCompactRibbon)
 
-                        if let morphId, let morphNamespace {
-                            bottomStage.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: true)
-                        } else {
-                            bottomStage
-                        }
+                        bottomStage
                     }
 
                     if let recalled = activity.recalledContext, !recalled.items.isEmpty {
                         ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
-                    }
-
-                    if shouldShowLiveThinking {
-                        ChatLiveThinkingStreamView(
-                            blocks: activity.thinkingBlocks,
-                            activeDetail: activeThinkingDetail,
-                            isActivelyThinking: activity.timingPhase == .thinking && !isStopping && !isSettling,
-                            thinkingDurationMs: activity.thinkingDurationMs
-                        )
                     }
 
                     // Unified step-by-step PR quality gates card during mid-turn `run_pr_gates`.
@@ -1487,12 +1257,13 @@ struct ChatLiveActivityCardView: View {
         .onDisappear { ChatCompanions.companion(for: chatId).work = nil }
         .onChange(of: since) { _, _ in
             showAllSteps = false
-            ribbonStepsExpanded = false
+            noteSeenAt = [:]
             now = Date()
         }
-        .onChange(of: activity.timingPhase) { _, nextPhase in
-            if nextPhase == .tool {
-                ribbonStepsExpanded = false
+        .onChange(of: streamTurn?.closedSegments.count ?? 0, initial: true) { _, count in
+            let stamp = Date().timeIntervalSince1970
+            for index in 0..<count where noteSeenAt[index] == nil {
+                noteSeenAt[index] = stamp
             }
         }
         .task(id: "\(runId ?? "")|\(since ?? "")") {
@@ -1548,23 +1319,6 @@ struct ChatLiveActivityCardView: View {
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
-
-                if !activity.steps.isEmpty {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                            ribbonStepsExpanded = true
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("\(activity.steps.count) \(activity.steps.count == 1 ? "step" : "steps")")
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                        .foregroundStyle(p.tertiaryText)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
             .padding(.horizontal, 12)
         }
@@ -1588,8 +1342,7 @@ struct ChatLiveActivityCardView: View {
         activity: ChatTurnActivity,
         stageTint: Color,
         palette p: NativePalette,
-        hasVisibleText: Bool,
-        canCollapseToRibbon: Bool
+        hasVisibleText: Bool
     ) -> some View {
         let headline: String = {
             if isStopping { return "Stopping turn…" }
@@ -1611,24 +1364,6 @@ struct ChatLiveActivityCardView: View {
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(isStopping ? p.secondaryText : p.text)
                     .lineLimit(1)
-
-                if canCollapseToRibbon {
-                    Spacer(minLength: 6)
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                            ribbonStepsExpanded = false
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Compact")
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 8.5, weight: .semibold))
-                        }
-                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                        .foregroundStyle(p.tertiaryText)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
