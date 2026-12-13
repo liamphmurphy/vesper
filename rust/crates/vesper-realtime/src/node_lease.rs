@@ -1316,9 +1316,11 @@ impl NodeLeaseCoordinator {
     }
 
     /// Routes a mid-turn [`ServerFrame::SteerTurn`] message to the node executing `turn_id`.
+    /// Never waits: a node whose channel is full gets the steer again on
+    /// the dispatcher's next pass.
     pub async fn steer_turn(&self, turn_id: &str, message: String) -> Result<(), NodeLeaseError> {
         let (node_id, lease_id, tx) = self.turn_channel(turn_id)?;
-        send_with_timeout(
+        try_send_on(
             &tx,
             &node_id,
             ServerFrame::SteerTurn {
@@ -1327,17 +1329,18 @@ impl NodeLeaseCoordinator {
                 message,
             },
         )
-        .await
     }
 
     /// Routes a [`ServerFrame::CancelTurn`] request to the node executing `turn_id`.
+    /// Never waits on a stalled node (the dispatcher re-sends stops of
+    /// leased turns that should not be running).
     pub async fn cancel_turn(
         &self,
         turn_id: &str,
         reason: Option<String>,
     ) -> Result<(), NodeLeaseError> {
         let (node_id, lease_id, tx) = self.turn_channel(turn_id)?;
-        send_with_timeout(
+        try_send_on(
             &tx,
             &node_id,
             ServerFrame::CancelTurn {
@@ -1346,7 +1349,6 @@ impl NodeLeaseCoordinator {
                 reason,
             },
         )
-        .await
     }
 
     fn turn_channel(
@@ -2517,7 +2519,7 @@ mod tests {
 
     #[test]
     fn reported_leases_are_trimmed_deduplicated_and_capped() {
-        let many: Vec<RunningLease> = (0..40)
+        let many: Vec<RunningLease> = (0..2 + MAX_EXTRA_REPORTED_LEASES + 40)
             .map(|i| RunningLease {
                 turn_id: format!(" t{i} "),
                 lease_id: format!("l{i}"),

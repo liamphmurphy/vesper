@@ -12,7 +12,6 @@
 //! future cancels it, and an abandoned put removes its temp files.
 
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -571,17 +570,12 @@ impl Store {
         Ok(self.get(bucket, key).await?.body)
     }
 
-    /// Removes a blob; a missing key is not an error.
+    /// Removes a blob; a missing key is not an error. Its `.cas` twin (if
+    /// any) stays: another key with the same bytes may be served from it,
+    /// and the per-run upload quota bounds what can pile up.
     pub async fn delete(&self, bucket: &str, key: &str) -> Result<(), BlobError> {
         self.faulted("delete", bucket, key)?;
         let paths = self.object_paths(bucket, key)?;
-        // An object whose inode has other links is (usually) hard-linked
-        // into `.cas`; find that entry before the object goes so we can free
-        // it afterwards. Objects with a single link have no CAS twin to free.
-        let cas_sha = match fs::metadata(&paths.blob).await {
-            Ok(md) if md.nlink() >= 2 => hash_file(&paths.blob).await.ok(),
-            _ => None,
-        };
         // Remove meta first, then blob, so the pair disappears from listings
         // before its bytes do.
         for path in [&paths.meta, &paths.blob] {
@@ -592,27 +586,7 @@ impl Store {
                 _ => {}
             }
         }
-        if let Some(sha) = cas_sha {
-            self.gc_cas_entry(&sha).await;
-        }
         Ok(())
-    }
-
-    /// Removes the `.cas` entry for `sha256` when no bucket object links it
-    /// any more (its link count dropped to 1). Best effort: a concurrent PUT
-    /// that links the same content between the check and the unlink would
-    /// lose its CAS twin, which `ensure_cas_for_object` rebuilds on demand.
-    async fn gc_cas_entry(&self, sha256: &str) {
-        let Ok(cas) = self.cas_paths(sha256) else {
-            return;
-        };
-        match fs::metadata(&cas.blob).await {
-            Ok(md) if md.nlink() == 1 => {
-                let _ = fs::remove_file(&cas.meta).await;
-                let _ = fs::remove_file(&cas.blob).await;
-            }
-            _ => {}
-        }
     }
 
     /// Checks the store's directory exists.
@@ -867,20 +841,6 @@ impl MetaReadError {
 }
 
 const STREAM_IO_CHUNK: usize = 64 * 1024;
-
-async fn hash_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path).await?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_IO_CHUNK];
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format_sha256(&hasher.finalize()))
-}
 
 async fn read_meta(path: &Path) -> Result<LocalMeta, MetaReadError> {
     let bytes = fs::read(path).await.map_err(MetaReadError::Io)?;
@@ -1441,7 +1401,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delete_frees_cas_entry_when_last_object_goes() {
+    async fn delete_keeps_cas_entry_another_key_may_need() {
         let root = tempfile::tempdir().expect("tempdir");
         let s = Store::with_dir(root.path(), buckets(&["artifacts"]));
         s.ensure_buckets().await.expect("ensure");
@@ -1458,12 +1418,11 @@ mod tests {
             .await
             .expect("put");
         }
-        // "a" owns the CAS link; "b" is a separate copy, so deleting it
-        // leaves the entry alone.
-        s.delete("artifacts", "b").await.expect("delete b");
-        assert!(s.head_cas(&sha).await.is_ok(), "still linked by a");
+        // "a" owns the CAS link and "b" is a separate copy: deleting "a"
+        // must not take the content "b" is still served from by digest.
         s.delete("artifacts", "a").await.expect("delete a");
-        assert!(s.head_cas(&sha).await.is_err(), "cas entry freed");
+        let got = read_all(s.get_cas(&sha).await.expect("cas kept")).await;
+        assert_eq!(got, b"shared bytes");
     }
 
     #[tokio::test]

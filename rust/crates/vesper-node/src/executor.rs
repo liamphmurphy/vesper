@@ -38,7 +38,7 @@ use crate::git::{
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
     resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
 };
-use crate::redact::{Redactor, redactor_for_tokens};
+use crate::redact::{Redactor, redactor_for_env, redactor_for_tokens};
 use crate::safe_fs;
 use crate::sandbox::{
     BoundedLine, BoundedLineReader, DEFAULT_MAX_RUNTIME, PIPE_DRAIN_TIMEOUT, SandboxBinds,
@@ -244,6 +244,7 @@ impl ProcessTurnExecutor {
     #[must_use]
     pub fn new(cfg: ProcessTurnExecutorConfig, blobs: Option<Arc<NodeCasBlobClient>>) -> Self {
         let exec = Self { cfg, blobs };
+        crate::sandbox::make_process_undumpable();
         exec.sweep_stale_turn_scratch();
         exec
     }
@@ -337,10 +338,12 @@ impl ProcessTurnExecutor {
                     }
                     Err(_) => "bwrap".to_string(),
                 };
+                let mut masked = Self::extra_masked_files();
+                masked.extend(crate::sandbox::host_sandbox_masks());
                 Ok(build_bwrap_argv(
                     bwrap_bin,
                     &host_path(&self.cfg.data_dir),
-                    &Self::extra_masked_files(),
+                    &masked,
                     binds,
                     argv,
                 ))
@@ -376,8 +379,8 @@ impl ProcessTurnExecutor {
         // each stdout line, so streamed events, stored events, the final
         // text and the uploaded transcript all carry the redacted form.
         let mut redactor = Redactor::default();
-        for v in launch_env_base.values() {
-            redactor.add_token(v);
+        for (k, v) in launch_env_base {
+            redactor.add_env(k, v);
         }
         for t in spec.mcp_token.iter() {
             redactor.add_token(t);
@@ -388,7 +391,6 @@ impl ProcessTurnExecutor {
         for c in secret_files {
             redactor.add_file_content(c);
         }
-        let redactor = redactor.finish();
 
         let mut launch_env = launch_env_base.clone();
         launch_env.insert("VESPER_TURN_ID".to_string(), spec.turn_id.clone());
@@ -520,6 +522,7 @@ impl ProcessTurnExecutor {
                 safe_fs::write_file_in_root(workspace_dir, &rel, &content, 0o600)?;
             }
             for (k, v) in inv.env {
+                redactor.add_env(&k, &v);
                 launch_env.insert(k, v);
             }
 
@@ -532,6 +535,10 @@ impl ProcessTurnExecutor {
             let parser = adapter.new_parser(&model_str);
             (argv, Some(parser))
         };
+
+        // Finished only now: the harness invocation adds env of its own
+        // (e.g. a local model API key).
+        let redactor = redactor.finish();
 
         let mut rw = vec![workspace_dir.to_path_buf()];
         rw.extend(extra_rw_dirs.iter().cloned());
@@ -1197,7 +1204,7 @@ impl ProcessTurnExecutor {
         };
         let _ = fs::create_dir_all(&cache_dir).await;
         // Gate env (e.g. a test database URL) stays out of the receipts.
-        let redactor = redactor_for_tokens(payload.env.values());
+        let redactor = redactor_for_env(&payload.env);
 
         let mut receipts = Vec::new();
         let mut failed_names = Vec::new();
@@ -1497,11 +1504,11 @@ impl ProcessTurnExecutor {
 
         let scratch_root = self.scratch_root();
         let cred_bundle = std::mem::take(&mut payload.credentials);
-        // The push runs beside a possibly live turn in the same checkout:
-        // never overwrite or delete that turn's login files.
+        // A push needs git credentials only: harness login files stay in
+        // this job's scratch dir and never touch the (possibly live) checkout.
         let cred_guard = match ZeroizingCredentialGuard::materialize_for_shared_workspace(
             &scratch_root,
-            Some(&repo_dir),
+            None,
             &payload.env,
             cred_bundle,
         ) {

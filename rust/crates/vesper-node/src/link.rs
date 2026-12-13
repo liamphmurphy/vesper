@@ -700,7 +700,14 @@ enum InternalMsg {
 struct UnackedCompletion {
     lease_id: String,
     frames: Vec<ClientFrame>,
+    /// When the frames were last sent, for the periodic resend.
+    last_sent: std::time::Instant,
 }
+
+/// How long an unacknowledged settlement waits before it is resent within
+/// the same session (the server keeps the lease and waits for a resend when
+/// it couldn't persist the completion).
+const COMPLETION_RESEND_AFTER: Duration = Duration::from_secs(15);
 
 struct SessionState {
     active_turns: BTreeMap<String, ActiveTurnHandle>,
@@ -819,6 +826,22 @@ impl SessionState {
             .collect()
     }
 
+    /// Settlement frames unacknowledged for [`COMPLETION_RESEND_AFTER`],
+    /// marked as sent again now.
+    fn take_due_completion_resends(&mut self, now: std::time::Instant) -> Vec<ClientFrame> {
+        if !self.server_acks_completions {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for c in self.unacked_completions.values_mut() {
+            if now.duration_since(c.last_sent) >= COMPLETION_RESEND_AFTER {
+                c.last_sent = now;
+                out.extend(c.frames.iter().cloned());
+            }
+        }
+        out
+    }
+
     /// Holds a sent settlement frame for re-delivery until acknowledged.
     fn hold_for_ack(&mut self, frame: &ClientFrame) {
         let (turn_id, lease_id) = match frame {
@@ -836,6 +859,7 @@ impl SessionState {
             .or_insert_with(|| UnackedCompletion {
                 lease_id: lease_id.clone(),
                 frames: Vec::new(),
+                last_sent: std::time::Instant::now(),
             });
         if entry.lease_id != *lease_id {
             entry.lease_id.clone_from(lease_id);
@@ -1287,6 +1311,9 @@ impl NodeLinkClient {
                         let hb = self.build_heartbeat(state);
                         send_client_frame(&mut ws_write, &hb).await?;
                         for frame in state.take_batch_resends() {
+                            send_client_frame(&mut ws_write, &frame).await?;
+                        }
+                        for frame in state.take_due_completion_resends(std::time::Instant::now()) {
                             send_client_frame(&mut ws_write, &frame).await?;
                         }
                     }
@@ -2447,6 +2474,13 @@ mod lease_state_tests {
             state.hold_for_ack(frame);
         }
         assert_eq!(state.unacked_completion_frames().len(), 1, "held once");
+        // Not yet due; due once COMPLETION_RESEND_AFTER has passed, then
+        // not again until another interval.
+        let now = std::time::Instant::now();
+        assert!(state.take_due_completion_resends(now).is_empty());
+        let later = now + COMPLETION_RESEND_AFTER + Duration::from_secs(1);
+        assert_eq!(state.take_due_completion_resends(later).len(), 1);
+        assert!(state.take_due_completion_resends(later).is_empty());
         // The node still reports the lease so a new server session can
         // re-adopt and settle it.
         assert_eq!(

@@ -65,22 +65,126 @@ const PASSTHROUGH_EXACT: &[&str] = &[
     "GOPATH",
     "GOROOT",
     "JAVA_HOME",
-    // Sandboxed test services the agent instructions point at.
-    "DOCKER_HOST",
-    "TESTCONTAINERS_HOST_OVERRIDE",
     "VESPER_MACOS",
+    // Harness credentials a node operator configures in the node's own
+    // environment (API keys, Bedrock / Vertex settings): the harness needs
+    // them, and the harness is the agent process.
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "CLOUD_ML_REGION",
 ];
 
 /// Node variable prefixes passed through to agent processes.
 /// `FAKE_HARNESS_` scripts the repository's test harness binary.
-const PASSTHROUGH_PREFIXES: &[&str] = &["LC_", "XDG_", "FAKE_HARNESS_"];
+const PASSTHROUGH_PREFIXES: &[&str] = &[
+    "LC_",
+    "XDG_",
+    "FAKE_HARNESS_",
+    "ANTHROPIC_",
+    "CLAUDE_CODE_",
+    "OPENAI_",
+    "CODEX_",
+    "GEMINI_",
+    "AWS_",
+    "VERTEX",
+];
 
 /// Node variables never inherited, whatever the allowlist says. A turn's own
 /// launch env may still set them (test DB URLs come from `node_turn_env`).
+/// `DOCKER_HOST` and the user runtime dir (D-Bus session bus, rootless
+/// container and agent sockets) would hand the agent a way out of the
+/// sandbox, so they never come from the node either.
 fn parent_var_denied(name: &str) -> bool {
     name.starts_with("RUNNER_")
         || name.starts_with("VESPER_NODE")
-        || matches!(name, "SECRETS_KEY" | "DATABASE_URL" | "TEST_DATABASE_URL")
+        || matches!(
+            name,
+            "SECRETS_KEY"
+                | "DATABASE_URL"
+                | "TEST_DATABASE_URL"
+                | "DOCKER_HOST"
+                | "XDG_RUNTIME_DIR"
+                | "DBUS_SESSION_BUS_ADDRESS"
+                | "SSH_AUTH_SOCK"
+        )
+}
+
+/// Host paths hidden from a bwrap sandbox on top of the node data dir:
+/// sockets that run code outside it (Docker / Podman / containerd, the
+/// D-Bus system and session buses, per-user runtime dirs holding rootless
+/// container, `systemd --user` and agent sockets) and the operator's own
+/// credentials in `$HOME`. A read-only bind does not stop `connect(2)` on a
+/// Unix socket, so these are masked rather than left read-only. Only paths
+/// that exist are returned (bwrap can't create mount points on the
+/// read-only root).
+pub(crate) fn host_sandbox_masks() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = [
+        "/run/docker.sock",
+        "/var/run/docker.sock",
+        "/run/docker",
+        "/run/podman",
+        "/run/containerd",
+        "/run/crio",
+        "/run/dbus",
+        "/var/run/dbus",
+        "/run/user",
+        "/var/run/user",
+        "/run/libvirt",
+        "/var/lib/docker",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && home.is_absolute()
+        && home != Path::new("/")
+    {
+        for rel in [
+            ".ssh",
+            ".aws",
+            ".azure",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".netrc",
+            ".git-credentials",
+            ".pgpass",
+            ".config/gh",
+            ".config/gcloud",
+            ".config/vesper",
+            ".local/share/vesper",
+            ".vesper",
+        ] {
+            candidates.push(home.join(rel));
+        }
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for c in candidates {
+        if std::fs::symlink_metadata(&c).is_err() {
+            continue;
+        }
+        let resolved = host_path(&c);
+        if !out.contains(&resolved) {
+            out.push(resolved);
+        }
+    }
+    out
+}
+
+/// Makes this node process non-dumpable, so a same-user agent process (the
+/// `Process` sandbox mode, or anything that slips out of bwrap) can't read
+/// `/proc/<node>/environ` or `/proc/<node>/mem` for the node token and, on
+/// the in-process loopback runner, `SECRETS_KEY` / `DATABASE_URL`. Children
+/// get the normal setting back at `execve`.
+pub(crate) fn make_process_undumpable() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl(PR_SET_DUMPABLE, 0) takes plain integers and only
+    // changes this process's dumpable flag.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
 }
 
 fn parent_var_allowed(name: &str) -> bool {
@@ -407,7 +511,19 @@ pub(crate) fn build_bwrap_argv(
     for f in masked_files {
         let f = host_path(f);
         // Already hidden by the `data_dir` / `/tmp` tmpfs mounts.
-        if !f.starts_with(data_dir) && !f.starts_with("/tmp") {
+        if f.starts_with(data_dir) || f.starts_with("/tmp") {
+            continue;
+        }
+        // An ancestor of `data_dir` (a data dir under `~/.local/share/vesper`)
+        // would hide the turn's own binds' parents and sibling installs such
+        // as harness binaries; `data_dir` itself is already masked above.
+        if data_dir.starts_with(&f) {
+            continue;
+        }
+        if f.is_dir() {
+            out.push("--tmpfs".to_string());
+            out.push(f.to_string_lossy().into_owned());
+        } else {
             push_mount(&mut out, "--ro-bind", Path::new("/dev/null"), &f);
         }
     }
@@ -488,6 +604,9 @@ mod tests {
             (s("TEST_DATABASE_URL"), s("postgres://host-test")),
             (s("AWS_SECRET_ACCESS_KEY"), s("aws")),
             (s("ANTHROPIC_API_KEY"), s("sk")),
+            (s("DOCKER_HOST"), s("unix:///var/run/docker.sock")),
+            (s("XDG_RUNTIME_DIR"), s("/run/user/1000")),
+            (s("XDG_DATA_HOME"), s("/home/node/.local/share")),
         ];
         let mut launch = BTreeMap::new();
         launch.insert(s("TEST_DATABASE_URL"), s("postgres://turn-test"));
@@ -503,11 +622,15 @@ mod tests {
             "VESPER_NODE_KEY",
             "SECRETS_KEY",
             "DATABASE_URL",
-            "AWS_SECRET_ACCESS_KEY",
-            "ANTHROPIC_API_KEY",
+            "DOCKER_HOST",
+            "XDG_RUNTIME_DIR",
         ] {
             assert!(!env.contains_key(k), "{k} must not be inherited");
         }
+        // Harness credentials the operator set for the harness pass through.
+        assert!(env.contains_key("ANTHROPIC_API_KEY"));
+        assert!(env.contains_key("AWS_SECRET_ACCESS_KEY"));
+        assert!(env.contains_key("XDG_DATA_HOME"));
         // The turn's own launch env always wins.
         assert_eq!(
             env.get("TEST_DATABASE_URL").map(String::as_str),

@@ -307,6 +307,23 @@ async fn ensure_key_writable(
     // existing one while it holds that very turn's lease, so a later turn's
     // node can't rewrite earlier turns' history. Run agent tokens carry no
     // turn identity, so they keep run-wide scope.
+    // Turn-keyed transcripts (`runs/{run}/turns/{turn_id}.jsonl`, written by
+    // `vesper_node`) name the turn directly: a node may only write the ones of
+    // turns it holds the lease for, new or not.
+    if let BlobCaller::Node { node_id, .. } = caller
+        && let Some(turn_ref) = transcript_turn_ref(key)
+    {
+        let held = turn_ref.is_some_and(|t| {
+            state
+                .node_leases
+                .node_leased_turn_ids(node_id)
+                .iter()
+                .any(|l| Uuid::parse_str(l).is_ok_and(|l| l == t))
+        });
+        if !held {
+            return Err(blob_not_found());
+        }
+    }
     if let BlobCaller::Node { node_id, .. } = caller
         && let Some(seq) = transcript_seq(key)
         && object_exists(state, bucket, key).await?
@@ -350,24 +367,51 @@ fn run_blob_quota_bytes() -> u64 {
         .unwrap_or(DEFAULT_RUN_BLOB_QUOTA_BYTES)
 }
 
-/// Bytes the run already stores under its prefix, excluding `key` (which a
-/// PUT would replace).
-async fn run_bytes_used(
-    state: &AppState,
-    bucket: &str,
-    key: &str,
-    run: &str,
-) -> Result<u64, ApiError> {
-    let prefix = format!("runs/{run}/");
-    let key = key.trim_start_matches('/');
-    match state.blobs.list(bucket).await {
-        Ok(infos) => Ok(infos
-            .iter()
-            .filter(|i| i.key.trim_start_matches('/').starts_with(&prefix) && i.key != key)
-            .map(|i| i.size)
-            .sum()),
-        Err(BlobError::NotFound) => Ok(0),
-        Err(e) => Err(map_blob_error("list run blobs", e)),
+/// Bytes each run has stored under `runs/{run}/` through this process,
+/// with in-flight uploads reserved up front so parallel PUTs can't overshoot
+/// the quota together. Kept in memory (a restart starts every run at zero):
+/// it is a guard against filling the disk, and listing the bucket on every
+/// upload would cost as much as the whole install's history.
+fn run_quota_ledger() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    static LEDGER: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    LEDGER.get_or_init(Default::default)
+}
+
+/// Reserves up to `MAX_PUT_BLOB_BYTES` of `run`'s remaining quota for an
+/// upload replacing an object of `replaced` bytes. Returns the reservation
+/// (0 when the quota is used up).
+fn reserve_run_quota(run: &str, replaced: u64) -> u64 {
+    let mut ledger = run_quota_ledger()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let used = ledger.entry(run.to_owned()).or_insert(0);
+    let remaining = run_blob_quota_bytes()
+        .saturating_add(replaced)
+        .saturating_sub(*used);
+    let reserve = MAX_PUT_BLOB_BYTES.min(remaining);
+    *used = used.saturating_add(reserve);
+    reserve
+}
+
+/// Settles a reservation: `stored` bytes now replace `replaced` ones (both
+/// 0 when the upload failed).
+fn settle_run_quota(run: &str, reserved: u64, stored: u64, replaced: u64) {
+    let mut ledger = run_quota_ledger()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let used = ledger.entry(run.to_owned()).or_insert(0);
+    *used = used
+        .saturating_sub(reserved)
+        .saturating_add(stored)
+        .saturating_sub(replaced);
+}
+
+/// Size of the object at `key`, or 0 when there is none.
+async fn existing_object_size(state: &AppState, bucket: &str, key: &str) -> u64 {
+    match state.blobs.get(bucket, key).await {
+        Ok(obj) => obj.content_length,
+        Err(_) => 0,
     }
 }
 
@@ -378,6 +422,31 @@ fn transcript_seq(key: &str) -> Option<i32> {
         .strip_suffix(".jsonl")?
         .parse()
         .ok()
+}
+
+/// For a key under `runs/{run}/turns/`, `Some(turn id)` (or `Some(None)` when
+/// the name isn't a turn id); `None` for any other key.
+fn transcript_turn_ref(key: &str) -> Option<Option<Uuid>> {
+    let mut segs = key.trim_start_matches('/').split('/');
+    let (Some("runs"), Some(_run), Some("turns"), Some(name), None) = (
+        segs.next(),
+        segs.next(),
+        segs.next(),
+        segs.next(),
+        segs.next(),
+    ) else {
+        // Deeper paths under `turns/` are refused too.
+        let key = key.trim_start_matches('/');
+        let mut parts = key.splitn(4, '/');
+        return (parts.next() == Some("runs")
+            && parts.next().is_some()
+            && parts.next() == Some("turns"))
+        .then_some(None);
+    };
+    Some(
+        name.strip_suffix(".jsonl")
+            .and_then(|id| Uuid::parse_str(id).ok()),
+    )
 }
 
 /// Puts a freshly uploaded `sha` in `caller`'s read scope.
@@ -727,10 +796,12 @@ async fn handle_put_blob(
         .unwrap_or("application/octet-stream")
         .to_owned();
 
-    let run = run_hint_from_key(q.key.trim_start_matches('/')).unwrap_or_default();
-    let used = run_bytes_used(&state, &target, &q.key, run).await?;
-    let remaining = run_blob_quota_bytes().saturating_sub(used);
-    let max_bytes = MAX_PUT_BLOB_BYTES.min(remaining);
+    let run = run_hint_from_key(q.key.trim_start_matches('/'))
+        .unwrap_or_default()
+        .to_owned();
+    let replaced = existing_object_size(&state, &target, &q.key).await;
+    let max_bytes = reserve_run_quota(&run, replaced);
+    let remaining = max_bytes;
     let quota_err = || {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -739,18 +810,28 @@ async fn handle_put_blob(
         )
     };
     if remaining == 0 {
+        settle_run_quota(&run, max_bytes, 0, 0);
         return Err(quota_err());
     }
 
     let reader = BodyStreamReader::new(body);
-    let info = state
+    let put = state
         .blobs
         .put_verified(&target, &q.key, &sha, reader, max_bytes, &content_type)
-        .await
-        .map_err(|e| match e {
-            BlobError::Invalid(ref m) if m.contains("body exceeds max") => quota_err(),
-            e => map_blob_error("put verified blob", e),
-        })?;
+        .await;
+    let info = match put {
+        Ok(info) => {
+            settle_run_quota(&run, max_bytes, info.size, replaced);
+            info
+        }
+        Err(e) => {
+            settle_run_quota(&run, max_bytes, 0, 0);
+            return Err(match e {
+                BlobError::Invalid(ref m) if m.contains("body exceeds max") => quota_err(),
+                e => map_blob_error("put verified blob", e),
+            });
+        }
+    };
     record_upload_grant(&state, &caller, &q.key, &info.sha256).await?;
     Ok(json_response(StatusCode::CREATED, &CasBlobDto::from(info)))
 }
@@ -770,11 +851,15 @@ async fn handle_delete_blob(
         ));
     }
     ensure_key_writable(&state, &caller, &target, &q.key).await?;
+    let removed = existing_object_size(&state, &target, &q.key).await;
     state
         .blobs
         .delete(&target, &q.key)
         .await
         .map_err(|e| map_blob_error("delete blob", e))?;
+    if let Some(run) = run_hint_from_key(q.key.trim_start_matches('/')) {
+        settle_run_quota(run, 0, 0, removed);
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -2012,6 +2097,19 @@ mod tests {
         assert_eq!(transcript_seq("/runs/r/turn-12.jsonl"), Some(12));
         assert_eq!(transcript_seq("runs/r/notes.txt"), None);
         assert_eq!(transcript_seq("runs/r/turn-x.jsonl"), None);
+    }
+
+    #[test]
+    fn transcript_turn_ref_parses_turn_id_keys() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            transcript_turn_ref(&format!("runs/r/turns/{id}.jsonl")),
+            Some(Some(id))
+        );
+        assert_eq!(transcript_turn_ref("runs/r/turns/nope.jsonl"), Some(None));
+        assert_eq!(transcript_turn_ref("runs/r/turns/a/b.jsonl"), Some(None));
+        assert_eq!(transcript_turn_ref("runs/r/turn-003.jsonl"), None);
+        assert_eq!(transcript_turn_ref("runs/r/notes.txt"), None);
     }
 
     #[tokio::test]

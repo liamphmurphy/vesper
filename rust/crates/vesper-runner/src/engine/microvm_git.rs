@@ -741,6 +741,14 @@ pub(crate) const HOST_GIT_SAFETY_ARGS: &[&str] = &[
     "submodule.recurse=false",
     "-c",
     "push.recurseSubmodules=no",
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "tag.gpgSign=false",
+    "-c",
+    "log.showRoot=true",
+    "-c",
+    "log.showSignature=false",
 ];
 
 fn clean_git_command() -> tokio::process::Command {
@@ -751,6 +759,7 @@ fn clean_git_command() -> tokio::process::Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args(HOST_GIT_SAFETY_ARGS)
         .kill_on_drop(true);
     cmd

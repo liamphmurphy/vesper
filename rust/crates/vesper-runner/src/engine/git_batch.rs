@@ -96,6 +96,8 @@ BASE_ENV["GIT_TERMINAL_PROMPT"] = "0"
 BASE_ENV["GIT_OPTIONAL_LOCKS"] = "0"
 BASE_ENV["GIT_CONFIG_GLOBAL"] = "/dev/null"
 BASE_ENV["GIT_CONFIG_NOSYSTEM"] = "1"
+BASE_ENV["GIT_ATTR_NOSYSTEM"] = "1"
+BASE_ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
 COMMIT_RE = re.compile(rb"^[0-9a-f]{40,64}$")
 # Credential files (vesper_harness::login_files::LOGIN_FILE_ERE, argv[2]) are
 # never diffed, archived or shown, whatever .gitignore or info/exclude say.
@@ -240,7 +242,8 @@ def run_code_changes(cwd, fenv, base, pathspec, diff_limit, untracked_limit, max
         uc, ucut, uout = run_git(
             [b"diff", b"--no-index", b"--no-ext-diff", b"--no-textconv", b"--src-prefix=a/", b"--dst-prefix=b/", b"--unified=3", b"--", b"/dev/null", f],
             cwd,
-            BASE_ENV,
+            # `diff --no-index` inside a repo still applies its clean filters.
+            fenv or BASE_ENV,
             untracked_limit,
         )
         emit(b"untracked\x00" + f, uc, ucut, uout)

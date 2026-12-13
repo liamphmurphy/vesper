@@ -196,6 +196,12 @@ const GIT_SAFETY_CONFIG: &[&str] = &[
     "tag.gpgSign=false",
     "push.gpgSign=false",
     "color.ui=false",
+    // The credential-file history check reads `git log`: an agent-set
+    // `log.showRoot=false` would hide a root commit's files, and a signature
+    // check would run `gpg.program`.
+    "log.showRoot=true",
+    "log.showSignature=false",
+    "core.attributesFile=/dev/null",
 ];
 
 /// Only GitHub gets the turn's token: an agent-chosen remote never sees it.
@@ -314,6 +320,10 @@ fn hardened_git_command(
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // `git replace` objects would let the history check read a different
+        // commit than the one a push sends (pack transfer ignores them).
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_ALLOW_PROTOCOL", git_allowed_protocols());
     for (k, v) in extra_env {
         cmd.env(k, v);

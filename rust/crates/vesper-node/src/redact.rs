@@ -41,6 +41,28 @@ impl Redactor {
         self.add(value, MIN_TOKEN_LEN);
     }
 
+    /// Adds an environment value when it can be a secret. Identity and
+    /// location values (`GIT_AUTHOR_NAME`, `*_HOST`, `*_PORT`, ...) are left
+    /// alone, so common words like `localhost` or an author's name aren't
+    /// redacted from everything the agent prints; for a URL with userinfo
+    /// only its password is a secret.
+    pub(crate) fn add_env(&mut self, key: &str, value: &str) {
+        if !env_key_may_be_secret(key) {
+            return;
+        }
+        if let Some(password) = url_password(value) {
+            if password.len() >= MIN_URL_PASSWORD_LEN {
+                self.add(password, MIN_URL_PASSWORD_LEN);
+            }
+            return;
+        }
+        if value.contains("://") {
+            // A URL without credentials (an endpoint) is not a secret.
+            return;
+        }
+        self.add(value, MIN_TOKEN_LEN);
+    }
+
     /// Adds a credential file's content: the whole value, and when it is
     /// JSON, each long string leaf (an access token echoed alone).
     pub(crate) fn add_file_content(&mut self, content: &str) {
@@ -111,6 +133,75 @@ impl Drop for Redactor {
     }
 }
 
+/// Shortest URL password treated as a secret (throwaway test-service
+/// passwords such as `postgres` are not worth redacting everywhere).
+const MIN_URL_PASSWORD_LEN: usize = 10;
+
+/// Whether an environment variable named `key` can hold a secret.
+pub(crate) fn env_key_may_be_secret(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    if k.starts_with("GIT_AUTHOR_") || k.starts_with("GIT_COMMITTER_") {
+        return false;
+    }
+    const PUBLIC_SUFFIXES: &[&str] = &[
+        "_HOST",
+        "_HOSTNAME",
+        "_PORT",
+        "_USER",
+        "_USERNAME",
+        "_NAME",
+        "_DB",
+        "_DATABASE",
+        "_EMAIL",
+        "_DATE",
+        "_ID",
+        "_REGION",
+        "_LOCATION",
+        "_PROJECT",
+        "_DIR",
+        "_PATH",
+        "_MODE",
+        "_VERSION",
+    ];
+    if PUBLIC_SUFFIXES.iter().any(|s| k.ends_with(s)) {
+        return false;
+    }
+    !matches!(
+        k.as_str(),
+        "LANG"
+            | "TZ"
+            | "TERM"
+            | "HOME"
+            | "USER"
+            | "PATH"
+            | "SHELL"
+            | "PGHOST"
+            | "PGPORT"
+            | "PGUSER"
+            | "PGDATABASE"
+    )
+}
+
+/// The password in a URL's userinfo (`scheme://user:password@host`).
+fn url_password(value: &str) -> Option<&str> {
+    let rest = &value[value.find("://")? + 3..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let userinfo = &authority[..authority.rfind('@')?];
+    let (_, password) = userinfo.split_once(':')?;
+    (!password.is_empty()).then_some(password)
+}
+
+/// A [`Redactor`] over environment values that can be secrets.
+pub(crate) fn redactor_for_env<'a>(
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Redactor {
+    let mut r = Redactor::default();
+    for (k, v) in env {
+        r.add_env(k, v);
+    }
+    r.finish()
+}
+
 /// A [`Redactor`] over plain token values (each also JSON-escaped).
 pub(crate) fn redactor_for_tokens<'a>(values: impl IntoIterator<Item = &'a String>) -> Redactor {
     let mut r = Redactor::default();
@@ -123,6 +214,32 @@ pub(crate) fn redactor_for_tokens<'a>(values: impl IntoIterator<Item = &'a Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_redaction_skips_identity_and_location_values() {
+        let mut r = Redactor::default();
+        r.add_env("GIT_AUTHOR_NAME", "Ada Lovelace");
+        r.add_env("PGHOST", "localhost");
+        r.add_env("REDIS_PORT", "6379123");
+        r.add_env("API_BASE", "https://api.example.com");
+        r.add_env(
+            "TEST_DATABASE_URL",
+            "postgres://postgres:postgres@localhost/db",
+        );
+        r.add_env(
+            "PROD_DATABASE_URL",
+            "postgres://app:s3cret-long-pass@db/app",
+        );
+        r.add_env("GH_TOKEN", "ghp_abcdefghij");
+        let r = r.finish();
+        let out = r.redact(
+            "Ada Lovelace on localhost:6379123 https://api.example.com postgres s3cret-long-pass ghp_abcdefghij",
+        );
+        assert_eq!(
+            out,
+            "Ada Lovelace on localhost:6379123 https://api.example.com postgres [redacted] [redacted]"
+        );
+    }
 
     #[test]
     fn redacts_raw_and_json_escaped_forms() {

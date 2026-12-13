@@ -1481,39 +1481,69 @@ async fn bwrap_sandbox_wrapper_and_dynamic_power_probing_work() {
     let creds_str = recorded_flags[creds_idx].clone();
     assert!(creds_str.starts_with(&format!("{data_str}/scratch/turn-creds-")));
 
+    // Host sockets and operator credential dirs present on this machine are
+    // masked right after the data dir.
+    let mut host_masks: Vec<String> = Vec::new();
+    for m in crate::sandbox::host_sandbox_masks() {
+        if m.starts_with(&data_str)
+            || m.starts_with("/tmp")
+            || std::path::Path::new(&data_str).starts_with(&m)
+        {
+            continue;
+        }
+        let m = m.to_string_lossy().into_owned();
+        if std::path::Path::new(&m).is_dir() {
+            host_masks.extend(["--tmpfs".to_owned(), m]);
+        } else {
+            host_masks.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), m]);
+        }
+    }
+    let mut expected: Vec<String> = [
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--new-session",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        // The whole data dir (other runs, scratch, node.key) is masked...
+        "--tmpfs",
+        &data_str,
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    expected.extend(host_masks);
     assert_eq!(
         recorded_flags,
-        vec![
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--new-session",
-            "--die-with-parent",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            // The whole data dir (other runs, scratch, node.key) is masked...
-            "--tmpfs",
-            &data_str,
-            // ...and only this run's workspace, cache and creds come back.
-            "--bind",
-            &ws_str,
-            &ws_str,
-            "--bind",
-            &cache_str,
-            &cache_str,
-            "--ro-bind",
-            &creds_str,
-            &creds_str,
-            "--chdir",
-            &ws_str,
-            "--",
-        ]
+        expected
+            .into_iter()
+            .chain(
+                [
+                    // ...and only this run's workspace, cache and creds come back.
+                    "--bind",
+                    &ws_str,
+                    &ws_str,
+                    "--bind",
+                    &cache_str,
+                    &cache_str,
+                    "--ro-bind",
+                    &creds_str,
+                    &creds_str,
+                    "--chdir",
+                    &ws_str,
+                    "--",
+                ]
+                .iter()
+                .map(|s| (*s).to_owned()),
+            )
+            .collect::<Vec<String>>()
     );
 
     // 3. Fail-closed verification when `VESPER_BWRAP_BIN` cannot be spawned

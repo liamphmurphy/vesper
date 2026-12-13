@@ -147,7 +147,8 @@ pub const NODE_FEATURE_TURN_COMPLETE_ACK: &str = "turn_complete_ack";
 /// Extra `running_leases` entries a node may report beyond its `slot_limit`
 /// (turns still waiting for their completion ack); the control plane ignores
 /// anything past `slot_limit + MAX_EXTRA_REPORTED_LEASES`.
-pub const MAX_EXTRA_REPORTED_LEASES: usize = 8;
+/// (A node keeps up to 256 turns waiting for their completion ack.)
+pub const MAX_EXTRA_REPORTED_LEASES: usize = 264;
 
 /// A turn lease a node reports as still held: the turn it is running (or whose
 /// completion it is still delivering) and the lease id the control plane

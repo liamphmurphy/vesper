@@ -285,7 +285,6 @@ pub async fn redeem_enrollment_token(
             slot_limit = EXCLUDED.slot_limit, \
             power_state = EXCLUDED.power_state, \
             ac_only = EXCLUDED.ac_only, \
-            state = 'active', \
             tailscale_addrs = EXCLUDED.tailscale_addrs, \
             disk_stats = EXCLUDED.disk_stats, \
             version = EXCLUDED.version, \

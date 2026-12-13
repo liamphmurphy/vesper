@@ -87,6 +87,9 @@ pub const LOGIN_EXCLUDE_PATTERNS: &[&str] = &[
     "**/.ssh/id_*",
 ];
 
+// The pattern is a compile-time constant and every test below compiles it, so
+// a bad edit fails `cargo test` long before it could panic in production.
+#[allow(clippy::expect_used)]
 static LOGIN_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("(?i){LOGIN_FILE_ERE}")).expect("LOGIN_FILE_ERE compiles")
 });

@@ -718,13 +718,20 @@ async fn chat_playground_action(
 /// playground agent token. They must never reach (or be set by) agent-written workloads.
 const VESPER_COOKIE_NAMES: [&str; 2] = [vesper_core::auth::SESSION_COOKIE, "vesper_playground"];
 
+/// Prefixes of the bearer tokens Vesper mints (agent `vsp_` / legacy `la_`, node `vrn_`,
+/// enrollment `vre_`, companion device `vcd_`, pairing code `vcp_`, browser extension `vbx_`).
+/// Sessions are cookie-only, so they are handled by [`VESPER_COOKIE_NAMES`].
+const VESPER_BEARER_PREFIXES: [&str; 7] = ["vsp_", "la_", "vrn_", "vre_", "vcd_", "vcp_", "vbx_"];
+
 /// Returns the value of a request header that is safe to forward to a proxied workload, or
 /// `None` if the header carries only Vesper credentials.
 ///
 /// * `Cookie`: Vesper's own session / playground cookies are removed; the workload's own
 ///   cookies still pass.
-/// * `Authorization`: `Bearer` credentials are Vesper's (session and API tokens) and are
-///   dropped; other schemes (`Basic`, custom) are the workload's own and pass.
+/// * `Authorization`: a `Bearer` token minted by Vesper (agent, node, enrollment, companion
+///   device, pairing or browser-extension token) is dropped. Every other credential (`Basic`,
+///   custom schemes, or the workload's own bearer tokens such as JWTs) is the workload's and
+///   passes, so apps with their own bearer auth keep working behind the proxy.
 pub(crate) fn forward_header_value(name: &str, value: &str) -> Option<String> {
     if name.eq_ignore_ascii_case("cookie") {
         let kept: Vec<&str> = value
@@ -741,8 +748,12 @@ pub(crate) fn forward_header_value(name: &str, value: &str) -> Option<String> {
         return (!kept.is_empty()).then(|| kept.join("; "));
     }
     if name.eq_ignore_ascii_case("authorization") {
-        let scheme = value.split_whitespace().next().unwrap_or("");
-        return (!scheme.eq_ignore_ascii_case("bearer")).then(|| value.to_owned());
+        let mut parts = value.split_whitespace();
+        let scheme = parts.next().unwrap_or("");
+        let token = parts.next().unwrap_or("");
+        let vesper_token = scheme.eq_ignore_ascii_case("bearer")
+            && VESPER_BEARER_PREFIXES.iter().any(|p| token.starts_with(p));
+        return (!vesper_token).then(|| value.to_owned());
     }
     Some(value.to_owned())
 }
@@ -3288,6 +3299,14 @@ mod tests {
         assert_eq!(
             forward_header_value("authorization", "bEaReR  vsp_abc"),
             None
+        );
+        assert_eq!(
+            forward_header_value("Authorization", "Bearer vrn_node").as_deref(),
+            None
+        );
+        assert_eq!(
+            forward_header_value("Authorization", "Bearer eyJhbGciOi.app.jwt").as_deref(),
+            Some("Bearer eyJhbGciOi.app.jwt")
         );
         assert_eq!(
             forward_header_value("Authorization", "Basic dTpw").as_deref(),

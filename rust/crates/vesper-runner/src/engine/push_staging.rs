@@ -297,7 +297,7 @@ pub fn login_file_check_script() -> String {
 
 /// Transports and program-running config a push script's git may not use
 /// (the repository's own config is fresh, but this holds even if not).
-pub const HARDENED_GIT_ENV: &str = "export GIT_ALLOW_PROTOCOL=https:ssh:file\ngit() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c core.askPass= -c push.recurseSubmodules=no -c submodule.recurse=false \"$@\"; }\n";
+pub const HARDENED_GIT_ENV: &str = "export GIT_ALLOW_PROTOCOL=https:ssh:file GIT_NO_REPLACE_OBJECTS=1\ngit() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c core.askPass= -c push.recurseSubmodules=no -c submodule.recurse=false -c commit.gpgSign=false -c tag.gpgSign=false -c log.showRoot=true -c log.showSignature=false \"$@\"; }\n";
 
 /// Ignores the home volume's and the image's git config, which the persona
 /// can write on the microVM backend. The fake backend's is the runner host's

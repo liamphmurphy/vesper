@@ -764,19 +764,26 @@ async fn handle_runner_node_ws(
 async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppState) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
-    let hello = tokio::time::timeout(
+    // The deadline covers only receiving the hello: registration and lease
+    // re-adoption after it must not be cut short half-way (that would leave
+    // a registered connection nobody serves).
+    let frame = match tokio::time::timeout(
         NODE_HELLO_TIMEOUT,
-        await_node_hello(&mut ws_tx, &mut ws_rx, &db_node, &state),
+        read_node_hello_frame(&mut ws_tx, &mut ws_rx, &db_node),
     )
-    .await;
-    let (handle, session) = match hello {
-        Ok(Some(pair)) => pair,
+    .await
+    {
+        Ok(Some(frame)) => frame,
         Ok(None) => return,
         Err(_) => {
             tracing::warn!(node_id = %db_node.id, "runner node sent no node_hello in time");
             let _ = close_ws(&mut ws_tx, 1008, "node_hello timeout").await;
             return;
         }
+    };
+    let Some((handle, session)) = await_node_hello(&mut ws_tx, frame, &db_node, &state).await
+    else {
+        return;
     };
 
     let connection_id = handle.connection_id;
@@ -946,12 +953,12 @@ async fn expire_unaccepted_node_leases(
     true
 }
 
-async fn await_node_hello(
+/// Waits for the node's first text frame (answering pings meanwhile).
+async fn read_node_hello_frame(
     ws_tx: &mut SplitSink<WebSocket, Message>,
     ws_rx: &mut SplitStream<WebSocket>,
     db_node: &RunnerNode,
-    state: &AppState,
-) -> Option<(NodeConnectionHandle, NodeSession)> {
+) -> Option<ClientFrame> {
     while let Some(msg) = ws_rx.next().await {
         match msg {
             Err(_) | Ok(Message::Close(_)) => return None,
@@ -962,148 +969,155 @@ async fn await_node_hello(
             }
             Ok(Message::Pong(_) | Message::Binary(_)) => {}
             Ok(Message::Text(text)) => {
-                let frame: ClientFrame = match serde_json::from_str(text.as_str()) {
-                    Ok(f) => f,
+                return match serde_json::from_str(text.as_str()) {
+                    Ok(f) => Some(f),
                     Err(err) => {
                         tracing::warn!(node_id = %db_node.id, %err, "invalid NodeHello JSON");
                         let _ = close_ws(ws_tx, 1008, "invalid frame").await;
-                        return None;
+                        None
                     }
                 };
-
-                let admin_state = NodeAdminState::from_str(&db_node.state).unwrap_or_default();
-                let mut reg = match NodeRegistration::from_hello(
-                    db_node.workspace_id,
-                    admin_state,
-                    db_node.ac_only,
-                    &frame,
-                ) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        tracing::warn!(node_id = %db_node.id, %err, "rejected NodeHello");
-                        let _ = close_ws(ws_tx, 1008, "invalid node_hello").await;
-                        return None;
-                    }
-                };
-
-                if reg.node_id != db_node.id {
-                    tracing::warn!(
-                        expected = %db_node.id,
-                        actual = %reg.node_id,
-                        "runner node_hello node_id mismatch"
-                    );
-                    let _ = close_ws(ws_tx, 1008, "node_id mismatch").await;
-                    return None;
-                }
-
-                let session = NodeSession {
-                    node_id: db_node.id.clone(),
-                    workspace_id: db_node.workspace_id,
-                    token_hash: db_node.token_hash.clone(),
-                    acks_completions: reg
-                        .capabilities
-                        .iter()
-                        .any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK),
-                };
-                reg.pinned_chat_id = validate_pinned_chat(&state.pool, db_node, &reg).await;
-
-                let hb_update = NodeHeartbeatUpdate {
-                    active_slots: i32::try_from(reg.active_slots).unwrap_or(i32::MAX),
-                    slot_limit: Some(i32::try_from(reg.slot_limit).unwrap_or(i32::MAX)),
-                    power_state: Some(reg.power_state.as_str().to_owned()),
-                    ac_only: None,
-                    backends: Some(reg.backends.clone()),
-                    capabilities: Some(reg.capabilities.clone()),
-                    tailscale_addrs: Some(reg.tailscale_addrs.clone()),
-                    disk_stats: serde_json::to_value(&reg.disk_stats).ok(),
-                    version: (!reg.version.is_empty()).then(|| reg.version.clone()),
-                };
-                match record_node_session_heartbeat(
-                    &state.pool,
-                    &db_node.id,
-                    &session.token_hash,
-                    &hb_update,
-                )
-                .await
-                {
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
-                        let _ = close_ws(ws_tx, 1008, "node revoked").await;
-                        return None;
-                    }
-                    Err(err) => {
-                        tracing::warn!(node_id = %db_node.id, %err, "record initial node heartbeat");
-                    }
-                }
-
-                // Leases the node still holds: kept when this process already
-                // knows them, re-adopted when the database confirms them, and
-                // cancelled on the node otherwise.
-                let reported = reported_running_leases(&frame);
-                let triage = state
-                    .node_leases
-                    .triage_reported_leases(&session.node_id, &reported);
-                let (adopt, unverified) =
-                    match verify_reported_leases(&state.pool, &session, &triage.unknown).await {
-                        Ok(v) => v,
-                        Err(err) => {
-                            tracing::warn!(node_id = %db_node.id, %err, "verify reported leases");
-                            let _ = close_ws(ws_tx, 1011, "lease verification failed").await;
-                            return None;
-                        }
-                    };
-                let adopted_ids: Vec<String> = adopt.iter().map(|a| a.turn_id.clone()).collect();
-
-                let handle = match state
-                    .node_leases
-                    .register_node_with_leases(reg, &reported, adopt)
-                {
-                    Ok(h) => h,
-                    Err(err) => {
-                        tracing::warn!(node_id = %db_node.id, %err, "register_node failed");
-                        let _ = close_ws(ws_tx, 1008, "registration failed").await;
-                        return None;
-                    }
-                };
-
-                if send_server_frame(ws_tx, &handle.welcome).await.is_err() {
-                    state
-                        .node_leases
-                        .unregister_connection(&db_node.id, handle.connection_id);
-                    return None;
-                }
-
-                let cancels = triage
-                    .conflicting
-                    .iter()
-                    .chain(&unverified)
-                    .chain(&handle.rejected_leases);
-                if !cancel_node_leases(ws_tx, cancels, "lease_not_held").await {
-                    state
-                        .node_leases
-                        .unregister_connection(&db_node.id, handle.connection_id);
-                    return None;
-                }
-                if !adopted_ids.is_empty() {
-                    tracing::info!(
-                        node_id = %db_node.id,
-                        adopted = adopted_ids.len(),
-                        "runner node re-adopted its running turns"
-                    );
-                    renew_running_turn_ttls(&state.pool, &session, &adopted_ids).await;
-                }
-                // The previous session's leases this node no longer reports,
-                // and turns persisted as leased to it that nobody holds now:
-                // it is not running them, so they run again.
-                requeue_orphaned_turns(&state.pool, &handle.orphaned_turns).await;
-                let mut keep: Vec<String> = state.node_leases.leased_turn_ids();
-                keep.extend(reported.iter().map(|l| l.turn_id.clone()));
-                requeue_unreported_node_turns(&state.pool, &session, &keep).await;
-                return Some((handle, session));
             }
         }
     }
     None
+}
+
+async fn await_node_hello(
+    ws_tx: &mut SplitSink<WebSocket, Message>,
+    frame: ClientFrame,
+    db_node: &RunnerNode,
+    state: &AppState,
+) -> Option<(NodeConnectionHandle, NodeSession)> {
+    let admin_state = NodeAdminState::from_str(&db_node.state).unwrap_or_default();
+    let mut reg = match NodeRegistration::from_hello(
+        db_node.workspace_id,
+        admin_state,
+        db_node.ac_only,
+        &frame,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(node_id = %db_node.id, %err, "rejected NodeHello");
+            let _ = close_ws(ws_tx, 1008, "invalid node_hello").await;
+            return None;
+        }
+    };
+
+    if reg.node_id != db_node.id {
+        tracing::warn!(
+            expected = %db_node.id,
+            actual = %reg.node_id,
+            "runner node_hello node_id mismatch"
+        );
+        let _ = close_ws(ws_tx, 1008, "node_id mismatch").await;
+        return None;
+    }
+
+    let session = NodeSession {
+        node_id: db_node.id.clone(),
+        workspace_id: db_node.workspace_id,
+        token_hash: db_node.token_hash.clone(),
+        acks_completions: reg
+            .capabilities
+            .iter()
+            .any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK),
+    };
+    reg.pinned_chat_id = validate_pinned_chat(&state.pool, db_node, &reg).await;
+
+    let hb_update = NodeHeartbeatUpdate {
+        active_slots: i32::try_from(reg.active_slots).unwrap_or(i32::MAX),
+        slot_limit: Some(i32::try_from(reg.slot_limit).unwrap_or(i32::MAX)),
+        power_state: Some(reg.power_state.as_str().to_owned()),
+        ac_only: None,
+        backends: Some(reg.backends.clone()),
+        capabilities: Some(reg.capabilities.clone()),
+        tailscale_addrs: Some(reg.tailscale_addrs.clone()),
+        disk_stats: serde_json::to_value(&reg.disk_stats).ok(),
+        version: (!reg.version.is_empty()).then(|| reg.version.clone()),
+    };
+    match record_node_session_heartbeat(&state.pool, &db_node.id, &session.token_hash, &hb_update)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            let _ = close_ws(ws_tx, 1008, "node revoked").await;
+            return None;
+        }
+        Err(err) => {
+            tracing::warn!(node_id = %db_node.id, %err, "record initial node heartbeat");
+        }
+    }
+
+    // Leases the node still holds: kept when this process already
+    // knows them, re-adopted when the database confirms them, and
+    // cancelled on the node otherwise.
+    let reported = reported_running_leases(&frame);
+    let triage = state
+        .node_leases
+        .triage_reported_leases(&session.node_id, &reported);
+    let (adopt, unverified) =
+        match verify_reported_leases(&state.pool, &session, &triage.unknown).await {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::warn!(node_id = %db_node.id, %err, "verify reported leases");
+                let _ = close_ws(ws_tx, 1011, "lease verification failed").await;
+                return None;
+            }
+        };
+    let adopted_ids: Vec<String> = adopt.iter().map(|a| a.turn_id.clone()).collect();
+
+    let handle = match state
+        .node_leases
+        .register_node_with_leases(reg, &reported, adopt)
+    {
+        Ok(h) => h,
+        Err(err) => {
+            tracing::warn!(node_id = %db_node.id, %err, "register_node failed");
+            let _ = close_ws(ws_tx, 1008, "registration failed").await;
+            return None;
+        }
+    };
+
+    if send_server_frame(ws_tx, &handle.welcome).await.is_err() {
+        state
+            .node_leases
+            .unregister_connection(&db_node.id, handle.connection_id);
+        return None;
+    }
+
+    let cancels = triage
+        .conflicting
+        .iter()
+        .chain(&unverified)
+        .chain(&handle.rejected_leases);
+    if !cancel_node_leases(ws_tx, cancels, "lease_not_held").await {
+        state
+            .node_leases
+            .unregister_connection(&db_node.id, handle.connection_id);
+        return None;
+    }
+    if !adopted_ids.is_empty() {
+        tracing::info!(
+            node_id = %db_node.id,
+            adopted = adopted_ids.len(),
+            "runner node re-adopted its running turns"
+        );
+        renew_running_turn_ttls(&state.pool, &session, &adopted_ids).await;
+    }
+    // The previous session's leases this node no longer reports,
+    // and turns persisted as leased to it that nobody holds now:
+    // it is not running them, so they run again.
+    requeue_orphaned_turns(&state.pool, &handle.orphaned_turns).await;
+    // A node from before `running_leases` reports its turns only in
+    // heartbeats: leave its persisted leases to the first heartbeat (or the
+    // lease expiry) instead of rerunning turns it is still running.
+    if session.acks_completions {
+        let mut keep: Vec<String> = state.node_leases.leased_turn_ids();
+        keep.extend(reported.iter().map(|l| l.turn_id.clone()));
+        requeue_unreported_node_turns(&state.pool, &session, &keep).await;
+    }
+    Some((handle, session))
 }
 
 /// Sends `CancelTurn` for each lease (the node stops a turn only when the
@@ -1243,6 +1257,50 @@ async fn verify_reported_leases(
     Ok((adopt, unverified))
 }
 
+/// Leases persisted for this node among `turn_ids` that `known` doesn't
+/// already cover: running turns of the node's workspace whose recorded
+/// holder is this node, under their recorded lease id.
+async fn persisted_leases_for_turn_ids(
+    pool: &PgPool,
+    session: &NodeSession,
+    turn_ids: &[String],
+    known: &[RunningLease],
+) -> Vec<RunningLease> {
+    let ids: Vec<Uuid> = turn_ids
+        .iter()
+        .filter(|t| !known.iter().any(|l| &l.turn_id == *t))
+        .filter_map(|t| Uuid::parse_str(t.trim()).ok())
+        .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let rows: Result<Vec<(Uuid, String)>, _> = sqlx::query_as(
+        "SELECT t.id, t.node_lease_id \
+         FROM run_turns t JOIN runs r ON r.id = t.run_id \
+         WHERE t.id = ANY($1::uuid[]) AND t.status = 'running' \
+           AND t.leased_node_id = $2 AND t.node_lease_id IS NOT NULL \
+           AND r.workspace_id = $3",
+    )
+    .bind(&ids)
+    .bind(&session.node_id)
+    .bind(session.workspace_id)
+    .fetch_all(pool)
+    .await;
+    match rows {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|(turn_id, lease_id)| RunningLease {
+                turn_id: turn_id.to_string(),
+                lease_id,
+            })
+            .collect(),
+        Err(err) => {
+            tracing::warn!(node_id = %session.node_id, %err, "look up persisted node leases");
+            Vec::new()
+        }
+    }
+}
+
 /// Re-adopts (after DB verification) the leases a node reports that this
 /// process does not know, and cancels on the node the ones it must not run.
 /// Returns `false` if the WebSocket failed.
@@ -1367,7 +1425,18 @@ async fn handle_node_text_frame(
                 .saturating_add(vesper_proto::runner_node::MAX_EXTRA_REPORTED_LEASES);
             let running_turn_ids: Vec<String> =
                 running_turn_ids.into_iter().take(report_cap).collect();
-            let running_leases = cap_reported_leases(&running_leases, slot_limit);
+            let mut running_leases = cap_reported_leases(&running_leases, slot_limit);
+            // A node from before `running_leases` reports only turn ids: the
+            // ones the database records as leased to this very node are
+            // taken under their persisted lease id (the one the node holds).
+            let persisted = persisted_leases_for_turn_ids(
+                &state.pool,
+                session,
+                &running_turn_ids,
+                &running_leases,
+            )
+            .await;
+            running_leases.extend(persisted);
             let effective_ac_only = db_ac_only.unwrap_or(ac_only) || ac_only;
             // Only ever sent back to this node, about turns it says it runs.
             let turns_to_evict = if effective_ac_only && power_state == NodePowerState::Battery {
@@ -2133,7 +2202,7 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
         }
         TurnJobKind::PrGate => {
             if res.ok {
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     "UPDATE pr_gate_jobs \
                      SET status = 'completed', \
                          result = $2, \
@@ -2144,14 +2213,13 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
                 .bind(&res.result)
                 .execute(pool)
                 .await
-                .map(|_| ())
-                .unwrap_or_else(|err| {
+                {
                     tracing::error!(job_id = %job_uuid, %err, "settle pr gate job");
-                });
+                }
             } else {
                 let err_msg = res.error.as_deref().unwrap_or("pr gate job failed");
                 let result_opt = (!res.result.is_null()).then_some(&res.result);
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     "UPDATE pr_gate_jobs \
                      SET status = 'failed', \
                          result = $2, \
@@ -2164,10 +2232,9 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
                 .bind(err_msg)
                 .execute(pool)
                 .await
-                .map(|_| ())
-                .unwrap_or_else(|err| {
+                {
                     tracing::error!(job_id = %job_uuid, %err, "settle failed pr gate job");
-                });
+                }
             }
         }
         TurnJobKind::PushStage => {
@@ -2607,8 +2674,8 @@ async fn persist_turn_completion(
         );
         return Ok(());
     };
-    let turn_status: Option<String> = sqlx::query_scalar(
-        "SELECT t.status FROM run_turns t JOIN runs r ON r.id = t.run_id \
+    let turn_row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT t.status, t.leased_node_id FROM run_turns t JOIN runs r ON r.id = t.run_id \
          WHERE t.id = $1 AND t.run_id = $2 AND r.workspace_id = $3",
     )
     .bind(tid)
@@ -2616,12 +2683,27 @@ async fn persist_turn_completion(
     .bind(settled.workspace_id)
     .fetch_optional(pool)
     .await?;
-    match turn_status.as_deref() {
+    let turn_status = match &turn_row {
+        Some((status, leased)) if leased.as_deref().is_some_and(|n| n != settled.node_id) => {
+            tracing::warn!(turn = %tid, %status, node = %settled.node_id, "node turn is leased to another node; ignoring its completion");
+            return Ok(());
+        }
+        Some((status, _)) => Some(status.as_str()),
+        None => None,
+    };
+    match turn_status {
         None => {
             tracing::warn!(turn = %tid, run = %rid, "settled node turn not found in its run; ignoring");
             return Ok(());
         }
-        Some("running" | "pending") => {}
+        Some("running") => {}
+        // Requeued (the node was gone past its lease): the turn runs again,
+        // so a late completion or a stop's exit from the stale node must not
+        // settle it.
+        Some("pending") => {
+            tracing::info!(turn = %tid, node = %settled.node_id, "node turn was requeued; ignoring the stale completion");
+            return Ok(());
+        }
         Some(status) => {
             tracing::info!(turn = %tid, %status, "node turn already settled; ignoring the resend");
             return Ok(());
@@ -4160,6 +4242,12 @@ mod tests {
             .execute(&env.db.pool)
             .await
             .unwrap();
+        // The scheduler marks a claimed turn running before the node gets it.
+        sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+            .bind(turn_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
 
         persist_turn_completion(
             &env.db.pool,
@@ -4256,6 +4344,12 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
             .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        // The scheduler marks a claimed turn running before the node gets it.
+        sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+            .bind(turn_id)
             .execute(&env.db.pool)
             .await
             .unwrap();
@@ -4406,6 +4500,12 @@ mod tests {
         .execute(&env.db.pool)
         .await
         .unwrap();
+        // The scheduler marks a claimed turn running before the node gets it.
+        sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+            .bind(turn_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
 
         persist_turn_completion(
             &env.db.pool,
