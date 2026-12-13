@@ -934,6 +934,8 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     run_result
 }
 
+mod microvm_subagent;
+
 /// Plane 2 [`vesper_node::TurnExecutor`] driving turns and mid-turn jobs inside
 /// `vesper app`'s booted [`MicroVm`] backend over the loopback Node Link.
 struct MicroVmNodeTurnExecutor {
@@ -1282,10 +1284,13 @@ impl MicroVmNodeTurnExecutor {
     }
 }
 
-impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
-    fn execute_turn<'a>(
+impl MicroVmNodeTurnExecutor {
+    /// Runs one harness turn in the run's VM: a main turn, or with `sub` a
+    /// subagent job's, under the job's own identity, spec and directory.
+    fn run_turn<'a>(
         &'a self,
         mut ctx: vesper_node::TurnExecutionContext,
+        sub: Option<microvm_subagent::MicroVmSubagent>,
     ) -> vesper_node::BoxTurnFuture<'a> {
         Box::pin(async move {
             use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -1303,7 +1308,8 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                 return Err(vesper_node::NodeError::Cancelled);
             }
 
-            let is_subagent = ctx.lease_id.starts_with("subagent-") || ctx.spec.seq == 0;
+            let is_subagent =
+                sub.is_some() || ctx.lease_id.starts_with("subagent-") || ctx.spec.seq == 0;
             if !is_subagent && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id) {
                 self.reset_pr_gate_cache(run_uuid);
             }
@@ -1320,6 +1326,12 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
 
             let mut cred_bundle = std::mem::take(&mut ctx.spec.credentials);
+            // Secret values scrubbed from every stored event, as the legacy
+            // runner redacted its session's events.
+            let mut sensitive: Vec<String> = cred_bundle.env.values().cloned().collect();
+            sensitive.extend(cred_bundle.ssh_private_key.iter().cloned());
+            sensitive.extend(ctx.spec.mcp_token.iter().cloned());
+            sensitive.retain(|v| v.len() >= 6);
             let mut launch_env: HashMap<String, String> =
                 ctx.spec.env.clone().into_iter().collect();
             for (k, v) in &cred_bundle.env {
@@ -1366,6 +1378,11 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             launch_env.insert("VESPER_MCP_URL".to_string(), self.guest_mcp_url.clone());
             if let Some(tok) = &ctx.spec.mcp_token {
                 launch_env.insert("VESPER_TOKEN".to_string(), tok.clone());
+            }
+            if let Some(s) = &sub {
+                // The tool hook sends this so policy checks the job, not the
+                // parent turn, which may have ended.
+                launch_env.insert("VESPER_SUBAGENT_JOB_ID".to_string(), s.job_id.clone());
             }
 
             if !ctx.spec.repo_checkouts.is_empty() {
@@ -1472,13 +1489,21 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             let adapter = vesper_harness::registry::for_name(kind.as_str())
                 .map_err(|e| vesper_node::NodeError::InvalidInput(e.to_string()))?;
 
+            let exec_dir = sub.as_ref().map(|s| s.exec_dir.clone()).unwrap_or_default();
             let ws = HarnessWorkspace {
                 dependency_cache_dir: self.mv.dependency_cache_dir().to_string(),
-                dir: vm_ws_dir,
+                dir: if exec_dir.is_empty() {
+                    vm_ws_dir
+                } else {
+                    format!("{vm_ws_dir}/{exec_dir}")
+                },
                 mcp_url: self.guest_mcp_url.clone(),
                 token: ctx.spec.mcp_token.clone().unwrap_or_default(),
                 token_env: "VESPER_TOKEN".to_string(),
-                policy_token: String::new(),
+                policy_token: sub
+                    .as_ref()
+                    .and_then(|s| s.policy_token.clone())
+                    .unwrap_or_default(),
                 container_sandbox: true,
                 policy_hook_command: Vec::new(),
             };
@@ -1503,13 +1528,25 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             {
                 harness_options.insert("effort".to_string(), effort.to_string());
             }
-            let resolved = Resolved {
-                harness: kind.as_str().to_string(),
-                model: model_str.clone(),
-                scopes: resolved_scopes,
-                harness_options,
-                ..Resolved::default()
+            let resolved = match sub.as_ref().and_then(|s| s.resolved.clone()) {
+                // The isolated spec the server resolved for the job: no MCP,
+                // no nested subagents, read-only for explorers.
+                Some(mut r) => {
+                    r.harness = kind.as_str().to_string();
+                    if r.model.trim().is_empty() {
+                        r.model = model_str.clone();
+                    }
+                    r
+                }
+                None => Resolved {
+                    harness: kind.as_str().to_string(),
+                    model: model_str.clone(),
+                    scopes: resolved_scopes,
+                    harness_options,
+                    ..Resolved::default()
+                },
             };
+            let model_str = resolved.model.clone();
             // Keep `config_tag` empty on main turns so Antigravity writes into
             // the persistent guest `$HOME` instead of a per-turn temp home,
             // preserving conversation state for resume on follow-up turns.
@@ -1566,6 +1603,87 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                     return Err(vesper_node::NodeError::Cancelled);
                 }
             }
+            // A subagent joins its parent turn's test services, as the
+            // legacy runner's jobs shared their parent's env and networks.
+            let parent_env_lease = if sub.is_some()
+                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
+            {
+                let envs = self.turn_envs.lock().unwrap_or_else(|e| e.into_inner());
+                envs.get(&run_uuid).and_then(std::sync::Weak::upgrade)
+            } else {
+                None
+            };
+            let mut _parent_env_lease = None;
+            if let Some(lease) = parent_env_lease {
+                let sctx = vesper_runner::engine::execution::Ctx::new(ctx.cancel.clone());
+                if let Some((env, networks)) = lease.env.service_env(&sctx).await {
+                    launch_env.extend(env);
+                    turn_networks = networks;
+                }
+                _parent_env_lease = Some(lease);
+                if ctx.cancel.is_cancelled() {
+                    return Err(vesper_node::NodeError::Cancelled);
+                }
+            }
+
+            // What the legacy turn ran beside its harness: its playground,
+            // the code-graph query worker and video sync. The guard stops
+            // them on every early exit.
+            let sidecar_cancel = ctx.cancel.child_token();
+            let _sidecar_guard = sidecar_cancel.clone().drop_guard();
+            let mut sidecars = None;
+            if !is_subagent
+                && let Some(runner) = &self.runner
+                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
+            {
+                let mut redact: HashMap<String, String> = sensitive
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (format!("SECRET_{i}"), v.clone()))
+                    .collect();
+                let (sc, networks) = runner
+                    .start_node_turn_sidecars(
+                        &sidecar_cancel,
+                        run_uuid,
+                        &mut launch_env,
+                        &mut redact,
+                    )
+                    .await;
+                for net in networks {
+                    if !turn_networks.contains(&net) {
+                        turn_networks.push(net);
+                    }
+                }
+                // The playground's token is a secret of the turn too.
+                for v in redact.into_values() {
+                    if v.len() >= 6 && !sensitive.contains(&v) {
+                        sensitive.push(v);
+                    }
+                }
+                sidecars = Some(sc);
+            }
+
+            // A coding chat's review stays live while the turn runs, as the
+            // legacy runner's did; the guard ends the watch on every exit.
+            let review_cancel = ctx.cancel.child_token();
+            let _review_guard = review_cancel.clone().drop_guard();
+            let mut code_review = None;
+            if !is_subagent
+                && !ctx.spec.repo_checkouts.is_empty()
+                && let Some(runner) = &self.runner
+                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
+            {
+                let redact: HashMap<String, String> = sensitive
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (format!("SECRET_{i}"), v.clone()))
+                    .collect();
+                code_review = Some(
+                    runner
+                        .watch_node_turn_code_review(&review_cancel, run_uuid, redact)
+                        .await,
+                );
+            }
 
             let mut argv = turn_wrapper();
             argv.extend(inv.argv);
@@ -1576,10 +1694,15 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                 &ctx.cancel,
                 &ctx.spec.run_id,
                 ExecSpec {
-                    name: format!("turn-{}", ctx.spec.seq.max(1)),
+                    // Each subagent gets its own process (and cgroup): a
+                    // shared name would let the first to finish kill the rest.
+                    name: match &sub {
+                        Some(s) => microvm_subagent::process_name(&s.job_id),
+                        None => format!("turn-{}", ctx.spec.seq.max(1)),
+                    },
                     argv,
                     env: launch_env,
-                    dir: String::new(),
+                    dir: exec_dir,
                     files,
                     networks: turn_networks,
                 },
@@ -1655,6 +1778,9 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                                 transcript_bytes.extend_from_slice(line.as_bytes());
                                 transcript_bytes.push(b'\n');
                                 for ev in parser.line(line.as_bytes()) {
+                                    if let Some(stored) = vesper_node::stored_run_event(&ev, &sensitive) {
+                                        let _ = ctx.event_tx.send(stored);
+                                    }
                                     if let Some(mapped) = Self::map_mv_harness_event(&ev) {
                                         let _ = ctx.event_tx.send(mapped);
                                     }
@@ -1681,6 +1807,9 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
 
             let parsed = parser.result();
+            if let (Some(runner), Some(sc)) = (&self.runner, sidecars.take()) {
+                runner.finish_node_turn_sidecars(sc, &parsed).await;
+            }
             let usage = RunnerTurnUsage {
                 input_tokens: parsed.usage.input_tokens,
                 output_tokens: parsed.usage.output_tokens,
@@ -1725,6 +1854,28 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                 && let Some(runner) = &self.runner
                 && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
             {
+                if let Some(review) = code_review.take() {
+                    let changes = runner
+                        .settle_node_turn_code_review(
+                            review,
+                            error.is_some(),
+                            if timed_out { 124 } else { exit_code },
+                        )
+                        .await;
+                    // Stored with the turn's events, for the reply's
+                    // changes when the control plane settles it.
+                    if changes.len() > 2
+                        && let Ok(list) = serde_json::from_slice::<serde_json::Value>(&changes)
+                    {
+                        let _ = ctx.event_tx.send(RunnerTurnEvent::RunEvent {
+                            event_type: "lifecycle".to_string(),
+                            payload: serde_json::json!({
+                                "state": vesper_runner::engine::chat::TURN_CODE_CHANGES_STATE,
+                                "changes": list,
+                            }),
+                        });
+                    }
+                }
                 let cp = runner
                     .checkpoint_live_chat_turn(&ctx.cancel, run_uuid)
                     .await;
@@ -1747,6 +1898,15 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             })
         })
     }
+}
+
+impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
+    fn execute_turn<'a>(
+        &'a self,
+        ctx: vesper_node::TurnExecutionContext,
+    ) -> vesper_node::BoxTurnFuture<'a> {
+        self.run_turn(ctx, None)
+    }
 
     fn execute_turn_job<'a>(
         &'a self,
@@ -1755,10 +1915,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         event_tx: tokio::sync::mpsc::UnboundedSender<vesper_proto::runner_node::RunnerTurnEvent>,
     ) -> Pin<Box<dyn Future<Output = vesper_proto::runner_node::TurnJobResult> + Send + 'a>> {
         Box::pin(async move {
-            use vesper_proto::runner_node::{
-                PreparedCredentialBundle, PreparedTurnSpec, RunnerTurnEvent, TurnJobKind,
-                TurnJobResult,
-            };
+            use vesper_proto::runner_node::{PreparedCredentialBundle, TurnJobKind, TurnJobResult};
             use vesper_runner::engine::backend::{ExecSpec, shell_quote};
 
             if cancel.is_cancelled() {
@@ -2225,107 +2382,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                         },
                     }
                 }
-                TurnJobKind::Subagent => {
-                    let prompt = req
-                        .payload
-                        .get("prompt")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let backend = req
-                        .payload
-                        .get("backend")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("claude-code")
-                        .to_string();
-                    let model = req
-                        .payload
-                        .get("model")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned);
-                    let mcp_token = req
-                        .payload
-                        .get("mcp_token")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned);
-                    let system_append = req
-                        .payload
-                        .get("system_append")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned);
-                    let credentials: PreparedCredentialBundle = req
-                        .payload
-                        .get("credentials")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value(v).ok())
-                        .unwrap_or_default();
-
-                    let (_steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel();
-                    let (raw_event_tx, mut raw_event_rx) =
-                        tokio::sync::mpsc::unbounded_channel::<RunnerTurnEvent>();
-                    let forwarder = tokio::spawn(async move {
-                        let mut tool_calls: i64 = 0;
-                        while let Some(ev) = raw_event_rx.recv().await {
-                            match ev {
-                                RunnerTurnEvent::ToolCall { .. } => {
-                                    tool_calls += 1;
-                                    let _ = event_tx.send(ev);
-                                }
-                                RunnerTurnEvent::ToolResult { .. } => {
-                                    let _ = event_tx.send(ev);
-                                }
-                                _ => {}
-                            }
-                        }
-                        tool_calls
-                    });
-                    let sub_ctx = vesper_node::TurnExecutionContext {
-                        lease_id: format!("subagent-{}", req.job_id),
-                        spec: PreparedTurnSpec {
-                            turn_id: req.job_id.clone(),
-                            run_id: req.run_id.clone(),
-                            seq: 0,
-                            backend,
-                            model,
-                            prompt,
-                            system_append,
-                            mcp_url: Some(self.guest_mcp_url.clone()),
-                            mcp_token,
-                            credentials,
-                            ..PreparedTurnSpec::default()
-                        },
-                        cancel,
-                        steer_rx,
-                        event_tx: raw_event_tx,
-                    };
-                    let exec_res = self.execute_turn(sub_ctx).await;
-                    let observed_tool_calls = forwarder.await.unwrap_or(0);
-                    match exec_res {
-                        Ok(settlement) => TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::Subagent,
-                            ok: settlement.error.is_none(),
-                            result: serde_json::json!({
-                                "result_text": settlement.final_text,
-                                "input_tokens": settlement.usage.input_tokens,
-                                "output_tokens": settlement.usage.output_tokens,
-                                "cached_tokens": settlement.usage.cache_read_tokens,
-                                "cost_usd": settlement.usage.cost_usd,
-                                "tool_calls": observed_tool_calls,
-                            }),
-                            error: settlement.error,
-                        },
-                        Err(err) => TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::Subagent,
-                            ok: false,
-                            result: serde_json::Value::Null,
-                            error: Some(err.to_string()),
-                        },
-                    }
-                }
+                TurnJobKind::Subagent => self.execute_subagent_job(req, cancel, event_tx).await,
             }
         })
     }

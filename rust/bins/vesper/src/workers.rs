@@ -33,7 +33,7 @@ use vesper_realtime::node_lease::{ConnectedNodeSnapshot, NodeLeaseCoordinator, N
 use vesper_runner::agents::store::{
     CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
 };
-use vesper_runner::agents::tokens::{TOKEN_KIND_RUN, issue_token};
+use vesper_runner::agents::tokens::{TOKEN_KIND_POLICY, issue_token};
 use vesper_runner::engine::chat_image_worker::ChatImageWorker;
 use vesper_runner::engine::chat_suggestions::{CHAT_SUGGESTION_ICONS, parse_chat_suggestions};
 use vesper_runner::engine::mail_triage::{
@@ -48,6 +48,10 @@ use vesper_runner::engine::turn_compiler::{
 };
 use vesper_runner::prgates::config::parse_repo_config_json;
 use vesper_runner::runs::learning_advance::advance_learning_courses;
+use vesper_runner::runs::subagents::{
+    DEFAULT_MAX_CONCURRENT_SUBAGENTS, clamp_concurrent_subagents, subagent_policy_token_label,
+    subagent_runs_isolated, subagent_spec_for_job, subagent_system_append,
+};
 use vesper_runner::runs::workflow::WorkflowEngine;
 use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::models::RunTurn;
@@ -60,7 +64,11 @@ use vesper_runner::store::skill_mining::{
     MAX_PENDING_AUTO_MINED, ProposeRequest, SkillMiningStore, build_extraction_prompt,
     fingerprint_of, parse_extraction_response,
 };
-use vesper_runner::store::subagent_jobs::{claim_next_subagent_job, subagent_lifecycle_payload};
+use vesper_runner::store::subagent_jobs::{
+    FailSubagentJobParams, claim_next_subagent_job, count_running_subagent_jobs,
+    end_subagent_jobs_for_finished_turn, fail_subagent_job, revoke_subagent_policy_token,
+    subagent_lifecycle_payload,
+};
 use vesper_runner::store::{
     chat as qc, chat_suggestions as qcs, mail as qmail, repositories as qrepo, runner as qr,
     runs as qruns,
@@ -1545,52 +1553,80 @@ async fn dispatch_mid_turn_jobs(
         .ok()
         .flatten();
 
-        while let Ok(Some(job)) = claim_next_subagent_job(pool, run_id).await {
+        // Jobs only run beside a live parent turn. Once it has ended, what
+        // it queued is cancelled, as the legacy runner's worker stop did.
+        let Some(turn_id) = active_turn_id else {
+            let _ = end_subagent_jobs_for_finished_turn(pool, run_id, "parent turn ended").await;
+            continue;
+        };
+        let parent_spec =
+            serde_json::from_value::<Resolved>(run.resolved_spec.clone()).unwrap_or_default();
+        let limit = workspace_subagent_limit(pool, workspace_id).await;
+        let mut running = count_running_subagent_jobs(pool, run_id).await.unwrap_or(0);
+
+        while running < limit {
+            let Ok(Some(job)) = claim_next_subagent_job(pool, run_id).await else {
+                break;
+            };
+            running += 1;
+            let sub_spec =
+                match subagent_spec_for_job(&parent_spec, &job.agent_type, &job.model, &job.effort)
+                {
+                    Ok(spec) => spec,
+                    Err(err) => {
+                        fail_undispatched_subagent(pool, &job, &err).await;
+                        running -= 1;
+                        continue;
+                    }
+                };
+            let Some(policy_token) = mint_subagent_policy_token(pool, &run, job.id).await else {
+                fail_undispatched_subagent(pool, &job, "couldn't issue subagent policy token")
+                    .await;
+                running -= 1;
+                continue;
+            };
             let backend = normalize_backend(&run.harness);
-            let model = (!job.model.trim().is_empty())
-                .then(|| job.model.clone())
-                .or_else(|| (!run.model.trim().is_empty()).then(|| run.model.clone()));
-            let effort = (!job.effort.trim().is_empty()).then(|| job.effort.clone());
+            let model = (!sub_spec.model.trim().is_empty()).then(|| sub_spec.model.clone());
+            let effort = sub_spec
+                .harness_options
+                .get("effort")
+                .filter(|e| !e.trim().is_empty())
+                .cloned();
             let mcp_url = format_mcp_url(compiler.public_url());
-            let mcp_token = mint_run_mcp_token(
-                pool,
-                run.agent_id,
-                run.id,
-                run.dispatched_by_user_id,
-                &format!("subagent {}", job.id),
-            )
-            .await;
-            let resolved_spec =
-                serde_json::from_value::<Resolved>(run.resolved_spec.clone()).unwrap_or_default();
-            let scopes: Vec<String> = resolved_spec
+            let scopes: Vec<String> = sub_spec
                 .scopes
                 .iter()
-                .filter(|s| matches!(s.mode, Mode::Allowed))
+                .filter(|s| !matches!(s.mode, Mode::Denied))
                 .map(|s| s.scope.clone())
                 .collect();
+            // Re-read the workspace's harness credential rather than reusing
+            // the parent's turn-start snapshot (OAuth may have rotated).
             let credentials = compiler
                 .broker()
                 .broker_for_turn(workspace_id, &backend, &[], None)
                 .await
                 .unwrap_or_default();
-            let system_append = (!job.role.trim().is_empty())
-                .then(|| format!("You are acting in the role: {}.", job.role.trim()));
+            let isolated = subagent_runs_isolated(&job.agent_type, job.isolated);
 
+            // No `mcp_token`: subagents get no Vesper MCP tools, only a
+            // policy-only token their tool hook sends with the job id.
             let req = TurnJobRequest {
                 job_id: job.id.to_string(),
                 run_id: run_id.to_string(),
-                turn_id: active_turn_id.map(|t| t.to_string()),
+                turn_id: Some(turn_id.to_string()),
                 kind: TurnJobKind::Subagent,
                 payload: json!({
                     "prompt": job.prompt,
                     "backend": backend,
+                    "agent_type": job.agent_type,
                     "model": model.clone(),
                     "effort": effort,
-                    "isolated": job.isolated,
+                    "isolated": isolated,
                     "mcp_url": mcp_url,
-                    "mcp_token": mcp_token,
-                    "system_append": system_append,
+                    "policy_token": policy_token,
+                    "system_append": subagent_system_append(&job.agent_type, &job.role),
                     "scopes": scopes,
+                    "resolved_spec": sub_spec,
                     "credentials": credentials,
                 }),
             };
@@ -1606,6 +1642,12 @@ async fn dispatch_mid_turn_jobs(
                 .bind(job.id)
                 .execute(pool)
                 .await;
+                let _ = revoke_subagent_policy_token(
+                    pool,
+                    run_id,
+                    &subagent_policy_token_label(job.id),
+                )
+                .await;
                 break;
             }
             let started_at = job.started_at.unwrap_or_else(Utc::now);
@@ -1616,6 +1658,11 @@ async fn dispatch_mid_turn_jobs(
                 "started_at".into(),
                 json!(started_at.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
             );
+            if isolated {
+                pl.insert("isolated".into(), json!(true));
+            } else {
+                pl.remove("isolated");
+            }
             let _ = qruns::add_run_event(pool, run_id, "lifecycle", &Value::Object(pl)).await;
         }
     }
@@ -1784,27 +1831,58 @@ async fn dispatch_mid_turn_jobs(
     }
 }
 
-async fn mint_run_mcp_token(
+/// The workspace's `max_concurrent_subagents`, clamped like the legacy
+/// runner's worker did (default 3, at most 16).
+async fn workspace_subagent_limit(pool: &PgPool, workspace_id: Uuid) -> i64 {
+    match qr::workspace_runner_settings(pool, workspace_id).await {
+        Ok(Some(cfg)) => clamp_concurrent_subagents(i64::from(cfg.max_concurrent_subagents)),
+        _ => DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+    }
+}
+
+/// A policy-only token for one subagent job: it authorizes the job's tool
+/// hook (with the job id header) and nothing else, so a subagent can never
+/// call the parent's MCP tools. Revoked when the job settles.
+async fn mint_subagent_policy_token(
     pool: &PgPool,
-    agent_id: Uuid,
-    run_id: Uuid,
-    dispatched_by_user_id: Option<Uuid>,
-    label: &str,
+    run: &vesper_runner::store::models::Run,
+    job_id: Uuid,
 ) -> Option<String> {
     let mut conn = pool.acquire().await.ok()?;
-    let expires = Utc::now() + chrono::Duration::hours(24);
+    let expires = Utc::now() + chrono::Duration::hours(2);
     issue_token(
         &mut conn,
-        agent_id,
-        TOKEN_KIND_RUN,
-        label,
-        Some(run_id),
-        dispatched_by_user_id,
+        run.agent_id,
+        TOKEN_KIND_POLICY,
+        &subagent_policy_token_label(job_id),
+        Some(run.id),
+        run.dispatched_by_user_id,
         Some(expires),
     )
     .await
     .ok()
     .map(|(tok, _)| tok)
+}
+
+/// Fails a claimed job that never reached a node, with its lifecycle event.
+async fn fail_undispatched_subagent(
+    pool: &PgPool,
+    job: &vesper_runner::store::models::SubagentJob,
+    msg: &str,
+) {
+    let _ = fail_subagent_job(
+        pool,
+        &FailSubagentJobParams {
+            error: msg.to_string(),
+            id: job.id,
+            ..FailSubagentJobParams::default()
+        },
+    )
+    .await;
+    let mut pl = subagent_lifecycle_payload(job, "subagent_finished", None);
+    pl.insert("status".into(), json!("failed"));
+    pl.insert("error".into(), json!(msg));
+    let _ = qruns::add_run_event(pool, job.run_id, "lifecycle", &Value::Object(pl)).await;
 }
 
 async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> Value {
@@ -4452,14 +4530,17 @@ mod tests {
             .await
             .expect("timed out waiting for mesh AssignTurn")
             .expect("mesh rx closed");
-        let parent_run_id = match first_mesh_frame {
+        let (parent_run_id, parent_turn_id) = match first_mesh_frame {
             ServerFrame::AssignTurn { spec, .. } => {
                 assert_eq!(
                     spec.chat_id.as_deref(),
                     Some(mesh_chat.id.to_string().as_str()),
                     "mesh node must receive mesh_chat and never steal tui_chat"
                 );
-                Uuid::parse_str(&spec.run_id).expect("parse run_id")
+                (
+                    Uuid::parse_str(&spec.run_id).expect("parse run_id"),
+                    Uuid::parse_str(&spec.turn_id).expect("parse turn_id"),
+                )
             }
             other => panic!("expected AssignTurn, got {other:?}"),
         };
@@ -4497,16 +4578,54 @@ mod tests {
                     req.payload.get("prompt").and_then(Value::as_str),
                     Some("Inspect module layout")
                 );
+                // Explorers never get a worktree, even when asked: only helpers write.
                 assert_eq!(
                     req.payload.get("isolated").and_then(Value::as_bool),
-                    Some(true)
+                    Some(false)
                 );
+                // No parent MCP token: only a policy-only token for the tool hook.
+                assert!(req.payload.get("mcp_token").is_none());
                 assert!(
                     req.payload
-                        .get("mcp_token")
+                        .get("policy_token")
                         .and_then(Value::as_str)
                         .is_some_and(|t| t.starts_with("vsp_"))
                 );
+                assert_eq!(
+                    req.turn_id.as_deref(),
+                    Some(parent_turn_id.to_string().as_str())
+                );
+                assert_eq!(
+                    req.payload.get("agent_type").and_then(Value::as_str),
+                    Some("explorer")
+                );
+                assert!(
+                    req.payload
+                        .get("system_append")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.contains("isolated Vesper explorer subagent")
+                            && s.contains("Role: Codebase Explorer"))
+                );
+                let spec: Resolved = serde_json::from_value(
+                    req.payload
+                        .get("resolved_spec")
+                        .cloned()
+                        .expect("resolved_spec"),
+                )
+                .expect("resolved_spec parses");
+                assert_eq!(spec.model, "claude-haiku-4-5");
+                assert_eq!(spec.option("readonly"), "true");
+                assert_eq!(spec.option("no_mcp"), "true");
+                assert_eq!(spec.option("subagents"), "false");
+                let tok_kind: String = sqlx::query_scalar(
+                    "SELECT kind FROM agent_tokens WHERE run_id = $1 AND label = $2",
+                )
+                .bind(parent_run_id)
+                .bind(format!("subagent {}", sub_job.id))
+                .fetch_one(&pool)
+                .await
+                .expect("policy token row");
+                assert_eq!(tok_kind, "policy");
             }
             other => panic!("expected TurnJobRequest, got {other:?}"),
         }
@@ -4548,10 +4667,7 @@ mod tests {
             started.1.get("subagent_tier").and_then(Value::as_str),
             Some("fast")
         );
-        assert_eq!(
-            started.1.get("isolated").and_then(Value::as_bool),
-            Some(true)
-        );
+        assert_eq!(started.1.get("isolated"), None);
 
         bg_cancel.cancel();
         workers.stop().await;

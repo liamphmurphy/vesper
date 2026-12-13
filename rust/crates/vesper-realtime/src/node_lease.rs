@@ -986,6 +986,21 @@ impl NodeLeaseCoordinator {
         batch_seq: u64,
         items: &[TurnEventItem],
     ) -> ServerFrame {
+        self.accept_turn_events(hub, turn_id, lease_id, batch_seq, items)
+            .0
+    }
+
+    /// [`Self::handle_turn_events`], also returning the turn's run id when
+    /// the batch was newly accepted (not a duplicate), so the caller stores
+    /// its [`RunnerTurnEvent::RunEvent`]s exactly once.
+    pub fn accept_turn_events(
+        &self,
+        hub: &Hub,
+        turn_id: &str,
+        lease_id: &str,
+        batch_seq: u64,
+        items: &[TurnEventItem],
+    ) -> (ServerFrame, Option<String>) {
         enum BatchDecision {
             InvalidLease,
             DuplicateAck,
@@ -1021,16 +1036,22 @@ impl NodeLeaseCoordinator {
         };
 
         match decision {
-            BatchDecision::InvalidLease => ServerFrame::TurnEventsAck {
-                turn_id: turn_id.to_owned(),
-                batch_seq,
-                accepted: false,
-            },
-            BatchDecision::DuplicateAck => ServerFrame::TurnEventsAck {
-                turn_id: turn_id.to_owned(),
-                batch_seq,
-                accepted: true,
-            },
+            BatchDecision::InvalidLease => (
+                ServerFrame::TurnEventsAck {
+                    turn_id: turn_id.to_owned(),
+                    batch_seq,
+                    accepted: false,
+                },
+                None,
+            ),
+            BatchDecision::DuplicateAck => (
+                ServerFrame::TurnEventsAck {
+                    turn_id: turn_id.to_owned(),
+                    batch_seq,
+                    accepted: true,
+                },
+                None,
+            ),
             BatchDecision::Publish { run_id, chat_id } => {
                 publish_turn_event_items(
                     hub,
@@ -1040,11 +1061,14 @@ impl NodeLeaseCoordinator {
                     batch_seq,
                     items,
                 );
-                ServerFrame::TurnEventsAck {
-                    turn_id: turn_id.to_owned(),
-                    batch_seq,
-                    accepted: true,
-                }
+                (
+                    ServerFrame::TurnEventsAck {
+                        turn_id: turn_id.to_owned(),
+                        batch_seq,
+                        accepted: true,
+                    },
+                    Some(run_id),
+                )
             }
         }
     }
@@ -1320,6 +1344,8 @@ fn publish_turn_event_items(
     for item in items {
         let seq_val = if item.seq > 0 { item.seq } else { batch_seq };
         match &item.event {
+            // Stored by the control plane, never published live.
+            RunnerTurnEvent::RunEvent { .. } => {}
             RunnerTurnEvent::TextDelta { delta } => {
                 let ids = if chat_str.is_empty() {
                     vec![effective_run_id.clone()]
@@ -1349,6 +1375,7 @@ fn publish_turn_event_items(
                     RunnerTurnEvent::ApprovalRequired { .. } => "approval_required",
                     RunnerTurnEvent::Error { .. } => "error",
                     RunnerTurnEvent::TextDelta { .. } => "text_delta",
+                    RunnerTurnEvent::RunEvent { .. } => continue,
                 };
                 let raw_str = serde_json::to_string(other).unwrap_or_else(|_| "{}".to_owned());
                 if let Ok(payload) = RawValue::from_string(raw_str) {
