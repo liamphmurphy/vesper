@@ -2222,3 +2222,37 @@ async fn subagent_turn_job_forwards_tool_events_and_counts_tool_calls() {
             if call_id == "call-sub-read-1" && tool == "Read" && !is_error
     ));
 }
+
+#[test]
+fn stored_run_events_redact_secrets_and_skip_streaming_deltas() {
+    use vesper_harness::core::{Event, EventType, payload};
+
+    let secret = "ghp_supersecrettoken".to_string();
+    let call = Event::new(
+        EventType::ToolCall,
+        payload(
+            serde_json::json!({"tool": "Bash", "input": {"command": format!("echo {secret}")}}),
+        ),
+    );
+    let Some(RunnerTurnEvent::RunEvent {
+        event_type,
+        payload: stored,
+    }) = crate::stored_run_event(&call, std::slice::from_ref(&secret))
+    else {
+        panic!("tool calls are stored");
+    };
+    assert_eq!(event_type, "tool_call");
+    assert_eq!(stored["tool"], "Bash");
+    assert_eq!(stored["input"]["command"], "echo [redacted]");
+
+    let full = Event::new(
+        EventType::Message,
+        payload(serde_json::json!({"role": "assistant", "text": "Let me check."})),
+    );
+    assert!(crate::stored_run_event(&full, &[]).is_some());
+    let delta = Event::new(
+        EventType::Message,
+        payload(serde_json::json!({"role": "assistant", "text": "Let", "streaming": true})),
+    );
+    assert!(crate::stored_run_event(&delta, &[]).is_none());
+}

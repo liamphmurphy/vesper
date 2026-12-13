@@ -1087,9 +1087,14 @@ async fn handle_node_text_frame(
             batch_seq,
             items,
         } => {
-            let ack = state
+            let (ack, accepted_run) = state
                 .node_leases
-                .handle_turn_events(&state.hub, &turn_id, &lease_id, batch_seq, &items);
+                .accept_turn_events(&state.hub, &turn_id, &lease_id, batch_seq, &items);
+            // Stored before the ack, so a node that resends an unacked batch
+            // never loses events (a duplicate batch is acked unstored).
+            if let Some(run_id) = accepted_run {
+                persist_turn_run_events(&state.pool, &run_id, &turn_id, &items).await;
+            }
             send_server_frame(ws_tx, &ack).await.is_ok()
         }
         ClientFrame::TurnCheckpoint {
@@ -1152,6 +1157,18 @@ async fn handle_node_text_frame(
             ) {
                 Ok(settled) => {
                     persist_turn_completion(&state.pool, &state.runs, &settled).await;
+                    // What the turn drafted on designs becomes the person's
+                    // to see now (the legacy runner's finish_chat_turn).
+                    // Best effort: opening the design publishes what this
+                    // misses.
+                    if settled.chat_id.is_some()
+                        && let Ok(tid) = Uuid::parse_str(&settled.turn_id)
+                        && let Err(err) = crate::chat_ports::designs_service(state)
+                            .publish_settled(None, Some(tid))
+                            .await
+                    {
+                        tracing::warn!(turn = %tid, %err, "publish design drafts");
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(node_id = %authed_node_id, %err, "turn_complete ignored");
@@ -1298,6 +1315,41 @@ async fn persist_turn_job_event(pool: &PgPool, ev: &TurnJobEvent) {
     .await;
 }
 
+/// Stores a main turn's canonical harness events in `run_events`, as the
+/// legacy runner did for every event its session saw: the run's activity
+/// history, its opening line and skill mining read them back.
+async fn persist_turn_run_events(
+    pool: &PgPool,
+    run_id: &str,
+    turn_id: &str,
+    items: &[vesper_proto::runner_node::TurnEventItem],
+) {
+    let (types, payloads): (Vec<String>, Vec<String>) = items
+        .iter()
+        .filter_map(|item| match &item.event {
+            RunnerTurnEvent::RunEvent {
+                event_type,
+                payload,
+            } if !event_type.trim().is_empty() => Some((event_type.clone(), payload.to_string())),
+            _ => None,
+        })
+        .unzip();
+    if types.is_empty() {
+        return;
+    }
+    let mut run_uuid = Uuid::parse_str(run_id).ok();
+    if run_uuid.is_none()
+        && let Ok(tid) = Uuid::parse_str(turn_id)
+        && let Ok(Some(turn)) = qrunner::get_turn(pool, tid).await
+    {
+        run_uuid = Some(turn.run_id);
+    }
+    let Some(rid) = run_uuid else { return };
+    if let Err(err) = qruns::add_run_events(pool, rid, &types, &payloads).await {
+        tracing::warn!(run = %rid, %err, "store turn run events");
+    }
+}
+
 async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
     let Ok(job_uuid) = Uuid::parse_str(res.job_id.trim()) else {
         tracing::warn!(job_id = %res.job_id, kind = ?res.kind, "ignoring TurnJobResult with non-UUID job_id");
@@ -1341,6 +1393,20 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .get("conflict_files")
                 .and_then(serde_json::Value::as_array)
                 .cloned();
+            let stat = |key: &str| {
+                res.result
+                    .get(key)
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|v| i32::try_from(v.max(0)).ok())
+            };
+            let files_changed = stat("files_changed");
+            let lines_added = stat("lines_added");
+            let lines_removed = stat("lines_removed");
+            let diff_patch = res
+                .result
+                .get("diff_patch")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty());
 
             let updated_rows = if res.ok {
                 let result_text = res
@@ -1360,6 +1426,10 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                          tool_calls = GREATEST(tool_calls, $7), \
                          merge_status = COALESCE($8, merge_status), \
                          conflict_files = COALESCE($9, conflict_files), \
+                         files_changed = COALESCE($10, files_changed), \
+                         lines_added = COALESCE($11, lines_added), \
+                         lines_removed = COALESCE($12, lines_removed), \
+                         diff_patch = COALESCE($13, diff_patch), \
                          completed_at = now() \
                      WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
                 )
@@ -1372,6 +1442,10 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .bind(tool_calls)
                 .bind(merge_status)
                 .bind(conflicts_json)
+                .bind(files_changed)
+                .bind(lines_added)
+                .bind(lines_removed)
+                .bind(diff_patch)
                 .execute(pool)
                 .await
                 .map(|r| r.rows_affected())
@@ -1403,8 +1477,38 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .unwrap_or(0)
             };
 
+            let job_row = qsub::get_subagent_job(pool, job_uuid).await.ok().flatten();
+            if let Some(job) = &job_row {
+                // The job's tool-policy token dies with it.
+                let label = vesper_runner::runs::subagents::subagent_policy_token_label(job.id);
+                let _ = qsub::revoke_subagent_policy_token(pool, job.run_id, &label).await;
+                // A subagent's usage counts toward its run, as the legacy
+                // runner's record_subagent_usage did, even when the job was
+                // cancelled before its result came back.
+                let cost_micros = cost_usd.map_or(0, |c| (c * 1_000_000.0) as i64).max(0);
+                let first_settlement = updated_rows > 0 || job.status == "canceled";
+                if first_settlement
+                    && (input_tokens != 0
+                        || output_tokens != 0
+                        || cost_micros != 0
+                        || tool_calls != 0)
+                {
+                    let _ = qruns::add_run_usage(
+                        pool,
+                        &qruns::AddRunUsageParams {
+                            id: job.run_id,
+                            tool_calls,
+                            input_tokens,
+                            output_tokens,
+                            cost_usd_micros: cost_micros,
+                            cost_source: (cost_micros > 0).then(|| "harness".to_owned()),
+                        },
+                    )
+                    .await;
+                }
+            }
             if updated_rows > 0
-                && let Ok(Some(job)) = qsub::get_subagent_job(pool, job_uuid).await
+                && let Some(job) = job_row
             {
                 let mut pl = qsub::subagent_lifecycle_payload(&job, "subagent_finished", None);
                 if res.ok {
@@ -1435,6 +1539,9 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 if let Some(ms) = merge_status {
                     pl.insert("isolated".into(), json!(true));
                     pl.insert("merge_status".into(), json!(ms));
+                    pl.insert("files_changed".into(), json!(job.files_changed));
+                    pl.insert("lines_added".into(), json!(job.lines_added));
+                    pl.insert("lines_removed".into(), json!(job.lines_removed));
                 }
                 if let Some(ref conflicts) = conflict_files
                     && !conflicts.is_empty()
@@ -1709,6 +1816,14 @@ async fn persist_turn_completion(
         }
         return;
     };
+    // Subagents only run beside their parent turn: the node kills its
+    // running ones as the turn settles, and what is still queued or running
+    // here ends with it (the legacy runner's subagent worker stop).
+    if let Err(err) =
+        qsub::end_subagent_jobs_for_finished_turn(pool, rid, "parent turn ended").await
+    {
+        tracing::warn!(run = %rid, %err, "end subagent jobs at turn end");
+    }
 
     let run = qruns::get_run(pool, rid, settled.workspace_id)
         .await
@@ -1743,6 +1858,90 @@ async fn persist_turn_completion(
         .await
     {
         return;
+    }
+
+    // A chat turn settles through the legacy runner's own transaction, so
+    // relays, follow-ups, steers, remediation and image follow-up turns,
+    // coordinator children, asides and Eval Lab segments behave as before.
+    if chat.is_some()
+        && let Some(tid) = turn_uuid
+    {
+        if let Some(sid) = settled.session_id.as_deref().filter(|s| !s.is_empty()) {
+            let _ = qrunner::set_run_session(pool, rid, Some(sid)).await;
+        }
+        if let Some(branch) = settled
+            .checkpoint_branch
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            let _ = qrunner::set_run_checkpoint(pool, Some(branch), rid).await;
+        }
+        let error = if failed {
+            Some(
+                settled
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "The chat turn stopped (exit {}). Send another message to retry.",
+                            exit_code.unwrap_or(1)
+                        )
+                    }),
+            )
+        } else {
+            None
+        };
+        // A harness that wrote its reply and then exited non-zero keeps the
+        // reply; the failure shows as a notice after it.
+        let reply_survived = error.is_some() && !settled.final_text.trim().is_empty();
+        let settle = vesper_runner::engine::chat::settle_node_chat_turn(
+            pool,
+            runs.clone(),
+            vesper_runner::engine::chat::NodeChatTurn {
+                run_id: rid,
+                workspace_id: settled.workspace_id,
+                turn_id: tid,
+                final_text: settled.final_text.clone(),
+                error: if reply_survived { None } else { error.clone() },
+                exit_code: if reply_survived {
+                    0
+                } else {
+                    exit_code.unwrap_or(0)
+                },
+                input_tokens: settled.usage.input_tokens,
+                output_tokens: settled.usage.output_tokens,
+                cached_tokens: settled.usage.cache_read_tokens,
+                cost_usd: settled.usage.cost_usd,
+                log_key: None,
+            },
+        )
+        .await;
+        match settle {
+            Ok(_) => {
+                if let Some(reason) = error {
+                    if reply_survived && let Some(chat_row) = &chat {
+                        let _ =
+                            append_chat_system_message(pool, chat_row.id, rid, turn_uuid, &reason)
+                                .await;
+                    }
+                    // Like the legacy runner's `end`, leave a visible trace.
+                    let _ = qruns::add_run_event(
+                        pool,
+                        rid,
+                        "lifecycle",
+                        &json!({"state": "failed", "reason": reason}),
+                    )
+                    .await;
+                }
+                return;
+            }
+            Err(err) => {
+                tracing::error!(run = %rid, turn = %tid, %err, "settle node chat turn; saving the reply directly");
+            }
+        }
     }
 
     if let Some(tid) = turn_uuid {
@@ -2273,26 +2472,51 @@ mod tests {
             turn_id: turn_id.to_string(),
             lease_id: lease_id.clone(),
             batch_seq: 1,
-            items: vec![TurnEventItem::new(
-                1,
-                RunnerTurnEvent::TextDelta {
-                    delta: "Working...".into(),
-                },
-            )],
+            items: vec![
+                TurnEventItem::new(
+                    1,
+                    RunnerTurnEvent::TextDelta {
+                        delta: "Working...".into(),
+                    },
+                ),
+                TurnEventItem::new(
+                    2,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "tool_call".into(),
+                        payload: json!({"id": "call-1", "tool": "Read", "input": {"path": "a"}}),
+                    },
+                ),
+            ],
         };
-        ws.send(WsMsg::Text(
-            serde_json::to_string(&ev_frame).unwrap().into(),
-        ))
+        // Sent twice: a resent batch is acked again but stored once.
+        for _ in 0..2 {
+            ws.send(WsMsg::Text(
+                serde_json::to_string(&ev_frame).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(
+                read_ws_frame(&mut ws).await,
+                ServerFrame::TurnEventsAck {
+                    turn_id: turn_id.to_string(),
+                    batch_seq: 1,
+                    accepted: true,
+                }
+            );
+        }
+        let stored: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT type, payload FROM run_events WHERE run_id = $1 AND type = 'tool_call'",
+        )
+        .bind(run.id)
+        .fetch_all(&env.db.pool)
         .await
         .unwrap();
         assert_eq!(
-            read_ws_frame(&mut ws).await,
-            ServerFrame::TurnEventsAck {
-                turn_id: turn_id.to_string(),
-                batch_seq: 1,
-                accepted: true,
-            }
+            stored.len(),
+            1,
+            "the turn's canonical events are stored once"
         );
+        assert_eq!(stored[0].1["tool"], "Read");
 
         let done_frame = ClientFrame::TurnComplete {
             turn_id: turn_id.to_string(),
@@ -3020,6 +3244,149 @@ mod tests {
             .await
             .expect("follow-up after failed chat turn must succeed");
         assert_eq!(followup_msg.run_id, Some(run_id));
+
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn chat_turn_settles_through_the_legacy_transaction() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg_in.body = "How many runs are going?".into();
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Node Settle Test".into(),
+                    message: Some(msg_in),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+            .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        // What the node stored while the turn worked.
+        persist_turn_run_events(
+            &env.db.pool,
+            &run_id.to_string(),
+            &turn_id.to_string(),
+            &[
+                TurnEventItem::new(
+                    1,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "message".into(),
+                        payload: json!({"role": "assistant", "text": "Let me check what's running."}),
+                    },
+                ),
+                TurnEventItem::new(
+                    2,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "tool_call".into(),
+                        payload: json!({"id": "c1", "tool": "list_runs", "input": {}}),
+                    },
+                ),
+                TurnEventItem::new(
+                    3,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "lifecycle".into(),
+                        payload: json!({
+                            "state": vesper_runner::engine::chat::TURN_CODE_CHANGES_STATE,
+                            "changes": [{"path": "src/lib.rs", "status": "modified"}],
+                        }),
+                    },
+                ),
+            ],
+        )
+        .await;
+
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &CompletedNodeTurn {
+                node_id: "node-1".into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                chat_id: Some(chat.id.to_string()),
+                lease_id: "lease-settle-1".into(),
+                session_id: Some("sess-1".into()),
+                exit_code: Some(0),
+                usage: RunnerTurnUsage {
+                    input_tokens: 40,
+                    output_tokens: 9,
+                    ..RunnerTurnUsage::default()
+                },
+                final_text: "Two runs are going.".into(),
+                checkpoint_branch: None,
+                error: None,
+            },
+        )
+        .await;
+
+        let msgs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT role, body_md FROM chat_messages WHERE session_id = $1 AND role = 'assistant' ORDER BY seq",
+        )
+        .bind(chat.id)
+        .fetch_all(&env.db.pool)
+        .await
+        .unwrap();
+        let bodies: Vec<&str> = msgs.iter().map(|(_, b)| b.as_str()).collect();
+        assert_eq!(
+            bodies,
+            ["Let me check what's running.", "Two runs are going."],
+            "the opening line stays as its own reply ahead of the answer"
+        );
+        let changes: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT code_changes FROM chat_messages WHERE session_id = $1 AND role = 'assistant' \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(chat.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            changes.expect("the reply carries the turn's code changes")[0]["path"],
+            "src/lib.rs"
+        );
+        let ended: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'lifecycle' \
+             AND payload->>'state' = 'turn_ended'",
+        )
+        .bind(run_id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(ended, 1);
+        let (state, tool_calls, input_tokens): (String, i32, i64) =
+            sqlx::query_as("SELECT state, tool_calls, input_tokens FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "waiting");
+        assert_eq!(tool_calls, 1);
+        assert_eq!(input_tokens, 40);
+        let turn_status: String = sqlx::query_scalar("SELECT status FROM run_turns WHERE id = $1")
+            .bind(turn_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(turn_status, "done");
 
         env.db.close().await;
     }

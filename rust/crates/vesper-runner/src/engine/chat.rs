@@ -609,6 +609,186 @@ impl Runner {
     }
 }
 
+/// The `lifecycle` event state carrying a Node Link turn's code changes
+/// (`{"state": …, "changes": [...]}`), stored with its events before it
+/// ends so [`settle_node_chat_turn`] puts them on the reply.
+pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
+
+/// How a Node Link node reported a chat turn's end, for
+/// [`settle_node_chat_turn`].
+#[derive(Debug, Clone, Default)]
+pub struct NodeChatTurn {
+    pub run_id: Uuid,
+    pub workspace_id: Uuid,
+    pub turn_id: Uuid,
+    pub final_text: String,
+    /// Why the turn failed, if it did.
+    pub error: Option<String>,
+    pub exit_code: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_tokens: i64,
+    pub cost_usd: f64,
+    pub log_key: Option<String>,
+}
+
+/// What [`settle_node_chat_turn`] committed.
+#[derive(Debug, Clone, Default)]
+pub struct NodeChatTurnOutcome {
+    pub replied: bool,
+    pub reply: String,
+}
+
+/// Settles a chat turn a Node Link node ran through the legacy runner's own
+/// settlement transaction ([`settle_chat_turn`]): its reply (with the
+/// opening line, citations, SVG gating and suggested prompts), usage, video,
+/// audio and push-request links, image and PR-gate remediation follow-up
+/// turns, persona relays, coordinator child bookkeeping, asides, Eval Lab
+/// segments, pending steers and queued follow-ups.
+///
+/// The opening line and tool-call count come from the turn's stored
+/// `run_events`; pending push requests staged in the turn drive PR-gate
+/// remediation.
+pub async fn settle_node_chat_turn(
+    pool: &sqlx::PgPool,
+    svc: runs::Service,
+    t: NodeChatTurn,
+) -> Result<NodeChatTurnOutcome, AppError> {
+    let turn = one(qr::get_turn(pool, t.turn_id).await)?;
+    let turn_seq = turn.seq;
+
+    let events: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT type, payload FROM run_events WHERE run_id = $1 AND at >= $2 ORDER BY at, seq",
+    )
+    .bind(t.run_id)
+    .bind(turn.started_at)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut opening = super::opening::OpeningLine::default();
+    let mut tool_calls = 0i64;
+    let mut changes = Vec::new();
+    for (typ, payload) in &events {
+        // Subagent lanes are their own activity, not the turn's.
+        if payload.get("subagent").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if typ == "lifecycle"
+            && payload.get("state").and_then(Value::as_str) == Some(TURN_CODE_CHANGES_STATE)
+        {
+            if let Some(list) = payload.get("changes") {
+                changes = serde_json::to_vec(list).unwrap_or_default();
+            }
+            continue;
+        }
+        if typ == "tool_call" {
+            tool_calls += 1;
+        }
+        if let Some(p) = payload.as_object() {
+            opening.see(typ, p);
+        }
+    }
+
+    let mut staged_pushes = Vec::new();
+    if let Some(chat) = qc::chat_session_for_run(pool, Some(t.run_id))
+        .await
+        .map_err(db)?
+    {
+        staged_pushes = qcr::chat_push_requests(pool, chat.id)
+            .await
+            .map_err(db)?
+            .into_iter()
+            .filter(|pr| pr.turn_id == Some(t.turn_id) && pr.state == "pending")
+            .collect();
+    }
+
+    let error = t.error.clone().filter(|e| !e.trim().is_empty());
+    let res = TurnResult {
+        is_error: error.is_some(),
+        error: error.clone().unwrap_or_default(),
+        final_text: t.final_text.clone(),
+        opening: opening.line,
+        usage: vesper_harness::core::Usage {
+            input_tokens: t.input_tokens,
+            output_tokens: t.output_tokens,
+            cached_tokens: t.cached_tokens,
+            tool_calls,
+            cost_usd: t.cost_usd,
+            cost_source: if t.cost_usd > 0.0 {
+                "harness".into()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        },
+        ..TurnResult::default()
+    };
+    let f = TurnFinish {
+        run_id: t.run_id,
+        workspace_id: t.workspace_id,
+        execution: None,
+        turn,
+        res,
+        code: t.exit_code,
+        turn_failed: error.is_some() || t.exit_code != 0,
+        // Where the node uploads the turn's transcript (as the legacy
+        // runner's session did).
+        log_key: t
+            .log_key
+            .or_else(|| Some(format!("runs/{}/turn-{:03}.jsonl", t.run_id, turn_seq))),
+        work: ChatTurnCode {
+            changes,
+            staged_pushes,
+            ..ChatTurnCode::default()
+        },
+        imgs: Vec::new(),
+        svc,
+        voicer: None,
+    };
+    let mut last = Err(AppError::internal("settle node chat turn"));
+    for attempt in 0..3u64 {
+        let once = async {
+            let mut tx = pool.begin().await.map_err(db)?;
+            let out = settle_chat_turn(&mut tx, &f).await?;
+            tx.commit().await.map_err(db)?;
+            Ok::<_, AppError>(out)
+        };
+        last = once.await;
+        if last.is_ok() {
+            break;
+        }
+        if attempt < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis((attempt + 1) * 100)).await;
+        }
+    }
+    let out = last?;
+    // A clean reply may teach a skill (the legacy runner's
+    // enqueue_friction_skill_mining after finish_chat_turn).
+    if out.replied
+        && !f.turn_failed
+        && let Ok(Some(run)) = qs::get_run(pool, t.run_id, t.workspace_id).await
+        && let Ok(spec) = runs::spec(&run)
+    {
+        let _ = tokio::time::timeout(
+            super::process::CONTROL_TIMEOUT,
+            super::skill_mining::enqueue_friction_skill_mining_for(
+                pool,
+                t.run_id,
+                &spec,
+                &f.turn,
+                &out.reply,
+                &f.work,
+                out.remediation_attempt,
+            ),
+        )
+        .await;
+    }
+    Ok(NodeChatTurnOutcome {
+        replied: out.replied,
+        reply: out.reply,
+    })
+}
+
 /// What a coding chat's turn did in its repository (Go `chatTurnCode`): the
 /// changes JSON for its reply, the branches it has pushed, and any push
 /// requests staged in this turn that remain pending.

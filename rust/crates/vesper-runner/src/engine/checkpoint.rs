@@ -183,6 +183,19 @@ for f in * .[!.]* ..?*; do
   case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents) ;; *) printf '%s\n' "$f" ;; esac
 done"#;
 
+/// A Node Link chat turn's live code review (see
+/// [`Runner::watch_node_turn_code_review`]).
+#[derive(Default)]
+pub struct NodeTurnCodeReview {
+    c: Option<super::runner_lifecycle::RunCtx>,
+    cache: Option<Arc<super::code_review::CodeReviewCache>>,
+    stop: Option<super::runner::StopFn>,
+    sensitive: HashMap<String, String>,
+    /// Where the turn started, for its reply's changes.
+    code_base: Option<String>,
+    repository_bases: Option<HashMap<String, String>>,
+}
+
 /// Outcome of an end-of-turn live chat checkpoint on the Node Link path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveChatCheckpoint {
@@ -310,6 +323,83 @@ impl Runner {
             .map_err(AppError::internal)?;
         let (output, code, err) = capture_process(ctx, proc.as_ref()).await;
         Ok((redact(&output, env), code, err))
+    }
+
+    /// Keeps a Node Link coding chat turn's review live while it runs, as
+    /// the legacy runner's turn did with [`Runner::watch_code_review`].
+    /// `sensitive` values are redacted from the stored diffs.
+    pub async fn watch_node_turn_code_review(
+        self: &Arc<Self>,
+        cancel: &tokio_util::sync::CancellationToken,
+        run_id: Uuid,
+        sensitive: HashMap<String, String>,
+    ) -> NodeTurnCodeReview {
+        let Ok(c) = self.load(run_id).await else {
+            return NodeTurnCodeReview::default();
+        };
+        if c.run.purpose != PURPOSE_CHAT || !allowed_scope(&c.spec, "repo:write") {
+            return NodeTurnCodeReview::default();
+        }
+        let ctx = Ctx::new(cancel.clone());
+        let code_base = self.workspace_base(&ctx, &run_id.to_string()).await;
+        let repository_bases = self.chat_repository_bases(&ctx, &c).await;
+        let (cache, stop) = self.watch_code_review(&ctx, &c, &sensitive).await;
+        NodeTurnCodeReview {
+            c: Some(c),
+            cache,
+            stop: Some(stop),
+            sensitive,
+            code_base,
+            repository_bases,
+        }
+    }
+
+    /// Ends a Node Link turn's live review and stores its final one, which
+    /// settles the chat's earlier reviews (the legacy turn's end-of-turn
+    /// `save_code_reviews`): the chat's Changes view and its reply's git ref
+    /// read it.
+    ///
+    /// Returns the changes JSON for the turn's reply (the legacy turn's
+    /// `chat_repository_code_changes`), `[]` when it failed or changed
+    /// nothing.
+    pub async fn settle_node_turn_code_review(
+        &self,
+        review: NodeTurnCodeReview,
+        failed: bool,
+        exit_code: i32,
+    ) -> Vec<u8> {
+        if let Some(stop) = review.stop {
+            stop.stop().await;
+        }
+        let Some(c) = review.c else {
+            return b"[]".to_vec();
+        };
+        let ctx = Ctx::new(tokio_util::sync::CancellationToken::new());
+        let res = vesper_harness::core::TurnResult {
+            is_error: failed,
+            ..Default::default()
+        };
+        let changes = tokio::time::timeout(
+            Duration::from_secs(120),
+            self.chat_repository_code_changes(
+                &ctx,
+                &c,
+                review.repository_bases.as_ref(),
+                review.code_base.as_deref(),
+                &review.sensitive,
+                &res,
+                exit_code,
+                None,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| b"[]".to_vec());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(120),
+            self.save_code_reviews(&ctx, &c, &review.sensitive, false, review.cache.as_deref()),
+        )
+        .await;
+        changes
     }
 
     /// Refreshes a coding chat's `work_branches` and checkpoints any unsaved

@@ -141,3 +141,68 @@ impl Runner {
 #[cfg(test)]
 #[path = "node_turn_env_tests.rs"]
 mod tests;
+
+/// What the legacy runner's turn ran beside its harness, started for a
+/// Node Link main turn (see [`Runner::start_node_turn_sidecars`]).
+#[derive(Default)]
+pub struct NodeTurnSidecars {
+    c: Option<RunCtx>,
+    stops: Vec<super::runner::StopFn>,
+}
+
+impl Runner {
+    /// Starts what the legacy turn ran beside its harness: the turn joins
+    /// its chat's running playground (its `PLAYGROUND_*` variables go into
+    /// `env`, its token into `sensitive`, and its networks are returned),
+    /// the code-graph query worker answers the turn's `code_*` tools, and a
+    /// chat's rendered videos and audio are copied while it works. End them
+    /// with [`Runner::finish_node_turn_sidecars`]; cancelling `cancel` stops
+    /// the workers without the final passes.
+    pub async fn start_node_turn_sidecars(
+        self: &Arc<Self>,
+        cancel: &CancellationToken,
+        run_id: Uuid,
+        env: &mut HashMap<String, String>,
+        sensitive: &mut HashMap<String, String>,
+    ) -> (NodeTurnSidecars, Vec<String>) {
+        let Ok(c) = self.load(run_id).await else {
+            return (NodeTurnSidecars::default(), Vec::new());
+        };
+        let ctx = Ctx::new(cancel.clone());
+        let networks = self.turn_playground(&ctx, &c, env, sensitive).await;
+        let mut stops = Vec::new();
+        if c.run.purpose == PURPOSE_CHAT {
+            stops.push(self.start_video_sync(&ctx, &c, sensitive).await);
+        }
+        stops.push(
+            self.start_code_graph_worker(&ctx, &c, &HashMap::new(), "")
+                .await,
+        );
+        (NodeTurnSidecars { c: Some(c), stops }, networks)
+    }
+
+    /// Ends a Node Link turn's sidecars (video sync's final pass, the
+    /// code-graph worker cancelling its leftover queries), then, as the
+    /// legacy turn did, records the provider's rate-limit windows and marks
+    /// an exhausted provider so other runs skip it.
+    pub async fn finish_node_turn_sidecars(
+        &self,
+        sidecars: NodeTurnSidecars,
+        res: &vesper_harness::core::TurnResult,
+    ) {
+        for stop in sidecars.stops {
+            stop.stop().await;
+        }
+        let Some(c) = sidecars.c else { return };
+        let ctx = Ctx::new(CancellationToken::new());
+        if res.usage_limited {
+            let msg = if res.error.trim().is_empty() {
+                res.final_text.as_str()
+            } else {
+                res.error.as_str()
+            };
+            self.mark_provider_limited(&ctx, &c, msg).await;
+        }
+        self.record_usage(&ctx, &c, &res.rate_limits).await;
+    }
+}

@@ -111,6 +111,13 @@ fn build_config(
         // Claude Code reads its MCP tool-call timeout only from the environment.
         let timeout = agentdef::caps_of(HARNESS_CLAUDE_CODE).mcp_tool_timeout_sec * 1000;
         env.insert("MCP_TOOL_TIMEOUT".into(), timeout.to_string());
+        // Newer Claude Code also aborts a tool that sends nothing for 300s.
+        // run_subagents and run_pr_gates wait silently for minutes, so the
+        // idle limit must match the overall one.
+        env.insert(
+            "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT".into(),
+            timeout.to_string(),
+        );
         // The run token is written into the (git-excluded) config; it's
         // revoked when the run ends.
         let vesper = || Some(format!("Bearer {}", ws.token));
