@@ -137,38 +137,34 @@ impl NodeJobHandler for SignInJobHandler {
             let mut writer = proc.take_input();
             let mut buf = [0u8; 4096];
 
-            loop {
-                if let Some(r) = reader.as_mut() {
-                    tokio::select! {
-                        () = ctx.cancel.cancelled() => {
-                            let _ = proc.kill();
-                            proc.close().await;
-                            return err_result(&req, "cancelled");
+            while let Some(r) = reader.as_mut() {
+                tokio::select! {
+                    () = ctx.cancel.cancelled() => {
+                        let _ = proc.kill();
+                        proc.close().await;
+                        return err_result(&req, "cancelled");
+                    }
+                    maybe_input = ctx.input_rx.recv() => {
+                        if let Some(input) = maybe_input
+                            && let Some(text) = input.get("text").and_then(|v| v.as_str())
+                            && let Some(w) = writer.as_mut()
+                        {
+                            let _ = w.write_all(text.as_bytes()).await;
+                            let _ = w.flush().await;
                         }
-                        maybe_input = ctx.input_rx.recv() => {
-                            if let Some(input) = maybe_input
-                                && let Some(text) = input.get("text").and_then(|v| v.as_str())
-                                && let Some(w) = writer.as_mut()
-                            {
-                                let _ = w.write_all(text.as_bytes()).await;
-                                let _ = w.flush().await;
-                            }
-                        }
-                        read_res = r.read(&mut buf) => {
-                            match read_res {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    let chunk = String::from_utf8_lossy(&buf[..n]);
-                                    let clean = terminal_text(&chunk);
-                                    if !clean.trim().is_empty() {
-                                        ctx.emit("output", json!({ "text": clean }));
-                                    }
+                    }
+                    read_res = r.read(&mut buf) => {
+                        match read_res {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let chunk = String::from_utf8_lossy(&buf[..n]);
+                                let clean = terminal_text(&chunk);
+                                if !clean.trim().is_empty() {
+                                    ctx.emit("output", json!({ "text": clean }));
                                 }
                             }
                         }
                     }
-                } else {
-                    break;
                 }
             }
 
@@ -450,11 +446,12 @@ impl NodeJobHandler for StoragePruneJobHandler {
             match mv.list_run_dirs() {
                 Ok(entries) => {
                     for entry in entries {
-                        if !entry.active && !active_run_ids.iter().any(|id| id == &entry.name) {
-                            if let Ok(freed) = mv.remove_orphan_run_dir(&entry.name) {
-                                freed_bytes = freed_bytes.saturating_add(freed);
-                                removed += 1;
-                            }
+                        if !entry.active
+                            && !active_run_ids.iter().any(|id| id == &entry.name)
+                            && let Ok(freed) = mv.remove_orphan_run_dir(&entry.name)
+                        {
+                            freed_bytes = freed_bytes.saturating_add(freed);
+                            removed += 1;
                         }
                     }
                     ok_result(

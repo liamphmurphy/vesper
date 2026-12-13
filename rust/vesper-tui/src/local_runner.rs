@@ -196,7 +196,7 @@ pub struct LocalTuiTurnExecutor {
 }
 
 impl LocalTuiTurnExecutor {
-    pub fn new(
+    fn new(
         cwd: PathBuf,
         policy: Arc<Mutex<LocalPolicy>>,
         approval_tx: mpsc::UnboundedSender<LocalApprovalRequest>,

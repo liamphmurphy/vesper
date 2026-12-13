@@ -275,7 +275,8 @@ impl NodeJobDispatcher {
                 let keys: Vec<String> = guard
                     .in_flight
                     .iter()
-                    .filter_map(|(k, v)| (v.node_id == owned_node_id).then(|| k.clone()))
+                    .filter(|(_, v)| v.node_id == owned_node_id)
+                    .map(|(k, _)| k.clone())
                     .collect();
                 keys.into_iter()
                     .filter_map(|k| guard.in_flight.remove(&k))

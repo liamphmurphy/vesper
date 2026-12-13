@@ -92,6 +92,7 @@ impl NodeWorkloadTracker {
 
     /// Records a [`ClientFrame::WorkloadStatus`] update from `node_id` and
     /// notifies any callers awaiting a status transition for `workload_id`.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_status(
         &self,
         node_id: &str,
@@ -187,7 +188,8 @@ impl NodeWorkloadTracker {
             let keys: Vec<String> = guard
                 .workloads
                 .iter()
-                .filter_map(|(k, v)| (v.node_id == node_id).then(|| k.clone()))
+                .filter(|(_, v)| v.node_id == node_id)
+                .map(|(k, _)| k.clone())
                 .collect();
             for key in keys {
                 if let Some(mut entry) = guard.workloads.remove(&key) {

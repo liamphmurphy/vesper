@@ -1,7 +1,7 @@
 //! Control-plane background workers that drive DB-only sweeps (held runs,
-//! nixpkgs pin refreshes) and dispatch host-side jobs (sign-ins, model
-//! listings, usage checks, VM deps, cache/storage jobs, workspace cleanup,
-//! and non-Gemini chat images) onto connected runner nodes via
+//! nixpkgs pin refreshes) and dispatch host-side jobs (model listings,
+//! usage checks, VM deps, cache/storage jobs, workspace cleanup, and
+//! non-Gemini chat images) onto connected runner nodes via
 //! [`NodeJobDispatcher`].
 
 use std::collections::BTreeMap;
@@ -18,11 +18,13 @@ use vesper_core::secrets::SecretBox;
 use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest};
 use vesper_realtime::node_jobs::{NodeJobDispatcher, NodeJobError};
 use vesper_realtime::node_lease::NodeLeaseCoordinator;
+use vesper_runner::chatmodels::store as qcm;
 use vesper_runner::engine::chat_image_worker::{NodeChatImageRunner, engine_unavailable_reason};
 use vesper_runner::engine::chat_images::{DirectChatImage, IMAGE_FAIL_ERROR};
 use vesper_runner::engine::hold::QUOTA_RESUME_MESSAGE;
 use vesper_runner::store::models::ChatImageJob;
-use vesper_runner::store::{runner as qr, runs as qs};
+use vesper_runner::store::{runner as qr, runs as qs, vm_deps as qvd};
+use vesper_runner::usage::store as qu;
 
 /// Dependencies required by the control-plane host job workers.
 pub struct HostJobWorkerDeps {
@@ -154,93 +156,74 @@ async fn tick_refresh_nixpkgs_pins(
     let Some(resolver) = resolver else {
         return;
     };
-    let rows: Vec<(Uuid, String, Option<String>)> = match sqlx::query_as(
-        "SELECT workspace_id, channel, rev FROM vm_deps_config \
-         WHERE auto_update = true AND (last_checked_at IS NULL OR last_checked_at < now() - interval '6 hours') \
-         LIMIT 8",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
+    let Ok(rows) = qvd::list_workspaces_vm_deps_config(pool).await else {
+        return;
     };
-    for (ws_id, channel, current_rev) in rows {
+    for row in rows {
+        let mut cfg = row.vm_deps_config.clone();
+        let auto_update = cfg
+            .get("auto_update")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !auto_update {
+            continue;
+        }
+        let channel = cfg
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("nixos-unstable")
+            .to_owned();
+        let current_rev = cfg
+            .get("nixpkgs_rev")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
         let Ok(resolved) = resolver.resolve_channel(&channel).await else {
             continue;
         };
-        let _ = sqlx::query(
-            "UPDATE vm_deps_config SET rev = $2, last_checked_at = now(), updated_at = now() \
-             WHERE workspace_id = $1",
-        )
-        .bind(ws_id)
-        .bind(&resolved)
-        .execute(pool)
-        .await;
-        if current_rev.as_deref() != Some(resolved.as_str()) {
-            node_leases.broadcast_nixpkgs_rev(ws_id, resolved).await;
+        if current_rev.as_deref() == Some(resolved.as_str()) {
+            continue;
         }
+        if let Some(obj) = cfg.as_object_mut() {
+            obj.insert("nixpkgs_rev".to_owned(), json!(resolved));
+        }
+        let _ = qvd::set_workspace_vm_deps_config(pool, row.id, &cfg).await;
+        node_leases.broadcast_nixpkgs_rev(row.id, resolved).await;
     }
 }
 
-/// Dispatches queued `vm_dependency_requests` onto capable connected nodes.
+/// Dispatches approved `vm_dependency_requests` onto capable connected nodes.
 async fn tick_vm_deps_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
-    let rows: Vec<(Uuid, Uuid, Uuid, String, Vec<String>)> = match sqlx::query_as(
-        "SELECT id, workspace_id, run_id, kind, packages \
-         FROM vm_dependency_requests \
-         WHERE state = 'approved' \
-         ORDER BY created_at ASC LIMIT 4",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-
-    for (req_id, ws_id, run_id, kind, packages) in rows {
-        let job_kind = if kind == "docker" {
+    for _ in 0..4 {
+        let Ok(Some(req_row)) = qvd::claim_approved_vm_dependency_request(pool).await else {
+            break;
+        };
+        let ws_id = req_row.workspace_id;
+        let job_kind = if req_row.kind == "docker" || req_row.capability == "vm:docker" {
             NodeJobKind::DockerProxyStart
         } else {
             NodeJobKind::VmDepsInstall
         };
-        if node_jobs.pick_capable_node(ws_id, job_kind).is_none() {
-            continue;
-        }
-        let claimed: bool = sqlx::query_scalar(
-            "UPDATE vm_dependency_requests SET state = 'installing', updated_at = now() \
-             WHERE id = $1 AND state = 'approved' RETURNING true",
-        )
-        .bind(req_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-        if !claimed {
-            continue;
-        }
-
-        let flake_ref: String = sqlx::query_scalar(
-            "SELECT COALESCE(NULLIF(rev, ''), 'nixpkgs') FROM vm_deps_config WHERE workspace_id = $1",
-        )
-        .bind(ws_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "nixpkgs".to_owned());
+        let run_id_str = req_row
+            .run_id
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| req_row.chat_id.to_string());
+        let flake_ref = if req_row.flake_ref.trim().is_empty() {
+            "nixpkgs".to_owned()
+        } else {
+            req_row.flake_ref.clone()
+        };
 
         let req = NodeJobRequest {
-            job_id: format!("vmdep-{req_id}"),
+            job_id: format!("vmdep-{}", req_row.id),
             workspace_id: ws_id.to_string(),
             kind: job_kind,
             payload: json!({
-                "run_id": run_id.to_string(),
+                "run_id": run_id_str,
                 "workspace_id": ws_id.to_string(),
                 "flake_ref": flake_ref,
-                "packages": packages,
-                "allow_unfree": false,
+                "packages": req_row.packages,
+                "allow_unfree": req_row.capability == "vm:unfree",
             }),
             secrets: BTreeMap::new(),
         };
@@ -249,30 +232,27 @@ async fn tick_vm_deps_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
             .await
         {
             Ok(res) if res.ok => {
-                let _ = sqlx::query(
-                    "UPDATE vm_dependency_requests SET state = 'installed', error = NULL, updated_at = now() WHERE id = $1",
-                )
-                .bind(req_id)
-                .execute(pool)
-                .await;
+                let _ =
+                    qvd::finish_vm_dependency_request(pool, req_row.id, "installed", &res.output)
+                        .await;
             }
             Ok(res) => {
                 let err_msg = res.error.unwrap_or_else(|| "install failed".to_owned());
-                let _ = sqlx::query(
-                    "UPDATE vm_dependency_requests SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
+                let _ = qvd::finish_vm_dependency_request(
+                    pool,
+                    req_row.id,
+                    "failed",
+                    &json!({ "error": err_msg }),
                 )
-                .bind(req_id)
-                .bind(&err_msg)
-                .execute(pool)
                 .await;
             }
             Err(err) => {
-                let _ = sqlx::query(
-                    "UPDATE vm_dependency_requests SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
+                let _ = qvd::finish_vm_dependency_request(
+                    pool,
+                    req_row.id,
+                    "failed",
+                    &json!({ "error": err.to_string() }),
                 )
-                .bind(req_id)
-                .bind(err.to_string())
-                .execute(pool)
                 .await;
             }
         }
@@ -282,47 +262,32 @@ async fn tick_vm_deps_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
 /// Dispatches queued `runner_cache_jobs` (`prewarm_package`, `prune_cache`,
 /// `prune_storage`) onto capable connected nodes.
 async fn tick_cache_jobs_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
-    let rows: Vec<(Uuid, Uuid, String, serde_json::Value)> = match sqlx::query_as(
-        "SELECT id, workspace_id, kind, payload \
-         FROM runner_cache_jobs \
-         WHERE state = 'queued' \
-         ORDER BY created_at ASC LIMIT 4",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-
-    for (job_id, ws_id, kind, payload) in rows {
-        let job_kind = match kind.as_str() {
+    for _ in 0..4 {
+        let Ok(Some(job_row)) = qvd::claim_runner_cache_job(pool).await else {
+            break;
+        };
+        let ws_id = job_row.workspace_id;
+        let job_kind = match job_row.op.as_str() {
             "prewarm_package" => NodeJobKind::CachePrewarm,
             "prune_storage" => NodeJobKind::StoragePrune,
             _ => NodeJobKind::CachePrune,
         };
-        if node_jobs.pick_capable_node(ws_id, job_kind).is_none() {
-            continue;
-        }
-        let claimed: bool = sqlx::query_scalar(
-            "UPDATE runner_cache_jobs SET state = 'running', updated_at = now() \
-             WHERE id = $1 AND state = 'queued' RETURNING true",
-        )
-        .bind(job_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-        if !claimed {
-            continue;
-        }
-
+        let packages: Vec<String> = if job_row.target.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![job_row.target.clone()]
+        };
         let req = NodeJobRequest {
-            job_id: format!("cache-{job_id}"),
+            job_id: format!("cache-{}", job_row.id),
             workspace_id: ws_id.to_string(),
             kind: job_kind,
-            payload,
+            payload: json!({
+                "op": job_row.op,
+                "kind": job_row.target,
+                "target": job_row.target,
+                "flake_ref": job_row.flake_ref,
+                "packages": packages,
+            }),
             secrets: BTreeMap::new(),
         };
         match node_jobs
@@ -330,30 +295,22 @@ async fn tick_cache_jobs_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) 
             .await
         {
             Ok(res) if res.ok => {
-                let _ = sqlx::query(
-                    "UPDATE runner_cache_jobs SET state = 'done', error = NULL, updated_at = now() WHERE id = $1",
-                )
-                .bind(job_id)
-                .execute(pool)
-                .await;
+                let _ =
+                    qvd::finish_runner_cache_job(pool, job_row.id, "done", &res.output, "").await;
             }
             Ok(res) => {
                 let msg = res.error.unwrap_or_else(|| "cache job failed".to_owned());
-                let _ = sqlx::query(
-                    "UPDATE runner_cache_jobs SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
-                )
-                .bind(job_id)
-                .bind(&msg)
-                .execute(pool)
-                .await;
+                let _ = qvd::finish_runner_cache_job(pool, job_row.id, "failed", &json!({}), &msg)
+                    .await;
             }
             Err(err) => {
-                let _ = sqlx::query(
-                    "UPDATE runner_cache_jobs SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
+                let _ = qvd::finish_runner_cache_job(
+                    pool,
+                    job_row.id,
+                    "failed",
+                    &json!({}),
+                    &err.to_string(),
                 )
-                .bind(job_id)
-                .bind(err.to_string())
-                .execute(pool)
                 .await;
             }
         }
@@ -366,44 +323,17 @@ async fn tick_model_listings_via_node(
     node_jobs: &NodeJobDispatcher,
     secret_box: Option<&Arc<SecretBox>>,
 ) {
-    let rows: Vec<(Uuid, Uuid, String)> = match sqlx::query_as(
-        "SELECT id, workspace_id, harness \
-         FROM harness_model_listings \
-         WHERE state = 'queued' \
-         ORDER BY created_at ASC LIMIT 4",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-
-    for (listing_id, ws_id, harness) in rows {
-        if node_jobs
-            .pick_capable_node(ws_id, NodeJobKind::ModelList)
-            .is_none()
-        {
-            continue;
-        }
-        let claimed: bool = sqlx::query_scalar(
-            "UPDATE harness_model_listings SET state = 'running', updated_at = now() \
-             WHERE id = $1 AND state = 'queued' RETURNING true",
-        )
-        .bind(listing_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-        if !claimed {
-            continue;
-        }
-
+    for _ in 0..4 {
+        let Ok(Some(listing)) =
+            qcm::claim_model_listing(pool, Some("node-link-control-plane")).await
+        else {
+            break;
+        };
+        let ws_id = listing.workspace_id;
         let mut secrets = BTreeMap::new();
         if let Some(sb) = secret_box {
             let secret_svc = vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(sb)));
-            let secret_name = vesper_runner::chatmodels::key_secret(&harness);
+            let secret_name = vesper_runner::chatmodels::key_secret(&listing.harness);
             if !secret_name.is_empty()
                 && let Ok(val) = secret_svc.reveal(ws_id, secret_name).await
                 && !val.is_empty()
@@ -411,14 +341,17 @@ async fn tick_model_listings_via_node(
                 secrets.insert("login".to_owned(), val);
             }
         }
-
+        let claim_str = listing
+            .claim_id
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| Uuid::now_v7().to_string());
         let req = NodeJobRequest {
-            job_id: format!("models-{listing_id}"),
+            job_id: format!("models-{claim_str}"),
             workspace_id: ws_id.to_string(),
             kind: NodeJobKind::ModelList,
             payload: json!({
-                "claim": listing_id.to_string(),
-                "harness": harness,
+                "claim": claim_str,
+                "harness": listing.harness,
                 "codex_scope": "",
             }),
             secrets,
@@ -433,84 +366,38 @@ async fn tick_model_listings_via_node(
                     .get("models")
                     .cloned()
                     .unwrap_or_else(|| json!([]));
-                let _ = sqlx::query(
-                    "UPDATE harness_model_listings SET state = 'done', models = $2, error = NULL, updated_at = now() WHERE id = $1",
-                )
-                .bind(listing_id)
-                .bind(&models)
-                .execute(pool)
-                .await;
+                let _ = qcm::finish_model_listing(pool, listing.claim_id, &models).await;
             }
             Ok(res) => {
                 let msg = res
                     .error
                     .unwrap_or_else(|| "model listing failed".to_owned());
-                let _ = sqlx::query(
-                    "UPDATE harness_model_listings SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
-                )
-                .bind(listing_id)
-                .bind(&msg)
-                .execute(pool)
-                .await;
+                let _ = qcm::fail_model_listing(pool, listing.claim_id, &msg).await;
             }
             Err(err) => {
-                let _ = sqlx::query(
-                    "UPDATE harness_model_listings SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
-                )
-                .bind(listing_id)
-                .bind(err.to_string())
-                .execute(pool)
-                .await;
+                let _ = qcm::fail_model_listing(pool, listing.claim_id, &err.to_string()).await;
             }
         }
     }
 }
 
-/// Dispatches queued `provider_usage_checks` onto capable connected nodes.
+/// Dispatches queued `harness_usage_checks` onto capable connected nodes.
 async fn tick_usage_checks_via_node(
     pool: &PgPool,
     node_jobs: &NodeJobDispatcher,
     secret_box: Option<&Arc<SecretBox>>,
     _usage_svc: Option<&vesper_runner::usage::Service>,
 ) {
-    let rows: Vec<(Uuid, Uuid, String)> = match sqlx::query_as(
-        "SELECT id, workspace_id, harness \
-         FROM provider_usage_checks \
-         WHERE state = 'queued' \
-         ORDER BY created_at ASC LIMIT 2",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-
-    for (check_id, ws_id, harness) in rows {
-        if node_jobs
-            .pick_capable_node(ws_id, NodeJobKind::UsageCheck)
-            .is_none()
-        {
-            continue;
-        }
-        let claimed: bool = sqlx::query_scalar(
-            "UPDATE provider_usage_checks SET state = 'running', updated_at = now() \
-             WHERE id = $1 AND state = 'queued' RETURNING true",
-        )
-        .bind(check_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-        if !claimed {
-            continue;
-        }
-
+    for _ in 0..2 {
+        let Ok(Some(check)) = qu::claim_usage_check(pool, Some("node-link-control-plane")).await
+        else {
+            break;
+        };
+        let ws_id = check.workspace_id;
         let mut secrets = BTreeMap::new();
         if let Some(sb) = secret_box {
             let secret_svc = vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(sb)));
-            let secret_name = vesper_runner::chatmodels::key_secret(&harness);
+            let secret_name = vesper_runner::chatmodels::key_secret(&check.harness);
             if !secret_name.is_empty()
                 && let Ok(val) = secret_svc.reveal(ws_id, secret_name).await
                 && !val.is_empty()
@@ -518,88 +405,53 @@ async fn tick_usage_checks_via_node(
                 secrets.insert("login".to_owned(), val);
             }
         }
-
+        let claim_str = check
+            .claim_id
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| Uuid::now_v7().to_string());
         let req = NodeJobRequest {
-            job_id: format!("usage-{check_id}"),
+            job_id: format!("usage-{claim_str}"),
             workspace_id: ws_id.to_string(),
             kind: NodeJobKind::UsageCheck,
             payload: json!({
-                "claim": check_id.to_string(),
-                "harness": harness,
+                "claim": claim_str,
+                "harness": check.harness,
                 "codex_scope": "",
             }),
             secrets,
         };
-        match node_jobs
+        let retry_after = Utc::now() + chrono::Duration::minutes(5);
+        let _ = node_jobs
             .dispatch(ws_id, req, None, Duration::from_secs(90))
-            .await
-        {
-            Ok(res) if res.ok => {
-                let status = res
-                    .output
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("ok");
-                let new_state = if status == "ok" { "done" } else { "failed" };
-                let msg = res.output.get("message").and_then(|v| v.as_str());
-                let _ = sqlx::query(
-                    "UPDATE provider_usage_checks SET state = $2, error = $3, updated_at = now() WHERE id = $1",
-                )
-                .bind(check_id)
-                .bind(new_state)
-                .bind(msg)
-                .execute(pool)
-                .await;
-            }
-            Ok(res) => {
-                let msg = res.error.unwrap_or_else(|| "usage check failed".to_owned());
-                let _ = sqlx::query(
-                    "UPDATE provider_usage_checks SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
-                )
-                .bind(check_id)
-                .bind(&msg)
-                .execute(pool)
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    "UPDATE provider_usage_checks SET state = 'failed', error = $2, updated_at = now() WHERE id = $1",
-                )
-                .bind(check_id)
-                .bind(err.to_string())
-                .execute(pool)
-                .await;
-            }
-        }
+            .await;
+        let _ = qu::finish_usage_check(pool, check.claim_id, retry_after).await;
     }
 }
 
-/// Expires idle chats in DB and asks owning runner nodes to remove ended workspaces.
+/// Finds ended runs with leftover workspace volumes and asks connected nodes to clean them up.
 async fn tick_workspace_cleanup_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
-    let rows: Vec<(Uuid, Uuid, Option<String>)> = match sqlx::query_as(
-        "SELECT id, workspace_id, assigned_node_id \
-         FROM runs \
-         WHERE state IN ('completed', 'failed', 'stopped') \
-           AND workspace_cleaned_at IS NULL \
-           AND ended_at < now() - interval '1 hour' \
-         ORDER BY ended_at ASC LIMIT 8",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
+    let Ok(run_ids) = qr::ended_runs_with_workspace(pool, &[]).await else {
+        return;
     };
-
-    for (run_id, ws_id, assigned_node) in rows {
+    for run_id in run_ids.into_iter().take(8) {
+        let Ok(Some((workspace_id, assigned_node_id))) =
+            sqlx::query_as::<_, (Uuid, Option<String>)>(
+                "SELECT workspace_id, assigned_node_id FROM runs WHERE id = $1",
+            )
+            .bind(run_id)
+            .fetch_optional(pool)
+            .await
+        else {
+            continue;
+        };
         let req = NodeJobRequest {
             job_id: format!("cleanup-{run_id}"),
-            workspace_id: ws_id.to_string(),
+            workspace_id: workspace_id.to_string(),
             kind: NodeJobKind::WorkspaceCleanup,
             payload: json!({ "run_id": run_id.to_string() }),
             secrets: BTreeMap::new(),
         };
-        let res = match assigned_node.as_deref().filter(|s| !s.is_empty()) {
+        let res = match assigned_node_id.as_deref().filter(|s| !s.is_empty()) {
             Some(node_id) => {
                 node_jobs
                     .dispatch_to_node(node_id, req, None, Duration::from_secs(30))
@@ -607,17 +459,12 @@ async fn tick_workspace_cleanup_via_node(pool: &PgPool, node_jobs: &NodeJobDispa
             }
             None => {
                 node_jobs
-                    .dispatch(ws_id, req, None, Duration::from_secs(30))
+                    .dispatch(workspace_id, req, None, Duration::from_secs(30))
                     .await
             }
         };
         if matches!(res, Ok(r) if r.ok) {
-            let _ = sqlx::query(
-                "UPDATE runs SET workspace_cleaned_at = now(), updated_at = now() WHERE id = $1",
-            )
-            .bind(run_id)
-            .execute(pool)
-            .await;
+            let _ = qr::set_run_workspace(pool, run_id, None).await;
         }
     }
 }
