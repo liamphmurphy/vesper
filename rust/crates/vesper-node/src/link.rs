@@ -30,8 +30,8 @@ use url::Url;
 use vesper_proto::runner_node::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats,
     NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
-    ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobRequest,
-    TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
+    ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent,
+    TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -586,6 +586,7 @@ enum InternalMsg {
         lease_id: String,
         result: Result<TurnSettlement, NodeError>,
     },
+    JobEvent(TurnJobEvent),
     JobResult(TurnJobResult),
     TunnelText(ClientFrame),
     TunnelBinary(Vec<u8>),
@@ -1214,7 +1215,25 @@ impl NodeLinkClient {
         });
 
         tokio::spawn(async move {
-            let res = executor.execute_turn_job(req, job_cancel).await;
+            let (job_ev_tx, mut job_ev_rx) = mpsc::unbounded_channel::<RunnerTurnEvent>();
+            let job_id = req.job_id.clone();
+            let run_id = req.run_id.clone();
+            let kind = req.kind;
+            let ev_forwarder = {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    while let Some(event) = job_ev_rx.recv().await {
+                        let _ = tx.send(InternalMsg::JobEvent(TurnJobEvent {
+                            job_id: job_id.clone(),
+                            run_id: run_id.clone(),
+                            kind,
+                            event,
+                        }));
+                    }
+                })
+            };
+            let res = executor.execute_turn_job(req, job_cancel, job_ev_tx).await;
+            let _ = ev_forwarder.await;
             cancel_watcher.abort();
             let _ = tx.send(InternalMsg::JobResult(res));
         });
@@ -1374,6 +1393,7 @@ fn drain_offline_internal_msgs(
             } => {
                 state.enqueue_turn_settlement(turn_id, run_id, lease_id, result);
             }
+            InternalMsg::JobEvent(_) => {}
             InternalMsg::JobResult(res) => {
                 state
                     .pending_settlements
@@ -1414,6 +1434,9 @@ where
         } => {
             state.enqueue_turn_settlement(turn_id, run_id, lease_id, result);
             flush_pending_settlements(ws_write, state).await
+        }
+        InternalMsg::JobEvent(ev) => {
+            send_client_frame(ws_write, &ClientFrame::TurnJobEvent(ev)).await
         }
         InternalMsg::JobResult(res) => {
             state

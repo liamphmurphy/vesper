@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -60,7 +60,7 @@ use vesper_runner::store::skill_mining::{
     MAX_PENDING_AUTO_MINED, ProposeRequest, SkillMiningStore, build_extraction_prompt,
     fingerprint_of, parse_extraction_response,
 };
-use vesper_runner::store::subagent_jobs::claim_next_subagent_job;
+use vesper_runner::store::subagent_jobs::{claim_next_subagent_job, subagent_lifecycle_payload};
 use vesper_runner::store::{
     chat as qc, chat_suggestions as qcs, mail as qmail, repositories as qrepo, runner as qr,
     runs as qruns,
@@ -1553,7 +1553,7 @@ async fn dispatch_mid_turn_jobs(
                 payload: json!({
                     "prompt": job.prompt,
                     "backend": backend,
-                    "model": model,
+                    "model": model.clone(),
                     "effort": effort,
                     "isolated": job.isolated,
                     "mcp_url": mcp_url,
@@ -1577,6 +1577,15 @@ async fn dispatch_mid_turn_jobs(
                 .await;
                 break;
             }
+            let started_at = job.started_at.unwrap_or_else(Utc::now);
+            let queued_ms = (started_at - job.created_at).num_milliseconds().max(0);
+            let mut pl = subagent_lifecycle_payload(&job, "subagent_started", model.as_deref());
+            pl.insert("queued_ms".into(), json!(queued_ms));
+            pl.insert(
+                "started_at".into(),
+                json!(started_at.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+            );
+            let _ = qruns::add_run_event(pool, run_id, "lifecycle", &Value::Object(pl)).await;
         }
     }
 
@@ -4448,6 +4457,41 @@ mod tests {
             }
             other => panic!("expected TurnJobRequest, got {other:?}"),
         }
+
+        // Dispatching a subagent job onto a runner node must emit a `subagent_started`
+        // lifecycle event so the chat UI transitions the lane out of `queued`.
+        let started_events: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT type, payload FROM run_events WHERE run_id = $1 ORDER BY seq ASC",
+        )
+        .bind(parent_run_id)
+        .fetch_all(&pool)
+        .await
+        .expect("list run_events");
+        let started = started_events
+            .iter()
+            .find(|(typ, pl)| {
+                typ == "lifecycle"
+                    && pl.get("state").and_then(Value::as_str) == Some("subagent_started")
+                    && pl.get("subagent_id").and_then(Value::as_str)
+                        == Some(sub_job.id.to_string().as_str())
+            })
+            .expect("expected subagent_started lifecycle event in run_events");
+        assert_eq!(
+            started.1.get("subagent").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            started.1.get("subagent_role").and_then(Value::as_str),
+            Some("Codebase Explorer")
+        );
+        assert_eq!(
+            started.1.get("subagent_tier").and_then(Value::as_str),
+            Some("fast")
+        );
+        assert_eq!(
+            started.1.get("isolated").and_then(Value::as_bool),
+            Some(true)
+        );
 
         bg_cancel.cancel();
         workers.stop().await;

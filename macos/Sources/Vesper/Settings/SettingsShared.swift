@@ -110,10 +110,13 @@ struct SettingsCard<Trailing: View, Content: View>: View {
                             Text(title).font(.headline)
                         }
                         if let subtitle {
-                            Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                            Text(subtitle)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     trailing()
                 }
             }

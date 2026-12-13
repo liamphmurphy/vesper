@@ -1,7 +1,7 @@
 import SwiftUI
 import VesperCore
 
-private enum PersonaDetailTab: String, CaseIterable, Identifiable {
+enum PersonaDetailTab: String, CaseIterable, Identifiable {
     case profile = "Profile"
     case model = "Model"
     case capabilities = "Capabilities"
@@ -14,13 +14,19 @@ struct SettingsPersonasPane: View {
     let aux: AuxWindows
     @Bindable var navigation: SettingsNavigation
 
-    @State private var detailTab: PersonaDetailTab = .profile
+    @State private var detailTab: PersonaDetailTab
     @State private var showingNewSheet = false
     @State private var newName = ""
     @State private var newInstructions = ""
     @State private var newTone: API.PersonaTone = .neutral
     @State private var creating = false
     @State private var errorMessage: String?
+
+    init(aux: AuxWindows, navigation: SettingsNavigation, initialTab: PersonaDetailTab = .profile) {
+        self.aux = aux
+        self.navigation = navigation
+        _detailTab = State(initialValue: initialTab)
+    }
 
     private var store: QueryStore? { aux.store }
 
@@ -37,8 +43,9 @@ struct SettingsPersonasPane: View {
                     Text("Custom assistants, models, tools, and capabilities.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 8)
 
                 Button("New Persona") {
                     newName = ""
@@ -88,7 +95,7 @@ struct SettingsPersonasPane: View {
                         .tag(persona.id)
                         .padding(.vertical, 2)
                     }
-                    .frame(minWidth: 210, idealWidth: 240, maxWidth: 280)
+                    .frame(minWidth: 180, idealWidth: 215, maxWidth: 260)
 
                     Group {
                         if let persona = selected {
@@ -111,7 +118,9 @@ struct SettingsPersonasPane: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             } else if entry?.isFetching == true {
                 VStack {
                     ProgressView("Loading personas…")
@@ -260,42 +269,50 @@ private struct PersonaDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    SettingsAvatarView(
-                        avatarURL: persona.avatarUrl,
-                        initials: PersonaUIHelpers.initial(for: persona.name),
-                        colorHex: persona.color,
-                        size: 48
-                    )
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(persona.name).font(.title3.weight(.semibold))
-                            if persona.isDefault {
-                                SettingsBadge(label: "Default", tone: .done)
-                            }
-                        }
-                        HStack(spacing: 8) {
-                            Text("\(persona.chatCount) chats").font(.caption).foregroundStyle(.secondary)
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        personaHeaderIdentity
+                        Spacer(minLength: 8)
+                        personaHeaderActions
                     }
-                    Spacer()
-                    Button("Start Chat") { startChat() }
-                        .disabled(busy)
-                    if !persona.isDefault {
-                        Button("Set Default") { setDefault() }
-                            .disabled(busy)
+                    VStack(alignment: .leading, spacing: 10) {
+                        personaHeaderIdentity
+                        personaHeaderActions
                     }
-                    Button("Delete") { deletePersona() }
-                        .foregroundStyle(.red)
-                        .disabled(busy)
                 }
 
-                Picker("Section", selection: $detailTab) {
-                    ForEach(PersonaDetailTab.allCases) { t in
-                        Text(t.rawValue).tag(t)
+                ViewThatFits(in: .horizontal) {
+                    Picker("Section", selection: $detailTab) {
+                        ForEach(PersonaDetailTab.allCases) { t in
+                            Text(t.rawValue).tag(t)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+
+                    FlowLayout(spacing: 6) {
+                        ForEach(PersonaDetailTab.allCases) { t in
+                            Button {
+                                detailTab = t
+                            } label: {
+                                Text(t.rawValue)
+                                    .font(.callout.weight(detailTab == t ? .semibold : .regular))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        detailTab == t ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: detailTab == t ? 0 : 0.5)
+                                    )
+                                    .foregroundStyle(detailTab == t ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
 
                 if let errorMessage {
                     SettingsBanner(tone: .blocked, title: "Couldn't save persona", message: errorMessage) {
@@ -317,7 +334,9 @@ private struct PersonaDetailView: View {
                 }
             }
             .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { sync(from: persona) }
         .onChange(of: persona) { _, next in
             if loadedId != next.id || loadedRevision != next.revision {
@@ -326,14 +345,58 @@ private struct PersonaDetailView: View {
         }
     }
 
+    @ViewBuilder private var personaHeaderIdentity: some View {
+        HStack(spacing: 12) {
+            SettingsAvatarView(
+                avatarURL: persona.avatarUrl,
+                initials: PersonaUIHelpers.initial(for: persona.name),
+                colorHex: persona.color,
+                size: 48
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(persona.name)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if persona.isDefault {
+                        SettingsBadge(label: "Default", tone: .done)
+                    }
+                }
+                Text("\(persona.chatCount) chats")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var personaHeaderActions: some View {
+        HStack(spacing: 8) {
+            Button("Start Chat") { startChat() }
+                .disabled(busy)
+            if !persona.isDefault {
+                Button("Set Default") { setDefault() }
+                    .disabled(busy)
+            }
+            Button("Delete") { deletePersona() }
+                .foregroundStyle(.red)
+                .disabled(busy)
+        }
+    }
+
     @ViewBuilder private var profileTab: some View {
         SettingsCard("Avatar & Identity") {
-            HStack(spacing: 12) {
-                Button("Upload Photo…") { uploadAvatar() }.disabled(busy)
-                if persona.avatarUrl != nil {
-                    Button("Remove Photo") { removeAvatar() }.disabled(busy)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Button("Upload Photo…") { uploadAvatar() }.disabled(busy)
+                    if persona.avatarUrl != nil {
+                        Button("Remove Photo") { removeAvatar() }.disabled(busy)
+                    }
                 }
-                Text(PersonaUIHelpers.avatarHint).font(.caption).foregroundStyle(.secondary)
+                Text(PersonaUIHelpers.avatarHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             TextField("Name (up to \(PersonaUIHelpers.nameMax) chars)", text: $name)
@@ -344,11 +407,14 @@ private struct PersonaDetailView: View {
                 }
             }
             if let toneInfo = PersonaUIHelpers.tones.first(where: { $0.value == tone }) {
-                Text(toneInfo.hint).font(.caption).foregroundStyle(.secondary)
+                Text(toneInfo.hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Color").font(.subheadline.weight(.medium))
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     ForEach(PersonaUIHelpers.presetColors, id: \.self) { preset in
                         Button {
                             colorHex = preset
@@ -374,16 +440,17 @@ private struct PersonaDetailView: View {
                     Text("Low contrast (\(warning.ratio)). Suggested: \(warning.suggestion)")
                         .font(.caption)
                         .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Toggle("Offer in chat switcher and @ menu", isOn: $inChatList)
-            Toggle(isOn: $suggestFollowups) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Suggest follow-up prompts after replies")
-                    Text("Shows up to 3 clickable next prompts above the composer when useful. Turn off for casual or role-play personas.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Suggest follow-up prompts after replies", isOn: $suggestFollowups)
+                Text("Shows up to 3 clickable next prompts above the composer when useful. Turn off for casual or role-play personas.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 20)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Custom instructions").font(.subheadline.weight(.medium))
@@ -473,13 +540,13 @@ private struct PersonaDetailView: View {
             Text("Capabilities").font(.subheadline.weight(.medium))
             Toggle("Code in repositories (clone, edit, commit branches)", isOn: $capCode)
             Toggle("Generate images", isOn: $capImages)
-            Toggle(isOn: $codeMode) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Code Mode in chats")
-                    Text("Lets it gather many read-only lookups with one short script (run_script), keeping only what it needs.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Code Mode in chats", isOn: $codeMode)
+                Text("Lets it gather many read-only lookups with one short script (run_script), keeping only what it needs.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 20)
             }
             if capImages {
                 Picker("Image engine", selection: $capImageEngine) {
@@ -499,7 +566,7 @@ private struct PersonaDetailView: View {
             Text("Repository favorites").font(.subheadline.weight(.medium))
             ForEach(repos, id: \.self) { url in
                 HStack {
-                    Text(url).font(.caption.monospaced()).lineLimit(1)
+                    Text(url).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Button("Remove") { repos.removeAll { $0 == url } }
                         .buttonStyle(.borderless)
@@ -582,8 +649,8 @@ private struct PersonaDetailView: View {
                 Text("Nix package installation")
                     .font(.subheadline.weight(.medium))
                 Picker("Nix package installation", selection: $vmNixPolicy) {
-                    Text("Ask before installing").tag(API.PersonaNixPolicy.ask)
-                    Text("Auto-allow pinned Nix").tag(API.PersonaNixPolicy.auto)
+                    Text("Ask").tag(API.PersonaNixPolicy.ask)
+                    Text("Auto-allow").tag(API.PersonaNixPolicy.auto)
                     Text("Disabled").tag(API.PersonaNixPolicy.disabled)
                 }
                 .labelsHidden()
@@ -591,6 +658,7 @@ private struct PersonaDetailView: View {
                 Text(nixPolicyFootnote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
@@ -632,6 +700,7 @@ private struct PersonaDetailView: View {
                 Text("Automatically available in \(persona.name)\u{2019}s microVMs from Vesper\u{2019}s pinned nixpkgs cache without prompting.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if !vmPreinstalledPackages.isEmpty {
                     FlowLayout(spacing: 6) {
@@ -711,9 +780,12 @@ private struct PersonaDetailView: View {
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.callout.weight(.medium))
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+            Spacer(minLength: 8)
             Picker(title, selection: selection) {
                 Text("Off").tag(API.PersonaVMCapMode.off)
                 Text("Ask").tag(API.PersonaVMCapMode.ask)
@@ -721,7 +793,7 @@ private struct PersonaDetailView: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 170)
+            .frame(width: 156)
         }
     }
 
@@ -750,20 +822,39 @@ private struct PersonaDetailView: View {
             subtitle: "Check-listable hard gates enforced for \(persona.name) on request_push and independently in a credential-free runner workspace. Spaces can also set a Space-level floor that personas can tighten, never weaken. Stack commands resolve from repo overrides → base-branch .vesper/gates.yaml → auto-inference."
         ) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Picker("Preset", selection: Binding(
-                        get: { detectedGatePreset() },
-                        set: { applyGatePreset($0) }
-                    )) {
-                        Text("Off").tag(API.PRGatePreset.off)
-                        Text("Fast").tag(API.PRGatePreset.fast)
-                        Text("Standard").tag(API.PRGatePreset.standard)
-                        Text("Strict").tag(API.PRGatePreset.strict)
-                        if detectedGatePreset() == .custom {
-                            Text("Custom").tag(API.PRGatePreset.custom)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Preset").font(.subheadline.weight(.medium))
+                    ViewThatFits(in: .horizontal) {
+                        Picker("Preset", selection: Binding(
+                            get: { detectedGatePreset() },
+                            set: { applyGatePreset($0) }
+                        )) {
+                            Text("Off").tag(API.PRGatePreset.off)
+                            Text("Fast").tag(API.PRGatePreset.fast)
+                            Text("Standard").tag(API.PRGatePreset.standard)
+                            Text("Strict").tag(API.PRGatePreset.strict)
+                            if detectedGatePreset() == .custom {
+                                Text("Custom").tag(API.PRGatePreset.custom)
+                            }
                         }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+
+                        Picker("Preset", selection: Binding(
+                            get: { detectedGatePreset() },
+                            set: { applyGatePreset($0) }
+                        )) {
+                            Text("Off").tag(API.PRGatePreset.off)
+                            Text("Fast").tag(API.PRGatePreset.fast)
+                            Text("Standard").tag(API.PRGatePreset.standard)
+                            Text("Strict").tag(API.PRGatePreset.strict)
+                            if detectedGatePreset() == .custom {
+                                Text("Custom").tag(API.PRGatePreset.custom)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
                     }
-                    .pickerStyle(.segmented)
                 }
 
                 // Live strictness meter
@@ -836,10 +927,11 @@ private struct PersonaDetailView: View {
                     }
                 }
 
+                Text("Tip: Ask \(persona.name) in chat to inspect a repo (`infer_repo_gates`) and draft `.vesper/gates.yaml`.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Text("Tip: Ask \(persona.name) in chat to inspect a repo (`infer_repo_gates`) and draft `.vesper/gates.yaml`.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     Spacer()
                     Button(busy ? "Saving…" : "Save PR Gates") {
                         patchPersona(API.PersonaPatch(
@@ -974,7 +1066,11 @@ private struct PersonaDetailView: View {
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(c.name).font(.callout.weight(.medium))
-                                Text("\(c.tools.count) tools · \(c.url)").font(.caption).foregroundStyle(.secondary)
+                                Text("\(c.tools.count) tools · \(c.url)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                         }
                         Spacer()
@@ -1002,7 +1098,10 @@ private struct PersonaDetailView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(m.title).font(.callout.weight(.medium))
                             if !m.summary.isEmpty {
-                                Text(m.summary).font(.caption).foregroundStyle(.secondary)
+                                Text(m.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.vertical, 3)
