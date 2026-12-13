@@ -1599,10 +1599,11 @@ struct ChatLiveActivityCardView: View {
             return raw.prefix(1).uppercased() + raw.dropFirst() + "…"
         }()
 
-        let positiveNotices = activity.runnerNotices.filter { $0.tone == .positive }
+        // Positive runner notices ("Postgres ready") stay off the card; only warnings and
+        // failures surface, as banners (`ChatRunnerNoticeBannersView`).
         let draftPRNum = (activity.prGateLive ?? activity.prGateStaging)?.draftPRNumber
         let draftPRUrl = (activity.prGateLive ?? activity.prGateStaging)?.draftPRURL
-        let hasEnvChips = !positiveNotices.isEmpty || (draftPRNum != nil && (draftPRUrl?.isEmpty == false))
+        let hasEnvChips = draftPRNum != nil && (draftPRUrl?.isEmpty == false)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -1637,7 +1638,6 @@ struct ChatLiveActivityCardView: View {
 
             if !isStopping, hasEnvChips {
                 ChatRunnerEnvChipsRow(
-                    notices: positiveNotices,
                     draftPRNumber: draftPRNum,
                     draftPRURL: draftPRUrl,
                     onOpenDraftPR: { context.openExternal($0) }
@@ -1786,39 +1786,20 @@ struct ChatLiveActivityCardView: View {
 
 // MARK: - Runner Environment Chips & Inline Notices
 
-/// Compact positive environment chips inside the live cockpit telemetry pane
-/// (e.g. `Postgres ready`, clickable `Draft PR #820 backed up`).
+/// Compact environment chips inside the live cockpit telemetry pane
+/// (e.g. clickable `Draft PR #820 backed up`).
 private struct ChatRunnerEnvChipsRow: View {
     @Environment(\.vesperTheme) private var theme
 
-    let notices: [ChatRunnerNotice]
     let draftPRNumber: Int?
     let draftPRURL: String?
     let onOpenDraftPR: (String) -> Void
 
     var body: some View {
         let p = theme.palette
-        let done = theme.swiftUIColor("state-done", fallback: .green)
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
-                ForEach(notices) { notice in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(done)
-                            .frame(width: 5, height: 5)
-                        Text(notice.title)
-                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                            .foregroundStyle(p.secondaryText)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
-                    .background(done.opacity(theme.mode == .dark ? 0.12 : 0.08), in: Capsule())
-                    .overlay(Capsule().stroke(done.opacity(0.24), lineWidth: 0.75))
-                    .help(notice.detail ?? notice.title)
-                }
-
                 if let num = draftPRNumber, num > 0, let url = draftPRURL, !url.isEmpty {
                     Button {
                         onOpenDraftPR(url)
