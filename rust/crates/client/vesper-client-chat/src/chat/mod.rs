@@ -11,6 +11,7 @@ pub mod context_meter;
 pub mod debug_export;
 pub mod dock_chats;
 pub mod entity_ref;
+pub mod execution_display;
 pub mod followup;
 pub mod inspector;
 pub mod keyboard_export;
