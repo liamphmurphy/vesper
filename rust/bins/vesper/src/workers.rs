@@ -75,6 +75,13 @@ const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const NODE_TURN_CLAIM_TTL_SECS: i64 = 90;
+
+/// Claims expiring before this are renewed; later ones are left alone so a
+/// renewal (which notifies `run.updated` and wakes the dispatcher) happens
+/// about once per half TTL instead of on every dispatch tick.
+fn renew_before(now: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+    now + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS / 2)
+}
 const CHAT_GC_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const LISTEN_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const LISTEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -1243,7 +1250,15 @@ async fn dispatch_node_work_once(
         if cancel.is_cancelled() {
             return;
         }
-        promote_queued_runs_via_scheduler(pool, ws_id, &connected, &excluded_run_ids, cancel).await;
+        promote_queued_runs_via_scheduler(
+            pool,
+            ws_id,
+            &connected,
+            &excluded_run_ids,
+            local_leases.as_deref(),
+            cancel,
+        )
+        .await;
     }
 
     dispatch_turns_via_scheduler(
@@ -1301,12 +1316,15 @@ async fn dispatch_local_lease_turns(
                 .filter_map(|t| Uuid::parse_str(t.trim()).ok())
                 .collect();
             if !active_uuids.is_empty() {
+                // Renewed once past half its TTL, as `renew_leased_turn_claims`.
                 let _ = sqlx::query(
                     "UPDATE run_turns SET execution_expires_at = $2 \
-                     WHERE id = ANY($1::uuid[]) AND status = 'running'",
+                     WHERE id = ANY($1::uuid[]) AND status = 'running' \
+                       AND (execution_expires_at IS NULL OR execution_expires_at < $3)",
                 )
                 .bind(&active_uuids)
                 .bind(renew_expires)
+                .bind(renew_before(Utc::now()))
                 .execute(pool)
                 .await;
             }
@@ -3004,10 +3022,15 @@ async fn promote_queued_runs_via_scheduler(
     workspace_id: Uuid,
     connected: &[ConnectedNodeSnapshot],
     excluded_run_ids: &[Uuid],
+    local_leases: Option<&LocalLeaseCoordinator>,
     cancel: &CancellationToken,
 ) {
-    let candidates: Vec<(Uuid, String, Value)> = sqlx::query_as(
-        "SELECT r.id, r.harness, r.resolved_spec \
+    // The chat is read with the run: `excluded_run_ids` was built at the start
+    // of the tick, before a chat message committed later in it may have
+    // queued this run, so a leased chat's run must be caught here too.
+    let candidates: Vec<(Uuid, String, Value, Option<Uuid>)> = sqlx::query_as(
+        "SELECT r.id, r.harness, r.resolved_spec, \
+                (SELECT c.id FROM chat_sessions c WHERE c.current_run_id = r.id LIMIT 1) \
          FROM runs r \
          WHERE r.workspace_id = $1 \
            AND r.state = 'queued' \
@@ -3029,11 +3052,16 @@ async fn promote_queued_runs_via_scheduler(
     .await
     .unwrap_or_default();
 
-    for (run_id, harness, resolved_spec) in candidates {
+    for (run_id, harness, resolved_spec, chat_id) in candidates {
         if cancel.is_cancelled() {
             return;
         }
         if excluded_run_ids.contains(&run_id) {
+            continue;
+        }
+        if let (Some(ll), Some(chat_id)) = (local_leases, chat_id)
+            && ll.snapshot(chat_id).is_some()
+        {
             continue;
         }
         let allowed_for_harness: Vec<String> = connected
@@ -3108,20 +3136,32 @@ async fn renew_leased_turn_claims(pool: &PgPool, leases: &NodeLeaseCoordinator) 
     if uuids.is_empty() {
         return;
     }
-    let expires_at = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
+    let now = Utc::now();
+    let expires_at = now + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
     // A leased turn already flipped back to pending is still running on the
     // node: restore it. It needs a token, or `requeue_interrupted` treats it
     // as an unowned row and requeues it again.
+    //
+    // A healthy claim is only renewed once past half its TTL. Every write to
+    // `run_turns` notifies `run.updated`, which wakes this dispatcher, so
+    // renewing on every tick kept it spinning while any node held a turn.
     let _ = sqlx::query(
         "UPDATE run_turns \
          SET status = 'running', \
              process_started_at = coalesce(process_started_at, now()), \
              execution_token = coalesce(execution_token, uuid_v7()), \
              execution_expires_at = $2 \
-         WHERE id = ANY($1::uuid[]) AND status IN ('running', 'pending')",
+         WHERE id = ANY($1::uuid[]) \
+           AND (status = 'pending' \
+                OR (status = 'running' \
+                    AND (execution_token IS NULL \
+                         OR process_started_at IS NULL \
+                         OR execution_expires_at IS NULL \
+                         OR execution_expires_at < $3)))",
     )
     .bind(&uuids)
     .bind(expires_at)
+    .bind(renew_before(now))
     .execute(pool)
     .await;
 }
@@ -4472,23 +4512,30 @@ mod tests {
         }
 
         // Dispatching a subagent job onto a runner node must emit a `subagent_started`
-        // lifecycle event so the chat UI transitions the lane out of `queued`.
-        let started_events: Vec<(String, Value)> = sqlx::query_as(
-            "SELECT type, payload FROM run_events WHERE run_id = $1 ORDER BY seq ASC",
-        )
-        .bind(parent_run_id)
-        .fetch_all(&pool)
+        // lifecycle event so the chat UI transitions the lane out of `queued`. The
+        // dispatcher records it just after the frame is sent, so wait for it.
+        let started = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let events: Vec<(String, Value)> = sqlx::query_as(
+                    "SELECT type, payload FROM run_events WHERE run_id = $1 ORDER BY seq ASC",
+                )
+                .bind(parent_run_id)
+                .fetch_all(&pool)
+                .await
+                .expect("list run_events");
+                if let Some(found) = events.into_iter().find(|(typ, pl)| {
+                    typ == "lifecycle"
+                        && pl.get("state").and_then(Value::as_str) == Some("subagent_started")
+                        && pl.get("subagent_id").and_then(Value::as_str)
+                            == Some(sub_job.id.to_string().as_str())
+                }) {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
         .await
-        .expect("list run_events");
-        let started = started_events
-            .iter()
-            .find(|(typ, pl)| {
-                typ == "lifecycle"
-                    && pl.get("state").and_then(Value::as_str) == Some("subagent_started")
-                    && pl.get("subagent_id").and_then(Value::as_str)
-                        == Some(sub_job.id.to_string().as_str())
-            })
-            .expect("expected subagent_started lifecycle event in run_events");
+        .expect("expected subagent_started lifecycle event in run_events");
         assert_eq!(
             started.1.get("subagent").and_then(Value::as_bool),
             Some(true)
