@@ -297,7 +297,7 @@ pub fn remove_host_tool_allows(allows: &Value, labels: &[String], clear: bool) -
                         s("program"),
                         s("subcommand"),
                     );
-                    !labels.iter().any(|l| *l == label)
+                    !labels.contains(&label)
                 })
                 .cloned()
                 .collect()

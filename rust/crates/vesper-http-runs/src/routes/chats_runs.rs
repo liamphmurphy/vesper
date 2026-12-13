@@ -35,7 +35,7 @@ use vesper_runner::personas::service::{
     DEFAULT_COLOR as DEFAULT_PERSONA_COLOR, Owner, Service as PersonaService,
 };
 use vesper_runner::personas::store::Persona;
-use vesper_runner::policy::tool::{host_allow_key, host_command_kind};
+use vesper_runner::policy::tool::{host_allow_key, host_approval_kind};
 use vesper_runner::runs::attachments::{
     CHAT_ATTACHMENT_ZIP_TYPE, chat_attachment_key, chat_attachment_name, chat_upload_type,
     check_chat_attachment_quota,
@@ -2198,7 +2198,7 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
     } else {
         None
     };
-    let (command_kind, allow_in_chat_label) = tool_call_host_labels(&detail);
+    let (command_kind, allow_in_chat_label) = tool_call_host_labels(&ap.action_summary, &detail);
     let agent = dir
         .agents
         .get(&ap.agent_id)
@@ -2236,9 +2236,9 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
     }
 }
 
-/// A tool-call approval's [`ApprovalDto::command_kind`] and
-/// [`ApprovalDto::allow_in_chat_label`].
-fn tool_call_host_labels(detail: &Value) -> (Option<&'static str>, Option<String>) {
+/// A tool-call approval's [`ApprovalDto::command_kind`] (host approvals
+/// only, as created) and [`ApprovalDto::allow_in_chat_label`].
+fn tool_call_host_labels(summary: &str, detail: &Value) -> (Option<&'static str>, Option<String>) {
     let Some(tool) = detail
         .get("tool_name")
         .and_then(Value::as_str)
@@ -2251,7 +2251,7 @@ fn tool_call_host_labels(detail: &Value) -> (Option<&'static str>, Option<String
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let kind = host_command_kind(tool, &input).as_str();
+    let kind = host_approval_kind(summary).as_str();
     (
         (!kind.is_empty()).then_some(kind),
         host_allow_key(tool, &input).map(|k| k.label()),

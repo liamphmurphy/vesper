@@ -152,6 +152,19 @@ pub fn host_approval_summary(tool: &str, input: &Map<String, Value>) -> String {
     summary
 }
 
+/// The [`HostCommandKind`] a stored approval was created as, read back
+/// from its summary: only host approvals (see [`host_approval_summary`])
+/// install or need `sudo`, so a microVM approval is always ordinary.
+pub fn host_approval_kind(summary: &str) -> HostCommandKind {
+    if summary.starts_with("Install on your Mac: ") {
+        HostCommandKind::Install
+    } else if summary.starts_with("Needs your admin password: ") {
+        HostCommandKind::Sudo
+    } else {
+        HostCommandKind::Ordinary
+    }
+}
+
 /// What the persona hears when the person ran a host `sudo` command
 /// themselves ("I've run it"). The harness never runs it.
 pub fn host_sudo_ran_reason(command: &str) -> String {
@@ -1311,6 +1324,28 @@ mod tests {
         assert_eq!(
             search_result_links("acme", clipped),
             vec!["https://acme.example/first"]
+        );
+    }
+
+    #[test]
+    fn host_summaries_carry_their_kind() {
+        let bash = |cmd: &str| map_of(json!({ "command": cmd }));
+        for (cmd, kind) in [
+            ("brew install jq", HostCommandKind::Install),
+            ("sudo -v", HostCommandKind::Sudo),
+            ("npm test", HostCommandKind::Ordinary),
+        ] {
+            let summary = host_approval_summary("Bash", &bash(cmd));
+            assert_eq!(host_approval_kind(&summary), kind, "{summary}");
+        }
+        assert_eq!(
+            host_approval_summary("Bash", &bash("go install ./cmd/x")),
+            "Install on your Mac: go install ./cmd/x"
+        );
+        // A microVM approval of the same command stays ordinary.
+        assert_eq!(
+            host_approval_kind("Allow Bash for tests:run: brew install jq"),
+            HostCommandKind::Ordinary
         );
     }
 
