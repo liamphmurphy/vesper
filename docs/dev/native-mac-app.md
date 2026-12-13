@@ -141,7 +141,9 @@ validates the request and assembles the document, so that part is tested on Linu
   `VESPER_POSTGRES_BIN_DIR=<Resources>/postgres/bin`, `VESPER_KERNEL_PATH` (if present),
   `VESPER_FONTS_DIR=<Resources>/fonts` (if present), `VESPER_VZ_BIN=<Resources>/bin/vesper-vz`,
   `VESPER_ROOTFS_URL` (packaged builds, if unset), `RUNNER_MAX_CONCURRENT` (from settings, if
-  unset), `VESPER_APP_SIGN_IN_CODE=stdout`; remove `VESPER_NO_SIGNIN`.
+  unset), `RUNNER_MEMORY_MB` (from the "Memory per agent VM" setting, if unset; "Automatic" is a
+  quarter of host RAM clamped to 8–32 GB), `VESPER_APP_SIGN_IN_CODE=stdout`; remove
+  `VESPER_NO_SIGNIN`.
 - Stdout lines: `VESPER_SIGN_IN_CODE=<code>` then `VESPER_READY_URL=<url>` (30 s timeout). Never
   write the code line to the log file.
 - Sign-in: the shell GETs `<url>/api/v1/sign-in?code=<code>` with URLSession, redirects off, takes

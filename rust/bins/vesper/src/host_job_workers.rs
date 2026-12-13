@@ -17,6 +17,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest};
 use vesper_realtime::node_jobs::{NodeJobDispatcher, NodeJobError};
@@ -25,9 +26,12 @@ use vesper_runner::chatmodels::store as qcm;
 use vesper_runner::engine::chat_image_worker::{NodeChatImageRunner, engine_unavailable_reason};
 use vesper_runner::engine::chat_images::{DirectChatImage, IMAGE_FAIL_ERROR};
 use vesper_runner::engine::hold::QUOTA_RESUME_MESSAGE;
+use vesper_runner::engine::prepare::codex_auth_scope;
 use vesper_runner::engine::signin::{SecretStorer, SignInJobs, tick_node_sign_ins};
+use vesper_runner::engine::usage_checks::{node_usage_result, settle_usage_check, usage_precheck};
 use vesper_runner::store::models::ChatImageJob;
 use vesper_runner::store::{runner as qr, runs as qs, vm_deps as qvd};
+use vesper_runner::usage::ProbeError;
 use vesper_runner::usage::store as qu;
 
 /// Dependencies required by the control-plane host job workers.
@@ -36,7 +40,6 @@ pub struct HostJobWorkerDeps {
     pub node_leases: Arc<NodeLeaseCoordinator>,
     pub node_jobs: Arc<NodeJobDispatcher>,
     pub secret_box: Option<Arc<SecretBox>>,
-    pub usage: Option<Arc<vesper_runner::usage::Service>>,
     pub nixpkgs_resolver: Option<Arc<dyn vesper_runner::vmdeps::ChannelResolver>>,
     pub cancel: CancellationToken,
 }
@@ -80,7 +83,6 @@ pub fn spawn_host_job_workers(deps: HostJobWorkerDeps) -> tokio::task::JoinHandl
                         &deps.pool,
                         &deps.node_jobs,
                         deps.secret_box.as_ref(),
-                        deps.usage.as_deref(),
                     )
                     .await;
                 }
@@ -402,50 +404,75 @@ async fn tick_model_listings_via_node(
     }
 }
 
-/// Dispatches queued `harness_usage_checks` onto capable connected nodes.
+/// Dispatches queued `harness_usage_checks` onto capable connected nodes and
+/// saves what they report, as the retired database-backed runner did.
 async fn tick_usage_checks_via_node(
     pool: &PgPool,
     node_jobs: &NodeJobDispatcher,
     secret_box: Option<&Arc<SecretBox>>,
-    _usage_svc: Option<&vesper_runner::usage::Service>,
 ) {
     for _ in 0..2 {
-        let Ok(Some(check)) = qu::claim_usage_check(pool, Some("node-link-control-plane")).await
-        else {
-            break;
+        let check = match qu::claim_usage_check(pool, Some("node-link-control-plane")).await {
+            Ok(Some(check)) => check,
+            Ok(None) => break,
+            Err(err) => {
+                tracing::warn!(%err, "claim usage check");
+                break;
+            }
         };
         let ws_id = check.workspace_id;
-        let mut secrets = BTreeMap::new();
-        if let Some(sb) = secret_box {
-            let secret_svc = vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(sb)));
-            let secret_name = vesper_runner::chatmodels::key_secret(&check.harness);
-            if !secret_name.is_empty()
-                && let Ok(val) = secret_svc.reveal(ws_id, secret_name).await
-                && !val.is_empty()
-            {
-                secrets.insert("login".to_owned(), val);
+        let login = match secret_box {
+            Some(sb) => {
+                vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(sb)))
+                    .reveal(ws_id, vesper_runner::chatmodels::key_secret(&check.harness))
+                    .await
             }
-        }
-        let claim_str = check
-            .claim_id
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| Uuid::now_v7().to_string());
-        let req = NodeJobRequest {
-            job_id: format!("usage-{claim_str}"),
-            workspace_id: ws_id.to_string(),
-            kind: NodeJobKind::UsageCheck,
-            payload: json!({
-                "claim": claim_str,
-                "harness": check.harness,
-                "codex_scope": "",
-            }),
-            secrets,
+            None => Err(AppError::internal("secrets are not configured")),
         };
-        let retry_after = Utc::now() + chrono::Duration::minutes(5);
-        let _ = node_jobs
-            .dispatch(ws_id, req, None, Duration::from_secs(90))
-            .await;
-        let _ = qu::finish_usage_check(pool, check.claim_id, retry_after).await;
+        let result = match usage_precheck(&check.harness, &login) {
+            Some(r) => r,
+            None => {
+                let claim_str = check
+                    .claim_id
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| Uuid::now_v7().to_string());
+                let mut secrets = BTreeMap::new();
+                secrets.insert(
+                    "login".to_owned(),
+                    login.as_deref().unwrap_or_default().to_owned(),
+                );
+                let req = NodeJobRequest {
+                    job_id: format!("usage-{claim_str}"),
+                    workspace_id: ws_id.to_string(),
+                    kind: NodeJobKind::UsageCheck,
+                    payload: json!({
+                        "claim": claim_str,
+                        "harness": check.harness,
+                        "codex_scope": codex_auth_scope(ws_id, None),
+                    }),
+                    secrets,
+                };
+                match node_jobs
+                    .dispatch(ws_id, req, None, Duration::from_secs(90))
+                    .await
+                {
+                    Ok(res) => node_usage_result(
+                        &check.harness,
+                        res.ok,
+                        &res.output,
+                        res.error.as_deref(),
+                        Utc::now(),
+                    ),
+                    Err(err) => Err(ProbeError::Failed(err.to_string())),
+                }
+            }
+        };
+        let login = login.unwrap_or_default();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            settle_usage_check(pool, &check, &login, result),
+        )
+        .await;
     }
 }
 

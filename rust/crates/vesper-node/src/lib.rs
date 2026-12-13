@@ -28,7 +28,7 @@ pub use enroll::{
     load_node_credentials, request_node_drain, validate_node_token, wait_for_node_drained,
 };
 pub use error::NodeError;
-pub use executor::{NodeSandboxMode, SubagentJobPayload, stored_run_event};
+pub use executor::{ContextTracker, NodeSandboxMode, SubagentJobPayload, stored_run_event};
 pub use git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,
     ShadowCheckpointOutcome, SubagentWorktreeMergeOutcome, capture_and_push_shadow_checkpoint,

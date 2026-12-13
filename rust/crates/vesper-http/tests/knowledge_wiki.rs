@@ -774,3 +774,92 @@ async fn wiki_export_zips_pages_and_import_restores_them() {
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn resolve_links_returns_openapi_batch_shape() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+
+    create_page(
+        &app,
+        &cookie,
+        "Guides/Launch Plan",
+        "# Launch Plan\n\n## Checklist\n\nShip it.",
+    )
+    .await;
+    let id = id_of(&pages(&app, &cookie).await, "Guides/Launch Plan");
+
+    // Batch resolve: path, title with alias, section anchor, UUID, duplicate, and missing page.
+    let (st, body) = call(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/knowledge/resolve?ref=Guides%2FLaunch%20Plan&ref=Launch%20Plan%7Cthe%20plan&ref=Guides%2FLaunch%20Plan%23Checklist&ref={id}&ref=Guides%2FLaunch%20Plan&ref=Missing%20Page"
+        ),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    let links = body["links"].as_array().expect("links array");
+    // Duplicate ref is deduplicated, leaving 5 distinct entries in order.
+    assert_eq!(links.len(), 5, "{body}");
+
+    assert_eq!(links[0]["ref"], "Guides/Launch Plan");
+    assert_eq!(links[0]["target"]["kind"], "artifact");
+    assert_eq!(links[0]["target"]["id"], id);
+    assert_eq!(links[0]["target"]["artifact_type"], "note");
+    assert_eq!(links[0]["target"]["href"], "/wiki/Guides/Launch%20Plan");
+
+    assert_eq!(links[1]["ref"], "Launch Plan|the plan");
+    assert_eq!(links[1]["target"]["kind"], "artifact");
+    assert_eq!(links[1]["target"]["id"], id);
+    assert_eq!(links[1]["target"]["href"], "/wiki/Guides/Launch%20Plan");
+
+    assert_eq!(links[2]["ref"], "Guides/Launch Plan#Checklist");
+    assert_eq!(links[2]["target"]["kind"], "section");
+    assert_eq!(links[2]["target"]["id"], id);
+    assert_eq!(links[2]["target"]["anchor"], "checklist");
+    assert_eq!(
+        links[2]["target"]["href"],
+        "/wiki/Guides/Launch%20Plan#checklist"
+    );
+
+    assert_eq!(links[3]["ref"], id);
+    assert_eq!(links[3]["target"]["kind"], "artifact");
+    assert_eq!(links[3]["target"]["id"], id);
+
+    assert_eq!(links[4]["ref"], "Missing Page");
+    assert_eq!(links[4]["target"]["kind"], "unresolved");
+    assert_eq!(links[4]["target"]["title"], "Missing Page");
+    assert!(links[4]["target"].get("href").is_none());
+
+    // Resolved href opens through /knowledge/legacy back to the canonical page URL.
+    let resolved_href = links[0]["target"]["href"].as_str().unwrap();
+    let encoded_href: String =
+        url::form_urlencoded::byte_serialize(resolved_href.as_bytes()).collect();
+    let (st, legacy) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/knowledge/legacy?path={encoded_href}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{legacy}");
+    assert_eq!(legacy["id"], id);
+
+    // Empty ref list returns an empty links array.
+    let (st, empty) = call(
+        &app,
+        Method::GET,
+        "/api/v1/knowledge/resolve",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{empty}");
+    assert_eq!(empty["links"], json!([]));
+}

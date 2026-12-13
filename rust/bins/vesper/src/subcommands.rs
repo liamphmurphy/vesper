@@ -1156,6 +1156,7 @@ impl MicroVmNodeTurnExecutor {
                     cache_read_tokens: u.cached_tokens.unwrap_or(0),
                     cache_write_tokens: 0,
                     cost_usd: u.cost_usd.unwrap_or(0.0),
+                    context_tokens: 0,
                 },
             }),
             EventBody::Error { message } => Some(RunnerTurnEvent::Error { message }),
@@ -1415,10 +1416,10 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
+            // `files` lands in the checkout. The bundle's login files are
+            // home-relative: the backend writes them under the guest's `$HOME`
+            // from the matching auth env vars, so they never go here.
             let mut files: HashMap<String, Vec<u8>> = HashMap::new();
-            for (rel, content) in &cred_bundle.files {
-                files.insert(rel.clone(), content.as_bytes().to_vec());
-            }
             for rule in &ctx.spec.rules_files {
                 files.insert(rule.path.clone(), rule.content.as_bytes().to_vec());
             }
@@ -1666,6 +1667,7 @@ impl MicroVmNodeTurnExecutor {
             let mut argv = turn_wrapper();
             argv.extend(inv.argv);
             let mut parser = adapter.new_parser(&model_str);
+            let mut context = vesper_node::ContextTracker::default();
 
             timer.spawn_started();
             let proc = Backend::start(
@@ -1771,6 +1773,12 @@ impl MicroVmNodeTurnExecutor {
                                         let _ = ctx.event_tx.send(mapped);
                                     }
                                 }
+                                // Only a main turn's context is the chat's.
+                                if !is_subagent
+                                    && let Some(ev) = context.observe(parser.context_tokens())
+                                {
+                                    let _ = ctx.event_tx.send(ev);
+                                }
                             }
                             Ok(None) => break,
                             Err(err) => {
@@ -1808,6 +1816,11 @@ impl MicroVmNodeTurnExecutor {
                 cache_read_tokens: parsed.usage.cached_tokens,
                 cache_write_tokens: 0,
                 cost_usd: parsed.usage.cost_usd,
+                context_tokens: if is_subagent {
+                    0
+                } else {
+                    parsed.usage.context_tokens
+                },
             };
             let error = if timed_out {
                 Some("turn execution timed out".to_string())
@@ -2567,7 +2580,6 @@ async fn run_app_with_db(
     .with_node_jobs(
         Arc::clone(&state.node_jobs),
         Arc::clone(&state.node_leases),
-        state.usage.clone(),
         state.nixpkgs_resolver.clone(),
     );
 

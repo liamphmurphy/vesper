@@ -570,6 +570,7 @@ impl TurnExecutor for GatedMockExecutor {
                     cache_read_tokens: 25,
                     cache_write_tokens: 0,
                     cost_usd: 0.005,
+                    context_tokens: 0,
                 },
                 final_text: "Zero-DB turn settled cleanly.".to_string(),
                 checkpoint_branch: ctx.spec.checkpoint_branch,
@@ -1836,6 +1837,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                             cache_read_tokens: 0,
                             cache_write_tokens: 0,
                             cost_usd: 0.0125,
+                            context_tokens: 0,
                         },
                     })
                     .expect("usage json");
@@ -2598,14 +2600,14 @@ async fn harness_config_is_private_and_login_files_never_follow_repo_symlinks() 
     assert_eq!(mode(&mcp), 0o600);
     assert_eq!(mode(&ws.join(".vesper-run")), 0o700);
 
-    // A repository linking `.claude` to a tracked dir must not receive the
-    // login file, and the error must not carry its content.
+    // A repository linking `.claude` to a tracked dir must not receive a
+    // mirrored credential file, and the error must not carry its content.
     let ws2 = exec.workspace_dir_for_run("run-cfg-2").expect("ws2");
     std::fs::create_dir_all(ws2.join("docs")).expect("mkdir docs");
     std::os::unix::fs::symlink("docs", ws2.join(".claude")).expect("symlink");
     let mut files = BTreeMap::new();
     files.insert(
-        ".claude/.credentials.json".to_string(),
+        ".claude/tool-token.json".to_string(),
         "{\"token\":\"login-secret-abcdefghijkl\"}".to_string(),
     );
     let err = run_command_turn(
@@ -2625,7 +2627,7 @@ async fn harness_config_is_private_and_login_files_never_follow_repo_symlinks() 
     .expect_err("login file behind a symlink must be refused");
     assert!(matches!(err, NodeError::InvalidInput(_)), "{err:?}");
     assert!(!err.to_string().contains("login-secret"));
-    assert!(!ws2.join("docs/.credentials.json").exists());
+    assert!(!ws2.join("docs/tool-token.json").exists());
     // The guard cleaned its scratch copy too.
     let leftovers: Vec<_> = std::fs::read_dir(data_dir.join("scratch"))
         .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
@@ -2634,12 +2636,13 @@ async fn harness_config_is_private_and_login_files_never_follow_repo_symlinks() 
 }
 
 #[test]
-fn shared_workspace_guard_never_deletes_the_turns_login_files() {
+fn shared_workspace_guard_never_deletes_the_turns_credential_files() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).expect("mkdir");
     let scratch = tmp.path().join("scratch");
-    let login = ".claude/.credentials.json";
+    // A workspace-mirrored bundle file (harness login files never are).
+    let login = ".config/tool/token.json";
     let bundle = |content: &str, extra: bool| {
         let mut files = BTreeMap::new();
         files.insert(login.to_string(), content.to_string());
@@ -2835,4 +2838,73 @@ fn executor_startup_sweeps_stale_credential_scratch_dirs() {
     let _exec = command_executor(tmp.path(), "true");
     assert!(!tmp.path().join("scratch/turn-creds-crashed").exists());
     assert!(keep.is_dir());
+}
+
+#[test]
+fn context_tracker_reports_only_changed_sizes() {
+    let mut t = crate::ContextTracker::default();
+    assert!(t.observe(0).is_none(), "no request yet");
+    let Some(RunnerTurnEvent::Usage { usage }) = t.observe(1_200) else {
+        panic!("a first size is reported");
+    };
+    assert_eq!(usage.context_tokens, 1_200);
+    assert_eq!(usage.input_tokens, 0, "a context report carries no usage");
+    assert!(
+        t.observe(1_200).is_none(),
+        "an unchanged size is not resent"
+    );
+    assert!(t.observe(0).is_none(), "an unknown size keeps the last one");
+    assert_eq!(t.last(), 1_200);
+    assert!(t.observe(900).is_some(), "a compacted context is reported");
+    assert_eq!(t.last(), 900);
+}
+
+// A harness login file in the bundle is home-relative: it stays in the
+// scratch directory and never lands in the checkout, while other bundle
+// files are still mirrored into the workspace.
+#[test]
+fn materialize_for_workspace_never_writes_login_files_into_workspace() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).expect("mkdir workspace");
+
+    let mut files = BTreeMap::new();
+    for login in vesper_harness::login_files::HARNESS_LOGIN_FILES {
+        files.insert((*login).to_string(), "{\"token\":\"live\"}".to_string());
+    }
+    files.insert(
+        ".vesper-run/auth/profile.json".to_string(),
+        "{\"k\":1}".to_string(),
+    );
+    let bundle = PreparedCredentialBundle {
+        files,
+        ..PreparedCredentialBundle::default()
+    };
+
+    let guard = ZeroizingCredentialGuard::materialize_for_workspace(
+        &tmp.path().join("scratch"),
+        Some(&ws_dir),
+        &BTreeMap::new(),
+        bundle,
+    )
+    .expect("materialize credentials");
+
+    for login in vesper_harness::login_files::HARNESS_LOGIN_FILES {
+        assert!(
+            !ws_dir.join(login).exists(),
+            "{login} must not be written into the workspace"
+        );
+        assert!(
+            guard.scratch_dir().join("files").join(login).exists(),
+            "{login} must still be materialized in scratch"
+        );
+    }
+    assert!(ws_dir.join(".vesper-run/auth/profile.json").exists());
+    assert!(
+        guard
+            .materialized_files()
+            .iter()
+            .all(|p| !p.starts_with(&ws_dir) || p.ends_with(".vesper-run/auth/profile.json")),
+        "only non-login files may be tracked in the workspace"
+    );
 }

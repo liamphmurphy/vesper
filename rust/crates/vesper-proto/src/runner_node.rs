@@ -52,6 +52,16 @@ pub struct RunnerTurnUsage {
     pub cache_write_tokens: i64,
     #[serde(default)]
     pub cost_usd: f64,
+    /// The prompt size of the turn's latest model request: what the chat's
+    /// context meter and auto-rollover read. 0 when unknown. A mid-turn
+    /// [`RunnerTurnEvent::Usage`] carrying only this reports the context as
+    /// it grows; the turn's settlement carries the final value.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub context_tokens: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// A single normalized event emitted during a local turn.
@@ -1125,6 +1135,7 @@ mod tests {
                     cache_read_tokens: 800,
                     cache_write_tokens: 100,
                     cost_usd: 0.014,
+                    context_tokens: 2_100,
                 },
                 final_text: "All checks green.".into(),
                 checkpoint_branch: Some("vesper/checkpoints/run-1".into()),

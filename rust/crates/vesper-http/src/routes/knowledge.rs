@@ -2796,27 +2796,48 @@ async fn link_knowledge_mention(
 async fn resolve_knowledge_ref(
     State(state): State<AppState>,
     ext: Extensions,
-    Query(q): Query<HashMap<String, String>>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let target = q
-        .get("ref")
-        .or_else(|| q.get("q"))
-        .map(String::as_str)
-        .unwrap_or("");
+    let mut seen = std::collections::HashSet::new();
+    let mut refs: Vec<String> = Vec::new();
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        if k == "ref" && !v.is_empty() && seen.insert(v.to_string()) {
+            refs.push(v.into_owned());
+            if refs.len() >= 200 {
+                break;
+            }
+        }
+    }
     let mut conn = state
         .pool
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let (r, target_info) =
-        vesper_knowledge::wiki::backlinks::lookup_ref(&mut conn, user.workspace_id, target)
-            .await
-            .map_err(|e| map_err("resolve ref", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ref": { "kind": r.kind, "id": r.id }, "target": target_info }),
-    ))
+    let mut links = Vec::with_capacity(refs.len());
+    for raw_ref in refs {
+        let target = match vesper_knowledge::wiki::backlinks::lookup_ref(
+            &mut conn,
+            user.workspace_id,
+            &raw_ref,
+        )
+        .await
+        {
+            Ok((_, target)) => target,
+            Err(vesper_core::error::AppError::NotFound) => {
+                let parsed = vesper_knowledge::links::parse_ref(&raw_ref);
+                vesper_knowledge::links::Target {
+                    kind: vesper_knowledge::links::KIND_UNRESOLVED.to_owned(),
+                    title: vesper_knowledge::links::trim_kind_prefix(parsed.target.trim())
+                        .to_owned(),
+                    ..Default::default()
+                }
+            }
+            Err(e) => return Err(map_err("resolve ref", e)),
+        };
+        links.push(json!({ "ref": raw_ref, "target": target }));
+    }
+    Ok(json_response(StatusCode::OK, &json!({ "links": links })))
 }
 
 async fn search_knowledge(
