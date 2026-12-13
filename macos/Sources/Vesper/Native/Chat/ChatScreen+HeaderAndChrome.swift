@@ -68,6 +68,8 @@ extension ChatScreen {
                     ChatVMHeaderPillView(response: vmDepsResp, summary: vmPill)
                 }
 
+                ChatExecutionHeaderPill(session: session)
+
                 let chatMiningJobs = context.store.entry(SkillProposalsAPI.listMiningJobs(chatId: session.id, limit: 10)).data?.jobs ?? []
                 let chatPendingSkillProposals = (context.store.entry(SkillProposalsAPI.list(status: "pending")).data?.proposals ?? [])
                     .filter { $0.chatId == session.id }

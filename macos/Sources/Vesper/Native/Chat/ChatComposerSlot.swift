@@ -44,6 +44,15 @@ struct ChatComposerSlot: View {
     var placeholderOverride: String? = nil
 
     var body: some View {
+        VStack(spacing: 0) {
+            if !inline, let chatId {
+                ChatExecutionComposerAccessory(chatId: chatId, onCancelMessage: onCancel)
+            }
+            composer
+        }
+    }
+
+    private var composer: some View {
         ChatComposerView(
             chatId: chatId,
             session: session,

@@ -565,6 +565,8 @@ struct ChatEndedTurnSectionView: View {
     let personaId: String?
     let speakerName: String
     var avatarSize: AppearanceChatAvatarSize? = nil
+    /// The turn ran on the person's machine: a HOST badge follows the speaker name.
+    var isHostRun: Bool = false
 
     var body: some View {
         let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
@@ -589,9 +591,12 @@ struct ChatEndedTurnSectionView: View {
                     preferCharacter: true
                 )
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(speakerName)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(theme.palette.text)
+                    HStack(spacing: 8) {
+                        Text(speakerName)
+                            .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                            .foregroundStyle(theme.palette.text)
+                        if isHostRun { HostBadgeView() }
+                    }
                     ChatFinishedTurnCardView(turn: turn, outcome: ended.outcome, showsThinking: showLiveThinking)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1071,6 +1076,8 @@ struct ChatLiveActivityCardView: View {
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
+
+                    if context.chatExecution(chatId)?.currentBackend == .host { HostBadgeView() }
 
                     HStack(spacing: 4) {
                         ChatPulsingStatusDot(color: stageTint, size: 5, active: !isStopping)
