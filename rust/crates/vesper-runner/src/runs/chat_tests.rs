@@ -339,6 +339,11 @@ fn same_capabilities_ignores_unrelated_edits() {
         same_capabilities(&chat_spec(&base, &code), &chat_spec(&edited, &code)),
         "coding chat: unrelated edits changed the capabilities"
     );
+    assert_eq!(a.budget.max_runtime, DEFAULT_CHAT_MAX_RUNTIME);
+    assert_eq!(
+        chat_spec(&edited, &none).budget.max_runtime,
+        DEFAULT_CHAT_MAX_RUNTIME
+    );
 }
 
 /// wiki:write in a chat is never more than a suggestion, and a persona
