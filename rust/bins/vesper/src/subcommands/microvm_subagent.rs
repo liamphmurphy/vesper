@@ -262,6 +262,7 @@ mod tests {
             cache_read_tokens: 2,
             cache_write_tokens: 0,
             cost_usd: 0.25,
+            context_tokens: 0,
         };
         let plain = result_json("done", &usage, 3, None);
         assert_eq!(plain["result_text"], "done");

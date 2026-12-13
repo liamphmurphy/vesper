@@ -569,6 +569,7 @@ impl TurnExecutor for GatedMockExecutor {
                     cache_read_tokens: 25,
                     cache_write_tokens: 0,
                     cost_usd: 0.005,
+                    context_tokens: 0,
                 },
                 final_text: "Zero-DB turn settled cleanly.".to_string(),
                 checkpoint_branch: ctx.spec.checkpoint_branch,
@@ -1779,6 +1780,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                             cache_read_tokens: 0,
                             cache_write_tokens: 0,
                             cost_usd: 0.0125,
+                            context_tokens: 0,
                         },
                     })
                     .expect("usage json");
@@ -2411,4 +2413,23 @@ async fn shadow_checkpoint_keeps_head_content_of_tracked_login_file() {
     );
     let refs = git_sync(&bare_remote, &["for-each-ref", "refs/vesper"]);
     assert!(refs.contains("tracked-branch"), "{refs}");
+}
+
+#[test]
+fn context_tracker_reports_only_changed_sizes() {
+    let mut t = crate::ContextTracker::default();
+    assert!(t.observe(0).is_none(), "no request yet");
+    let Some(RunnerTurnEvent::Usage { usage }) = t.observe(1_200) else {
+        panic!("a first size is reported");
+    };
+    assert_eq!(usage.context_tokens, 1_200);
+    assert_eq!(usage.input_tokens, 0, "a context report carries no usage");
+    assert!(
+        t.observe(1_200).is_none(),
+        "an unchanged size is not resent"
+    );
+    assert!(t.observe(0).is_none(), "an unknown size keeps the last one");
+    assert_eq!(t.last(), 1_200);
+    assert!(t.observe(900).is_some(), "a compacted context is reported");
+    assert_eq!(t.last(), 900);
 }
