@@ -1626,6 +1626,28 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
+            // A coding chat's review stays live while the turn runs, as the
+            // legacy runner's did; the guard ends the watch on every exit.
+            let review_cancel = ctx.cancel.child_token();
+            let _review_guard = review_cancel.clone().drop_guard();
+            let mut code_review = None;
+            if !is_subagent
+                && !ctx.spec.repo_checkouts.is_empty()
+                && let Some(runner) = &self.runner
+                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
+            {
+                let redact: HashMap<String, String> = sensitive
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (format!("SECRET_{i}"), v.clone()))
+                    .collect();
+                code_review = Some(
+                    runner
+                        .watch_node_turn_code_review(&review_cancel, run_uuid, redact)
+                        .await,
+                );
+            }
+
             let mut argv = turn_wrapper();
             argv.extend(inv.argv);
             let mut parser = adapter.new_parser(&model_str);
@@ -1792,6 +1814,28 @@ impl MicroVmNodeTurnExecutor {
                 && let Some(runner) = &self.runner
                 && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
             {
+                if let Some(review) = code_review.take() {
+                    let changes = runner
+                        .settle_node_turn_code_review(
+                            review,
+                            error.is_some(),
+                            if timed_out { 124 } else { exit_code },
+                        )
+                        .await;
+                    // Stored with the turn's events, for the reply's
+                    // changes when the control plane settles it.
+                    if changes.len() > 2
+                        && let Ok(list) = serde_json::from_slice::<serde_json::Value>(&changes)
+                    {
+                        let _ = ctx.event_tx.send(RunnerTurnEvent::RunEvent {
+                            event_type: "lifecycle".to_string(),
+                            payload: serde_json::json!({
+                                "state": vesper_runner::engine::chat::TURN_CODE_CHANGES_STATE,
+                                "changes": list,
+                            }),
+                        });
+                    }
+                }
                 let cp = runner
                     .checkpoint_live_chat_turn(&ctx.cancel, run_uuid)
                     .await;

@@ -3258,6 +3258,16 @@ mod tests {
                         payload: json!({"id": "c1", "tool": "list_runs", "input": {}}),
                     },
                 ),
+                TurnEventItem::new(
+                    3,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "lifecycle".into(),
+                        payload: json!({
+                            "state": vesper_runner::engine::chat::TURN_CODE_CHANGES_STATE,
+                            "changes": [{"path": "src/lib.rs", "status": "modified"}],
+                        }),
+                    },
+                ),
             ],
         )
         .await;
@@ -3298,6 +3308,18 @@ mod tests {
             bodies,
             ["Let me check what's running.", "Two runs are going."],
             "the opening line stays as its own reply ahead of the answer"
+        );
+        let changes: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT code_changes FROM chat_messages WHERE session_id = $1 AND role = 'assistant' \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(chat.id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            changes.expect("the reply carries the turn's code changes")[0]["path"],
+            "src/lib.rs"
         );
         let ended: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'lifecycle' \

@@ -609,6 +609,11 @@ impl Runner {
     }
 }
 
+/// The `lifecycle` event state carrying a Node Link turn's code changes
+/// (`{"state": …, "changes": [...]}`), stored with its events before it
+/// ends so [`settle_node_chat_turn`] puts them on the reply.
+pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
+
 /// How a Node Link node reported a chat turn's end, for
 /// [`settle_node_chat_turn`].
 #[derive(Debug, Clone, Default)]
@@ -662,9 +667,18 @@ pub async fn settle_node_chat_turn(
     .map_err(db)?;
     let mut opening = super::opening::OpeningLine::default();
     let mut tool_calls = 0i64;
+    let mut changes = Vec::new();
     for (typ, payload) in &events {
         // Subagent lanes are their own activity, not the turn's.
         if payload.get("subagent").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if typ == "lifecycle"
+            && payload.get("state").and_then(Value::as_str) == Some(TURN_CODE_CHANGES_STATE)
+        {
+            if let Some(list) = payload.get("changes") {
+                changes = serde_json::to_vec(list).unwrap_or_default();
+            }
             continue;
         }
         if typ == "tool_call" {
@@ -723,6 +737,7 @@ pub async fn settle_node_chat_turn(
             .log_key
             .or_else(|| Some(format!("runs/{}/turn-{:03}.jsonl", t.run_id, turn_seq))),
         work: ChatTurnCode {
+            changes,
             staged_pushes,
             ..ChatTurnCode::default()
         },
