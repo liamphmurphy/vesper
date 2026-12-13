@@ -3,8 +3,70 @@
 //! run's coordinator fills and drains.
 
 use super::models::SubagentJob;
+use chrono::SecondsFormat;
+use serde_json::{Map, Value, json};
 use sqlx::PgExecutor;
 use uuid::Uuid;
+
+/// Adds a subagent job's identity metadata to a `run_events` payload so
+/// client activity folders attribute the event to the subagent's lane.
+pub fn tag_subagent_event_payload(
+    pl: &mut Map<String, Value>,
+    job: &SubagentJob,
+    model_override: Option<&str>,
+) {
+    pl.insert("subagent".into(), json!(true));
+    pl.insert("subagent_id".into(), json!(job.id.to_string()));
+    pl.insert("subagent_type".into(), json!(job.agent_type));
+    if !job.role.is_empty() {
+        pl.insert("subagent_role".into(), json!(job.role));
+    }
+    if !job.tier.is_empty() {
+        pl.insert("subagent_tier".into(), json!(job.tier));
+    }
+    let effective_model = model_override
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            let trimmed = job.model.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+    if let Some(model) = effective_model {
+        pl.insert("subagent_model".into(), json!(model));
+    }
+    if !job.effort.is_empty() {
+        pl.insert("subagent_effort".into(), json!(job.effort));
+    }
+    if let Some(batch_id) = job.batch_id {
+        pl.insert("batch_id".into(), json!(batch_id.to_string()));
+    }
+}
+
+/// Builds the base `lifecycle` `run_events` payload for a subagent state
+/// transition (`subagent_queued`, `subagent_started`, `subagent_finished`).
+pub fn subagent_lifecycle_payload(
+    job: &SubagentJob,
+    state: &str,
+    model_override: Option<&str>,
+) -> Map<String, Value> {
+    let mut pl = Map::new();
+    pl.insert("state".into(), json!(state));
+    tag_subagent_event_payload(&mut pl, job, model_override);
+    pl.insert(
+        "created_at".into(),
+        json!(job.created_at.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+    );
+    if !job.reason.is_empty() {
+        pl.insert("reason".into(), json!(job.reason));
+    }
+    if !job.requested_tier.is_empty() {
+        pl.insert("requested_tier".into(), json!(job.requested_tier));
+    }
+    if job.isolated {
+        pl.insert("isolated".into(), json!(true));
+    }
+    pl
+}
 
 /// CancelPendingSubagentJobsForRun: cancels the run's queued and running jobs.
 pub async fn cancel_pending_subagent_jobs_for_run<'e>(

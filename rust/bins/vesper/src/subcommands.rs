@@ -1934,10 +1934,12 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         &'a self,
         req: vesper_proto::runner_node::TurnJobRequest,
         cancel: CancellationToken,
+        event_tx: tokio::sync::mpsc::UnboundedSender<vesper_proto::runner_node::RunnerTurnEvent>,
     ) -> Pin<Box<dyn Future<Output = vesper_proto::runner_node::TurnJobResult> + Send + 'a>> {
         Box::pin(async move {
             use vesper_proto::runner_node::{
-                PreparedCredentialBundle, PreparedTurnSpec, TurnJobKind, TurnJobResult,
+                PreparedCredentialBundle, PreparedTurnSpec, RunnerTurnEvent, TurnJobKind,
+                TurnJobResult,
             };
             use vesper_runner::engine::backend::{ExecSpec, shell_quote};
 
@@ -2425,7 +2427,24 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                         .unwrap_or_default();
 
                     let (_steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel();
-                    let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+                    let (raw_event_tx, mut raw_event_rx) =
+                        tokio::sync::mpsc::unbounded_channel::<RunnerTurnEvent>();
+                    let forwarder = tokio::spawn(async move {
+                        let mut tool_calls: i64 = 0;
+                        while let Some(ev) = raw_event_rx.recv().await {
+                            match ev {
+                                RunnerTurnEvent::ToolCall { .. } => {
+                                    tool_calls += 1;
+                                    let _ = event_tx.send(ev);
+                                }
+                                RunnerTurnEvent::ToolResult { .. } => {
+                                    let _ = event_tx.send(ev);
+                                }
+                                _ => {}
+                            }
+                        }
+                        tool_calls
+                    });
                     let sub_ctx = vesper_node::TurnExecutionContext {
                         lease_id: format!("subagent-{}", req.job_id),
                         spec: PreparedTurnSpec {
@@ -2443,9 +2462,11 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                         },
                         cancel,
                         steer_rx,
-                        event_tx,
+                        event_tx: raw_event_tx,
                     };
-                    match self.execute_turn(sub_ctx).await {
+                    let exec_res = self.execute_turn(sub_ctx).await;
+                    let observed_tool_calls = forwarder.await.unwrap_or(0);
+                    match exec_res {
                         Ok(settlement) => TurnJobResult {
                             job_id: req.job_id,
                             run_id: req.run_id,
@@ -2455,7 +2476,9 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                                 "result_text": settlement.final_text,
                                 "input_tokens": settlement.usage.input_tokens,
                                 "output_tokens": settlement.usage.output_tokens,
+                                "cached_tokens": settlement.usage.cache_read_tokens,
                                 "cost_usd": settlement.usage.cost_usd,
+                                "tool_calls": observed_tool_calls,
                             }),
                             error: settlement.error,
                         },
