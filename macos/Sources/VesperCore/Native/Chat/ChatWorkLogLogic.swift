@@ -10,6 +10,14 @@ public typealias ChatWorkLogEntry = TaWorkLogEntry
 
 public typealias ChatWorkLogCounts = TaWorkLogCounts
 
+/// A work note and the thoughts and steps that followed it until the next note.
+public typealias ChatWorkLogChapter = TaWorkLogChapter
+
+/// A work log grouped by its notes; no chapters when the turn said nothing between tool calls.
+public typealias ChatWorkLogChapters = TaWorkLogChapters
+
+extension TaWorkLogChapter: Identifiable {}
+
 extension TaWorkLogNote: Identifiable {}
 
 extension TaWorkLogEntry: Identifiable {
@@ -42,6 +50,12 @@ public enum ChatWorkLogLogic {
         steps: [ChatTurnStep]
     ) -> [ChatWorkLogEntry] {
         taWorkLogEntries(thoughts: thoughts, notes: notes, steps: steps)
+    }
+
+    /// Groups `entries` (as `entries(thoughts:notes:steps:)` returns them) under the notes that
+    /// lead them. Planned steps that haven't started stay out of the chapters, in `planned`.
+    public static func chapters(_ entries: [ChatWorkLogEntry]) -> ChatWorkLogChapters {
+        taWorkLogChapters(entries: entries)
     }
 
     public static func counts(_ entries: [ChatWorkLogEntry]) -> ChatWorkLogCounts {

@@ -1782,7 +1782,9 @@ fn compute_active_target(
     {
         return Some(d.clone());
     }
-    if between {
+    // Same rule as the steps' "Planning the next step" row: once the newest tool is done and the
+    // harness reports thinking, the card stops pointing at that finished tool.
+    if between || phase.is_some() {
         return None;
     }
     let newest = calls.last()?;
@@ -1808,11 +1810,9 @@ fn compute_status(
     let Some(newest) = calls.last() else {
         return TaStatusInfo::new("thinking", "thinking");
     };
-    let has_thinking_heading = matches!(
-        phase,
-        Some(TaActivePhase::Thinking { detail: Some(d) }) if !d.is_empty()
-    );
-    if between || has_thinking_heading {
+    // Match the steps' "Planning the next step" row, which any thinking phase opens (with or
+    // without a heading), so the card and the list never disagree about what is happening.
+    if between || matches!(phase, Some(TaActivePhase::Thinking { .. })) {
         return TaStatusInfo::new("next-step", "planning the next step");
     }
     status_of_tool(&newest.call.tool, &newest.input)

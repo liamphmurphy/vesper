@@ -516,6 +516,9 @@ struct ActiveTurnLease {
     /// blob API while this lease lives: the spec's attachment digests plus
     /// whatever the node uploaded while holding the lease.
     blob_shas: HashSet<String>,
+    /// Text has streamed since the last tool call, so the next one closes it
+    /// with a `chat.delta` reset (see [`publish_turn_event_items`]).
+    text_open: bool,
 }
 
 /// Lower-cases and trims a hex digest; `None` unless it is 64 hex characters.
@@ -1117,6 +1120,7 @@ impl NodeLeaseCoordinator {
                     lease_ttl_secs: ttl,
                     assigned_at: Instant::now(),
                     blob_shas,
+                    text_open: false,
                 },
             );
             tx
@@ -1243,7 +1247,7 @@ impl NodeLeaseCoordinator {
             TurnEventsDecision::InvalidLease => (turn_events_ack(turn_id, batch_seq, false), None),
             TurnEventsDecision::Duplicate => (turn_events_ack(turn_id, batch_seq, true), None),
             TurnEventsDecision::New { run_id, chat_id } => {
-                publish_turn_event_items(
+                self.publish_turn_events(
                     hub,
                     turn_id,
                     &run_id,
@@ -1312,7 +1316,18 @@ impl NodeLeaseCoordinator {
         batch_seq: u64,
         items: &[TurnEventItem],
     ) {
-        publish_turn_event_items(hub, turn_id, run_id, chat_id, batch_seq, items);
+        // Whether text was streaming before this batch, advanced past it.
+        // Batches are published in order once stored, so a rolled-back batch
+        // never moves it.
+        let text_open = {
+            let mut guard = self.lock();
+            guard.leases.get_mut(turn_id).is_some_and(|lease| {
+                let open = lease.text_open;
+                lease.text_open = text_open_after(open, items);
+                open
+            })
+        };
+        publish_turn_event_items(hub, turn_id, run_id, chat_id, batch_seq, items, text_open);
     }
 
     /// Routes a mid-turn [`ServerFrame::SteerTurn`] message to the node executing `turn_id`.
@@ -1728,6 +1743,7 @@ fn insert_adopted_lease(
             lease_ttl_secs: ttl,
             assigned_at: Instant::now(),
             blob_shas: HashSet::new(),
+            text_open: false,
         },
     );
     Ok(turn_id)
@@ -1744,6 +1760,33 @@ fn release_entry_turns(guard: &mut State, entry: ConnectedNodeEntry) -> Vec<Orph
     orphaned
 }
 
+/// A tool call starting ends the text segment streaming before it.
+fn is_tool_start(item: &TurnEventItem) -> bool {
+    matches!(
+        &item.event,
+        RunnerTurnEvent::RunEvent { event_type, .. }
+            if event_type == "tool_call" || event_type == "tool_use"
+    )
+}
+
+/// Whether text is still streaming in the turn's current segment after
+/// `items`, given whether it was before them.
+fn text_open_after(mut open: bool, items: &[TurnEventItem]) -> bool {
+    for item in items {
+        match &item.event {
+            RunnerTurnEvent::TextDelta { delta } if !delta.is_empty() => open = true,
+            _ if is_tool_start(item) => open = false,
+            _ => {}
+        }
+    }
+    open
+}
+
+/// Publishes a batch's live frames. `text_open` says text streamed since the
+/// turn's last tool call; the next tool call then sends an empty
+/// `reset: true` delta first, as the legacy runner's `ChatDeltaStreamer`
+/// does, so the client closes that line as its own work note instead of
+/// running the next one into it.
 fn publish_turn_event_items(
     hub: &Hub,
     turn_id: &str,
@@ -1751,6 +1794,7 @@ fn publish_turn_event_items(
     chat_id: Option<&str>,
     batch_seq: u64,
     items: &[TurnEventItem],
+    mut text_open: bool,
 ) {
     let chat_str = chat_id.unwrap_or_default().to_owned();
     let effective_run_id = if run_id.is_empty() {
@@ -1758,10 +1802,28 @@ fn publish_turn_event_items(
     } else {
         run_id.to_owned()
     };
+    let delta_ids = if chat_str.is_empty() {
+        vec![effective_run_id.clone()]
+    } else {
+        vec![chat_str.clone()]
+    };
     let now_rfc = format_rfc3339_micros(Utc::now());
 
     for item in items {
         let seq_val = if item.seq > 0 { item.seq } else { batch_seq };
+        if is_tool_start(item) && std::mem::take(&mut text_open) {
+            hub.publish_ephemeral(&ChatDeltaEvent {
+                r#type: CHAT_DELTA_TYPE.to_owned(),
+                ids: delta_ids.clone(),
+                chat_id: chat_str.clone(),
+                run_id: effective_run_id.clone(),
+                turn_id: turn_id.to_owned(),
+                seq: i64::try_from(seq_val).unwrap_or(i64::MAX),
+                delta: String::new(),
+                reset: true,
+                done: false,
+            });
+        }
         match &item.event {
             // Published live exactly as `run_events` stores it, as the legacy
             // runner did: clients merge live `run.event` frames with the
@@ -1784,14 +1846,12 @@ fn publish_turn_event_items(
                 }
             }
             RunnerTurnEvent::TextDelta { delta } => {
-                let ids = if chat_str.is_empty() {
-                    vec![effective_run_id.clone()]
-                } else {
-                    vec![chat_str.clone()]
-                };
+                if !delta.is_empty() {
+                    text_open = true;
+                }
                 hub.publish_ephemeral(&ChatDeltaEvent {
                     r#type: CHAT_DELTA_TYPE.to_owned(),
-                    ids,
+                    ids: delta_ids.clone(),
                     chat_id: chat_str.clone(),
                     run_id: effective_run_id.clone(),
                     turn_id: turn_id.to_owned(),
@@ -1983,6 +2043,10 @@ mod tests {
         let sse_delta = sub.next().await.unwrap();
         assert!(sse_delta.contains("\"chat.delta\""));
         assert!(sse_delta.contains("Hello mesh"));
+        // The tool call closes the line streamed before it.
+        let sse_reset = sub.next().await.unwrap();
+        assert!(sse_reset.contains("\"chat.delta\""));
+        assert!(sse_reset.contains("\"reset\":true"));
         let sse_tool = sub.next().await.unwrap();
         let tool_push: serde_json::Value = serde_json::from_str(
             sse_tool
@@ -2554,6 +2618,89 @@ mod tests {
             .unwrap();
         assert_eq!(coord.leased_turn_ids(), vec!["turn-a".to_owned()]);
         assert_eq!(coord.leased_run_ids(), vec!["run-1".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn tool_call_after_text_sends_reset_across_batches() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let hub = Hub::new();
+        let mut sub = hub.subscribe().unwrap();
+        let _hello = sub.next().await.unwrap();
+        let mut handle = coord.register_node(sample_reg("node-s", ws_id)).unwrap();
+        let lease_id = coord
+            .assign_turn("node-s", sample_spec("turn-s", "run-s", ws_id, chat_id), 45)
+            .await
+            .unwrap();
+        let _assigned = handle.rx.recv().await.unwrap();
+        coord
+            .handle_lease_accept("node-s", "turn-s", "run-s", &lease_id)
+            .unwrap();
+
+        let text = |seq, s: &str| {
+            TurnEventItem::new(
+                seq,
+                RunnerTurnEvent::TextDelta {
+                    delta: s.to_owned(),
+                },
+            )
+        };
+        let tool = |seq, id: &str| {
+            TurnEventItem::new(
+                seq,
+                RunnerTurnEvent::RunEvent {
+                    event_type: "tool_call".into(),
+                    payload: json!({"id": id, "tool": "Read"}),
+                },
+            )
+        };
+        let data = |frame: String| -> serde_json::Value {
+            serde_json::from_str(
+                frame
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .expect("SSE data line"),
+            )
+            .unwrap()
+        };
+        // A tool call before any text: nothing to close.
+        coord.handle_turn_events(&hub, "node-s", "turn-s", &lease_id, 1, &[tool(1, "c0")]);
+        assert_eq!(data(sub.next().await.unwrap())["type"], "run.event");
+
+        // Text ends one batch; the tool call opening the next batch closes it.
+        coord.handle_turn_events(
+            &hub,
+            "node-s",
+            "turn-s",
+            &lease_id,
+            2,
+            &[text(2, "Checking the branch.")],
+        );
+        assert_eq!(
+            data(sub.next().await.unwrap())["delta"],
+            "Checking the branch."
+        );
+        coord.handle_turn_events(
+            &hub,
+            "node-s",
+            "turn-s",
+            &lease_id,
+            3,
+            &[tool(3, "c1"), tool(4, "c2")],
+        );
+        let reset = data(sub.next().await.unwrap());
+        assert_eq!(reset["type"], "chat.delta");
+        assert_eq!(reset["reset"], true);
+        assert_eq!(reset["seq"], 3, "it sorts after the text it closes");
+        // Only the first of back-to-back tool calls sends one.
+        assert_eq!(data(sub.next().await.unwrap())["type"], "run.event");
+        assert_eq!(data(sub.next().await.unwrap())["type"], "run.event");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), sub.next())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

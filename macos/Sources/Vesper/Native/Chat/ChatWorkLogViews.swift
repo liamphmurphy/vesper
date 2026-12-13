@@ -9,6 +9,10 @@ import VesperCore
 // 2 notes · 2 steps") once the reply starts, so the reply is the only thing left standing in
 // the transcript. `ChatWorkLogLogic` builds the rows; this file draws them, live
 // (`ChatLiveActivityCardView`) and once stored (`ChatTurnStepsCardView`).
+//
+// When the turn said anything between tool calls, the rows group into chapters: each note heads
+// the thoughts and steps that followed it. Only the newest chapter of a running turn is open;
+// the rest shrink to one line with their step count and time, so a long turn stays a short list.
 
 enum ChatWorkLogPhase {
     /// The turn is still working.
@@ -43,6 +47,8 @@ struct ChatWorkLogView: View {
     var maxBodyHeight: CGFloat = 360
 
     @State private var userExpanded: Bool?
+    /// Chapters the person opened or closed, by id; the rest follow `chapterOpensByDefault`.
+    @State private var chapterOverrides: [String: Bool] = [:]
 
     private var isExpanded: Bool { userExpanded ?? defaultExpanded }
 
@@ -188,7 +194,7 @@ struct ChatWorkLogView: View {
         case .thought(let block):
             block.heading ?? "Thinking…"
         case .note(let note):
-            note.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? note.text
+            firstLine(of: note.text)
         case .step(let step, _):
             step.title
         }
@@ -208,10 +214,15 @@ struct ChatWorkLogView: View {
                             .padding(.bottom, 8)
                     }
                     let showsTail = isThinking && live
-                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        let isLast = index == entries.count - 1 && !showsTail && subagents.isEmpty
-                        row(entry, isLast: isLast, palette: p)
-                            .id(entry.id)
+                    let grouped = ChatWorkLogLogic.chapters(entries)
+                    if grouped.chapters.isEmpty {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            let isLast = index == entries.count - 1 && !showsTail && subagents.isEmpty
+                            row(entry, isLast: isLast, palette: p)
+                                .id(entry.id)
+                        }
+                    } else {
+                        chapterRows(grouped, showsTail: showsTail, palette: p)
                     }
                     if showsTail {
                         thinkingTail(isLast: subagents.isEmpty, palette: p)
@@ -271,6 +282,174 @@ struct ChatWorkLogView: View {
                 }
             }
         }
+    }
+
+    // MARK: Chapters
+
+    @ViewBuilder
+    private func chapterRows(_ grouped: ChatWorkLogChapters, showsTail: Bool, palette p: NativePalette) -> some View {
+        let chapters = grouped.chapters
+        let headed = chapters.filter { $0.note != nil }.count
+        let trailsAfter = showsTail || !subagents.isEmpty || !grouped.planned.isEmpty
+        ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+            let isLastChapter = index == chapters.count - 1
+            let isLast = isLastChapter && !trailsAfter
+            if let note = chapter.note {
+                let open = chapterOverrides[chapter.id]
+                    ?? chapterOpensByDefault(isNewest: isLastChapter, headedCount: headed)
+                chapterRow(chapter, note: note, open: open, isNewest: isLastChapter && live, isLast: isLast, palette: p)
+                    // The note's own row id, so following the newest row still scrolls to it.
+                    .id("note-\(note.id)")
+            } else {
+                // What the turn did before its first note sits on the rail ungrouped.
+                ForEach(Array(chapter.entries.enumerated()), id: \.element.id) { rowIndex, entry in
+                    row(entry, isLast: isLast && rowIndex == chapter.entries.count - 1, palette: p)
+                        .id(entry.id)
+                }
+            }
+        }
+        ForEach(Array(grouped.planned.enumerated()), id: \.element.id) { index, entry in
+            row(entry, isLast: index == grouped.planned.count - 1 && !showsTail && subagents.isEmpty, palette: p)
+                .id(entry.id)
+        }
+    }
+
+    /// A running turn opens only its newest chapter; a turn with a single note opens it too,
+    /// since folding the only chapter would hide the whole log behind one line.
+    private func chapterOpensByDefault(isNewest: Bool, headedCount: Int) -> Bool {
+        (live && isNewest) || headedCount == 1
+    }
+
+    private func toggleChapter(_ id: String, isOpen: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+            chapterOverrides[id] = !isOpen
+        }
+    }
+
+    private func chapterRow(
+        _ chapter: ChatWorkLogChapter,
+        note: ChatWorkLogNote,
+        open: Bool,
+        isNewest: Bool,
+        isLast: Bool,
+        palette p: NativePalette
+    ) -> some View {
+        ChatWorkLogRow(glyph: "text.bubble", tint: chapterTint(chapter, note: note, palette: p), isLast: isLast) {
+            VStack(alignment: .leading, spacing: 0) {
+                if open {
+                    HStack(alignment: .top, spacing: 6) {
+                        if let tag = note.tag {
+                            ChatWorkNoteTagPill(tag: tag)
+                                .padding(.top, 2)
+                        }
+                        MarkdownView(
+                            markdown: note.text,
+                            textStyle: .chat,
+                            textColor: isNewest ? "text" : "text-secondary",
+                            chat: true,
+                            findRow: noteFindRows[note.id]
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        chapterToggle(chapter, open: true, palette: p)
+                    }
+                    if !chapter.entries.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(chapter.entries.enumerated()), id: \.element.id) { index, entry in
+                                row(entry, isLast: index == chapter.entries.count - 1, palette: p)
+                                    .id(entry.id)
+                            }
+                        }
+                        .padding(.top, 8)
+                    }
+                } else {
+                    Button {
+                        toggleChapter(chapter.id, isOpen: false)
+                    } label: {
+                        HStack(spacing: 8) {
+                            if let tag = note.tag {
+                                ChatWorkNoteTagPill(tag: tag)
+                            }
+                            Text(ChatLightweightMarkdownView.inlineAttributed(Self.firstLine(of: note.text), theme: theme))
+                                .font(.system(size: theme.pointSize(.small)))
+                                .foregroundStyle(p.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let meta = Self.chapterMeta(chapter) {
+                                Text(meta)
+                                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.tertiaryText)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                            chapterStatus(chapter, palette: p)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(p.tertiaryText)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel([Self.firstLine(of: note.text), Self.chapterMeta(chapter)].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityHint("Shows this part of the work log")
+                }
+            }
+        }
+    }
+
+    private func chapterToggle(_ chapter: ChatWorkLogChapter, open: Bool, palette p: NativePalette) -> some View {
+        Button {
+            toggleChapter(chapter.id, isOpen: open)
+        } label: {
+            Image(systemName: open ? "chevron.up" : "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(p.tertiaryText)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 2)
+        .accessibilityLabel(open ? "Hide this part" : "Show this part")
+    }
+
+    @ViewBuilder
+    private func chapterStatus(_ chapter: ChatWorkLogChapter, palette p: NativePalette) -> some View {
+        switch chapter.state {
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .imageScale(.small)
+                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+        case .active, .planned:
+            if live {
+                ChatPulsingStatusDot(color: p.accent, size: 5, active: true)
+            }
+        case .done:
+            if chapter.stepCount > 0 {
+                Image(systemName: "checkmark.circle.fill")
+                    .imageScale(.small)
+                    .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+            }
+        }
+    }
+
+    private func chapterTint(_ chapter: ChatWorkLogChapter, note: ChatWorkLogNote, palette p: NativePalette) -> Color {
+        if chapter.state == .failed { return theme.swiftUIColor("pill-blocked-fg", fallback: .red) }
+        return note.tag.map { ChatWorkNoteTagPill.color(for: $0, theme: theme) } ?? p.accent
+    }
+
+    static func firstLine(of text: String) -> String {
+        text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+    }
+
+    /// "3 steps · 52s"; nil for a chapter that only thought.
+    static func chapterMeta(_ chapter: ChatWorkLogChapter) -> String? {
+        guard chapter.stepCount > 0 else { return nil }
+        var parts = ["\(chapter.stepCount) step\(chapter.stepCount == 1 ? "" : "s")"]
+        if let ms = chapter.durationMs, ms >= 1000 {
+            parts.append(ChatTurnActivity.formatSpan(ms: Int(ms)))
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func thinkingTail(isLast: Bool, palette p: NativePalette) -> some View {
