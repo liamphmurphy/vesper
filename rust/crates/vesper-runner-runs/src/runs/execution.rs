@@ -229,6 +229,81 @@ pub struct ChatExecutionView {
     pub waiting_since: Option<DateTime<Utc>>,
     pub host_run_ids: Vec<Uuid>,
     pub host_nodes: Vec<HostNodeView>,
+    /// What the person allowed for the rest of this chat on host, oldest
+    /// first. Installs, `sudo` and chained commands are never here.
+    #[serde(default)]
+    pub host_tool_allows: Vec<HostToolAllowView>,
+}
+
+/// `HostToolAllow`: one "allow in this chat" entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostToolAllowView {
+    pub tool: String,
+    /// The shell program's basename; empty for other tools.
+    pub program: String,
+    /// The program's first argument when it's a plain word (`test` in `npm
+    /// test`); empty covers calls with none.
+    pub subcommand: String,
+    /// What the allowance list shows (`npm test`, `Edit`), and what
+    /// `remove_host_tool_allows` names.
+    pub label: String,
+}
+
+impl HostToolAllowView {
+    /// The views of a chat's stored `host_tool_allows`.
+    #[must_use]
+    pub fn list(allows: &Value) -> Vec<Self> {
+        allows
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| {
+                        let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                        let tool = s("tool");
+                        if tool.is_empty() {
+                            return None;
+                        }
+                        let (program, subcommand) = (s("program"), s("subcommand"));
+                        let label =
+                            crate::policy::host_command::label_of(&tool, &program, &subcommand);
+                        Some(Self {
+                            tool,
+                            program,
+                            subcommand,
+                            label,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// `allows` without the entries whose label is in `labels` (or all of them
+/// with `clear`).
+#[must_use]
+pub fn remove_host_tool_allows(allows: &Value, labels: &[String], clear: bool) -> Value {
+    if clear {
+        return Value::Array(Vec::new());
+    }
+    let keep = allows
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter(|a| {
+                    let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("");
+                    let label = crate::policy::host_command::label_of(
+                        s("tool"),
+                        s("program"),
+                        s("subcommand"),
+                    );
+                    !labels.iter().any(|l| *l == label)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(keep)
 }
 
 /// `ChatExecutionUpdate`.
@@ -243,6 +318,12 @@ pub struct ChatExecutionUpdate {
     /// `prompt` or `yolo`.
     #[serde(default)]
     pub approval_mode: Option<String>,
+    /// Labels of "allow in this chat" entries to remove (`npm test`).
+    #[serde(default)]
+    pub remove_host_tool_allows: Option<Vec<String>>,
+    /// Removes every "allow in this chat" entry.
+    #[serde(default)]
+    pub clear_host_tool_allows: Option<bool>,
 }
 
 /// `PersonaSummary`'s required fields (and avatar), for a proposal's author.
@@ -540,6 +621,14 @@ impl Service {
         )
         .await
         .map_err(db)?;
+        let clear = input.clear_host_tool_allows.unwrap_or(false);
+        if clear || input.remove_host_tool_allows.is_some() {
+            let labels = input.remove_host_tool_allows.clone().unwrap_or_default();
+            let next = remove_host_tool_allows(&chat.host_tool_allows, &labels, clear);
+            qe::set_chat_host_tool_allows(&mut *tx, chat.id, &next)
+                .await
+                .map_err(db)?;
+        }
         let chat = one(qc::get_chat_session(&mut *tx, chat.id, ws).await)?;
         let after = resolve_chat_execution(&mut tx, &chat).await?;
         if let Some(chose) = chose
@@ -1060,6 +1149,7 @@ pub async fn chat_execution_view(
             .iter()
             .map(|n| HostNodeView::from_node(n, now))
             .collect(),
+        host_tool_allows: HostToolAllowView::list(&chat.host_tool_allows),
     })
 }
 

@@ -67,10 +67,27 @@ pub const CHAT_TOOLS: &[&str] = &[
     "post_home_card", "dismiss_home_card", "get_runner_storage", "prune_runner_storage",
 ];
 
+/// Chat tools a turn on the person's own machine doesn't get: Vesper's
+/// package installs only reach microVMs. On host the persona installs with
+/// the machine's own package manager, one approval per install.
+pub const HOST_HIDDEN_CHAT_TOOLS: &[&str] = &["request_packages", "list_installed_packages"];
+
+/// Whether a run's resolved spec runs on the person's own machine.
+pub fn runs_on_host(resolved_spec: &serde_json::Value) -> bool {
+    crate::execution::run_isolation(resolved_spec) == crate::execution::BACKEND_HOST
+}
+
 /// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`], less Code
-/// Mode's tools when its persona turned Code Mode off.
+/// Mode's tools when its persona turned Code Mode off, and less
+/// [`HOST_HIDDEN_CHAT_TOOLS`] on host.
 pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
+    let host =
+        crate::execution::normalize_isolation(spec.option(crate::execution::OPTION_ISOLATION))
+            == crate::execution::BACKEND_HOST;
     without_code_mode_tools(CHAT_TOOLS, spec)
+        .into_iter()
+        .filter(|name| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&name.as_str()))
+        .collect()
 }
 
 /// `tools` as owned names, dropping Code Mode's when `spec` has it off.

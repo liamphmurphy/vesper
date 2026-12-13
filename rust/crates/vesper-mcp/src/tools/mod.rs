@@ -32,7 +32,7 @@ use vesper_runner::agents::tokens::Caller;
 use vesper_runner::runs::{
     self, PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR,
     chat_personas::chat_speaker_id,
-    chat_tools::CHAT_TOOLS as RUNNER_CHAT_TOOLS,
+    chat_tools::{CHAT_TOOLS as RUNNER_CHAT_TOOLS, HOST_HIDDEN_CHAT_TOOLS},
     coordinator_spec::{COORDINATOR_READ_TOOLS, COORDINATOR_TOOLS as RUNNER_COORDINATOR_TOOLS},
     learning::PURPOSE_LEARNING,
     research::PURPOSE_RESEARCH,
@@ -454,7 +454,11 @@ pub fn allowed_tools_for_run<'a>(
             .filter(|t| allowed.iter().any(|name| name == &t.name))
             .collect();
     }
+    let host = run.purpose == PURPOSE_CHAT && runs::chat_tools::runs_on_host(&run.resolved_spec);
     allowed_tools_for_profile(registry, profile_for(run))
+        .into_iter()
+        .filter(|t| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&t.name.as_str()))
+        .collect()
 }
 
 /// Reports whether `name` is permitted by the static allowlist for `profile`.

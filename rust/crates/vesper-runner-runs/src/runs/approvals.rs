@@ -206,9 +206,10 @@ impl Service {
 /// Most host tool allowances a chat keeps (the oldest drop off).
 pub const MAX_HOST_TOOL_ALLOWS: usize = 50;
 
-/// Adds `{tool, program}` from an approval's action detail to the chat's
-/// host tool allowances (deduplicated, newest last, capped). Details
-/// without a tool name are ignored.
+/// Adds `{tool, program, subcommand}` from an approval's action detail to
+/// the chat's host tool allowances (deduplicated, newest last, capped).
+/// Details without a tool name, and calls no allowance may cover (installs,
+/// `sudo`, chained commands), are ignored: those always ask.
 async fn allow_host_tool_in_chat(
     pool: &sqlx::PgPool,
     chat_id: Uuid,
@@ -226,7 +227,9 @@ async fn allow_host_tool_in_chat(
         .and_then(serde_json::Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let program = crate::policy::tool::host_tool_program(tool, &input);
+    let Some(key) = crate::policy::tool::host_allow_key(tool, &input) else {
+        return Ok(());
+    };
     let mut tx = pool.begin().await.map_err(AppError::internal)?;
     let cur: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT host_tool_allows FROM chat_sessions WHERE id = $1 FOR UPDATE")
@@ -235,7 +238,7 @@ async fn allow_host_tool_in_chat(
             .await
             .map_err(AppError::internal)?;
     let Some(cur) = cur else { return Ok(()) };
-    let entry = json!({"tool": tool, "program": program});
+    let entry = json!({"tool": key.tool, "program": key.program, "subcommand": key.subcommand});
     let next = add_host_tool_allow(&cur, entry);
     crate::store::execution::set_chat_host_tool_allows(&mut *tx, chat_id, &next)
         .await
