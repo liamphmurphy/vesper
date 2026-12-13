@@ -46,6 +46,10 @@ pub struct NodeScheduleRequirements {
     /// Run IDs temporarily excluded from mesh node claiming (e.g. chats leased by `vesper-tui --local`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_run_ids: Vec<Uuid>,
+    /// Chats whose current run mesh nodes must never claim (chats pinned to a connected
+    /// `vesper-tui --local` node). Applied in SQL, so it holds for any number of chats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_chat_ids: Vec<Uuid>,
     /// Allows warm sticky turns already bound to a `cordoned` node to finish on that node.
     /// `draining` nodes always block new turns and trigger failover regardless of this flag.
     #[serde(default = "default_true")]
@@ -69,6 +73,7 @@ impl Default for NodeScheduleRequirements {
             required_arch: None,
             allowed_node_ids: None,
             excluded_run_ids: Vec::new(),
+            excluded_chat_ids: Vec::new(),
             allow_cordoned_warm_affinity: true,
             failover_when_full: false,
         }
@@ -154,6 +159,15 @@ impl NodeScheduleRequirements {
         I: IntoIterator<Item = Uuid>,
     {
         self.excluded_run_ids = ids.into_iter().collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_excluded_chat_ids<I>(mut self, ids: I) -> Self
+    where
+        I: IntoIterator<Item = Uuid>,
+    {
+        self.excluded_chat_ids = ids.into_iter().collect();
         self
     }
 
@@ -600,6 +614,9 @@ pub async fn select_runner_node_for_turn(
     Ok(Some(decision))
 }
 
+/// Upper bound on 32-row candidate pages scanned by one claim attempt.
+const MAX_CLAIM_PAGES: usize = 16;
+
 #[derive(sqlx::FromRow)]
 struct PendingTurnCandidate {
     turn_id: Uuid,
@@ -623,8 +640,15 @@ pub async fn claim_turn_for_eligible_node(
 ) -> sqlx::Result<Option<ClaimedNodeTurn>> {
     let mut tx = pool.begin().await?;
 
-    let candidates: Vec<PendingTurnCandidate> = sqlx::query_as(
-        r#"SELECT t.id AS turn_id,
+    // Exclusions are applied in SQL so that unschedulable low-seq turns cannot
+    // fill the page and starve everything behind them. Candidates that fail the
+    // node-eligibility check (done in Rust) are remembered in `seen` and the next
+    // page skips them, so scanning continues until one is eligible or the
+    // pending set is exhausted (bounded by `MAX_CLAIM_PAGES`).
+    let mut seen: Vec<Uuid> = Vec::new();
+    for _ in 0..MAX_CLAIM_PAGES {
+        let candidates: Vec<PendingTurnCandidate> = sqlx::query_as(
+            r#"SELECT t.id AS turn_id,
                   r.id AS run_id,
                   r.workspace_id,
                   r.assigned_node_id,
@@ -637,6 +661,12 @@ pub async fn claim_turn_for_eligible_node(
              AND r.mode = 'managed'
              AND r.state = 'running'
              AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
+             AND NOT (r.id = ANY($1))
+             AND NOT (t.id = ANY($2))
+             AND NOT EXISTS (
+                 SELECT 1 FROM chat_sessions c
+                 WHERE c.current_run_id = r.id AND c.id = ANY($3)
+             )
              -- Only a running turn blocks the run's next one: a done turn's
              -- leftover lease must not stall a follow-up message.
              AND NOT EXISTS (
@@ -644,85 +674,90 @@ pub async fn claim_turn_for_eligible_node(
                  WHERE b.run_id = t.run_id
                    AND b.status = 'running'
              )
-           ORDER BY t.seq ASC, t.started_at ASC
+           ORDER BY t.seq ASC, t.started_at ASC, t.id ASC
            FOR UPDATE OF t, r SKIP LOCKED
            LIMIT 32"#,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-
-    for candidate in candidates {
-        if reqs.excluded_run_ids.contains(&candidate.run_id) {
-            continue;
-        }
-        let effective_reqs = reqs.merged_with_resolved_spec(&candidate.resolved_spec);
-        let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
-             WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
-        )))
-        .bind(candidate.workspace_id)
+        )
+        .bind(&reqs.excluded_run_ids)
+        .bind(&seen)
+        .bind(&reqs.excluded_chat_ids)
         .fetch_all(&mut *tx)
         .await?;
+        if candidates.is_empty() {
+            break;
+        }
 
-        let Some(mut decision) = evaluate_schedule_decision(
-            &nodes,
-            candidate.assigned_node_id.as_deref(),
-            &effective_reqs,
-            candidate.db_now,
-        ) else {
-            continue;
-        };
+        for candidate in candidates {
+            seen.push(candidate.turn_id);
+            let effective_reqs = reqs.merged_with_resolved_spec(&candidate.resolved_spec);
+            let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
+                 WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
+            )))
+            .bind(candidate.workspace_id)
+            .fetch_all(&mut *tx)
+            .await?;
 
-        let claimed_turn: Option<RunTurn> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "UPDATE run_turns \
-             SET status = 'running', \
-                 process_started_at = now(), \
-                 execution_token = $2, \
-                 execution_expires_at = $3 \
-             WHERE id = $1 AND status = 'pending' \
-             RETURNING {TURN_COLUMNS}"
-        )))
-        .bind(candidate.turn_id)
-        .bind(execution_token)
-        .bind(execution_expires_at)
-        .fetch_optional(&mut *tx)
-        .await?;
+            let Some(mut decision) = evaluate_schedule_decision(
+                &nodes,
+                candidate.assigned_node_id.as_deref(),
+                &effective_reqs,
+                candidate.db_now,
+            ) else {
+                continue;
+            };
 
-        let Some(turn) = claimed_turn else {
-            continue;
-        };
+            let claimed_turn: Option<RunTurn> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "UPDATE run_turns \
+                 SET status = 'running', \
+                     process_started_at = now(), \
+                     execution_token = $2, \
+                     execution_expires_at = $3 \
+                 WHERE id = $1 AND status = 'pending' \
+                 RETURNING {TURN_COLUMNS}"
+            )))
+            .bind(candidate.turn_id)
+            .bind(execution_token)
+            .bind(execution_expires_at)
+            .fetch_optional(&mut *tx)
+            .await?;
 
-        sqlx::query(
-            "UPDATE runs \
-             SET assigned_node_id = $2, \
-                 runner_id = $2, \
-                 updated_at = now() \
-             WHERE id = $1",
-        )
-        .bind(candidate.run_id)
-        .bind(&decision.node.id)
-        .execute(&mut *tx)
-        .await?;
+            let Some(turn) = claimed_turn else {
+                continue;
+            };
 
-        let updated_node: RunnerNode = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "UPDATE runner_nodes \
-             SET active_slots = active_slots + 1 \
-             WHERE id = $1 \
-             RETURNING {RUNNER_NODE_COLUMNS}"
-        )))
-        .bind(&decision.node.id)
-        .fetch_one(&mut *tx)
-        .await?;
+            sqlx::query(
+                "UPDATE runs \
+                 SET assigned_node_id = $2, \
+                     runner_id = $2, \
+                     updated_at = now() \
+                 WHERE id = $1",
+            )
+            .bind(candidate.run_id)
+            .bind(&decision.node.id)
+            .execute(&mut *tx)
+            .await?;
 
-        decision.node = updated_node;
-        tx.commit().await?;
+            let updated_node: RunnerNode = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "UPDATE runner_nodes \
+                 SET active_slots = active_slots + 1 \
+                 WHERE id = $1 \
+                 RETURNING {RUNNER_NODE_COLUMNS}"
+            )))
+            .bind(&decision.node.id)
+            .fetch_one(&mut *tx)
+            .await?;
 
-        return Ok(Some(ClaimedNodeTurn {
-            turn,
-            workspace_id: candidate.workspace_id,
-            checkpoint_branch: candidate.checkpoint_branch,
-            decision,
-        }));
+            decision.node = updated_node;
+            tx.commit().await?;
+
+            return Ok(Some(ClaimedNodeTurn {
+                turn,
+                workspace_id: candidate.workspace_id,
+                checkpoint_branch: candidate.checkpoint_branch,
+                decision,
+            }));
+        }
     }
 
     Ok(None)
@@ -1314,6 +1349,138 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "turn {turn_4} must wait for running turn {turn_3}"
+        );
+
+        db.close().await;
+    }
+
+    // Unschedulable (excluded or pinned) low-seq turns must not fill the
+    // candidate page and starve the eligible turn behind them.
+    #[tokio::test]
+    async fn db_excluded_runs_and_pinned_chats_do_not_starve_later_turns() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let ws = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Starve Agent', 'starve-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        enroll_test_node(
+            pool,
+            ws,
+            RedeemEnrollmentParams {
+                node_id: "starve-node".into(),
+                name: "Starve".into(),
+                hostname: "starve.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["microvm".into()],
+                capabilities: vec![],
+                slot_limit: 4,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec![],
+                disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await;
+        let mut excluded = Vec::new();
+        for _ in 0..40 {
+            let run_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose) \
+                 VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'chat') RETURNING id",
+            )
+            .bind(ws)
+            .bind(agent)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+                 VALUES ($1, 1, 'comment', 'hi', 'pending')",
+            )
+            .bind(run_id)
+            .execute(pool)
+            .await
+            .unwrap();
+            excluded.push(run_id);
+        }
+        let good_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose) \
+             VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'chat') RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        // Higher seq than every excluded turn, so it is past the first page.
+        let good_turn: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 9, 'comment', 'hi', 'pending') RETURNING id",
+        )
+        .bind(good_run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let reqs = NodeScheduleRequirements::new()
+            .with_backend("microvm")
+            .with_excluded_run_ids(excluded.iter().copied());
+        let claimed = claim_turn_for_eligible_node(pool, &reqs, None, None)
+            .await
+            .unwrap()
+            .expect("the eligible turn behind 40 excluded ones is claimed");
+        assert_eq!(claimed.turn.id, good_turn);
+        release_node_turn_slot(pool, "starve-node").await.unwrap();
+
+        // Chats pinned to a node are excluded in SQL too.
+        sqlx::query(
+            "UPDATE run_turns SET status = 'pending', process_started_at = NULL WHERE id = $1",
+        )
+        .bind(good_turn)
+        .execute(pool)
+        .await
+        .unwrap();
+        let chat_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, created_by, agent_id, harness, model, current_run_id, title) \
+             VALUES ($1, $2, $3, 'claude-code', 'sonnet', $4, 'pinned') RETURNING id",
+        )
+        .bind(ws)
+        .bind(vesper_db::identity::get_local_user(pool).await.unwrap().unwrap().id)
+        .bind(agent)
+        .bind(good_run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let reqs = NodeScheduleRequirements::new()
+            .with_backend("microvm")
+            .with_excluded_run_ids(excluded.iter().copied())
+            .with_excluded_chat_ids([chat_id]);
+        assert!(
+            claim_turn_for_eligible_node(pool, &reqs, None, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "a pinned chat's turn is never claimed by the mesh"
         );
 
         db.close().await;
