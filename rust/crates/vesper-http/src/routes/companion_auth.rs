@@ -1,6 +1,4 @@
 //! Companion pairing/devices/APNs, CLI auth, profile, sign-ins, onboarding, and bootstrap routes.
-//!
-//! Ported from `server/internal/httpapi/{cli_auth,companion,profile,sign_ins,onboarding,bootstrap}.go`.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -134,7 +132,7 @@ impl CliAuthInner {
     }
 }
 
-/// In-memory CLI/TUI browser-link login state (Go's `cliAuthStore`).
+/// In-memory CLI/TUI browser-link login state.
 #[derive(Default)]
 pub struct CliAuthStore {
     inner: Mutex<CliAuthInner>,
@@ -2148,7 +2146,7 @@ async fn handle_get_user_avatar(
     Ok(resp)
 }
 
-// Multipart + avatar image validation (mirrors Go's `readAvatar` & `personas.CheckAvatar`).
+// Multipart + avatar image validation.
 
 async fn read_multipart_avatar_file(headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
     let ct = headers
@@ -3404,8 +3402,8 @@ async fn handle_read_all_inbox_items(
     ))
 }
 
-/// Marks the given (or all matching) inbox items read and returns their ids
-/// (Go `ReadAllInboxItems`); shared with Mission clear.
+/// Marks the given (or all matching) inbox items read and returns their ids;
+/// shared with Mission clear.
 pub(crate) async fn read_all_inbox(
     state: &AppState,
     user: &User,

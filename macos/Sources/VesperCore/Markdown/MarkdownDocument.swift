@@ -1,6 +1,6 @@
 import Foundation
 
-/// Parsed markdown, in the shape `web/components/domain/markdown.tsx` renders: GFM blocks and
+/// Parsed markdown, in the shape the old web renderer used: GFM blocks and
 /// inlines, `$$` math, and footnotes gathered at the end numbered by first reference (as
 /// remark-rehype lists them). Wiki links, ticket keys and citations are links with the
 /// `wikilink:` and `cite:` schemes (`MarkdownSource`).
@@ -352,7 +352,7 @@ public enum MarkdownViewSegmenter: Sendable {
 
 extension MarkdownDocument {
     /// The document as JSON-compatible values in the normalized mdast shape
-    /// `web/scripts/markdown-fixtures.mjs` writes, so tests compare the two renderers' structure.
+    /// the fixtures in `protocol/markdown/expected` use, so tests compare the two renderers' structure.
     public func snapshot() -> [String: Any] {
         [
             "type": "root",

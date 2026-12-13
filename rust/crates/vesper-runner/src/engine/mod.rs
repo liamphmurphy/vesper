@@ -1,8 +1,7 @@
-//! Port of `server/internal/runner`, the turn execution engine: the
-//! Postgres-free plumbing (backends, outbox, turn gates, code-change parsing,
-//! git batching, host-folder hardening, spare VMs, dependency setup). The files
-//! that touch Postgres (`Runner`, `chatTurn`, store rows) are ported separately.
-//! Named `engine` because `vesper_runner::runner` would read as a stutter.
+//! the turn execution engine: the Postgres-free plumbing (backends, outbox, turn gates, code-change
+//! parsing, git batching, host-folder hardening, spare VMs, dependency setup). The files that touch
+//! Postgres (`Runner`, `chatTurn`, store rows) are ported separately. Named `engine` because
+//! `vesper_runner::runner` would read as a stutter.
 
 pub mod backend;
 pub mod bwrap;

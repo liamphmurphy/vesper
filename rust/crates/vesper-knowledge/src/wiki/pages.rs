@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/pages.go`: the page table (filtered,
+//! Page table (filtered,
 //! paged list of notes), saved queries, and opening a page by id or path.
 
 use chrono::{DateTime, Utc};

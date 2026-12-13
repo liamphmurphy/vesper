@@ -1,6 +1,4 @@
 //! MicroVM driver contract and in-memory test driver.
-//!
-//! Ported from `server/internal/runner/microvm/driver.go` and `driver_mem.go`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -129,8 +127,8 @@ pub trait Vm: Send + Sync {
     /// Stops the microVM and releases its resources.
     fn stop(&self) -> BoxFuture<'_, io::Result<()>>;
 
-    /// Whether [`pause`](Self::pause) and [`resume`](Self::resume) work (Go's
-    /// optional `Pauser` interface).
+    /// Whether [`pause`](Self::pause) and [`resume`](Self::resume) work (an optional
+    /// capability).
     fn can_pause(&self) -> bool {
         false
     }
@@ -160,7 +158,7 @@ pub trait Vm: Send + Sync {
 pub trait Driver: Send + Sync {
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>>;
 
-    /// Whether this is the in-memory test driver (Go type-asserts `*MemDriver`).
+    /// Whether this is the in-memory test driver (see `MemDriver`).
     fn is_memory(&self) -> bool {
         false
     }

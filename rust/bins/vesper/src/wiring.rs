@@ -343,7 +343,7 @@ fn log_cleanup_errors(errors: &[String]) {
     }
 }
 
-/// [`DraftPrBackup`]: Go's `backupDraftPRBeforeTier2` up to
+/// [`DraftPrBackup`], up to
 /// `pushreq.EnsureDraftPR`.
 pub struct DraftBackupAdapter {
     base_url: String,
@@ -465,8 +465,7 @@ impl DraftPrBackup for DraftBackupAdapter {
 }
 
 /// Transfers the branch's new commits to a temporary staging ref on GitHub
-/// through the token-isolated bundle path (Go
-/// `pushBranchObjectsForDraftBackup`). Returns the remote's default branch,
+/// through the token-isolated bundle path. Returns the remote's default branch,
 /// the temporary ref to delete and the failure, if any.
 async fn push_branch_objects(
     r: &Runner,

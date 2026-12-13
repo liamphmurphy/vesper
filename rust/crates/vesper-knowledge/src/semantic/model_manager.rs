@@ -1,4 +1,4 @@
-//! Port of `server/internal/semantic/model_manager.go`: pinned on-device
+//! Pinned on-device
 //! retrieval models, their download, and the background upgrade of the
 //! service's embedder.
 

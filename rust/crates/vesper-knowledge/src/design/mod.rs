@@ -1,4 +1,4 @@
-//! Port of `server/internal/design`: Designs body schema, validation,
+//! Designs body schema, validation,
 //! normalisation, patch ops, net diff, prototype flows, components/tokens,
 //! starters, and persona-facing views.
 

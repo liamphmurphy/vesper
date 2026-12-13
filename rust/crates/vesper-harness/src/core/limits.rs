@@ -32,7 +32,7 @@ pub fn usage_limit(message: &str) -> bool {
     USAGE_LIMIT_MARKERS.iter().any(|m| s.contains(m))
 }
 
-// Go's RE2 classes are ASCII: \d is [0-9], \s is [\t\n\f\r ] and \b is an
+// RE2-style classes are ASCII: \d is [0-9], \s is [\t\n\f\r ] and \b is an
 // ASCII word boundary, so the patterns spell them out.
 static LIMIT_RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -72,8 +72,7 @@ fn parse_limit_duration(raw: &str) -> Option<i64> {
             Some(b'm') => 60e9,
             _ => 1e9,
         };
-        // Go converts each term with time.Duration(n * float64(unit)), which
-        // truncates toward zero.
+        // Each term is converted as n * unit, truncating toward zero.
         total = total.saturating_add((n * unit) as i64);
     }
     (any && total > 0).then_some(total)
@@ -139,9 +138,8 @@ fn next_clock_time<Tz: TimeZone>(
     at_local(&zone, day.checked_add_days(Days::new(1))?, hour, min)
 }
 
-/// A wall-clock time in zone. Go's time.Date picks one of an ambiguous
-/// (fall-back) pair and moves a skipped (spring-forward) time forward; the
-/// earlier instant and a one-hour shift do the same here.
+/// A wall-clock time in zone. An ambiguous (fall-back) time takes the earlier
+/// instant and a skipped (spring-forward) time moves forward one hour.
 fn at_local<Tz: TimeZone>(
     zone: &Tz,
     day: NaiveDate,

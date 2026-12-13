@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/vault_jobs.go`: queued vault imports, the
+//! Queued vault imports, the
 //! worker that scans and applies them, and undo.
 
 use std::collections::HashMap;

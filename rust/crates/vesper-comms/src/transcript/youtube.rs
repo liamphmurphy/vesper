@@ -1,5 +1,4 @@
 //! YouTube transcript fetching, caption XML parsing, and rendering.
-//! Ported from `server/internal/transcript/youtube.go`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};

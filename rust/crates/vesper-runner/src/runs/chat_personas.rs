@@ -1,8 +1,8 @@
 //! Several personas in one chat: who answers a message (the speaker,
 //! mentions and relay limits), the group note, relays between personas,
 //! persona and character proposals, and the participant controls.
-//! Port of `server/internal/runs/chat_personas.go`. Not ported: the
-//! `avatar_prompt` of `propose_persona`, which needs `chat_images.go`.
+//! Not ported: the
+//! `avatar_prompt` of `propose_persona`, which needs `chat_images.rs`.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -86,13 +86,13 @@ pub fn chat_request_text(body: &str) -> &str {
 static WORD_RUNE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\p{L}\p{Nd}_]$").expect("static regex"));
 
-/// Go's `isWordRune`: a letter, a decimal digit or `_`.
+/// Whether `c` is a letter, a decimal digit or `_`.
 pub(super) fn is_word_rune(c: char) -> bool {
     let mut buf = [0; 4];
     WORD_RUNE.is_match(c.encode_utf8(&mut buf))
 }
 
-/// Go's `strings.EqualFold`, compared character by character under simple
+/// Case-insensitive equality, compared character by character under simple
 /// case folding.
 fn equal_fold(a: &str, b: &str) -> bool {
     fn fold(c: char) -> char {
@@ -164,7 +164,7 @@ const NUMBER_WORDS: [(&str, i32); 17] = [
 ];
 
 /// "talk up to 25 messages", "go for another ten rounds", "no more than 3
-/// replies". Go's `\b`, `\d` and `\s` are ASCII, spelled out here.
+/// replies". `\b`, `\d` and `\s` are ASCII, spelled out here.
 #[allow(clippy::expect_used)]
 static RELAY_COUNT: LazyLock<Regex> = LazyLock::new(|| {
     let mut words: Vec<&str> = NUMBER_WORDS.iter().map(|(w, _)| *w).collect();
@@ -471,9 +471,8 @@ pub async fn persona_proposal_avatars(
 }
 
 /// Reconciles a child thread's `coordinator_state` with its live pending
-/// approval count (Go `SyncCoordinatorChildState`, `coordinator.go`, which
-/// isn't ported yet). Call inside any transaction that changes a chat's
-/// proposals or approvals.
+/// approval count (the coordinator code isn't ported yet). Call inside any transaction that changes
+/// a chat's proposals or approvals.
 async fn sync_coordinator_child_state(
     conn: &mut PgConnection,
     chat_id: Uuid,
@@ -553,8 +552,8 @@ impl Service {
     /// persona with `can_create_personas` may propose, read fresh so turning
     /// it off applies at once; the person approves or declines it from the
     /// chat ([`Service::decide_persona_proposal`]). Nothing is created until
-    /// then. An `avatar_prompt` queues an image job with the proposal in Go;
-    /// that needs `chat_images.go`, which isn't ported, so it is refused
+    /// then. An `avatar_prompt` would queue an image job with the proposal;
+    /// that needs `chat_images.rs`, which isn't ported, so it is refused
     /// after the same checks.
     pub async fn propose_persona(
         &self,
@@ -662,9 +661,8 @@ impl Service {
     }
 
     /// Checks an `avatar_prompt` like a generate_image call, with errors that
-    /// name the field the persona should drop. Go then prepares the image
-    /// request (`prepareChatImage`, `chat_images.go`), which isn't ported:
-    /// this refuses the prompt.
+    /// name the field the persona should drop. Preparing the image request
+    /// isn't ported, so this refuses the prompt.
     async fn prepare_proposal_avatar(&self, ws: Uuid, run_id: Uuid) -> Result<(), AppError> {
         let run = one(q::get_run(&self.pool, run_id, ws).await)?;
         // Harnesses with inline image generation make images into their outbox without a job to tie to the proposal.

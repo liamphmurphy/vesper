@@ -1,4 +1,4 @@
-//! Port of `server/internal/repositories`: resolves repository names. Saved
+//! Resolves repository names. Saved
 //! sources aid discovery; GitHub's credential is the authority on access.
 
 mod catalog;

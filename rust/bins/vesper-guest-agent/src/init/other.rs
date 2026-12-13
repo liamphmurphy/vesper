@@ -1,4 +1,4 @@
-//! init_other.go: hosts that are not a Linux guest have no PID 1 duties, no
+//! Hosts that are not a Linux guest have no PID 1 duties, no
 //! cgroups and no power-off; the agent only serves RPCs there.
 
 use std::os::fd::OwnedFd;
@@ -38,5 +38,5 @@ pub fn open_cgroup_procs(_dir: &str) -> Option<OwnedFd> {
     None
 }
 
-/// Go's `signalProcessGroup` is a no-op off Linux.
+/// Signalling a process group is a no-op off Linux.
 pub fn signal_process_group(_pid: u32, _sig: u32) {}

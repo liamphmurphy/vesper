@@ -1,19 +1,19 @@
-//! Port of `server/internal/designs`: the Designs app (docs/design/ADR-designs.md):
+//! Designs app (docs/design/ADR-designs.md):
 //! designs the person builds with a persona. A design is a canvas of kind
 //! "design" in its own chat in the person's Designs space, like a Slides deck.
 //! Its images are `design_assets` rows over content-addressed blobs (swept with
 //! the decks'), its switches are `design_settings`, and a persona's patches are
 //! held as `design_proposals` until the person accepts or rejects each op.
 //!
-//! Go file → Rust file: `designs.go` → `service.rs`, `drafts.go` →
-//! `drafts.rs`, `render.go` → `render.rs`, `worker.go` → `worker.rs`, the sqlc
-//! queries they use → `queries.rs`.
+//! Layout: `service.rs` is the service, `drafts.rs` a turn's work in progress,
+//! `render.rs` rendering, `worker.rs` the design worker client, and
+//! `queries.rs` the SQL they use.
 //!
 //! Stand-ins: `runs.Service.StartChat` is [`crate::docs::ports::ChatStarter`]
 //! and `runs.Service.DeleteChat` is [`ports::ChatDeleter`]. Without a starter,
 //! creating a design is refused; without a deleter, the cleanup of a failed
-//! copy is skipped. Go's `Create` takes an unused theme argument, dropped here.
-//! `runs.ChatContextRef` is written as JSON (`{"kind":"canvas","id":…}`)
+//! copy is skipped.
+//! The chat context reference is written as JSON (`{"kind":"canvas","id":…}`)
 //! directly in the review feedback message.
 
 pub mod drafts;

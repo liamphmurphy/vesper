@@ -1,5 +1,5 @@
 //! RFC 5322 / MIME parsing, HTML sanitization and untrusted-thread
-//! formatting. Ported from `server/internal/mail/mime.go`.
+//! formatting.
 //!
 //! Email is attacker-controlled: HTML bodies are reduced to a fixed tag and
 //! attribute allow-list (scripts, styles, frames, forms, event handlers,
@@ -7,10 +7,8 @@
 //! are size-capped, and thread text handed to a model is fenced by explicit
 //! untrusted-data markers that forged copies cannot terminate.
 //!
-//! Deviations from Go: the HTML tree comes from html5ever (via `scraper`)
-//! instead of `golang.org/x/net/html` (both implement the HTML5 parsing
-//! algorithm); charset lookup uses `mail-parser`'s decoder table instead of
-//! `ianaindex`; `ExtensionsByType` uses a small built-in table.
+//! The HTML tree comes from html5ever (via `scraper`); charset lookup uses
+//! `mail-parser`'s decoder table; extension lookup uses a small built-in table.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -117,7 +115,7 @@ pub fn decode_header_value(raw: &str) -> String {
 }
 
 /// Parses an address-list header into display strings
-/// (`Name <addr>` or bare `addr`), falling back like Go.
+/// (`Name <addr>` or bare `addr`), falling back to the raw value.
 pub fn parse_address_header(raw: &str) -> Vec<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -154,8 +152,8 @@ pub(crate) fn header_get<'a>(h: &'a Headers, key: &str) -> &'a str {
 }
 
 /// Splits a header block from its body at the first blank line and unfolds
-/// continuation lines (Go `textproto.ReadMIMEHeader`). Returns `None` for a
-/// malformed header line (Go `net/mail.ReadMessage` error).
+/// continuation lines. Returns `None` for a
+/// malformed header line.
 pub(crate) fn split_message(raw: &[u8]) -> Option<(Headers, &[u8])> {
     let mut headers: Headers = Vec::new();
     let mut pos = 0usize;
@@ -232,7 +230,7 @@ fn parse_date_header(h: &Headers) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
-/// Go `mime.ParseMediaType`: lower-cased type plus parameters (quoted
+/// Parses a media type: lower-cased type plus parameters (quoted
 /// strings and RFC 2231 continuations / extended values decoded).
 pub(crate) fn parse_media_type(v: &str) -> Option<(String, HashMap<String, String>)> {
     let mut parts = split_params(v).into_iter();
@@ -375,7 +373,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Decodes `data` from `charset` to UTF-8 (Go `decodeCharsetBytes`).
+/// Decodes `data` from `charset` to UTF-8.
 pub(crate) fn decode_charset_bytes(charset: &str, data: &[u8]) -> String {
     let name = charset.trim().to_lowercase();
     match name.as_str() {
@@ -433,7 +431,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
     Ok(out)
 }
 
-/// Splits a multipart body into raw part byte ranges (Go `multipart.Reader`).
+/// Splits a multipart body into raw part byte ranges.
 pub(crate) fn split_multipart<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
     let delim = format!("--{boundary}");
     let delim = delim.as_bytes();
@@ -588,7 +586,7 @@ fn walk_mime_part(
     }
 }
 
-/// Small built-in stand-in for Go's `mime.ExtensionsByType`.
+/// Small built-in table of file extensions by media type.
 fn extension_for(media_type: &str) -> &'static str {
     match media_type {
         "application/pdf" => ".pdf",
@@ -635,7 +633,7 @@ fn decode_base64_lenient(data: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Lenient quoted-printable decode (Go `mime/quotedprintable.Reader`):
+/// Lenient quoted-printable decode:
 /// soft line breaks removed, trailing whitespace before a hard newline
 /// dropped, invalid escapes passed through.
 fn decode_quoted_printable(data: &[u8]) -> Vec<u8> {
@@ -789,7 +787,7 @@ fn sanitize_children(n: NodeRef<'_>) -> Vec<San> {
 }
 
 /// Returns the sanitized nodes for `n` (empty = dropped; several = an
-/// unwrapped container's children, Go's `DocumentNode` fragment).
+/// unwrapped container's children).
 fn sanitize_node(n: NodeRef<'_>) -> Vec<San> {
     match n.value() {
         Node::Text(t) => vec![San::Text(t.to_string())],

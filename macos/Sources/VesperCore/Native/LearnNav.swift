@@ -3,7 +3,7 @@ import VesperClient
 
 /// The Learn study view's left sidebar navigator model: the course progress,
 /// optional next-part status/actions, and lessons grouped by unit.
-/// Swift port of `web/lib/native-shell/models/study.ts`.
+/// Swift navigation model for Learn.
 public enum LearnNav {
     public static let id = "study"
     public static let backAction = "back"

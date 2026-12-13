@@ -1,6 +1,5 @@
 //! `vesper local-harness`: one turn of the local agent loop with Vesper's
-//! MCP tools, written to stdout as JSON lines (ported from
-//! `server/internal/localmodel/mcp_bridge.go`).
+//! MCP tools, written to stdout as JSON lines.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -113,7 +112,7 @@ struct Flags {
     workspace: String,
 }
 
-/// Parses flags as Go's `flag` package does: `-name value`, `--name value`
+/// Parses flags: `-name value`, `--name value`
 /// or `-name=value`, stopping at the first non-flag or `--`.
 fn parse_flags(args: &[String]) -> Result<Flags, HarnessError> {
     let mut flags = Flags::default();
@@ -172,7 +171,7 @@ impl ToolExecutor for McpExecutor {
                     go_quote(name)
                 )));
             }
-            // Go decodes into a map, so anything but an object is sent as
+            // Arguments decode into a map, so anything but an object is sent as
             // null arguments.
             let args = match serde_json::from_str::<Value>(args_json) {
                 Ok(v @ Value::Object(_)) => v,
@@ -184,7 +183,7 @@ impl ToolExecutor for McpExecutor {
 }
 
 /// Connects to Vesper's MCP endpoint and lists its tools; any failure means
-/// a turn without tools, as in Go.
+/// a turn without tools.
 pub(super) async fn connect_tools(
     mcp_url: &str,
     token: &str,
@@ -290,7 +289,7 @@ pub async fn run_cli<W: std::io::Write + Send>(
     }
 
     let mut on_event = |ev: StreamEvent| {
-        // Like Go's json.Encoder here, a failed write is dropped: the runner
+        // A failed write is dropped: the runner
         // sees the turn end through the process's exit instead.
         if let Ok(mut line) = serde_json::to_vec(&ev) {
             line.push(b'\n');

@@ -1,4 +1,4 @@
-//! Port of `server/internal/repositories/setup.go`: the shell that prepares a
+//! The shell that prepares a
 //! chat's checkout and its branch guard.
 
 use crate::personas::repos::WORK_BRANCH_PATTERN;
@@ -6,20 +6,17 @@ use crate::personas::repos::WORK_BRANCH_PATTERN;
 /// The git config key listing the branches a chat made.
 pub const BRANCH_CONFIG: &str = "vesper.branch";
 
-/// Where Vesper pushes checkpoints on its own behalf (Go
-/// `pushreq.CheckpointRefPrefix`).
+/// Where Vesper pushes checkpoints on its own behalf.
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/vesper/checkpoints/";
 
-/// The branch namespace checkpoints were pushed to before hidden refs (Go
-/// `pushreq.LegacyCheckpointPrefix`).
+/// The branch namespace checkpoints were pushed to before hidden refs.
 pub const LEGACY_CHECKPOINT_PREFIX: &str = "vesper-checkpoint/";
 
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Go `pushreq.CheckpointRefs`: the refs a stored checkpoint name may be on
-/// the remote, most likely first.
+/// The refs a stored checkpoint name may be on the remote, most likely first.
 fn checkpoint_refs(name: &str) -> Vec<String> {
     if name.starts_with("refs/") {
         return vec![name.to_owned()];

@@ -597,12 +597,11 @@ impl ChatImageWorker {
         tx.commit().await.map_err(db)
     }
 
-    /// Queues the turn's image_followup once every job it asked for has
-    /// finished (Go `finishChatTurn`'s follow-up): one automatic turn that
-    /// shows the assistant what came of its generate_image calls. A no-op
-    /// (`false`) while a job is unfinished, when the follow-up exists, when
-    /// none of the jobs was the control plane's, when the run was stopped or
-    /// moved on, and for follow-ups, eval turns and inline-image harnesses.
+    /// Queues the turn's image_followup once every job it asked for has finished: one automatic
+    /// turn that shows the assistant what came of its generate_image calls. A no-op (`false`) while
+    /// a job is unfinished, when the follow-up exists, when none of the jobs was the control
+    /// plane's, when the run was stopped or moved on, and for follow-ups, eval turns and
+    /// inline-image harnesses.
     pub async fn ensure_followup(&self, run_id: Uuid, turn_id: Uuid) -> Result<bool, AppError> {
         let Some(ws) = qi::chat_image_jobs_for_turn(&self.pool, run_id, turn_id)
             .await

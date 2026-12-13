@@ -1,5 +1,4 @@
-//! Declarative native Home Screen feed evaluation for Custom Apps, ported
-//! from `server/internal/customapps/home_feed.go`.
+//! Declarative native Home Screen feed evaluation for Custom Apps.
 
 use std::collections::HashMap;
 use std::time::Duration;

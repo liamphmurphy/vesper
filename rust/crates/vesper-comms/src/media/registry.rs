@@ -1,5 +1,4 @@
 //! Explicit media provider registry.
-//! Ported from `server/internal/media/registry.go`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};

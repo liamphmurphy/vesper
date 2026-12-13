@@ -1,6 +1,5 @@
-//! `GET /api/v1/health`: `api.Health` from `Server.GetHealth` in
-//! `server/internal/httpapi/server.go`. The server answers 200 with status
-//! `ok`, or 503 with the same body and status `degraded` when any check fails.
+//! `GET /api/v1/health`. The server answers 200 with status `ok`, or 503 with
+//! the same body and status `degraded` when any check fails.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +16,7 @@ pub enum HealthStatus {
     Degraded,
 }
 
-/// One dependency probe. Go field order: `error`, `latency_ms`, `ok`.
+/// One dependency probe. Field order: `error`, `latency_ms`, `ok`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,9 +26,9 @@ pub struct HealthCheck {
     pub ok: bool,
 }
 
-/// The health response body. Go field order: `checks`, `status`, `version`.
+/// The health response body. Field order: `checks`, `status`, `version`.
 ///
-/// `checks` is a `BTreeMap` because Go's encoder writes map keys sorted.
+/// `checks` is a `BTreeMap` so map keys serialize sorted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
     pub checks: BTreeMap<String, HealthCheck>,
@@ -72,7 +71,7 @@ mod tests {
 
     #[test]
     fn ok_health_with_no_checks_matches_go() {
-        // Go makes the map with make(), so it is {} rather than null.
+        // The map is always present, so it serializes as {} rather than null.
         let golden = r#"{"checks":{},"status":"ok","version":"dev"}"#;
         let health = Health {
             checks: BTreeMap::new(),

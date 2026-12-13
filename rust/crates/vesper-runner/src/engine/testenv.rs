@@ -1,5 +1,4 @@
-//! A repository's test environment ([`Recipe`]) as a run uses it. Port of
-//! `server/internal/runner/testenv.go`.
+//! A repository's test environment ([`Recipe`]) as a run uses it.
 //!
 //! The recipe is read before a run's first turn, used at every turn, and
 //! grows as agents install tools. Services a person declared on the project
@@ -66,8 +65,8 @@ pub fn take_test_files(output: &str) -> (String, Option<HashMap<String, Vec<u8>>
 }
 
 impl Runner {
-    /// The repository whose recipe applies to the run, as a
-    /// [`repo_key`], or "" when the run has none (Go `testEnvRepo`).
+    /// The repository whose recipe applies to the run, as a [`repo_key`], or "" when the run has
+    /// none.
     pub(crate) async fn test_env_repo(&self, ctx: &Ctx, c: &RunCtx) -> String {
         if c.run.purpose != PURPOSE_CHAT {
             return String::new();
@@ -90,7 +89,7 @@ impl Runner {
         }
     }
 
-    /// The repository's recipe, and whether it has one (Go `loadTestEnv`).
+    /// The repository's recipe, and whether it has one.
     pub(crate) async fn load_test_env(&self, ctx: &Ctx, c: &RunCtx, repo: &str) -> (Recipe, bool) {
         if repo.is_empty() {
             return (Recipe::default(), false);
@@ -119,8 +118,7 @@ impl Runner {
         }
     }
 
-    /// The services a turn starts: the project's, or else the repository's
-    /// recipe (Go `testEnvServices`).
+    /// The services a turn starts: the project's, or else the repository's recipe.
     pub(crate) async fn test_env_services(&self, ctx: &Ctx, c: &RunCtx) -> Vec<Service> {
         if c.run.purpose != PURPOSE_CHAT && !c.spec.services.is_empty() {
             return c.spec.services.clone();
@@ -129,8 +127,7 @@ impl Runner {
         self.load_test_env(ctx, c, &repo).await.0.services
     }
 
-    /// Stores a first recipe from the files setup reported, when the
-    /// repository has none yet (Go `inferTestEnv`).
+    /// Stores a first recipe from the files setup reported, when the repository has none yet.
     pub(crate) async fn infer_test_env(
         &self,
         ctx: &Ctx,
@@ -175,10 +172,8 @@ impl Runner {
         .await;
     }
 
-    /// Adds the packages the turn's Nix profile holds to the repository's
-    /// recipe, so the next run starts with them installed (Go
-    /// `learnTestEnv`). A process that can't say what its profile holds
-    /// (Go's missing `NixManifestProcess`) teaches nothing.
+    /// Adds the packages the turn's Nix profile holds to the repository's recipe, so the next run
+    /// starts with them installed. A process that can't say what its profile holds teaches nothing.
     pub(crate) async fn learn_test_env(&self, ctx: &Ctx, c: &RunCtx, proc: &dyn Process) {
         let Some(manifest) = proc.nix_manifest() else {
             return;
@@ -193,8 +188,7 @@ impl Runner {
             let row = qt::lock_test_environment(&mut *tx, c.run.workspace_id, &repo)
                 .await
                 .map_err(db)?;
-            // Go keeps whatever fields of a stored recipe decode; serde
-            // decodes all or nothing, so a stored recipe that doesn't decode
+            // Serde decodes all or nothing, so a stored recipe that doesn't decode
             // is left alone rather than overwritten with only the packages
             // (which would drop its services).
             let rec: Recipe = match row.map(|row| serde_json::from_value(row.recipe)) {

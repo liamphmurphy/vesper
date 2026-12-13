@@ -1,5 +1,4 @@
-//! YouTube video ID extraction, ported from `server/internal/transcript/youtube.go`
-//! (`VideoID`) and `server/internal/transcript/cache.go` (`VideoIDs`).
+//! YouTube video ID extraction (`VideoID`, `VideoIDs`).
 //!
 //! Lives in `vesper-core` so `vesper-comms::transcript`,
 //! `vesper-knowledge::linkpreview`, and `vesper-knowledge::retention` share it

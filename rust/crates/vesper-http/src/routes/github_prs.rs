@@ -1,5 +1,4 @@
-//! GitHub PR workbench routes Go registers on the mux, outside OpenAPI
-//! (`server/internal/httpapi/pr_workbench.go`).
+//! GitHub PR workbench routes registered on the mux, outside OpenAPI.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -31,7 +30,7 @@ use crate::{AppState, acting_user};
 
 type Handled = Result<Response, ApiError>;
 
-/// Go's `decodeWorkbenchJSON` reads at most 1 MiB.
+/// JSON bodies are read up to 1 MiB.
 const MAX_JSON_BODY: usize = 1 << 20;
 
 pub fn router() -> Router<AppState> {
@@ -100,7 +99,7 @@ pub fn router() -> Router<AppState> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Go's `writeJSONStatus`: JSON with `Cache-Control: no-store`.
+/// JSON with `Cache-Control: no-store`.
 fn respond<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
     let mut resp = json_response(status, value);
     resp.headers_mut()
@@ -115,7 +114,7 @@ fn no_content() -> Response {
     resp
 }
 
-/// Go's handler wrapper maps `pgx.ErrNoRows` to not found and `responseError`
+/// Maps a missing row to not found and
 /// hides every other non-validation failure behind a 500.
 pub(crate) fn gh_err(err: GitHubPrError) -> ApiError {
     match err {
@@ -166,13 +165,13 @@ fn parse_id(raw: &str, what: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw.trim()).map_err(|_| invalid("id", &format!("invalid {what} UUID")))
 }
 
-/// Go's `decodeWorkbenchJSON`: an empty body is an error unless `optional`.
+/// An empty body is an error unless `optional`.
 async fn decode_body<T: serde::de::DeserializeOwned + Default>(
     body: Body,
     optional: bool,
 ) -> Result<T, ApiError> {
-    // Go truncates at the limit instead of refusing; an oversized body then
-    // fails to parse the same way.
+    // Truncates at the limit instead of refusing; an oversized body then
+    // fails to parse.
     let bytes = to_bytes(body, MAX_JSON_BODY)
         .await
         .map_err(|_| invalid("body", "invalid JSON: request body too large"))?;
@@ -185,7 +184,7 @@ async fn decode_body<T: serde::de::DeserializeOwned + Default>(
     serde_json::from_slice(&bytes).map_err(|e| invalid("body", &format!("invalid JSON: {e}")))
 }
 
-/// Go decodes `null` as the zero value.
+/// Decodes `null` as the zero value.
 fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -200,7 +199,7 @@ fn secrets_service(state: &AppState) -> Result<Option<SecretsService>, ApiError>
     Ok(sbox.map(|b| SecretsService::new(state.pool.clone(), Some(Arc::new(b)))))
 }
 
-/// Go's `revealGitHubToken`: a missing secret or key is "no token".
+/// A missing secret or key is "no token".
 pub(crate) async fn reveal_github_token(state: &AppState, ws: Uuid) -> Result<String, ApiError> {
     let Some(svc) = secrets_service(state)? else {
         return Ok(String::new());
@@ -212,7 +211,6 @@ pub(crate) async fn reveal_github_token(state: &AppState, ws: Uuid) -> Result<St
     }
 }
 
-/// Go's `requireGitHubToken`.
 async fn require_github_token(state: &AppState, ws: Uuid) -> Result<String, ApiError> {
     let token = reveal_github_token(state, ws).await?;
     if token.is_empty() {
@@ -223,7 +221,7 @@ async fn require_github_token(state: &AppState, ws: Uuid) -> Result<String, ApiE
     Ok(token)
 }
 
-/// Go's `githubPRService()`: one shared service (its feed caches live on it)
+/// One shared service (its feed caches live on it)
 /// per API base URL.
 pub(crate) fn github_service() -> Arc<GitHubPrService> {
     static SERVICES: LazyLock<Mutex<HashMap<String, Arc<GitHubPrService>>>> =
@@ -253,7 +251,7 @@ struct LinkedPushRequest {
     pr_url: String,
 }
 
-/// Go's `linkedPushRequestsByPRURL`: the newest push request per PR URL.
+/// The newest push request per PR URL.
 async fn linked_push_requests_by_pr_url(
     state: &AppState,
     ws: Uuid,
@@ -283,7 +281,6 @@ async fn linked_push_requests_by_pr_url(
     out
 }
 
-/// Go's `findLinkedPushRequest`.
 async fn find_linked_push_request(
     state: &AppState,
     ws: Uuid,
@@ -374,7 +371,7 @@ async fn list_prs(
         "items": feed.items,
         "pending_reviews": pending,
     });
-    // Go's `viewer_login` is always present (empty when unknown).
+    // `viewer_login` is always present (empty when unknown).
     out["viewer_login"] = json!(feed.viewer_login);
     Ok(respond(StatusCode::OK, &out))
 }
@@ -809,8 +806,7 @@ async fn submit_review(
     }
 
     // The claim is only released by this task finishing: it runs detached so a
-    // dropped connection (Go cancels the GitHub call, then reverts on a fresh
-    // context) can't leave the review stuck in `submitting`.
+    // dropped connection can't leave the review stuck in `submitting`.
     let rev_id = rev.id;
     let (owner, repo, pr_number) = (rev.repo_owner.clone(), rev.repo_name.clone(), rev.pr_number);
     let task = tokio::spawn(async move {
@@ -1064,7 +1060,7 @@ async fn fix_loop(
         linked_id = Some(l.id);
         let mut msg = ChatMessageInput::default();
         msg.body = prompt.clone();
-        // Go ignores a failed post and starts a fresh chat instead.
+        // A failed post is ignored and a fresh chat instead.
         if let Ok(m) = state.runs.post_chat_message(ws, uid, l.chat_id, msg).await {
             chat_id = Some(l.chat_id);
             message_id = Some(m.id);
@@ -1112,7 +1108,6 @@ async fn fix_loop(
     ))
 }
 
-/// Go's `buildWorkbenchFixLoopPrompt`.
 fn build_fix_loop_prompt(
     detail: &PRDetail,
     mode: &str,

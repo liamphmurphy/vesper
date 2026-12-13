@@ -1,6 +1,6 @@
 //! DB-backed HTTP tests for the canvas actions in `routes/canvas_actions.rs`:
 //! comment send, design/deck/doc actions, Library exports, slide themes and
-//! starters. Each mirrors the Go handler it ports.
+//! starters.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

@@ -1,17 +1,15 @@
-//! Credential detection, ported from `server/internal/memory/secrets.go`
-//! (`DetectSecret`). It lives here, not in a memory crate, because personas
+//! Credential detection (`DetectSecret`). It lives here, not in a memory crate, because personas
 //! (custom instructions, repository URLs) need it before the memory domain is
 //! ported.
 //!
-//! The patterns are Go RE2 expressions translated to the `regex` crate's
-//! dialect: Go's `\b` and `\s` are ASCII-only, so they are written as
+//! The patterns are RE2-style expressions in the `regex` crate's
+//! dialect: `\b` and `\s` are ASCII-only here, so they are written as
 //! `(?-u:\b)` and the explicit class `[\t\n\f\r ]` to match the same text.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// Go's `secretWords`.
 const SECRET_WORDS: &str = r"(password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?key|auth[_-]?token|client[_-]?secret|private[_-]?key|token)";
 
 // The patterns are literals; a failure to compile is a programming error that
@@ -89,7 +87,6 @@ static SECRET_IS: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// Go's `unicode.IsDigit || unicode.IsPunct || unicode.IsSymbol`.
 static DIGIT_OR_SYMBOL: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{Nd}\p{P}\p{S}]"));
 
 /// Names the kind of credential the texts contain, or `""` if none.
@@ -116,7 +113,7 @@ fn looks_like_credential(v: &str) -> bool {
     v.len() >= 8 && DIGIT_OR_SYMBOL.is_match(v)
 }
 
-/// Outbound scrubbing patterns ported from `server/internal/msgbridge/security.go`.
+/// Outbound scrubbing patterns.
 static SCRUB_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
         re(r"(?i)bearer[\t\n\f\r ]+[A-Za-z0-9._\-+/=]{12,}"),
@@ -133,7 +130,7 @@ static SCRUB_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 /// Redacts credentials, tokens, and private keys before outbound text leaves
-/// Vesper (Go `msgbridge.ScrubSecrets`). Lives in `vesper-core` so both
+/// Vesper. Lives in `vesper-core` so both
 /// `vesper-comms::msgbridge` and `vesper-dev::skillproposals` share it without
 /// a crate cycle.
 pub fn scrub_secrets(input: &str) -> String {
@@ -211,7 +208,7 @@ mod tests {
             "remember to rotate the secret every quarter",
             "https://github.com/a/b",
             "sk-short",
-            // `\b` is ASCII in Go: a letter before the prefix isn't a boundary.
+            // `\b` is ASCII here: a letter before the prefix isn't a boundary.
             concat!("xAKIA", "ABCDEFGHIJKLMNOP"),
             "bearer token",
         ] {
@@ -230,7 +227,7 @@ mod tests {
 
     #[test]
     fn secretscan_go_ascii_word_boundaries() {
-        // An accented letter is not a word character to Go's `\b`, so the
+        // An accented letter is not a word character to `\b`, so the
         // token after it still starts at a boundary.
         assert_eq!(
             detect_secret(&[concat!("éAKIA", "ABCDEFGHIJKLMNOP")]),

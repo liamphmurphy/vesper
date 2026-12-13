@@ -1,13 +1,12 @@
-//! Port of `server/internal/deck`: the Slides deck schema (ADR: Slides deck
+//! Slides deck schema (ADR: Slides deck
 //! model and export): validation, normalisation and the ops a persona edits a
 //! deck with. A deck is the JSON body of a canvas of kind "deck"; this module
 //! knows nothing about storage.
 //!
-//! Go file → Rust file: `deck.go` → `schema.rs`, `paint.go` → `paint.rs`,
-//! `ops.go` → `ops.rs`, `styles.go` → `styles.rs`, `templates.go` →
-//! `templates.rs`, `starters.go` + `starters/*.json` → `starters.rs` +
-//! `starters/*.json`. Go's `New` is [`new_deck`], and `Contrast` is
-//! [`contrast()`](templates::contrast).
+//! Layout: `schema.rs` is the schema, `paint.rs` fills, `ops.rs` the ops,
+//! `styles.rs` styles, `templates.rs` themes and layouts, and `starters.rs`
+//! plus `starters/*.json` the starter decks. [`new_deck`] makes a deck and
+//! [`contrast()`](templates::contrast) checks WCAG contrast.
 
 pub mod ops;
 pub mod paint;

@@ -1,4 +1,4 @@
-//! Realtime frames on `GET /events`: `server/internal/realtime/hub.go`.
+//! Realtime frames on `GET /events`.
 //!
 //! # SSE framing
 //!
@@ -31,7 +31,7 @@ pub const CHAT_DELTA_TYPE: &str = "chat.delta";
 /// `type` of [`RunEventPush`].
 pub const RUN_EVENT_TYPE: &str = "run.event";
 
-/// The JSON payload of the reset hint, byte-identical to Go's.
+/// The JSON payload of the reset hint.
 pub const RESET_PAYLOAD: &str = r#"{"type":"reset","ids":[]}"#;
 /// The complete SSE frame the hub sends first on every stream.
 pub const RESET_FRAME: &str = "data: {\"type\":\"reset\",\"ids\":[]}\n\n";
@@ -70,9 +70,8 @@ pub struct ChatDeltaEvent {
 /// live activity updates without waiting on the Postgres flush. `type` is
 /// [`RUN_EVENT_TYPE`] and `ids` is `[run_id]`.
 ///
-/// `payload` is forwarded as raw JSON, as Go's `json.RawMessage` is (the Go
-/// runner substitutes `{}` for an empty payload). Go compacts a raw message
-/// when encoding; this type writes it as given, so callers should hand it
+/// `payload` is forwarded as raw JSON (the runner substitutes `{}` for an
+/// empty payload). This type writes it as given, so callers should hand it
 /// compact JSON. `at` is UTC with microseconds:
 /// `2006-01-02T15:04:05.000000Z`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,7 +125,7 @@ mod tests {
 
     #[test]
     fn chat_delta_clear_frame_matches_go() {
-        // stream.go's segment-clear frame: Delta "", Reset true, Done false.
+        // The segment-clear frame: Delta "", Reset true, Done false.
         let golden = r#"{"type":"chat.delta","ids":["c1"],"chat_id":"c1","run_id":"r1","turn_id":"t1","seq":3,"reset":true}"#;
         let ev = ChatDeltaEvent {
             seq: 3,

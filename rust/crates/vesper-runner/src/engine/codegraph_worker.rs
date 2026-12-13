@@ -3,7 +3,6 @@
 //! working-tree overlay), runs local or sandboxed symbol-enriched grep, and
 //! writes structured JSON results back to Postgres.
 //!
-//! Port of `server/internal/runner/codegraph_worker.go`.
 //!
 //! The `codegraph` package (tree-sitter/parser index, symbol queries, vector
 //! cache, and embedder) is not ported into `vesper-runner` yet (`rust/vesper-codegraph`
@@ -53,16 +52,16 @@ use crate::store::codegraph_queries::{
 
 /// How often an idle code-graph worker polls for queued queries.
 pub const CODE_GRAPH_WORKER_POLL: Duration = Duration::from_millis(20);
-/// Per-query execution timeout (Go `codeGraphQueryTimeout`).
+/// Per-query execution timeout.
 pub const CODE_GRAPH_QUERY_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// Maximum single source file size indexed (512 KiB; Go `codegraph.MaxFileSize`).
+/// Maximum single source file size indexed (512 KiB).
 pub const MAX_FILE_SIZE: usize = 512 * 1024;
-/// Maximum number of files read in a directory walk (Go `codegraph.MaxFiles`).
+/// Maximum number of files read in a directory walk.
 pub const MAX_FILES: usize = 8000;
-/// Default bounded LRU capacity for commit indexes (Go `codegraph.DefaultCacheEntries`).
+/// Default bounded LRU capacity for commit indexes.
 pub const DEFAULT_CACHE_ENTRIES: usize = 16;
-/// Raw line match cap before ranking and grouping (Go `codegraph.DefaultMaxRawGrepHits`).
+/// Raw line match cap before ranking and grouping.
 pub const DEFAULT_MAX_RAW_GREP_HITS: usize = 2000;
 
 const DEFAULT_GREP_LIMIT: usize = 50;
@@ -119,16 +118,16 @@ fn is_ignored_dir(name: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Wire / engine types matching Go `server/internal/codegraph`
+// Wire / engine types
 
-/// Repository-relative path and raw file contents (Go `codegraph.FileEntry`).
+/// Repository-relative path and raw file contents.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: String,
     pub content: Vec<u8>,
 }
 
-/// Structural declaration in source code (Go `codegraph.Symbol`).
+/// Structural declaration in source code.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
     pub name: String,
@@ -151,7 +150,7 @@ pub struct Symbol {
     pub methods: Vec<String>,
 }
 
-/// Call site, type reference, or conformance (Go `codegraph.Reference`).
+/// Call site, type reference, or conformance.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reference {
     pub symbol: String,
@@ -165,7 +164,7 @@ pub struct Reference {
     pub snippet: String,
 }
 
-/// Go `codegraph.SymbolsQuery`.
+/// A symbols query.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolsQuery {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -180,7 +179,7 @@ pub struct SymbolsQuery {
     pub limit: usize,
 }
 
-/// Go `codegraph.SymbolsResult`.
+/// A symbols result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolsResult {
     pub commit: String,
@@ -190,7 +189,7 @@ pub struct SymbolsResult {
     pub symbols: Vec<Symbol>,
 }
 
-/// Go `codegraph.DefinitionQuery`.
+/// A definition query.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefinitionQuery {
     #[serde(default)]
@@ -203,7 +202,7 @@ pub struct DefinitionQuery {
     pub limit: usize,
 }
 
-/// Go `codegraph.DefinitionDetail`.
+/// A definition detail.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefinitionDetail {
     #[serde(flatten)]
@@ -214,14 +213,14 @@ pub struct DefinitionDetail {
     pub implementers: Vec<Symbol>,
 }
 
-/// Go `codegraph.DefinitionResult`.
+/// A definition result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefinitionResult {
     pub commit: String,
     pub definitions: Vec<DefinitionDetail>,
 }
 
-/// Go `codegraph.CallersQuery`.
+/// A callers query.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallersQuery {
     #[serde(default)]
@@ -234,7 +233,7 @@ pub struct CallersQuery {
     pub limit: usize,
 }
 
-/// Go `codegraph.CallersResult`.
+/// A callers result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallersResult {
     pub commit: String,
@@ -242,7 +241,7 @@ pub struct CallersResult {
     pub references: Vec<Reference>,
 }
 
-/// Go `codegraph.SearchQuery`.
+/// A search query.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]
@@ -257,7 +256,7 @@ pub struct SearchQuery {
     pub limit: usize,
 }
 
-/// Go `codegraph.SearchHit`.
+/// A search hit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     #[serde(flatten)]
@@ -271,7 +270,7 @@ pub struct SearchHit {
     pub match_reason: String,
 }
 
-/// Go `codegraph.SearchResult`.
+/// A search result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchResult {
     pub commit: String,
@@ -282,7 +281,7 @@ pub struct SearchResult {
     pub results: Vec<SearchHit>,
 }
 
-/// Go `codegraph.GrepQuery`.
+/// A grep query.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrepQuery {
     #[serde(default)]
@@ -301,7 +300,7 @@ pub struct GrepQuery {
     pub limit: usize,
 }
 
-/// Tightest declaration surrounding a grep match (Go `codegraph.EnclosingSymbolRef`).
+/// Tightest declaration surrounding a grep match.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnclosingSymbolRef {
     pub name: String,
@@ -313,7 +312,7 @@ pub struct EnclosingSymbolRef {
     pub end_line: usize,
 }
 
-/// One matching line inside a [`GrepGroup`] (Go `codegraph.GrepLineHit`).
+/// One matching line inside a [`GrepGroup`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrepLineHit {
     pub line: usize,
@@ -322,7 +321,7 @@ pub struct GrepLineHit {
     pub snippet: String,
 }
 
-/// Matching lines sharing a file and enclosing symbol (Go `codegraph.GrepGroup`).
+/// Matching lines sharing a file and enclosing symbol.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrepGroup {
     pub file: String,
@@ -332,7 +331,7 @@ pub struct GrepGroup {
     pub matches: Vec<GrepLineHit>,
 }
 
-/// Symbol-enriched, ranked, and grouped grep results (Go `codegraph.GrepResult`).
+/// Symbol-enriched, ranked, and grouped grep results.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrepResult {
     pub commit: String,
@@ -345,7 +344,7 @@ pub struct GrepResult {
     pub groups: Vec<GrepGroup>,
 }
 
-/// Unenriched line match from ripgrep, sidecar, or fallback scanner (Go `codegraph.RawGrepHit`).
+/// Unenriched line match from ripgrep, sidecar, or fallback scanner.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawGrepHit {
     pub file: String,
@@ -367,7 +366,7 @@ pub struct GrepExecOutput {
 // ---------------------------------------------------------------------------
 // Stand-in traits for the unported `codegraph` package
 
-/// An immutable repository snapshot index (Go `*codegraph.Index`).
+/// An immutable repository snapshot index.
 pub trait CodeGraphIndex: Send + Sync {
     fn commit(&self) -> &str;
     fn dirty_files(&self) -> usize;
@@ -398,13 +397,13 @@ pub trait CodeGraphIndex: Send + Sync {
     }
 }
 
-/// Stand-in for Go's `codegraph` package (`BuildFromFiles`, optional sidecar
+/// Stand-in for the `codegraph` package (`BuildFromFiles`, optional sidecar
 /// grep, and grep enrichment) plugged into [`Runner::code_graph`].
 pub trait CodeGraphEngine: Send + Sync {
     fn build_from_files(&self, commit: &str, files: &[FileEntry]) -> Arc<dyn CodeGraphIndex>;
 
-    /// Optional native sidecar grep hook (Go `codegraph.GrepDirSidecar`).
-    /// Returns `None` when no sidecar is available, falling back to `rg` / scan.
+    /// Optional native sidecar grep hook. Returns `None` when no sidecar is available, falling back
+    /// to `rg` / scan.
     fn grep_dir_sidecar(
         &self,
         _root: &Path,
@@ -414,7 +413,7 @@ pub trait CodeGraphEngine: Send + Sync {
         None
     }
 
-    /// Enriches, ranks, and groups raw grep hits (Go `codegraph.EnrichGrepHits`).
+    /// Enriches, ranks, and groups raw grep hits.
     fn enrich_grep_hits(
         &self,
         idx: Option<&dyn CodeGraphIndex>,
@@ -428,9 +427,9 @@ pub trait CodeGraphEngine: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded commit-keyed LRU cache (Go `codegraph.Cache`)
+// Bounded commit-keyed LRU cache
 
-/// Canonical cache key for a repository and commit SHA (Go `codegraph.CacheKey`).
+/// Canonical cache key for a repository and commit SHA.
 pub fn cache_key(repo_key: &str, commit: &str) -> String {
     format!("{repo_key}@{commit}")
 }
@@ -445,8 +444,7 @@ struct LruCacheInner {
     overlays: HashMap<String, ([u8; 32], Arc<dyn CodeGraphIndex>)>,
 }
 
-/// Bounded, thread-safe LRU cache of base commit indexes keyed by
-/// `repo_key@commit` (Go `codegraph.Cache`).
+/// Bounded, thread-safe LRU cache of base commit indexes keyed by `repo_key@commit`.
 pub struct CodeGraphCache {
     inner: Mutex<LruCacheInner>,
 }
@@ -568,7 +566,7 @@ fn overlay_fingerprint(dirty: &[FileEntry], deleted: &[String]) -> [u8; 32] {
 // ---------------------------------------------------------------------------
 // File/commit fetchers for `resolve_code_graph_with_fetchers`
 
-/// Pluggable file and git-HEAD blob fetcher (Go `codeGraphFetchers`).
+/// Pluggable file and git-HEAD blob fetcher.
 pub trait CodeGraphFetcher: Send + Sync {
     fn read_all<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Result<Vec<FileEntry>, String>>;
 
@@ -1156,8 +1154,7 @@ PY
         Ok(parse_framed_code_graph_files(&out))
     }
 
-    /// Runs a symbol-enriched text/regex grep across `ws`/`dir` (Go
-    /// `runCodeGraphGrep`).
+    /// Runs a symbol-enriched text/regex grep across `ws`/`dir`.
     pub async fn run_code_graph_grep(
         &self,
         ctx: &Ctx,
@@ -1426,7 +1423,7 @@ PY
 }
 
 // ---------------------------------------------------------------------------
-// Commit-cache & overlay resolution (Go `resolveCodeGraphWithFetchers`)
+// Commit-cache & overlay resolution
 
 enum EngineRef<'a> {
     Borrowed(&'a dyn CodeGraphEngine),
@@ -1608,13 +1605,13 @@ async fn resolve_code_graph_with_engine(
 // ---------------------------------------------------------------------------
 // Path normalization & supported file filtering
 
-/// Go's `path.Dir` over forward-slash paths.
+/// The directory part of a forward-slash path.
 fn go_path_dir(p: &str) -> String {
     let i = p.rfind('/').map_or(0, |i| i + 1);
     go_path_clean(&p[..i])
 }
 
-/// Go's `path.Base` over forward-slash paths.
+/// The last element of a forward-slash path.
 fn go_path_base(p: &str) -> &str {
     if p.is_empty() {
         return ".";
@@ -1626,7 +1623,7 @@ fn go_path_base(p: &str) -> &str {
     t.rsplit('/').next().unwrap_or(t)
 }
 
-/// Go's `path.Ext` over forward-slash paths.
+/// The extension of a forward-slash path's last element.
 fn go_path_ext(p: &str) -> &str {
     let base = p.rsplit('/').next().unwrap_or(p);
     match base.rfind('.') {
@@ -1635,7 +1632,7 @@ fn go_path_ext(p: &str) -> &str {
     }
 }
 
-/// Go's `codegraph.normalizeRelPath`.
+/// Normalizes a repository-relative path to forward slashes.
 pub fn normalize_rel_path(p: &str) -> String {
     let slash = p.replace('\\', "/");
     let cleaned = go_path_clean(&slash);
@@ -1646,7 +1643,7 @@ pub fn normalize_rel_path(p: &str) -> String {
     trimmed.to_string()
 }
 
-/// Go's `normalizeCodeGraphPath`: cleans slash paths and rejects empty, root,
+/// Cleans slash paths and rejects empty, root,
 /// or parent-escaping paths.
 pub fn normalize_code_graph_path(p: &str) -> String {
     let p = p.trim().replace('\\', "/");
@@ -1674,8 +1671,7 @@ fn language_for_path(rel_path: &str) -> &'static str {
     }
 }
 
-/// Reports whether `rel_path` is a supported source file outside ignored
-/// directories (Go `codegraph.SupportedFile`).
+/// Reports whether `rel_path` is a supported source file outside ignored directories.
 pub fn supported_file(rel_path: &str) -> bool {
     let norm = normalize_rel_path(rel_path);
     if norm.is_empty() || language_for_path(&norm).is_empty() {
@@ -1694,8 +1690,7 @@ fn is_inside_ignored_dir(norm: &str) -> bool {
         .any(|seg| is_ignored_dir(seg))
 }
 
-/// Normalizes, filters to supported source files, deduplicates, and sorts
-/// `paths` (Go `filterSupportedCodeGraphPaths`).
+/// Normalizes, filters to supported source files, deduplicates, and sorts `paths`.
 pub fn filter_supported_code_graph_paths(paths: &[String]) -> Vec<String> {
     if paths.is_empty() {
         return Vec::new();
@@ -1715,7 +1710,7 @@ pub fn filter_supported_code_graph_paths(paths: &[String]) -> Vec<String> {
     out
 }
 
-/// Sorted deduplicated union of two path slices (Go `unionSortedPaths`).
+/// Sorted deduplicated union of two path slices.
 pub fn union_sorted_paths(a: &[String], b: &[String]) -> Vec<String> {
     let mut seen: HashSet<&str> = HashSet::with_capacity(a.len() + b.len());
     let mut out = Vec::with_capacity(a.len() + b.len());
@@ -1730,8 +1725,7 @@ pub fn union_sorted_paths(a: &[String], b: &[String]) -> Vec<String> {
     out
 }
 
-/// Adds any `supported_dirty` path missing from `dirty_entries` into the
-/// deleted set (Go `mergeMissingDirtyAsDeleted`).
+/// Adds any `supported_dirty` path missing from `dirty_entries` into the deleted set.
 pub fn merge_missing_dirty_as_deleted(
     supported_dirty: &[String],
     dirty_entries: &[FileEntry],
@@ -1793,8 +1787,8 @@ fn walk_dir_sorted(
     WalkControl::Continue
 }
 
-/// Walks `root` and reads up to [`MAX_FILES`] supported source files, each at
-/// most [`MAX_FILE_SIZE`] bytes (Go `codegraph.ReadDirFiles`).
+/// Walks `root` and reads up to [`MAX_FILES`] supported source files, each at most
+/// [`MAX_FILE_SIZE`] bytes.
 pub fn read_dir_files(root: &Path) -> io::Result<Vec<FileEntry>> {
     let mut entries = Vec::new();
     walk_dir_sorted(root, root, &mut |full_path| {
@@ -1829,8 +1823,7 @@ pub fn read_dir_files(root: &Path) -> io::Result<Vec<FileEntry>> {
     Ok(entries)
 }
 
-/// Reads specific workspace-relative files from `root` (Go
-/// `readCodeGraphFilesLocal`).
+/// Reads specific workspace-relative files from `root`.
 pub fn read_code_graph_files_local(root: &Path, paths: &[String]) -> Vec<FileEntry> {
     let mut entries = Vec::with_capacity(paths.len());
     for rel in paths {
@@ -1855,8 +1848,7 @@ pub fn read_code_graph_files_local(root: &Path, paths: &[String]) -> Vec<FileEnt
     entries
 }
 
-/// Reads blobs at `commit` for `paths` via `git cat-file --batch` (Go
-/// `readCommitBlobsLocal`).
+/// Reads blobs at `commit` for `paths` via `git cat-file --batch`.
 pub async fn read_commit_blobs_local(
     ctx: &Ctx,
     root: &Path,
@@ -1904,7 +1896,7 @@ pub async fn read_commit_blobs_local(
     parse_git_cat_file_batch(&out.stdout, paths)
 }
 
-/// Parses `git cat-file --batch` output for `paths` (Go `parseGitCatFileBatch`).
+/// Parses `git cat-file --batch` output for `paths`.
 pub fn parse_git_cat_file_batch(raw: &[u8], paths: &[String]) -> Result<Vec<FileEntry>, String> {
     let mut cur = raw;
     let mut entries = Vec::new();
@@ -1954,8 +1946,7 @@ pub fn parse_git_cat_file_batch(raw: &[u8], paths: &[String]) -> Result<Vec<File
     Ok(entries)
 }
 
-/// Reads HEAD SHA and porcelain dirty/deleted paths from a local git repository
-/// (Go `gitStateLocal`).
+/// Reads HEAD SHA and porcelain dirty/deleted paths from a local git repository.
 pub async fn git_state_local(ctx: &Ctx, root: &Path) -> (String, Vec<String>, Vec<String>) {
     let rev_out = {
         let child = Command::new("git")
@@ -2016,8 +2007,7 @@ pub async fn git_state_local(ctx: &Ctx, root: &Path) -> (String, Vec<String>, Ve
     (commit, dirty, deleted)
 }
 
-/// Splits the status script output into `(commit, porcelain_status)` (Go
-/// `parseCodeGraphStatusOutput`).
+/// Splits the status script output into `(commit, porcelain_status)`.
 pub fn parse_code_graph_status_output(out: &str) -> (String, String) {
     match out.split_once("===STATUS===\n") {
         Some((head, rest)) => (head.trim().to_string(), rest.to_string()),
@@ -2025,9 +2015,8 @@ pub fn parse_code_graph_status_output(out: &str) -> (String, String) {
     }
 }
 
-/// Splits `git status --porcelain -uall` output into `(dirty, deleted)` paths,
-/// filtering out `.vesper-run/` and `.lazyagents/` scratch files (Go
-/// `parseGitPorcelainPaths`).
+/// Splits `git status --porcelain -uall` output into `(dirty, deleted)` paths, filtering out
+/// `.vesper-run/` and `.lazyagents/` scratch files.
 pub fn parse_git_porcelain_paths(out: &str) -> (Vec<String>, Vec<String>) {
     let mut dirty = Vec::new();
     let mut deleted = Vec::new();
@@ -2068,8 +2057,7 @@ pub fn parse_git_porcelain_paths(out: &str) -> (Vec<String>, Vec<String>) {
     (dirty, deleted)
 }
 
-/// Parses `FILE <rel>\n<base64>\n` framed output from the guest Python helpers
-/// (Go `parseFramedCodeGraphFiles`).
+/// Parses `FILE <rel>\n<base64>\n` framed output from the guest Python helpers.
 pub fn parse_framed_code_graph_files(out: &str) -> Vec<FileEntry> {
     let lines: Vec<&str> = out.split('\n').collect();
     let mut entries = Vec::new();
@@ -2108,8 +2096,7 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-/// Runs local grep via optional sidecar, `rg --json`, or pure-Rust scan
-/// fallback (Go `runLocalGrep`).
+/// Runs local grep via optional sidecar, `rg --json`, or pure-Rust scan fallback.
 pub async fn run_local_grep(
     ctx: &Ctx,
     engine: Option<&dyn CodeGraphEngine>,
@@ -2167,8 +2154,7 @@ pub async fn run_local_grep(
     Ok((hits, trunc, "rg".to_string()))
 }
 
-/// Resolves the ripgrep search target directory/file under `root` for
-/// `path_prefix` (Go `localRipgrepTarget`).
+/// Resolves the ripgrep search target directory/file under `root` for `path_prefix`.
 pub fn local_ripgrep_target(root: &Path, path_prefix: &str) -> String {
     let norm = normalize_code_graph_path(path_prefix);
     if norm.is_empty() {
@@ -2184,7 +2170,7 @@ pub fn local_ripgrep_target(root: &Path, path_prefix: &str) -> String {
     ".".to_string()
 }
 
-/// Builds the CLI arguments for `rg --json` (Go `buildRipgrepArgs`).
+/// Builds the CLI arguments for `rg --json`.
 pub fn build_ripgrep_args(params: &GrepQuery, target: &str) -> Vec<String> {
     let mut args = vec![
         "--json".to_string(),
@@ -2221,8 +2207,7 @@ pub fn build_ripgrep_args(params: &GrepQuery, target: &str) -> Vec<String> {
     args
 }
 
-/// Parses the framed output of [`Runner::run_grep_and_status_exec`] (Go
-/// `parseCodeGraphGrepExecOutput`).
+/// Parses the framed output of [`Runner::run_grep_and_status_exec`].
 pub fn parse_code_graph_grep_exec_output(out: &str) -> GrepExecOutput {
     let Some((head, rest)) = out.split_once("===STATUS===\n") else {
         return GrepExecOutput {
@@ -2266,8 +2251,7 @@ pub fn parse_code_graph_grep_exec_output(out: &str) -> GrepExecOutput {
     }
 }
 
-/// Extracts [`RawGrepHit`] records from `rg --json` output (Go
-/// `codegraph.ParseRipgrepJSON`).
+/// Extracts [`RawGrepHit`] records from `rg --json` output.
 pub fn parse_ripgrep_json(raw: &[u8], max_raw: usize) -> (Vec<RawGrepHit>, bool) {
     #[derive(Deserialize)]
     struct RgText {
@@ -2363,8 +2347,8 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Categorizes a repository-relative path so production code ranks ahead of
-/// configs, docs, tests, and generated/lock files (Go `codegraph.ClassifyFile`).
+/// Categorizes a repository-relative path so production code ranks ahead of configs, docs, tests,
+/// and generated/lock files.
 pub fn classify_file(rel_path: &str) -> &'static str {
     let norm = normalize_rel_path(rel_path);
     let lower = norm.to_ascii_lowercase();
@@ -2451,8 +2435,8 @@ fn file_category_rank(cat: &str) -> u8 {
     }
 }
 
-/// Reports whether `rel_path` matches a glob pattern such as `"*.sql"`,
-/// `"server/**/*.go"`, or `"macos/Sources/*.swift"` (Go `codegraph.MatchGlob`).
+/// Reports whether `rel_path` matches a glob pattern such as `"*.sql"`, `"server/**/*.go"`, or
+/// `"macos/Sources/*.swift"`.
 pub fn match_glob(rel_path: &str, pattern: &str) -> bool {
     let pattern = pattern.trim();
     if pattern.is_empty() {
@@ -2533,8 +2517,7 @@ fn clip_chars(s: &str, max: usize) -> String {
     out
 }
 
-/// Pure-Rust text/regex directory scan fallback when `rg` is unavailable (Go
-/// `codegraph.ScanDirGrep`).
+/// Pure-Rust text/regex directory scan fallback when `rg` is unavailable.
 pub fn scan_dir_grep(
     root: &Path,
     q: &GrepQuery,
@@ -2671,9 +2654,8 @@ fn scan_single_file_grep(
     (hits, false)
 }
 
-/// Filters, deduplicates, classifies, annotates with enclosing symbols from
-/// `idx`, ranks production code first, and groups raw text matches (Go
-/// `codegraph.EnrichGrepHits`).
+/// Filters, deduplicates, classifies, annotates with enclosing symbols from `idx`, ranks production
+/// code first, and groups raw text matches.
 pub fn enrich_grep_hits(
     idx: Option<&dyn CodeGraphIndex>,
     engine: &str,

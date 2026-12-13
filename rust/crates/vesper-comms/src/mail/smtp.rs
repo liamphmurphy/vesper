@@ -1,7 +1,7 @@
 //! RFC 5322 message rendering and outbound SMTP submission (STARTTLS on 587,
-//! implicit TLS on 465, AUTH PLAIN). Ported from `server/internal/mail/smtp.go`.
+//! implicit TLS on 465, AUTH PLAIN).
 //!
-//! Go used `net/smtp`; this is a hand-rolled minimal client over tokio and
+//! This is a hand-rolled minimal client over tokio and
 //! tokio-rustls. The SMTP dialogue is generic over the stream so it can be
 //! driven by a scripted in-memory server in tests.
 
@@ -37,7 +37,7 @@ pub struct DraftMessage {
     pub in_reply_to: String,
     pub references: String,
     pub message_id: String,
-    /// `None` is Go's zero time (use now).
+    /// `None` is the zero time (use now).
     pub date: Option<DateTime<Utc>>,
 }
 
@@ -721,8 +721,7 @@ mod tests {
         srv.await.unwrap();
     }
 
-    // Go TestSMTPSenderSTARTTLSConversation: a real TCP + STARTTLS exchange
-    // against a mock server using a self-signed certificate.
+    // A real TCP + STARTTLS exchange against a mock server using a self-signed certificate.
     #[tokio::test]
     async fn sender_starttls_conversation() {
         use tokio::net::TcpListener;

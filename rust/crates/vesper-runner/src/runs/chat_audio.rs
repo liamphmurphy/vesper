@@ -1,9 +1,9 @@
-//! Port of `server/internal/runs/chat_audio.go`: a chat's audio is rendered
+//! A chat's audio is rendered
 //! by the coding chat itself, with code, during its turn, the way a video is
 //! (`chat_videos`): the agent moves the job through its stages with the audio
 //! tools, the renderer it wrote reports progress as a file in the job's
 //! directory, and the runner copies that while the turn runs
-//! (`runner/audio.go`). There are no frames: the card shows the stages and
+//! (the runner's audio module). There are no frames: the card shows the stages and
 //! then an inline player.
 
 use serde::{Deserialize, Serialize};
@@ -30,8 +30,8 @@ pub const AUDIO_STAGE_RENDER: &str = "render";
 pub const AUDIO_STAGE_CHECK: &str = "check";
 pub const AUDIO_STAGE_SAVE: &str = "save";
 
-/// A stage's place in the pipeline (Go `audioStageOrder`; an unknown stage
-/// reads as 0, as a missing map key does). A job may skip one (e.g. no check)
+/// A stage's place in the pipeline (an unknown stage
+/// reads as 0). A job may skip one (e.g. no check)
 /// but never goes back.
 fn audio_stage_order(stage: &str) -> i32 {
     match stage {
@@ -312,7 +312,7 @@ impl Service {
 }
 
 /// Locks one of the run's jobs, which must still be running and not being
-/// saved (Go `moveChatAudio`'s checks).
+/// saved.
 async fn lock_running_audio(
     conn: &mut PgConnection,
     run_id: Uuid,

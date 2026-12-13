@@ -1,6 +1,4 @@
 //! Dev workbench HTTP routes (`vesper-dev` + `vesper-knowledge` folder syncs).
-//!
-//! Ported from `server/internal/httpapi/{github_reviews,playgrounds,war_room,browser_extension,browser_copilot,evals,skill_proposals,checkpoints,folder_sync,packs}.go`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -421,7 +419,7 @@ async fn list_github_review_requests(
     let user = acting_user(&ext)?;
     let ws = user.workspace_id;
 
-    // Go reveals the workspace's `git:pat` secret; no secret (or no secrets
+    // The workspace's `git:pat` secret is revealed; no secret (or no secrets
     // key) is "not configured", not an error.
     let token = super::github_prs::reveal_github_token(&state, ws).await?;
     if token.is_empty() {
@@ -1612,7 +1610,7 @@ async fn stop_chat_browser_share(
     ))
 }
 
-/// Go `browserShareOut`: the share plus its chat title and recent reads.
+/// The share plus its chat title and recent reads.
 async fn browser_share_out(
     state: &AppState,
     ws: Uuid,

@@ -1,6 +1,5 @@
 //! Mail Butler service: accounts, contacts, rules, triage log, IMAP
 //! operations and background polling.
-//! Ported from `server/internal/mail/service.go`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,7 +31,7 @@ pub const CONTACTS_SYNC_INTERVAL_SECS: i64 = 15 * 60;
 pub const MAX_POLL_BATCH: i32 = 30;
 pub const MAX_APPLY_BATCH: i32 = 50;
 
-/// Emitted after Mail Butler records a triage decision (Go `MailTriagedEvent`).
+/// Emitted after Mail Butler records a triage decision.
 #[derive(Debug, Clone)]
 pub struct MailTriagedEvent {
     pub workspace_id: Uuid,
@@ -56,22 +55,22 @@ pub type OnMailTriagedFn =
     Arc<dyn Fn(MailTriagedEvent) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>;
 
 /// Manages Mail Butler accounts, contacts, rules, IMAP operations, and
-/// background polling (Go `mail.Service`).
+/// background polling.
 #[derive(Clone)]
 pub struct Service {
     pub pool: PgPool,
-    /// Go `Box`; `None` means `SECRETS_KEY` is not configured.
+    /// Secret box; `None` means `SECRETS_KEY` is not configured.
     pub secret_box: Option<Arc<SecretBox>>,
-    /// Go `NewIMAP`; `None` dials a real TLS connection.
+    /// IMAP connector; `None` dials a real TLS connection.
     pub new_imap: Option<Arc<dyn ImapDialer>>,
-    /// Go `NewCardDAV`; `None` uses the real CardDAV fetcher.
+    /// CardDAV fetcher factory; `None` uses the real CardDAV fetcher.
     pub new_carddav: Option<Arc<dyn ContactsFetcher>>,
-    /// Go `NewSender`; `None` uses the real SMTP sender.
+    /// Sender factory; `None` uses the real SMTP sender.
     pub new_sender: Option<Arc<dyn Sender>>,
     pub on_mail_triaged: Option<OnMailTriagedFn>,
 }
 
-/// Encryption scope for a user's mail credentials (Go `secretScope`).
+/// Encryption scope for a user's mail credentials.
 pub fn secret_scope(user_id: Uuid) -> String {
     format!("mail:account:{user_id}")
 }
@@ -88,8 +87,7 @@ impl Service {
         }
     }
 
-    /// Decrypts the stored password and returns connection parameters
-    /// (Go `credentialsFor`).
+    /// Decrypts the stored password and returns connection parameters.
     pub fn credentials_for(&self, acct: &MailAccount) -> Result<AccountCredentials> {
         let Some(secret_box) = self.secret_box.as_deref() else {
             return Err(AppError::conflict("SECRETS_KEY is not configured"));
@@ -114,7 +112,7 @@ impl Service {
         })
     }
 
-    /// Go `accountCredentials` (alias of [`Service::credentials_for`]).
+    /// Alias of [`Service::credentials_for`].
     pub fn account_credentials(&self, acct: &MailAccount) -> Result<AccountCredentials> {
         self.credentials_for(acct)
     }
@@ -127,7 +125,7 @@ impl Service {
         }
     }
 
-    /// The CardDAV fetcher in use (Go `carddav()`).
+    /// The CardDAV fetcher in use.
     pub fn carddav(&self) -> Arc<dyn ContactsFetcher> {
         match &self.new_carddav {
             Some(c) => c.clone(),
@@ -135,7 +133,7 @@ impl Service {
         }
     }
 
-    /// The outbound sender in use (Go `sender()`).
+    /// The outbound sender in use.
     pub fn sender(&self) -> Arc<dyn Sender> {
         match &self.new_sender {
             Some(s) => s.clone(),
@@ -144,7 +142,7 @@ impl Service {
     }
 }
 
-/// Fields for saving the user's Mail Butler configuration (Go `UpsertAccountInput`).
+/// Fields for saving the user's Mail Butler configuration.
 #[derive(Debug, Clone, Default)]
 pub struct UpsertAccountInput {
     pub enabled: bool,
@@ -274,7 +272,7 @@ impl Service {
         }
     }
 
-    /// Returns the user's Mail Butler account, or `None` (Go `pgx.ErrNoRows`).
+    /// Returns the user's Mail Butler account, or `None`.
     pub async fn get_account(&self, ws: Uuid, user: Uuid) -> Result<Option<MailAccount>> {
         queries::get_mail_account(&self.pool, ws, user)
             .await
@@ -1104,7 +1102,6 @@ mod tests {
         }
     }
 
-    // Go TestMailButlerPipelineDryRunLiveAndUndo.
     #[tokio::test]
     async fn mail_butler_pipeline_dry_run_live_and_undo() {
         let Some(env) = setup_env(false).await else {
@@ -1287,7 +1284,6 @@ mod tests {
         env.db.close().await;
     }
 
-    // Go TestCredentialsForPreservesAuthModeAndSMTP.
     #[tokio::test]
     async fn credentials_for_preserves_auth_mode_and_smtp() {
         use base64::Engine as _;

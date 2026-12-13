@@ -1,8 +1,6 @@
-//! Friction-based skill mining: claims queued `skill_mining_jobs`, extracts
-//! reusable `SKILL.md` playbooks via the originating chat's Fast-tier harness
-//! or local model, enforces anti-spam and fingerprint-suppression guards, and
-//! stages proposals in `skill_proposals`. Port of
-//! `server/internal/runner/skill_mining.go`.
+//! Friction-based skill mining: claims queued `skill_mining_jobs`, extracts reusable `SKILL.md`
+//! playbooks via the originating chat's Fast-tier harness or local model, enforces anti-spam and
+//! fingerprint-suppression guards, and stages proposals in `skill_proposals`.
 //!
 //! `process_skill_mining` takes `&self`, so a claimed job runs inline when
 //! capacity is available (`self.active() < self.capacity()`). Production skill
@@ -566,7 +564,7 @@ impl Runner {
         self.secret_env(ctx, job.workspace_id, &plan).await
     }
 
-    /// Go's `enqueueFrictionSkillMining`: runs after a chat turn finishes
+    /// Runs after a chat turn finishes
     /// cleanly to:
     /// 1. Accelerate any queued `turn_rollback` job with the winning fix.
     /// 2. Enqueue a `pr_gate_remediation` job once a remediation pass succeeds.

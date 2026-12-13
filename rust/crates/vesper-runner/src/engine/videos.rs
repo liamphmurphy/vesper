@@ -1,5 +1,4 @@
-//! Chat videos a coding chat renders. Port of
-//! `server/internal/runner/videos.go`.
+//! Chat videos a coding chat renders.
 //!
 //! A coding chat's video renderer reports progress, stills, filmstrip cells,
 //! preview and poster as files in the job's directory, which the runner copies
@@ -72,7 +71,7 @@ pub struct VideoProgress {
     pub note: String,
 }
 
-/// Decodes a `progress.json` leniently like Go's `json.Unmarshal`: `null`
+/// Decodes a `progress.json` leniently: `null`
 /// leaves a field at its zero value and invalid UTF-8 becomes U+FFFD. Returns
 /// `None` for invalid or half-written JSON.
 pub fn parse_video_progress(data: &[u8]) -> Option<VideoProgress> {
@@ -396,10 +395,9 @@ impl VideoSync {
 }
 
 impl Runner {
-    /// Copies the run's video and audio files every [`VIDEO_SYNC_INTERVAL`]
-    /// until the returned [`StopFn`] is called. Stopping waits for any copy in
-    /// flight, runs the final pass, and fails any leftover jobs (Go
-    /// `startVideoSync` + `finishVideoSync`).
+    /// Copies the run's video and audio files every [`VIDEO_SYNC_INTERVAL`] until the returned
+    /// [`StopFn`] is called. Stopping waits for any copy in flight, runs the final pass, and fails
+    /// any leftover jobs.
     pub async fn start_video_sync(
         self: &Arc<Self>,
         ctx: &Ctx,

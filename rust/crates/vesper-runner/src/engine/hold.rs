@@ -1,5 +1,4 @@
-//! Holding a run at a provider usage limit until it resets. Port of
-//! `server/internal/runner/hold.go`.
+//! Holding a run at a provider usage limit until it resets.
 
 use std::time::Duration;
 
@@ -34,7 +33,7 @@ fn or_default<T: PartialEq + Default>(v: T, d: T) -> T {
     if v == T::default() { d } else { v }
 }
 
-/// Go's `time.Duration.String`, e.g. "24h0m0s" or "1.5s".
+/// Formats a duration as e.g. "24h0m0s" or "1.5s".
 pub fn go_duration(d: Duration) -> String {
     fn frac(v: u128, div: u128) -> String {
         let (w, f) = (v / div, v % div);

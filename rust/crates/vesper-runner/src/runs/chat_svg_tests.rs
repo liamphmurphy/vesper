@@ -1,4 +1,4 @@
-//! Tests of `chat_svg.go` (Go `chat_svg_test.go`), plus the capability checks
+//! Tests of `chat_svg.rs`, plus the capability checks
 //! against a database.
 
 use vesper_db::testdb;

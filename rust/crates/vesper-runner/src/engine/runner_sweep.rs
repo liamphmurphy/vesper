@@ -1,7 +1,6 @@
-//! Periodic sweeps: idle chat segments, workspaces of ended runs, and
-//! garbage collection. Port of `server/internal/runner/runner_sweep.go`.
+//! Periodic sweeps: idle chat segments, workspaces of ended runs, and garbage collection.
 //!
-//! Go's `sweepDeckBlobs` runs in the server's `AppWorkers` blob GC instead
+//! Sweeping deck blobs runs in the server's `AppWorkers` blob GC instead
 //! (`bins/vesper/src/workers.rs`), next to `vesper-knowledge`'s slides store.
 
 use std::collections::HashMap;
@@ -45,7 +44,7 @@ impl Runner {
     /// minute even if a notification was missed.
     pub async fn sweep_fast(&self, ctx: &Ctx) {
         Box::pin(self.sweep_workspaces(ctx)).await;
-        // Go's deferred passes, last deferred first. Skill mining is not
+        // Deferred passes, last deferred first. Skill mining is not
         // run here: `AppWorkers` claims those jobs and dispatches them to
         // Node Link runners.
         Box::pin(self.process_mail_triage(ctx, Utc::now())).await;
@@ -153,7 +152,7 @@ impl Runner {
     /// conversation-starter refreshes.
     pub async fn sweep_gc(self: &Arc<Self>, ctx: &Ctx) {
         Box::pin(self.refresh_chat_suggestions(ctx, Utc::now())).await;
-        // Go's deferred passes, last deferred first.
+        // Deferred passes, last deferred first.
         Box::pin(self.sweep_orphan_run_dirs(ctx)).await;
         Box::pin(self.enforce_runs_disk_budget(ctx)).await;
         Box::pin(self.prune_nix_cache_lru(ctx)).await;

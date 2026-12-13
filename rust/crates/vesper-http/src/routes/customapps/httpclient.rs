@@ -1,7 +1,5 @@
 //! HTTP client domain: workspaces, environments, folders, requests, execution
 //! history and the SSRF-guarded runner.
-//!
-//! Ported from `server/internal/httpclient/{types,service,runner}.go`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -39,8 +37,7 @@ const MAX_TIMEOUT_MS: i32 = 120_000;
 const MAX_EXEC_LIMIT: i64 = 100;
 const MAX_RESPONSE_BYTES: usize = 2 << 20;
 const MAX_REDIRECTS: usize = 10;
-/// How long before it expires an OAuth access token counts as stale
-/// (Go `usersecrets.refreshEarly`).
+/// How long before it expires an OAuth access token counts as stale.
 const REFRESH_EARLY: i64 = 60;
 
 pub(super) const VALID_METHODS: [&str; 7] =
@@ -54,7 +51,7 @@ const VALID_BODY_MODES: [&str; 5] = [
 ];
 const VALID_COLORS: [&str; 6] = ["green", "amber", "red", "blue", "purple", "gray"];
 
-/// Go decodes JSON `null` into a field's zero value.
+/// Decodes JSON `null` into a field's zero value.
 fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -68,7 +65,7 @@ fn is_empty_str(s: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Wire types (types.go)
+// Wire types
 // ---------------------------------------------------------------------------
 
 /// A toggleable key-value pair for headers, query params or form fields.
@@ -285,7 +282,7 @@ pub struct WorkspaceBundle {
 }
 
 // ---------------------------------------------------------------------------
-// Inputs (service.go)
+// Inputs
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -363,7 +360,7 @@ pub struct RequestInput {
 }
 
 /// The sheets data-feed port onto the HTTP Client: runs a saved request with
-/// default options (Go `sheetsDataService`'s `HTTPClient.RunSavedRequest`).
+/// default options.
 pub(crate) struct SheetsFeedRunner(pub(crate) Service);
 
 impl vesper_knowledge::sheets::ports::SavedRequestRunner for SheetsFeedRunner {
@@ -495,7 +492,7 @@ struct ExecutionRow {
     created_at: DateTime<Utc>,
 }
 
-/// Go `decodeJSON`: a stored value that won't decode falls back.
+/// A stored value that won't decode falls back.
 fn decode<T: DeserializeOwned + Default>(v: &Value) -> T {
     serde_json::from_value(v.clone()).unwrap_or_default()
 }
@@ -599,7 +596,7 @@ fn to_json<T: Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-/// Go `mapNotFound`: no row is a 404, anything else an internal error.
+/// No row is a 404, anything else an internal error.
 fn db(e: sqlx::Error) -> AppError {
     match e {
         sqlx::Error::RowNotFound => AppError::NotFound,
@@ -614,7 +611,7 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Validation (service.go)
+// Validation
 // ---------------------------------------------------------------------------
 
 fn valid_name(field: &str, raw: &str, max_len: usize) -> Result<String, AppError> {
@@ -742,7 +739,7 @@ fn clamp_timeout(ms: i32) -> i32 {
     }
 }
 
-/// Go `%q` for the short names the messages quote.
+/// Quotes the short names the messages mention.
 fn quoted(s: &str) -> String {
     format!("{s:?}")
 }
@@ -1418,7 +1415,7 @@ impl Service {
 }
 
 // ---------------------------------------------------------------------------
-// Runner (runner.go)
+// Runner
 // ---------------------------------------------------------------------------
 
 /// A `user_secrets` row, the columns a request needs.
@@ -1442,8 +1439,7 @@ struct SecretRow {
 struct ResolvedVars {
     values: HashMap<String, String>,
     secret_vars: HashMap<String, String>,
-    /// Secrets this request resolved, by handle (sorted like Go's
-    /// `sortedUsedSecrets`).
+    /// Secrets this request resolved, by handle (sorted).
     used_secrets: BTreeMap<String, SecretRow>,
     secret_cache: HashMap<String, String>,
     secret_values: Vec<String>,
@@ -1451,7 +1447,7 @@ struct ResolvedVars {
     credential_headers: Vec<String>,
 }
 
-/// Headers with Go's canonical keys and `Header.Set` replace semantics.
+/// Headers with canonical keys and replace-on-set semantics.
 #[derive(Default)]
 struct Headers(Vec<(String, String)>);
 
@@ -1471,7 +1467,6 @@ impl Headers {
     }
 }
 
-/// Go `textproto.CanonicalMIMEHeaderKey`.
 pub fn canonical_header_key(k: &str) -> String {
     let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
     if k.is_empty() || !k.chars().all(token) {
@@ -1490,7 +1485,6 @@ pub fn canonical_header_key(k: &str) -> String {
     out
 }
 
-/// Go `url.QueryEscape`.
 fn query_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -1505,7 +1499,7 @@ fn query_escape(s: &str) -> String {
     out
 }
 
-/// Go `url.Values.Encode`: keys sorted, values in insertion order.
+/// Keys sorted, values in insertion order.
 fn encode_values(pairs: &[(String, String)]) -> String {
     let mut sorted: Vec<&(String, String)> = pairs.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1516,7 +1510,6 @@ fn encode_values(pairs: &[(String, String)]) -> String {
         .join("&")
 }
 
-/// Go `maskSecrets`.
 fn mask_secrets(s: &str, secrets: &[String]) -> String {
     if s.is_empty() || secrets.is_empty() {
         return s.to_owned();
@@ -1611,7 +1604,6 @@ fn mask_header_map(h: &Headers, secrets: &[String]) -> BTreeMap<String, String> 
         .collect()
 }
 
-/// Go `parseExternalURL`.
 pub fn parse_external_url(raw: &str) -> Result<Url, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 8192 {
@@ -1666,7 +1658,6 @@ fn effective_port(u: &Url) -> u16 {
     u.port_or_known_default().unwrap_or(0)
 }
 
-/// Go `validateSecretForURL`.
 fn validate_secret_for_url(
     now: DateTime<Utc>,
     method: &str,
@@ -1727,7 +1718,7 @@ fn validate_secret_for_url(
     Ok(())
 }
 
-/// Go `ResolveInheritance`: workspace, then the folder chain, then the request.
+/// Workspace, then the folder chain, then the request.
 fn resolve_inheritance(
     ws: &Workspace,
     folders: &[Folder],
@@ -1830,7 +1821,7 @@ enum Piece<'a> {
 }
 
 /// Splits `raw` into literal text and placeholders
-/// (Go `\{\{\s*([a-zA-Z0-9_.:-]+)\s*\}\}`).
+/// (`{{ name }}` with `[a-zA-Z0-9_.:-]+` names).
 fn scan_placeholders(raw: &str) -> Vec<Piece<'_>> {
     let bytes = raw.as_bytes();
     let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | 0x0c | b'\r');
@@ -1922,7 +1913,7 @@ impl Service {
         Ok((sec, val))
     }
 
-    /// Go `usersecrets.Service.Value`, minus the OAuth refresh.
+    /// Reads a secret's value, without any OAuth refresh.
     fn secret_value(sec: &SecretRow) -> Result<String, AppError> {
         let raw = std::env::var("SECRETS_KEY").unwrap_or_default();
         let bx = SecretBox::new(&raw)
@@ -2566,7 +2557,7 @@ impl Service {
     }
 
     /// Sends the request through the SSRF-guarded client, following redirects
-    /// by hand so each hop is checked as Go's `CheckRedirect` does.
+    /// by hand so each hop is checked.
     async fn send(&self, p: Prepared, used: &[SecretRow]) -> Result<SendOutcome, AppError> {
         let client = safe_client(SafeClientOptions {
             allow_local: false,

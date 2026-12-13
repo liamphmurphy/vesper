@@ -1,5 +1,4 @@
 //! In-flight deduplication, TTL cache, and background prefetch for YouTube transcripts.
-//! Ported from `server/internal/transcript/cache.go`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};

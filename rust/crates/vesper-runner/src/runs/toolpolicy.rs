@@ -1,5 +1,5 @@
 //! Tool-policy checks for harness PreToolUse hooks.
-//! Port of `server/internal/runs/toolpolicy.go`. The evaluator, scope rules
+//! The evaluator, scope rules
 //! and their unit tests live in [`crate::policy::tool`]; this module
 //! re-exports them under their `runs` names and exposes the
 //! [`Service`] entry points.

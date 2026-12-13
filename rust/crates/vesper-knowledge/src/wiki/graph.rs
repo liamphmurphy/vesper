@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/graph.go`: the local link graph, knowledge
+//! Local link graph, knowledge
 //! search, the ⌘K palette and `[[` autocomplete.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

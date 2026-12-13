@@ -1,5 +1,4 @@
-//! Archive manifest format and secrets-key fingerprinting ported from
-//! `server/internal/transfer/manifest.go`.
+//! Archive manifest format and secrets-key fingerprinting.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -60,8 +59,7 @@ pub struct ObjectEntry {
 }
 
 /// Identifies a `SECRETS_KEY` without revealing it: an HMAC-SHA256 keyed by the
-/// key itself, truncated to 32 hex chars (16 bytes), matching Go's
-/// `transfer.KeyFingerprint`. Empty for no key.
+/// key itself, truncated to 32 hex chars (16 bytes). Empty for no key.
 pub fn key_fingerprint(secrets_key: &str) -> String {
     let k = secrets_key.trim();
     if k.is_empty() {

@@ -1,4 +1,4 @@
-//! Port of `server/internal/connectors` plus managed MCP plugin runtime.
+//! Connectors plus the managed MCP plugin runtime.
 
 pub mod bundle;
 #[allow(clippy::module_inception)]

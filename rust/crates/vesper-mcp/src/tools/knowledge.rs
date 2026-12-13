@@ -1,19 +1,16 @@
 //! Phase 3b Knowledge domain MCP tools (`vesper-knowledge`).
 //!
-//! Ports all `vesper-knowledge`-backed MCP / Agent API tools from Go
-//! `server/internal/agentapi/`:
+//! All `vesper-knowledge`-backed MCP / Agent API tools:
 //! - Wiki & Knowledge pages, bases, captures, imports, backlinks, graph, links,
-//!   versions, reviews, controls, folder sync (`knowledge*.go`, `tools.go`,
-//!   `automations_fabric.go`)
-//! - Artifacts & Mockups (`tools.go`, `chat_mockups.go`)
-//! - Canvases & Designs (`canvas.go`, `design.go`, `designs.go`)
-//! - Native Sheets (`sheets.go`, `sheets_data.go`)
-//! - Memory (`memory.go`)
-//! - Semantic recall (`automations_fabric.go`)
-//! - Home feed (`home.go`)
-//! - Reader annotations & FSRS-5 retention cards (`reader_retention.go`)
-//! - Saved links & Web search / fetch_url (`saved_links.go`, `chat_library.go`,
-//!   `web_search.go`, `web_fetch.go`)
+//!   versions, reviews, controls, folder sync
+//! - Artifacts & Mockups
+//! - Canvases & Designs
+//! - Native Sheets
+//! - Memory
+//! - Semantic recall
+//! - Home feed
+//! - Reader annotations & FSRS-5 retention cards
+//! - Saved links & Web search / fetch_url
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -2903,7 +2900,7 @@ async fn set_page_chat(
 }
 
 // ---------------------------------------------------------------------------
-// Artifacts & Mockups (tools.go, chat_mockups.go)
+// Artifacts & Mockups
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -3087,7 +3084,7 @@ async fn create_mockup(ctx: ToolContext, args: Value) -> Result<Value, McpError>
 }
 
 // ---------------------------------------------------------------------------
-// Wiki & Knowledge Core (tools.go, knowledge.go)
+// Wiki & Knowledge Core
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -3712,7 +3709,7 @@ async fn suggest_links(ctx: ToolContext, args: Value) -> Result<Value, McpError>
 }
 
 // ---------------------------------------------------------------------------
-// Wiki Pages, Folders, Capture, Daily, Librarian (knowledge.go, knowledge_actions.go)
+// Wiki Pages, Folders, Capture, Daily, Librarian
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -4903,7 +4900,7 @@ async fn sync_folder_now(ctx: ToolContext, args: Value) -> Result<Value, McpErro
 }
 
 // ---------------------------------------------------------------------------
-// Knowledge Bases (knowledge_bases.go)
+// Knowledge Bases
 // ---------------------------------------------------------------------------
 
 async fn list_bases(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
@@ -5137,7 +5134,7 @@ async fn update_base_properties(ctx: ToolContext, args: Value) -> Result<Value, 
 }
 
 // ---------------------------------------------------------------------------
-// Canvases (canvas.go)
+// Canvases
 // ---------------------------------------------------------------------------
 
 // The columns of vesper_db's `ChatCanvase` / `ChatCanvasVersion` models.
@@ -5512,7 +5509,7 @@ async fn canvas_reply(ctx: ToolContext, args: Value) -> Result<Value, McpError> 
 }
 
 // ---------------------------------------------------------------------------
-// Designs (design.go, designs.go)
+// Designs
 // ---------------------------------------------------------------------------
 
 async fn design_target(
@@ -6201,7 +6198,7 @@ async fn design_inspect(ctx: ToolContext, args: Value) -> Result<Value, McpError
 }
 
 // ---------------------------------------------------------------------------
-// Native Sheets (sheets.go, sheets_data.go)
+// Native Sheets
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -6604,7 +6601,7 @@ async fn sheet_query_pivot(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 }
 
 // ---------------------------------------------------------------------------
-// Memory (memory.go)
+// Memory
 // ---------------------------------------------------------------------------
 
 struct ChatMemory {
@@ -7014,7 +7011,7 @@ async fn forget_memory(ctx: ToolContext, args: Value) -> Result<Value, McpError>
 }
 
 // ---------------------------------------------------------------------------
-// Semantic Recall / Universal Context Fabric (automations_fabric.go)
+// Semantic Recall / Universal Context Fabric
 // ---------------------------------------------------------------------------
 
 fn workspace_href_for(kind: &str, id: Uuid) -> String {
@@ -7185,7 +7182,7 @@ async fn recall_context(ctx: ToolContext, args: Value) -> Result<Value, McpError
 }
 
 // ---------------------------------------------------------------------------
-// Home Feed (home.go)
+// Home Feed
 // ---------------------------------------------------------------------------
 
 async fn resolve_home_caller_user(
@@ -7319,7 +7316,7 @@ async fn dismiss_home_card(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 }
 
 // ---------------------------------------------------------------------------
-// Reader Annotations & FSRS-5 Retention Cards (reader_retention.go)
+// Reader Annotations & FSRS-5 Retention Cards
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -7557,7 +7554,7 @@ async fn record_retention_review(ctx: ToolContext, args: Value) -> Result<Value,
 }
 
 // ---------------------------------------------------------------------------
-// Saved Links & Web Search / Fetch URL (saved_links.go, chat_library.go, web_*.go)
+// Saved Links & Web Search / Fetch URL
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]

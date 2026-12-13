@@ -1,6 +1,5 @@
 //! Friction-based skill mining jobs, skill proposals, and active skills store
-//! operations, ported from `server/internal/skillproposals/mining.go` and
-//! `server/internal/skillproposals/service.go` (runner subset).
+//! operations (runner subset).
 //!
 //! Includes the deterministic extraction prompt builder, JSON response parser,
 //! secret scrubber (`msgbridge.ScrubSecrets`), fingerprint helper, and
@@ -25,22 +24,22 @@ use vesper_harness::agentdef::{MAX_SKILL_BODY_BYTES, MAX_SKILL_DESCRIPTION, MAX_
 use crate::ingestguard::{self, Surface};
 
 /// Caps unread auto-mined proposals per workspace so Needs You / Inbox never
-/// gets noisy (Go `skillproposals.MaxPendingAutoMined`).
+/// gets noisy.
 pub const MAX_PENDING_AUTO_MINED: i64 = 3;
 
 /// Limits automatic friction mining to at most one pass per chat within this
-/// window (Go `skillproposals.ChatMiningCooldown`).
+/// window.
 pub const CHAT_MINING_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 
 /// Gives the person time to redirect the chat after a `/rollback` so the miner
-/// captures both the mistake and the working fix (Go `RollbackWaitDelay`).
+/// captures both the mistake and the working fix.
 pub const ROLLBACK_WAIT_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// When a running mining job is considered orphaned by a crashed runner and
-/// requeued during `Recover` (Go `StuckMiningJobAge`).
+/// requeued during `Recover`.
 pub const STUCK_MINING_JOB_AGE: Duration = Duration::from_secs(10 * 60);
 
-/// Bounds retries on transient runner errors (Go `MaxMiningAttempts`).
+/// Bounds retries on transient runner errors.
 pub const MAX_MINING_ATTEMPTS: i32 = 3;
 
 #[allow(clippy::expect_used)]
@@ -65,7 +64,7 @@ static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ]
 });
 
-/// Redacts credentials, tokens, and private keys (Go `msgbridge.ScrubSecrets`).
+/// Redacts credentials, tokens, and private keys.
 pub fn scrub_secrets(input: &str) -> String {
     let mut out = input.to_string();
     for re in SECRET_PATTERNS.iter() {
@@ -92,7 +91,7 @@ pub fn scrub_clip(s: &str, max_runes: usize) -> String {
 }
 
 /// Secret-scrubbed, clipped friction evidence handed to the background skill
-/// extractor (Go `skillproposals.MiningPayload`).
+/// extractor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiningPayload {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -113,7 +112,7 @@ pub struct MiningPayload {
     pub persona_name: String,
 }
 
-/// Durable background skill-extraction job (Go `skillproposals.MiningJob`).
+/// Durable background skill-extraction job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MiningJob {
     pub id: Uuid,
@@ -214,8 +213,7 @@ pub struct EnqueueMiningJobRequest {
     pub run_after: Option<DateTime<Utc>>,
 }
 
-/// Strict JSON schema emitted by the background skill extractor (Go
-/// `skillproposals.ExtractionResult`).
+/// Strict JSON schema emitted by the background skill extractor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractionResult {
     #[serde(default)]
@@ -238,7 +236,7 @@ pub struct ExtractionResult {
     pub evidence_summary: String,
 }
 
-/// A staged skill proposal (Go `skillproposals.Proposal`).
+/// A staged skill proposal.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Proposal {
     pub id: Uuid,
@@ -269,7 +267,7 @@ pub struct Proposal {
     pub resolved_at: Option<DateTime<Utc>>,
 }
 
-/// An approved learned skill (Go `skillproposals.ActiveSkill`).
+/// An approved learned skill.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct ActiveSkill {
     pub id: Uuid,
@@ -343,8 +341,7 @@ pub fn normalize_scope(scope: &str, target_id: &str) -> (String, String) {
     }
 }
 
-/// Computes a stable dedupe/suppression key for a skill target (Go
-/// `skillproposals.FingerprintOf`).
+/// Computes a stable dedupe/suppression key for a skill target.
 pub fn fingerprint_of(scope: &str, target_id: &str, name: &str) -> String {
     let (ns, nt) = normalize_scope(scope, target_id);
     let input = format!("{ns}|{}|{}", nt.to_lowercase(), name.trim().to_lowercase());
@@ -353,7 +350,7 @@ pub fn fingerprint_of(scope: &str, target_id: &str, name: &str) -> String {
 }
 
 /// Runs deterministic pre-stage security checks on a skill's name,
-/// description, and body (Go `skillproposals.ScanSkill`).
+/// description, and body.
 pub fn scan_skill(name: &str, description: &str, body: &str) -> (bool, Vec<String>) {
     let mut findings = Vec::new();
     if !SKILL_NAME_RE.is_match(name) {
@@ -418,8 +415,7 @@ fn valid_proposal_kind(kind: &str) -> bool {
     matches!(kind, "propose" | "curator_cleanup" | "auto_mined")
 }
 
-/// Formats the system and user prompts for the skill extractor (Go
-/// `skillproposals.BuildExtractionPrompt`). When `compact` is true (e.g.
+/// Formats the system and user prompts for the skill extractor. When `compact` is true (e.g.
 /// `<= 8K` context local models), all fields are clipped tightly so the entire
 /// prompt fits safely inside a 4K window.
 pub fn build_extraction_prompt(
@@ -544,8 +540,7 @@ Rules:\n\
 }
 
 /// Parses and validates the strict JSON emitted by the background skill
-/// extractor, stripping optional fenced code blocks (Go
-/// `skillproposals.ParseExtractionResponse`).
+/// extractor, stripping optional fenced code blocks.
 pub fn parse_extraction_response(raw: &str) -> Result<ExtractionResult, AppError> {
     let mut s = raw.trim();
     if s.is_empty() {
@@ -612,8 +607,7 @@ pub fn parse_extraction_response(raw: &str) -> Result<ExtractionResult, AppError
     }
 }
 
-/// Postgres-backed skill mining and proposal store (Go `skillproposals.Service`
-/// runner subset).
+/// Postgres-backed skill mining and proposal store (runner subset).
 #[derive(Clone, Debug)]
 pub struct SkillMiningStore {
     pool: PgPool,
@@ -1076,7 +1070,7 @@ impl SkillMiningStore {
         .map_err(AppError::internal)
     }
 
-    /// Stages a new skill proposal idempotently (Go `skillproposals.Service.Propose`).
+    /// Stages a new skill proposal idempotently.
     pub async fn propose(&self, req: ProposeRequest) -> Result<Proposal, AppError> {
         let scope = req.scope.trim().to_lowercase();
         if !valid_proposal_scope(&scope) {
@@ -1263,8 +1257,7 @@ impl SkillMiningStore {
             .map_err(AppError::internal)
     }
 
-    /// Approves or rejects a proposal with an optional rejection reason (Go
-    /// `skillproposals.Service.ResolveWithReason`).
+    /// Approves or rejects a proposal with an optional rejection reason.
     pub async fn resolve_with_reason(
         &self,
         ws_id: Uuid,

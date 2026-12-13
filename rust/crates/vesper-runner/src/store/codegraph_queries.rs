@@ -1,12 +1,10 @@
-//! Port of the sqlc queries in `server/internal/store/queries/codegraph_queries.sql`
-//! (sqlc's `server/internal/store/codegraph_queries.sql.go`): the ephemeral in-turn
-//! codegraph query queue claimed by the runner.
+//! Queries for the ephemeral in-turn codegraph query queue claimed by the runner.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `codegraph_queries` row (Go `store.CodegraphQuery`).
+/// A `codegraph_queries` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct CodegraphQuery {
     pub id: Uuid,

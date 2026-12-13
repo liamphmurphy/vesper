@@ -1,6 +1,5 @@
 //! An in-memory guest agent for tests: keeps files in a map and answers the
-//! file ops the engine modules use, standing in for the Go tests'
-//! `fakeGuestFS`.
+//! file ops the engine modules use, for tests.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -144,9 +143,8 @@ impl GuestReply {
     }
 }
 
-/// A [`vesper_runner::microvm::MemDriver`](crate::microvm::MemDriver) whose guest
-/// answers every request with `f(op, payload_json)`, standing in for the Go
-/// tests' `MemDriver{Handler: ...}`.
+/// A [`vesper_runner::microvm::MemDriver`](crate::microvm::MemDriver) whose guest answers every
+/// request with `f(op, payload_json)`.
 pub fn scripted_driver<F>(f: F) -> crate::microvm::MemDriver
 where
     F: Fn(&str, &str) -> GuestReply + Send + Sync + 'static,

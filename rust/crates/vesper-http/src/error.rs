@@ -1,6 +1,5 @@
-//! Responses written the way Go writes them: the JSON error envelope
-//! (`writeError`), `json.NewEncoder(w).Encode` bodies, `http.Error` text and
-//! `http.Redirect`.
+//! Response writers: the JSON error envelope, JSON bodies with a trailing
+//! newline, plain-text errors and redirects.
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -35,8 +34,8 @@ impl ApiError {
         }
     }
 
-    /// Logs `err` under `what` and answers an opaque 500, as Go's
-    /// `authFailed` and the middleware's lookups do.
+    /// Logs `err` under `what` and answers an opaque 500, as the
+    /// auth and middleware lookups do.
     pub fn internal(what: &str, err: impl std::fmt::Display) -> Self {
         tracing::error!(err = %err, "{what}");
         Self::new(
@@ -48,7 +47,7 @@ impl ApiError {
 }
 
 impl From<AppError> for ApiError {
-    /// Go's `responseError`: internal errors are logged and hidden.
+    /// Internal errors are logged and hidden.
     fn from(err: AppError) -> Self {
         if err.is_internal() {
             tracing::error!(err = %err, "handler");
@@ -77,8 +76,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// `w.Header().Set("Content-Type", "application/json")` then
-/// `json.NewEncoder(w).Encode(v)`: Go's escaping and a trailing newline.
+/// A JSON response with `Content-Type: application/json`, escaped and
+/// newline-terminated like [`go_encode`].
 pub(crate) fn json_response<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
     match go_encode(value) {
         Ok(body) => (
@@ -94,7 +93,7 @@ pub(crate) fn json_response<T: Serialize + ?Sized>(status: StatusCode, value: &T
     }
 }
 
-/// Serializes like Go's `json.Encoder.Encode`: serde's compact output with
+/// Serializes serde's compact output with
 /// `<`, `>`, `&`, U+2028 and U+2029 escaped (they only occur inside strings,
 /// so replacing them textually is exact), then a newline.
 pub(crate) fn go_encode<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
@@ -114,7 +113,7 @@ pub(crate) fn go_encode<T: Serialize + ?Sized>(value: &T) -> Result<String, serd
     Ok(out)
 }
 
-/// Go's `http.Error`: plain text with a trailing newline, sniffing off.
+/// Plain text with a trailing newline, sniffing off.
 pub(crate) fn text_error(status: StatusCode, message: &str) -> Response {
     (
         status,
@@ -133,20 +132,19 @@ pub(crate) fn text_error(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-/// Go's `http.ServeMux` answer for a path no pattern matches.
+/// The answer for a path no route matches.
 pub(crate) async fn not_found() -> Response {
     text_error(StatusCode::NOT_FOUND, "404 page not found")
 }
 
-/// Go's `http.ServeMux` answer for a known path with another method (axum
-/// adds the `Allow` header).
+/// The answer for a known path with another method (axum adds the `Allow`
+/// header).
 pub(crate) async fn method_not_allowed() -> Response {
     text_error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
 }
 
-/// Go's `http.Redirect(w, r, location, 303)` for a GET: the HTML link body
-/// and content type it writes. Every location here is a fixed path with
-/// nothing to HTML-escape.
+/// A 303 redirect for a GET: the HTML link body and content type it writes. Every location here is
+/// a fixed path with nothing to HTML-escape.
 pub(crate) fn see_other(location: &'static str) -> Response {
     (
         StatusCode::SEE_OTHER,

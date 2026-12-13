@@ -1,5 +1,5 @@
 //! PR Review Workbench GitHub fetching, check-run logs, review submission,
-//! replies, and thread resolution, ported from `server/internal/githubpr/workbench.go`.
+//! replies, and thread resolution.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -1804,7 +1804,7 @@ mod tests {
     use super::*;
 
     // GitHub returns `null` for search nodes the token can't see and for
-    // nullable objects; Go's decoder treats them as zero values.
+    // nullable objects; they decode as zero values.
     #[test]
     fn workbench_response_tolerates_null_nodes_and_objects() {
         let raw = r#"{"data":{"viewer":null,

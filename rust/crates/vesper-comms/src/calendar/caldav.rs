@@ -1,9 +1,8 @@
 //! iCalendar (RFC 5545) parsing and formatting plus the CalDAV REPORT client.
-//! Ported from `server/internal/calendar/caldav.go`.
 //!
 //! The iCalendar parser is a line-by-line port rather than a `calcard` wrapper
 //! so unusual input (folded lines, unknown `TZID`s, partial components) is
-//! treated exactly as the Go server treated it.
+//! treated leniently and consistently.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -433,7 +432,7 @@ fn local_to_utc(tz: Option<Tz>, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
             .earliest()
             .or_else(|| tz.from_local_datetime(&naive).latest())
             .or_else(|| {
-                // A wall time skipped by a DST jump: Go shifts it forward.
+                // A wall time skipped by a DST jump shifts forward.
                 tz.from_local_datetime(&(naive + chrono::Duration::hours(1)))
                     .earliest()
             })
@@ -664,7 +663,7 @@ pub async fn validate_caldav_url(raw_url: &str) -> Result<Url, CalDavError> {
     Ok(parsed)
 }
 
-/// Private, link-local, multicast, and unspecified addresses (Go `isBlockedAddr`).
+/// Private, link-local, multicast, and unspecified addresses.
 fn is_blocked_addr(addr: IpAddr) -> bool {
     match addr.to_canonical() {
         IpAddr::V4(a) => {
@@ -753,7 +752,7 @@ impl CalDavClient {
                     "stopped after 10 redirects".to_owned(),
                 ));
             }
-            // Like Go: 301/302/303 become a body-less GET; 307/308 replay.
+            // 301/302/303 become a body-less GET; 307/308 replay.
             if matches!(status.as_u16(), 301..=303) {
                 method = reqwest::Method::GET;
                 body = None;

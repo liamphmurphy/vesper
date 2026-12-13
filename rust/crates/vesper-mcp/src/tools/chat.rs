@@ -1,6 +1,5 @@
-//! Chat, history, schedules, and local models tools —
-//! `agentapi/{chat,chat_access,chat_create,chat_history,chat_schedules,local_models}.go`
-//! plus `set_chat_title` (`agentapi/memory.go`).
+//! Chat, history, schedules, and local models tools,
+//! plus `set_chat_title`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -489,7 +488,7 @@ pub fn register(reg: &mut ToolRegistry) {
 }
 
 // ---------------------------------------------------------------------------
-// Scope helpers (chat.go / chat_create.go / chat_history.go / chat_access.go)
+// Scope helpers
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -617,7 +616,7 @@ fn is_zero_i32(v: &i32) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// set_chat_title (memory.go)
+// set_chat_title
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -661,7 +660,7 @@ async fn set_chat_title(ctx: ToolContext, args: Value) -> Result<Value, McpError
 }
 
 // ---------------------------------------------------------------------------
-// generate_image, propose_persona, propose_persona_character (chat.go)
+// generate_image, propose_persona, propose_persona_character
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -811,7 +810,7 @@ async fn propose_persona_character(ctx: ToolContext, args: Value) -> Result<Valu
 }
 
 // ---------------------------------------------------------------------------
-// list_connectors, list_secret_names (chat_access.go)
+// list_connectors, list_secret_names
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -1101,7 +1100,7 @@ async fn list_secret_names(ctx: ToolContext, _args: Value) -> Result<Value, McpE
 }
 
 // ---------------------------------------------------------------------------
-// list_spaces, create_space, create_scheduled_task, create_learning_module (chat_create.go)
+// list_spaces, create_space, create_scheduled_task, create_learning_module
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -1372,7 +1371,7 @@ async fn create_learning_module(ctx: ToolContext, args: Value) -> Result<Value, 
 }
 
 // ---------------------------------------------------------------------------
-// search_chats, read_chat (chat_history.go)
+// search_chats, read_chat
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1589,7 +1588,7 @@ async fn persona_names(
 }
 
 // ---------------------------------------------------------------------------
-// list_scheduled_tasks, update_scheduled_task, delete_scheduled_task (chat_schedules.go)
+// list_scheduled_tasks, update_scheduled_task, delete_scheduled_task
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -1958,7 +1957,7 @@ async fn delete_scheduled_task(ctx: ToolContext, args: Value) -> Result<Value, M
 }
 
 // ---------------------------------------------------------------------------
-// list_local_models (local_models.go)
+// list_local_models
 // ---------------------------------------------------------------------------
 
 fn require_local_models(deps: &Deps) -> Result<&LocalModelService, McpError> {

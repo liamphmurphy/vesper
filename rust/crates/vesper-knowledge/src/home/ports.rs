@@ -1,14 +1,13 @@
-//! Stand-in provider traits for the Go packages Home calls into that
-//! `vesper-knowledge` can't depend on. Each has exactly the operations
-//! `server/internal/home/service.go` uses; the real services implement them in
-//! Phase 3.
+//! Stand-in provider traits for the packages Home calls into that
+//! `vesper-knowledge` can't depend on. Each has exactly the operations the
+//! Home service uses; the real services implement them.
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
-/// A calendar event (Go `calendar.Event`, only the fields Home reads).
+/// A calendar event (only the fields Home reads).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalendarEvent {
     pub id: Uuid,
@@ -21,7 +20,7 @@ pub struct CalendarEvent {
     pub calendar_color: String,
 }
 
-/// A reminder (Go `calendar.Reminder`, only the fields Home reads).
+/// A reminder (only the fields Home reads).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalendarReminder {
     pub id: Uuid,
@@ -31,7 +30,7 @@ pub struct CalendarReminder {
     pub priority: i32,
 }
 
-/// A pending calendar proposal (Go `calendar.Proposal`); `payload` is the raw
+/// A pending calendar proposal; `payload` is the raw
 /// JSON the persona submitted (possibly empty).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalendarProposal {
@@ -40,17 +39,17 @@ pub struct CalendarProposal {
     pub reason: String,
 }
 
-/// Go `calendar.FocusState`: `mode` is the Focus name.
+/// The Focus state: `mode` is the Focus name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CalendarFocusState {
     pub active: bool,
     pub mode: String,
 }
 
-/// Stand-in for Go's `*calendar.Service` (`server/internal/calendar`:
-/// `ListEvents`, `ListReminders`, `ListProposals`, `GetFocusState`).
+/// Stand-in for the calendar service (events, reminders, proposals and
+/// the Focus state).
 pub trait CalendarProvider: Send + Sync {
-    /// Go `ListEvents(ctx, ws, user, EventFilter{Start, End, Limit})`.
+    /// Lists events between `start` and `end`, up to `limit`.
     fn list_events<'a>(
         &'a self,
         ws: Uuid,
@@ -60,8 +59,7 @@ pub trait CalendarProvider: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<CalendarEvent>, AppError>>;
 
-    /// Go `ListReminders(ctx, ws, user, ReminderFilter{Completed, Limit})`
-    /// with `Completed = false`: the open reminders.
+    /// The open (not completed) reminders.
     fn list_open_reminders<'a>(
         &'a self,
         ws: Uuid,
@@ -69,7 +67,7 @@ pub trait CalendarProvider: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<CalendarReminder>, AppError>>;
 
-    /// Go `ListProposals(ctx, ws, user, status, limit)`.
+    /// Lists proposals with the given status, up to `limit`.
     fn list_proposals<'a>(
         &'a self,
         ws: Uuid,
@@ -78,7 +76,7 @@ pub trait CalendarProvider: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<CalendarProposal>, AppError>>;
 
-    /// Go `GetFocusState(ctx, ws, user)`.
+    /// The user's current Focus state.
     fn get_focus_state<'a>(
         &'a self,
         ws: Uuid,
@@ -86,16 +84,16 @@ pub trait CalendarProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<CalendarFocusState, AppError>>;
 }
 
-/// A due Mail Butler follow-up (Go `mail.Followup`, only the fields Home reads).
+/// A due Mail Butler follow-up (only the fields Home reads).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailFollowup {
     pub id: Uuid,
     pub subject: String,
 }
 
-/// Stand-in for Go's `*mail.Service` (`server/internal/mail/radar.go`).
+/// Stand-in for the mail service's follow-up radar.
 pub trait MailProvider: Send + Sync {
-    /// Go `ListDueFollowups(ctx, ws, user, limit)`.
+    /// Lists due follow-ups, up to `limit`.
     fn list_due_followups<'a>(
         &'a self,
         ws: Uuid,
@@ -104,7 +102,7 @@ pub trait MailProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<MailFollowup>, AppError>>;
 }
 
-/// One row inside a Custom App's native Home card (Go `customapps.HomeFeedItem`).
+/// One row inside a Custom App's native Home card.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HomeFeedItem {
     pub label: String,
@@ -114,7 +112,7 @@ pub struct HomeFeedItem {
     pub href: String,
 }
 
-/// A native button on a Custom App's Home card (Go `customapps.HomeFeedAction`).
+/// A native button on a Custom App's Home card.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HomeFeedAction {
     pub label: String,
@@ -122,7 +120,7 @@ pub struct HomeFeedAction {
     pub kind: String,
 }
 
-/// A live-evaluated Custom App Home card (Go `customapps.HomeFeedCard`).
+/// A live-evaluated Custom App Home card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HomeFeedCard {
     pub id: String,
@@ -144,15 +142,14 @@ pub struct HomeFeedCard {
     pub updated_at: DateTime<Utc>,
 }
 
-/// The part of a Custom App's `manifest.home_feed` Home reads
-/// (Go `customapps.HomeFeedSpec`).
+/// The part of a Custom App's `manifest.home_feed` Home reads.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HomeFeedSpec {
     pub category: String,
     pub accent: String,
 }
 
-/// An enabled Custom App (Go `customapps.AppSummary`); `home_feed` is
+/// An enabled Custom App; `home_feed` is
 /// `Manifest.HomeFeed`, `None` when the manifest has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeFeedApp {
@@ -164,10 +161,9 @@ pub struct HomeFeedApp {
 /// What `EvaluateHomeFeed` returns: the native cards and the enabled apps.
 pub type HomeFeed = (Vec<HomeFeedCard>, Vec<HomeFeedApp>);
 
-/// Stand-in for Go's `*customapps.Service`
-/// (`server/internal/customapps/home_feed.go`).
+/// Stand-in for the Custom Apps service's home feed.
 pub trait CustomAppsProvider: Send + Sync {
-    /// Go `EvaluateHomeFeed(ctx, ws, user)`: every enabled app's native cards
+    /// Evaluates the home feed: every enabled app's native cards
     /// and the enabled apps themselves.
     fn evaluate_home_feed<'a>(
         &'a self,

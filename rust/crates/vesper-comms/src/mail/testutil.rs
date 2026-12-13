@@ -1,6 +1,5 @@
-//! Shared fakes for the mail tests (Go `mail_test.go` / `client_test.go`
-//! helpers): a recording IMAP client, SMTP sender and CardDAV fetcher plus
-//! `setup_env`, which seeds a database and builds a `Service` around them.
+//! Shared fakes for the mail tests: a recording IMAP client, SMTP sender and CardDAV
+//! fetcher plus `setup_env`, which seeds a database and builds a `Service` around them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -61,8 +60,7 @@ pub struct FakeState {
     pub flag_updates: Vec<FlagUpdateCall>,
 }
 
-/// Recording IMAP client. `sync` makes it also a [`SyncClient`] (Go
-/// `syncFakeIMAP`).
+/// Recording IMAP client. `sync` makes it also a [`SyncClient`].
 #[derive(Default)]
 pub struct FakeImap {
     pub state: Mutex<FakeState>,
@@ -273,7 +271,7 @@ pub struct Env {
     pub sender: Arc<FakeSender>,
 }
 
-/// Go `setupTestEnv`; `None` when no test database is configured.
+/// Seeds a test environment; `None` when no test database is configured.
 pub async fn setup_env(sync: bool) -> Option<Env> {
     let db = match vesper_db::testdb::new().await {
         Ok(db) => db,

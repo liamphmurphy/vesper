@@ -1,9 +1,7 @@
-//! Port of `server/internal/artifacts/mockup_normalize.go`.
-//!
-//! Ported to `macos/.../MockupSVGNormalizer.swift` as well;
-//! `testdata/mockup-svg/normalize` keeps all three in step. XML is read with
-//! the in-crate [`super::xmltok`] decoder, so the byte spans it reports match
-//! Go's `Decoder.InputOffset`.
+//! Mockup SVG normalizer. `macos/.../MockupSVGNormalizer.swift` implements the
+//! same rules; `testdata/mockup-svg/normalize` keeps them in step. XML is read
+//! with the in-crate [`super::xmltok`] decoder, so the byte spans it reports
+//! come from the decoder's [`offset`](super::xmltok::Decoder::offset).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

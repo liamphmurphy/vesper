@@ -1,5 +1,3 @@
-//! Port of `server/internal/pushreq`.
-//!
 //! GitHub REST/GraphQL shipping for push requests, draft PR promotion,
 //! checkpoint ref naming, and checkpoint containment verification & cleanup.
 

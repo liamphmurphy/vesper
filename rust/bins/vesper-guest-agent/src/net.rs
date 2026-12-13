@@ -1,10 +1,10 @@
-//! Guest networking (net_linux.go). The guest has no NIC: a dummy interface
+//! Guest networking. The guest has no NIC: a dummy interface
 //! carries a default route, iptables redirects outbound TCP to a local
 //! transparent proxy that tunnels each connection to the host over vsock,
 //! and a DNS stub on the dummy address answers bridge aliases itself and
 //! forwards everything else to the host. A vsock bridge lets the host reach
 //! the guest's localhost ports (playgrounds). Off Linux none of this exists
-//! and `check_local_tcp_port` reports false, as in init_other.go.
+//! and `check_local_tcp_port` reports false.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -219,7 +219,7 @@ mod linux {
         let addr = SocketAddr::from((GUEST_DUMMY_IP, 53));
         let udp = Arc::new(UdpSocket::bind(addr).await?);
         let tcp = TcpListener::bind(addr).await?;
-        // Forwards go one at a time, as in Go.
+        // Forwards go one at a time.
         let fwd = Arc::new(Mutex::new(()));
 
         {

@@ -22,8 +22,8 @@ OrbStack, and both create three problems for Vesper:
   rarely returns freed guest memory to macOS. OrbStack does, and that is the
   main capability its closed-source VM tuning buys.
 - **Isolation.** Every turn container, `StartServices` database, and
-  Testcontainer shares one Linux VM kernel and one root-equivalent `dockerd`
-  (`docs/dev/plan.md:292`). Hardening is therefore spread across the runner:
+  Testcontainer shares one Linux VM kernel and one root-equivalent `dockerd`.
+  Hardening is therefore spread across the runner:
   `CapDrop ALL` and `no-new-privileges` on turns, an
   849-line proxy that rebuilt every `HostConfig` body an agent sent
   (ADR [test-environments.md](test-environments.md)),
@@ -432,7 +432,7 @@ type CacheStore interface {
 
 #### Host folders (`RUNNER_HOST_WORKSPACES_DIR`)
 
-Opt-in host checkouts (`docker-compose.workspaces.yml`) use
+Opt-in host checkouts use
 `VZVirtioFileSystemDeviceConfiguration` (`virtiofs`) so the person's local
 editor sees real files immediately. Only opted-in checkouts pay `virtiofs`
 overhead; `uid 1000` ↔ macOS host user ownership mapping (`docs/guide.md:180`)
@@ -459,12 +459,10 @@ a trust domain (user, project, run), and every crossing passes an explicit gate:
 
 ### 8. Leaving Compose & 9. Packaging: one DMG (`Vesper.app`)
 
-**Today**, Postgres, SeaweedFS, the API, web, and Caddy run as Compose services,
-and the runner container holds the host's Docker socket (`docker-compose.yml:108`,
-`docker-compose.dev.yml:79`). The desktop app (`desktop/src/main.ts:49, 663`) is
-a thin client pointed at `http://localhost:8080` that asks for a Vesper
-checkout containing `docker-compose.yml` and runs `docker compose up -d`
-(`desktop/src/docker.ts:105`). `make -C macos dmg` builds an unsigned arm64 DMG
+**Before this build-out**, Postgres, SeaweedFS, the API, web, and Caddy ran as
+Compose services, and the runner container held the host's Docker socket. The
+desktop app was a thin client that started that stack with `docker compose up -d`.
+The native app now supervises `vesper app` instead. `make -C macos dmg` builds an unsigned arm64 DMG
 (`macos/Makefile`).
 
 **Target:** `vesper` must run natively on macOS to hold
@@ -478,7 +476,6 @@ opens Vesper, already signed in.
 | Component in bundle | What it is | Replaces |
 |---|---|---|
 | **Mac shell** | Window, native tabs, notifications, menu bar tray (`macos/`; was Electron, see native-mac-app.md) | Thin client only |
-| **Next standalone server** | `web` built with `output: "standalone"` + `.next/static` + `public`, run via `ELECTRON_RUN_AS_NODE=1` (or utility process), preserving arm64 `@resvg/resvg-js` and `./public/fonts/designs/*.ttf` (`web/next.config.ts:8-10`); `API_INTERNAL_URL` pointed at `vesper app`'s loopback port | The `web` container |
 | **`vesper app` (`darwin/arm64`)** | Combined mode running `serve`, `runner`, `microvm` (`vz`) driver, Postgres supervisor, and single-origin HTTP mux in one process | `api`, `runner`, `Caddyfile` |
 | **Postgres 17 binaries (`darwin/arm64`)** | Relocatable `initdb` + `postgres` + `contrib` (`pg_trgm` is the sole extension in `migrations/00040_baseline.sql`), listening **only on a Unix domain socket** (`-k <userData>/postgres/run -h ""`) to avoid `:5432` conflicts and TCP SSRF | The `postgres` container |
 | **Linux `arm64` guest kernel** | Minimal custom `Image` (`CONFIG_MODULES=n`, `EROFS`, `overlayfs`, `virtio_*`, `cgroup2`, `iptables`, `userns`), versioned with the app | — |

@@ -1,7 +1,5 @@
 //! Structural symbol & reference index, lexical + local-concept hybrid search,
 //! and native [`CodeGraphEngine`] implementation backed by `vesper-codegraph`.
-//!
-//! Port of `server/internal/codegraph/{types,index,query,search}.go`.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -21,7 +19,7 @@ use crate::engine::codegraph_worker::{
 };
 use crate::engine::execution::Ctx;
 
-// Symbol kinds (Go `codegraph.Kind*`).
+// Symbol kinds.
 pub const KIND_PACKAGE: &str = "package";
 pub const KIND_FUNC: &str = "func";
 pub const KIND_METHOD: &str = "method";
@@ -36,12 +34,12 @@ pub const KIND_TYPE: &str = "type";
 pub const KIND_CONST: &str = "const";
 pub const KIND_VAR: &str = "var";
 
-// Reference kinds (Go `codegraph.RefKind*`).
+// Reference kinds.
 pub const REF_KIND_CALL: &str = "call";
 pub const REF_KIND_TYPE_REF: &str = "type_ref";
 pub const REF_KIND_CONFORMANCE: &str = "conformance";
 
-// Languages (Go `codegraph.Lang*`).
+// Languages.
 pub const LANG_GO: &str = "go";
 pub const LANG_SWIFT: &str = "swift";
 pub const LANG_TS: &str = "ts";
@@ -119,7 +117,7 @@ impl From<vesper_codegraph::ParsedFile> for ParsedFile {
     }
 }
 
-/// Immutable repository snapshot index (Go `*codegraph.Index`).
+/// Immutable repository snapshot index.
 pub struct Index {
     pub commit: String,
     pub dirty_files: usize,
@@ -234,7 +232,7 @@ impl Index {
         self.refs_by_symbol.values().map(Vec::len).sum()
     }
 
-    /// Searches and ranks symbols matching `q` (Go `Index.QuerySymbols`).
+    /// Searches and ranks symbols matching `q`.
     pub fn query_symbols(&self, q: &SymbolsQuery) -> SymbolsResult {
         let limit = clamp_limit(q.limit, DEFAULT_SYMBOLS_LIMIT, MAX_SYMBOLS_LIMIT);
         let query = q.query.trim();
@@ -290,8 +288,7 @@ impl Index {
         }
     }
 
-    /// Resolves definitions of `q.symbol` along with their members and implementers
-    /// (Go `Index.QueryDefinition`).
+    /// Resolves definitions of `q.symbol` along with their members and implementers.
     pub fn query_definition(&self, q: &DefinitionQuery) -> DefinitionResult {
         let mut res = DefinitionResult {
             commit: self.commit.clone(),
@@ -408,7 +405,7 @@ impl Index {
         res
     }
 
-    /// Finds call sites and references to `q.symbol` (Go `Index.QueryCallers`).
+    /// Finds call sites and references to `q.symbol`.
     pub fn query_callers(&self, q: &CallersQuery) -> CallersResult {
         let mut res = CallersResult {
             commit: self.commit.clone(),
@@ -470,8 +467,7 @@ impl Index {
         res
     }
 
-    /// Tightest non-package declaration enclosing `line` (1-based) in `file`
-    /// (Go `Index.EnclosingSymbol`).
+    /// Tightest non-package declaration enclosing `line` (1-based) in `file`.
     pub fn enclosing_symbol_at(&self, file: &str, line: usize) -> Option<EnclosingSymbolRef> {
         if line == 0 {
             return None;
@@ -524,8 +520,7 @@ impl Index {
         })
     }
 
-    /// Runs hybrid BM25 lexical + local code-concept semantic search fused with RRF
-    /// (Go `Index.QuerySearch`).
+    /// Runs hybrid BM25 lexical + local code-concept semantic search fused with RRF.
     pub fn query_search_sync(&self, q: &SearchQuery) -> SearchResult {
         let mut res = SearchResult {
             commit: self.commit.clone(),
@@ -1155,7 +1150,7 @@ fn match_camel_or_boundary(name: &str, query_lower: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Hybrid BM25 + Local Code Concept Embedder (Go `server/internal/codegraph/search.go`)
+// Hybrid BM25 + Local Code Concept Embedder
 
 struct Bm25Doc {
     sym_idx: usize,

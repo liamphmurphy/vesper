@@ -1,11 +1,8 @@
-//! Port of `server/internal/artifacts/service.go`.
-//!
 //! The domain service for PRDs, specs, ADRs, reports and designs: versioned
 //! markdown in Postgres, binary files in object storage, outlines extracted
 //! from headings, and agent read tracking.
 //!
-//! Go passes a `*store.Queries` that is a pool or a transaction; here the
-//! functions that run inside the caller's transaction take
+//! Functions that run inside the caller's transaction take
 //! `&mut PgConnection` (`&mut *tx`). [`Service`] methods that own their
 //! transaction open one on `pool`.
 
@@ -140,7 +137,7 @@ pub fn is_markdown(name: &str, content_type: &str) -> bool {
     ext == ".md" || ext == ".markdown" || ct == "text/markdown" || ct == "text/x-markdown"
 }
 
-/// Go's `path.Ext`.
+/// The file extension of a slash-separated path, including the dot.
 pub(crate) fn path_ext(p: &str) -> &str {
     for (i, c) in p.char_indices().rev() {
         if c == '/' {
@@ -153,7 +150,7 @@ pub(crate) fn path_ext(p: &str) -> &str {
     ""
 }
 
-/// Go's `path.Base`.
+/// The last element of a slash-separated path.
 pub(crate) fn path_base(p: &str) -> &str {
     if p.is_empty() {
         return ".";
@@ -225,8 +222,8 @@ async fn resolve_content(
             .read_to_end(&mut buf)
             .await
             .map_err(AppError::internal)?;
-        // Go converts bytes to a string without checking UTF-8, then rejects
-        // invalid text below; lossy conversion would hide it, so reject here.
+        // Invalid UTF-8 must be rejected below; lossy conversion would hide
+        // it, so reject here.
         let text = String::from_utf8(buf)
             .map_err(|_| AppError::invalid("body_md", "must be UTF-8 text"))?;
         c = Content {
@@ -792,7 +789,7 @@ impl Service {
     /// Creates a markdown note inside the caller's transaction. `metadata`
     /// supplies the display title and versioned frontmatter when creating a
     /// page through the lightweight wiki save path.
-    #[allow(clippy::too_many_arguments)] // mirrors Go's CreateNoteTx(ctx, q, ws, by, path, body, state, metadata...)
+    #[allow(clippy::too_many_arguments)] // mirrors the note-creation parameters
     pub async fn create_note_tx(
         &self,
         conn: &mut PgConnection,
@@ -1321,8 +1318,8 @@ mod tests {
             dir.path(),
             vec!["artifacts".to_owned()],
         ));
-        // The Go test uses agents.EnsureAssistant; the agents package is not
-        // ported here, so insert the row it would create.
+        // The agents package isn't a dependency here, so insert the row it would
+        // create.
         let atlas: Uuid = sqlx::query_scalar(
             "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Atlas', 'atlas') RETURNING id",
         )
@@ -1465,8 +1462,7 @@ mod tests {
                 .expect("create adr");
             nums.push(a.number.expect("number"));
         }
-        // Go's demo seed holds ADR-012, so its numbering starts at 13; the
-        // seed isn't ported, so this one starts at 1.
+        // The workspace starts empty, so numbering starts at 1.
         assert_eq!(nums, vec![1, 2]);
         assert_eq!(display_id("adr", Some(nums[0])).as_deref(), Some("ADR-001"));
         assert_eq!(display_id("spec", Some(1)), None);

@@ -1,4 +1,4 @@
-//! Port of `chatrefs_fabric_test.go`, plus tests of the document, page and
+//! Tests of context fabric refs, plus tests of the document, page and
 //! section refs and the failures a ref reports.
 
 use std::sync::Arc;

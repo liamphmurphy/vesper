@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/charts_pivot.go`.
-//!
 //! Native charts bound to worksheet ranges and live pivot summaries over an
 //! evaluated worksheet.
 
@@ -213,7 +211,7 @@ fn valid_chart_type(raw: &str) -> Result<String, AppError> {
 const CHART_COLUMNS: &str = "id, workspace_id, user_id, workbook_id, sheet_name, title, chart_type, range_a1, category_col, value_cols_json, options_json, position, created_at, updated_at";
 
 fn chart_from_row(row: SheetChartRow) -> SheetChart {
-    // Go ignores malformed value_cols_json and defaults empty options to `{}`.
+    // Malformed value_cols_json is ignored and empty options default to `{}`.
     let value_cols: Vec<String> = serde_json::from_value(row.value_cols_json).unwrap_or_default();
     let options = match row.options_json {
         Value::Null => json!({}),
@@ -237,7 +235,7 @@ fn chart_from_row(row: SheetChartRow) -> SheetChart {
     }
 }
 
-/// Go treats an absent or blank `json.RawMessage` as "not provided".
+/// An absent or blank raw JSON value counts as "not provided".
 fn has_options(v: &Option<Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,

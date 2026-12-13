@@ -1,7 +1,6 @@
 //! A turn's generated instructions: the AGENTS.md section for ticket runs,
-//! delegated sub agents and chats (ported from harness.go), and where each
-//! harness reads it (instructions.go). Every byte matches Go's output; the
-//! golden tests compare against files Go generated.
+//! delegated sub agents and chats, and where each harness reads it. The
+//! output is byte-stable; golden tests compare against generated files.
 
 mod agents_md;
 

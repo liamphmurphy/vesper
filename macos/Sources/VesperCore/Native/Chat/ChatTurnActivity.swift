@@ -958,7 +958,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         ))
     }
 
-    /// Mirrors Go `harness.thinkingHeading` and `web/lib/chat-ui.ts` for reasoning block headings.
+    /// Derives reasoning block headings, as `thinking_heading` does in `rust/crates/client/vesper-client-store`.
     public static func thinkingHeading(_ text: String) -> String? {
         taThinkingHeading(text: text)
     }

@@ -1,5 +1,4 @@
-//! Nix package job runner for Custom Apps (sync `run` and background `start`),
-//! ported from `server/internal/customapps/nix.go`.
+//! Nix package job runner for Custom Apps (sync `run` and background `start`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

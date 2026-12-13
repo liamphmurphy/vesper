@@ -1,11 +1,9 @@
-//! Port of `server/internal/wiki/notes.go`: notes (artifacts of type `note`
-//! addressed by path), saving and renaming them, agent write permissions and
-//! suggestions.
+//! Notes (artifacts of type `note` addressed by path), saving and renaming them, agent write
+//! permissions and suggestions.
 //!
-//! Go's `Result` is [`SaveResult`]; its `Version` is zero when nothing was
-//! written, here `None`. `go s.OnPageSaved(...)` becomes a spawned task.
-//! `Decide`'s mode argument is the harness [`Mode`] with `set` as a flag, as
-//! in Go.
+//! A save returns a [`SaveResult`]; its version is `None` when nothing was
+//! written. The page-saved hook runs in a spawned task. `Decide`'s mode
+//! argument is the harness [`Mode`] with `set` as a flag.
 
 use std::collections::HashMap;
 
@@ -35,7 +33,7 @@ pub const MODE_CREATE: &str = "create"; // fail if the page exists
 pub const MODE_REPLACE: &str = "replace"; // create or replace the body
 pub const MODE_APPEND: &str = "append"; // create, or add to the end of the body
 
-/// One write to a note (Go `Save`).
+/// One write to a note.
 #[derive(Debug, Clone, Default)]
 pub struct Save {
     pub auto_path: bool,
@@ -60,7 +58,7 @@ pub struct Save {
     pub base_id: Option<Uuid>,
 }
 
-/// What a save did (Go `Result`).
+/// What a save did.
 #[derive(Debug, Clone)]
 pub struct SaveResult {
     pub note: Artifact,
@@ -118,7 +116,7 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
 }
 
 impl Service {
-    /// Go `write`: saves a note as `by`, either publishing or as a suggestion.
+    /// Saves a note as `by`, either publishing or as a suggestion.
     pub(crate) async fn write(
         &self,
         conn: &mut PgConnection,
@@ -794,7 +792,7 @@ pub fn decide(handle: &str, path: &str, mode: &Mode, set: bool) -> Decision {
 
 // ------------------------------------------------------------ rename
 
-/// Renames inside the caller's transaction (Go `renameNote`); the caller
+/// Renames inside the caller's transaction; the caller
 /// holds the note-path lock.
 pub(crate) async fn rename_note(
     conn: &mut PgConnection,

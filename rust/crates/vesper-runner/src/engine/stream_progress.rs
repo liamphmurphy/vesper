@@ -1,11 +1,7 @@
 //! Live progress of a running PR-gate command.
 //!
-//! Ported from `server/internal/runner/stream_progress.go`: a tracker that
-//! observes redacted stdout/stderr lines, extracts deterministic progress
-//! counts and active targets for common toolchains (Go, Swift, Xcode, Nix,
-//! Cargo, JS) and keeps a bounded rolling tail. The Go test file's
-//! `captureProcessStreaming` and `prGateEventPayload` tests belong to other
-//! Go files and are not part of this port.
+//! A tracker that observes redacted stdout/stderr lines, extracts deterministic progress counts and
+//! active targets for common toolchains and keeps a bounded rolling tail.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -23,7 +19,7 @@ pub const PR_GATE_STAGING_TAIL_MAX_LINES: usize = 8;
 pub const PR_GATE_TAIL_LINE_MAX_RUNES: usize = 240;
 pub const PR_GATE_TAIL_MAX_BYTES: usize = 8 * 1024;
 
-// Go's `\s` and `\S` are ASCII-only; the patterns spell the classes out.
+// `\s` and `\S` here are ASCII-only; the patterns spell the classes out.
 const WS: &str = r"[\t\n\x0c\r ]";
 const NWS: &str = r"[^\t\n\x0c\r ]";
 
@@ -87,8 +83,7 @@ pub fn strip_ansi(s: &str) -> String {
         .collect()
 }
 
-/// Removes secret values from text shown to people (`redact` in
-/// `runner_lifecycle.go`).
+/// Removes secret values from text shown to people.
 pub fn redact(s: &str, env: &HashMap<String, String>) -> String {
     let mut s = s.to_string();
     for v in env.values() {
@@ -233,7 +228,7 @@ fn atoi(s: &str) -> Option<i64> {
 impl State {
     fn parse_progress(&mut self, trimmed: &str, clean_raw: &str) {
         let p = &*PATTERNS;
-        // 1. Go test package list printed by scripts/test-server-changed.sh:
+        // 1. Go test package list printed by a test wrapper script:
         //    Testing Go packages:
         //      ./internal/runner
         if trimmed == "Testing Go packages:" {

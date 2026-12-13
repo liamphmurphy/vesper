@@ -1,8 +1,7 @@
 //! The run lifecycle shared by the Agent API (MCP and REST) and the people
 //! supervising it: chats, scheduled tasks, approvals, waiting and resuming.
-//! Port of `server/internal/runs` (`service.go` here; one module per Go file).
 //!
-//! [`Service`] carries the dependencies the Go `runs.Service` holds. Domains
+//! [`Service`] carries the dependencies the run lifecycle needs. Domains
 //! that aren't ported yet join as narrow traits when the code that calls
 //! them is ported, rather than as placeholders now.
 
@@ -93,8 +92,7 @@ pub const VERB_RUN_FAILED: &str = "run_failed"; // {run_id, reason}
 /// Run states a run never leaves.
 pub const TERMINAL: [&str; 3] = ["completed", "failed", "cancelled"];
 
-/// An ordinary Personal Assistant conversation (Go `PurposeChat`,
-/// `coordinator_spec.go`).
+/// An ordinary Personal Assistant conversation.
 pub const PURPOSE_CHAT: &str = "chat";
 /// A Space's orchestration-only Coordinator chat.
 pub const PURPOSE_SPACE_COORDINATOR: &str = "space_coordinator";
@@ -109,11 +107,11 @@ pub fn is_chat_purpose(purpose: &str) -> bool {
 /// The caller an Agent API request acts as.
 pub type Caller = crate::agents::tokens::Caller;
 
-/// The run lifecycle service (Go `runs.Service`).
+/// The run lifecycle service.
 #[derive(Clone)]
 pub struct Service {
     pub pool: PgPool,
-    /// Decrypts workspace secrets for the model catalog (Go `Secrets`).
+    /// Decrypts workspace secrets for the model catalog.
     pub secrets: Option<Arc<dyn SecretReader>>,
     /// Mirrors the runner's setting: chats can't select a harness whose
     /// API-key secret is missing.
@@ -131,52 +129,49 @@ pub struct Service {
     /// Mirrors the runner's `ROLLOVER_CONTEXT_TOKENS`: a run at least this
     /// large continues in a fresh session. 0 is off.
     pub rollover_context_tokens: i64,
-    /// Resolves a chat message's context refs (Go `ResolveChatRefs`,
-    /// `chatrefs.go`), with the canvas stand-in it reads.
+    /// Resolves a chat message's context refs, with the canvas stand-in it reads.
     pub chat_refs: chatrefs::ChatRefs,
-    /// Prefetches YouTube transcripts a message links (Go `Transcripts`). A
+    /// Prefetches YouTube transcripts a message links. A
     /// stand-in until that domain is ported: without one nothing is fetched.
     pub transcripts: Option<Arc<dyn chat::TranscriptPrefetcher>>,
-    /// The repository catalog (Go `Repositories`); `None` builds one over
+    /// The repository catalog; `None` builds one over
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
-    /// The services workflow steps write to (Go `WorkflowEngine`'s wiki,
+    /// The services workflow steps write to (wiki,
     /// custom apps, blobs, calendar, mail, sheets, webhook and image-engine
     /// fields). Stand-ins until those domains are ported: without one the
     /// step that needs it fails as "isn't available to this process".
     pub workflow_seams: Option<workflow::WorkflowSeams>,
 
     /// Overrides the workflow engine automations and scheduled tasks use
-    /// (Go `WorkflowEngine` and the workflow service); `None` is the ported
-    /// one, [`automations::PortedWorkflows`].
+    /// (the workflow engine and service); `None` is the default,
+    /// [`automations::PortedWorkflows`].
     pub workflow_launcher: Option<Arc<dyn automations::WorkflowLauncher>>,
-    /// Reads and calls Custom App MCP servers (Go `customapps.Service`). A
+    /// Reads and calls Custom App MCP servers. A
     /// stand-in until that domain is ported: without one scheduled Custom App
     /// tasks can't be created or run.
     pub custom_app_mcp: Option<Arc<dyn scheduled::CustomAppMcp>>,
 
-    /// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
-    /// `CheckLessonChart`, `visuals.go`); [`visuals::LessonVisuals`] unless a
+    /// Checks a lesson's diagrams and charts; [`visuals::LessonVisuals`] unless a
     /// test substitutes one. `None` refuses a lesson with a diagram or chart.
     pub learning_visuals: Option<Arc<dyn learning_content::LessonVisualChecker>>,
-    /// Creates a finished research report's artifact (Go `Artifacts.Create`).
+    /// Creates a finished research report's artifact.
     /// A stand-in until that domain is ported: without one a report can't be
     /// saved.
     pub report_artifacts: Option<Arc<dyn research::ReportArtifacts>>,
-    /// Reports whether the Gemini API can make images for a workspace (Go
-    /// `GeminiImageStatus`). Without one it reads as not configured.
+    /// Reports whether the Gemini API can make images for a workspace. Without one it reads as not
+    /// configured.
     pub gemini_image_status: Option<image_engine::GeminiImageStatusFn>,
-    /// The artifact store a chat's mockups are saved to and reviewed in (Go
-    /// `Artifacts`, `mockups.go`). A stand-in until that domain is ported:
-    /// without one a mockup can't be created or reviewed.
+    /// The artifact store a chat's mockups are saved to and reviewed in. A stand-in until that
+    /// domain is ported: without one a mockup can't be created or reviewed.
     pub mockup_artifacts: Option<Arc<dyn mockups::MockupArtifacts>>,
 
     /// Validates playground specs and reads a repository's test
-    /// environment recipe (Go `playground.Spec.Validate`, `testenv.Recipe`).
+    /// environment recipe.
     /// A stand-in until those domains are ported: without one playgrounds
     /// can't be started.
     pub playground_rules: Option<Arc<dyn playgrounds::PlaygroundRules>>,
-    /// The PR quality gates engine (Go `prgates`). A stand-in until that
+    /// The PR quality gates engine. A stand-in until that
     /// domain is ported: without one repository gate settings can't be
     /// proposed and failed gates can't be remediated.
     pub pr_gates_engine: Option<Arc<dyn pr_gates::PrGatesEngine>>,
@@ -194,7 +189,7 @@ impl std::fmt::Debug for Service {
 }
 
 impl Service {
-    /// A service over `pool` with Go's zero-value settings.
+    /// A service over `pool` with zero-value settings.
     pub fn new(pool: PgPool) -> Self {
         Service {
             pool,
@@ -224,7 +219,7 @@ impl Service {
     }
 }
 
-/// Records a run event (Go `event`). Go ignores the payload's marshal error;
+/// Records a run event. The payload's marshal error is ignored;
 /// a `serde_json::Value` can't fail to encode.
 pub async fn event(
     conn: &mut PgConnection,

@@ -1,5 +1,4 @@
-//! The first workspace on a fresh install, ported from the non-demo path of
-//! `server/internal/seed` (`seed.Run` with `Demo: false`): one workspace, one
+//! The first workspace on a fresh install, (the non-demo path): one workspace, one
 //! local user and that user's built-in "Assistant" persona. The Northwind
 //! demo (`SEED=true`) arrives with Phase 2; asking for it here is an error.
 //!
@@ -13,14 +12,14 @@ use uuid::Uuid;
 
 use crate::{Error, Result};
 
-/// What to seed (Go's `seed.Options`, minus the demo's artifact service).
+/// What to seed.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     /// `SEED=true`: the demo workspace, not ported yet.
     pub demo: bool,
-    /// The local user's name; empty means "Local user", as in Go.
+    /// The local user's name; empty means "Local user".
     pub user_name: String,
-    /// The local user's email; empty means "me@localhost", as in Go.
+    /// The local user's email; empty means "me@localhost".
     pub user_email: String,
 }
 
@@ -90,9 +89,8 @@ where
 }
 
 /// The first letter of each word, upper-cased, keeping the first and last
-/// when there are more than two. Go slices bytes here; this takes whole
-/// characters, which is the same for ASCII names and avoids splitting a
-/// multi-byte first letter.
+/// when there are more than two. It takes whole characters, so a
+/// multi-byte first letter is never split.
 fn initials(name: &str) -> String {
     let letters: Vec<char> = name
         .split_whitespace()

@@ -1,6 +1,5 @@
-//! Host <-> microVM guest agent wire protocol, ported from
-//! `server/internal/guestproto`. Frames are byte-compatible with the Go
-//! guest agent so either side can be swapped independently.
+//! Host <-> microVM guest agent wire protocol. Frames are byte-stable so
+//! either side can be swapped independently.
 //!
 //! - [`proto`]: ports, frame types, op names, message structs and the framing
 //!   (`[type u8][id u32 BE][len u32 BE][data]`, see its module docs).
@@ -9,7 +8,7 @@
 //!
 //! JSON is written the way Go's `encoding/json` writes it (HTML-escaped
 //! strings, base64 `[]byte`, struct-order fields, sorted map keys), so the
-//! bytes on the wire equal the Go implementation's.
+//! bytes on the wire are stable.
 
 pub mod client;
 pub mod display;

@@ -1,4 +1,4 @@
-//! Port of `server/internal/links/blocks.go`.
+//! Obsidian-style block identifiers (`^id`) in markdown.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

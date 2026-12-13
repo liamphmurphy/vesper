@@ -1,4 +1,4 @@
-//! Mail Butler queries for the runner (`server/internal/store/queries/mail.sql`).
+//! Mail Butler queries for the runner.
 //!
 //! Covers the runner subset used by [`crate::engine::mail_triage`] and its
 //! tests: discovering due accounts, loading account config, claiming/deciding/
@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `mail_accounts` row (Go `store.MailAccount`).
+/// A `mail_accounts` row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
 pub struct MailAccount {
     pub id: Uuid,
@@ -46,7 +46,7 @@ pub struct MailAccount {
     pub last_inbox_sync_at: Option<DateTime<Utc>>,
 }
 
-/// A `mail_triage_queue` row (Go `store.MailTriageQueue`).
+/// A `mail_triage_queue` row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
 pub struct MailTriageQueue {
     pub id: Uuid,
@@ -73,7 +73,7 @@ pub struct MailTriageQueue {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Row returned by [`next_mail_triage_account_due`] (Go `NextMailTriageAccountDueRow`).
+/// Row returned by [`next_mail_triage_account_due`].
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct NextMailTriageAccountDueRow {
     pub account_id: Uuid,

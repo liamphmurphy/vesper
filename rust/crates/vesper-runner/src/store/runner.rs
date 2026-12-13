@@ -1,7 +1,4 @@
-//! Port of `server/internal/store/queries/runner.sql` (sqlc's
-//! `server/internal/store/runner.sql.go`).
-//!
-//! The runner (docs/dev/plan.md §6.4–6.6): queue, turns, heartbeats, PR sync.
+//! The runner: queue, turns, heartbeats, PR sync.
 //! Plus the per-workspace runner settings and the run bookkeeping the runner
 //! writes as a run progresses.
 
@@ -1329,8 +1326,7 @@ WHERE id = $1",
 
 // Runner core (Phase 1c).
 //
-// Queries of other sqlc files the runner engine reads: Go's `store.Queries`
-// is one type, so the Go runner calls them directly.
+// Queries of other query files the runner engine reads.
 
 /// GetAgent (`catalog.sql`): one agent of a workspace.
 pub async fn get_agent<'e>(

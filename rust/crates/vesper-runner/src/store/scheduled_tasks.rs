@@ -1,6 +1,3 @@
-//! Port of `server/internal/store/queries/scheduled_tasks.sql` (sqlc's
-//! `server/internal/store/scheduled_tasks.sql.go`).
-//!
 //! Scheduled tasks are private to one person: every read and write by a
 //! person filters by workspace and user.
 
@@ -13,7 +10,7 @@ use uuid::Uuid;
 /// of `*`).
 const TASK_COLUMNS: &str = "id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run";
 
-/// A `workflow_runs` row (Go's `store.WorkflowRun`).
+/// A `workflow_runs` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct WorkflowRun {
     pub id: Uuid,

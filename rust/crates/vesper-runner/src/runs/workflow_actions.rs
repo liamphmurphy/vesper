@@ -1,16 +1,16 @@
-//! Port of `server/internal/runs/workflow_actions.go`: a workflow's branch
+//! A workflow's branch
 //! nodes (deterministic conditions) and action nodes (deterministic cross-app
 //! effects).
 //!
 //! The services an action calls aren't ported yet, so each joins as a narrow
 //! stand-in trait on [`WorkflowSeams`](super::workflow::WorkflowSeams):
-//! [`WorkflowCalendar`] (Go `calendar.Service`), [`WorkflowMail`]
+//! [`WorkflowCalendar`], [`WorkflowMail`]
 //! (`mail.Service`), [`WorkflowSheets`] (`sheets.Service`),
 //! [`WorkflowCustomApps`] (`customapps.Service.QuerySQL`) and
-//! [`WebhookSender`] (`usersecrets.SafeTransport` with an `http.Client`). The
+//! [`WebhookSender`] (a client that refuses private addresses). The
 //! wiki write is [`WorkflowWiki`](super::workflow::WorkflowWiki). Without an
 //! implementation the action fails its step with "isn't available to this
-//! process", as Go does when its service is nil.
+//! process".
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -34,9 +34,8 @@ use super::workflow_graph::{
 use crate::store::models::{ChatSession, WorkflowRun};
 use crate::store::workflows::LatestWorkflowStepsRow;
 
-/// What an effect service learns of the automation that called it (Go
-/// `AutomationCausation`, `automations.go`, not ported yet; Go carries it in
-/// the context). Passed explicitly to the stand-in traits.
+/// What an effect service learns of the automation that called it.
+/// Passed explicitly to the stand-in traits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectCausation {
     pub depth: i32,
@@ -44,7 +43,7 @@ pub struct EffectCausation {
     pub untrusted: bool,
 }
 
-/// Go's `automationCausationForRun`.
+/// The causation of the automation a run came from.
 pub(super) fn automation_causation_for_run(run: &WorkflowRun) -> EffectCausation {
     EffectCausation {
         depth: run.causation_depth.max(1),
@@ -60,7 +59,7 @@ pub struct CreatedItem {
     pub title: String,
 }
 
-/// Go's `calendar.CreateReminderInput`.
+/// The input of a calendar reminder.
 #[derive(Clone, Debug)]
 pub struct CreateReminderInput {
     pub list_name: String,
@@ -70,7 +69,7 @@ pub struct CreateReminderInput {
     pub priority: i64,
 }
 
-/// Go's `calendar.CreateProposalInput`.
+/// The input of a calendar event proposal.
 #[derive(Clone, Debug)]
 pub struct CreateProposalInput {
     pub session_id: Option<Uuid>,
@@ -79,8 +78,8 @@ pub struct CreateProposalInput {
     pub reason: String,
 }
 
-/// The calendar operations a workflow action calls (Go `calendar.Service`
-/// `CreateReminder`, `CreateProposal`). A stand-in until that domain is
+/// The calendar operations a workflow action calls (creating a reminder and
+/// a proposal). A stand-in until that domain is
 /// ported. Errors that are `AppError::Invalid` or `Conflict` fail the step;
 /// any other error is retried on the next sweep.
 pub trait WorkflowCalendar: Send + Sync {
@@ -102,7 +101,7 @@ pub trait WorkflowCalendar: Send + Sync {
     ) -> BoxFuture<'a, Result<Uuid, AppError>>;
 }
 
-/// Go's `mail.DraftInput`.
+/// The input of a mail draft.
 #[derive(Clone, Debug)]
 pub struct DraftInput {
     pub session_id: Option<Uuid>,
@@ -113,7 +112,7 @@ pub struct DraftInput {
     pub reason: String,
 }
 
-/// The mail operation a workflow action calls (Go `mail.Service.ProposeDraft`,
+/// The mail operation a workflow action calls (proposing a draft,
 /// which stages an approval-gated draft). A stand-in until that domain is
 /// ported.
 pub trait WorkflowMail: Send + Sync {
@@ -126,7 +125,7 @@ pub trait WorkflowMail: Send + Sync {
     ) -> BoxFuture<'a, Result<CreatedItem, AppError>>;
 }
 
-/// The part of Go's `sheets.Sheet` an append reads: its name and the
+/// The part of a sheet an append reads: its name and the
 /// references (like `B7`) of its cells.
 #[derive(Clone, Debug, Default)]
 pub struct WorkflowSheet {
@@ -134,7 +133,7 @@ pub struct WorkflowSheet {
     pub cell_refs: Vec<String>,
 }
 
-/// The part of Go's `sheets.WorkbookDetail` an append reads.
+/// The part of a workbook's detail an append reads.
 #[derive(Clone, Debug, Default)]
 pub struct WorkflowWorkbook {
     pub title: String,
@@ -142,7 +141,7 @@ pub struct WorkflowWorkbook {
     pub sheets: Vec<WorkflowSheet>,
 }
 
-/// Go's `sheets.SheetOp` (always `set_cell` here).
+/// A sheet operation (always `set_cell` here).
 #[derive(Clone, Debug)]
 pub struct SheetOp {
     pub op: String,
@@ -151,8 +150,8 @@ pub struct SheetOp {
     pub raw: String,
 }
 
-/// The sheets operations a workflow action calls (Go `sheets.Service`
-/// `ListWorkbooks`, `GetWorkbook`, `MutateWorkbook`). A stand-in until that
+/// The sheets operations a workflow action calls (listing, reading and
+/// mutating workbooks). A stand-in until that
 /// domain is ported.
 pub trait WorkflowSheets: Send + Sync {
     /// The workspace's workbooks as (id, title).
@@ -180,7 +179,7 @@ pub trait WorkflowSheets: Send + Sync {
     ) -> BoxFuture<'a, Result<(), AppError>>;
 }
 
-/// What a Custom App SQL statement returned (Go `customapps` query result):
+/// What a Custom App SQL statement returned:
 /// its change count and its JSON encoding.
 #[derive(Clone, Debug)]
 pub struct CustomAppSqlResult {
@@ -188,8 +187,7 @@ pub struct CustomAppSqlResult {
     pub json: Value,
 }
 
-/// The Custom Apps operation a workflow action calls (Go
-/// `customapps.Service.QuerySQL`). A stand-in until that domain is ported.
+/// The Custom Apps operation a workflow action calls. A stand-in until that domain is ported.
 pub trait WorkflowCustomApps: Send + Sync {
     fn query_sql<'a>(
         &'a self,
@@ -208,9 +206,9 @@ pub struct WebhookResponse {
     pub body: Vec<u8>,
 }
 
-/// Sends an `http_webhook` request (Go builds an `http.Client` over
-/// `usersecrets.SafeTransport`, which refuses private addresses at dial time,
-/// and refuses redirects). A stand-in until `usersecrets` is ported. An
+/// Sends an `http_webhook` request (a client that refuses private addresses
+/// at dial time, and refuses redirects). A stand-in until `usersecrets` is
+/// ported. An
 /// implementation must refuse redirects and private destinations; the `Err`
 /// text goes into the step's failure ("Webhook request failed: …").
 pub trait WebhookSender: Send + Sync {
@@ -408,12 +406,12 @@ pub(super) fn extract_json_dot_path(raw: &str, dot_path: &str) -> (String, bool)
     }
 }
 
-/// Go's `strconv.FormatFloat(v, 'f', -1, 64)`.
+/// Formats a float in plain decimal notation with the shortest representation.
 fn format_float(v: f64) -> String {
     format!("{v}")
 }
 
-/// Go's `json.Marshal` of a decoded value: it escapes `<`, `>`, `&` and the
+/// Marshals a decoded value to JSON, escaping `<`, `>`, `&` and the
 /// line separators.
 fn go_json_marshal(v: &Value) -> String {
     let s = serde_json::to_string(v).unwrap_or_default();
@@ -424,7 +422,7 @@ fn go_json_marshal(v: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// Go's `fmt.Sprint` of a decoded JSON value.
+/// The display string of a decoded JSON value.
 fn go_sprint(v: &Value) -> String {
     match v {
         Value::Null => "<nil>".to_owned(),
@@ -447,7 +445,7 @@ fn go_sprint(v: &Value) -> String {
     }
 }
 
-/// Go's `%v` of a `float64` (`%g` with the shortest representation, switching
+/// Formats a float (`%g` with the shortest representation, switching
 /// to an exponent below 1e-4 and from 1e21).
 fn go_float_v(f: f64) -> String {
     if f == 0.0 {
@@ -492,7 +490,7 @@ fn has_approved_ancestor_gate(
 
 /// What an effect that failed means for the step: a problem with what the
 /// workflow asked for fails it (the reason), anything else is an outage
-/// retried on the next sweep (Go `workflowEffectError` and `workflowInternal`).
+/// retried on the next sweep.
 pub(super) fn effect_failure(what: &str, err: AppError) -> Result<(String, String), AppError> {
     if matches!(err, AppError::Invalid { .. } | AppError::Conflict { .. }) {
         Ok((String::new(), format!("Couldn't create {what}: {err}")))
@@ -579,7 +577,7 @@ impl WorkflowEngine {
                 {
                     due_at = Some(parsed);
                 }
-                // Go ignores Atoi's error: an unreadable priority is 0.
+                // The parse error is ignored: an unreadable priority is 0.
                 let mut priority: i64 = param("priority").parse().unwrap_or(0);
                 if !(0..=9).contains(&priority) {
                     priority = 0;
@@ -857,7 +855,7 @@ impl WorkflowEngine {
                 }
                 match apps.query_sql(ws, user, &causation, &slug, &sql_stmt).await {
                     Ok(res) => {
-                        // Go ignores the marshal error: a decoded value always encodes.
+                        // The marshal error is ignored: a decoded value always encodes.
                         let out = go_json_marshal(&res.json);
                         Ok((
                             format!(
@@ -1027,8 +1025,8 @@ fn split_addresses(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Rounds `t` down to a multiple of `secs` seconds since the epoch (Go
-/// `time.Truncate`, for durations that divide a day).
+/// Rounds `t` down to a multiple of `secs` seconds since the epoch (for durations that divide a
+/// day).
 fn truncate_to(t: DateTime<Utc>, secs: i64) -> DateTime<Utc> {
     let ts = t.timestamp();
     Utc.timestamp_opt(ts - ts.rem_euclid(secs), 0)
@@ -1036,7 +1034,7 @@ fn truncate_to(t: DateTime<Utc>, secs: i64) -> DateTime<Utc> {
         .unwrap_or(t)
 }
 
-/// Go's `time.ParseDuration`.
+/// Parses a duration like `1h30m` or `250ms`.
 fn parse_go_duration(s: &str) -> Option<TimeDelta> {
     let mut rest = s;
     let mut neg = false;
@@ -1169,10 +1167,10 @@ fn blocked_ip_result(ip: IpAddr, text: &str) -> Result<(), String> {
     }
 }
 
-/// Go's `isBlockedWebhookIP`: loopback, private, link-local, unspecified,
+/// Whether a webhook IP is blocked: loopback, private, link-local, unspecified,
 /// multicast, Tailscale and reserved ranges.
 pub(super) fn is_blocked_webhook_ip(ip: IpAddr) -> bool {
-    // Go's net.IP methods treat an IPv4-mapped IPv6 address as the IPv4 one.
+    // An IPv4-mapped IPv6 address is treated as the IPv4 one.
     let (v4, v6): (Option<Ipv4Addr>, Option<Ipv6Addr>) = match ip {
         IpAddr::V4(a) => (Some(a), None),
         IpAddr::V6(a) => match a.to_ipv4_mapped() {

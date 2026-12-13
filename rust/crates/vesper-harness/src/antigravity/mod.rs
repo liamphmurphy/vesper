@@ -1,6 +1,5 @@
-//! The Antigravity (`agy`) adapter, ported from `antigravity.go` and
-//! `antigravity_session.go`, plus native replacements for `agy_policy.py` and
-//! `agy_launch.py`.
+//! The Antigravity (`agy`) adapter, plus native replacements for `agy_policy.py`
+//! and `agy_launch.py`.
 //!
 //! A turn runs `agy -p … --output-format stream-json` (or `agy acp --stdio`
 //! for sessions). Headless agy authenticates with the saved native login in
@@ -12,7 +11,7 @@
 //! rules out whatever the hook says, and the PreToolUse hook answers
 //! `auto_approve` only for what Vesper's policy allows.
 //!
-//! Deliberate difference from Go (the same one `core::tool_hook` makes): with
+//! Native hooks (the same approach `core::tool_hook` takes): with
 //! `Workspace::policy_hook_command` set, the launcher and the hook are the
 //! native `vesper-harness agy-launch` and `vesper-harness agy-policy`
 //! subcommands, so the turn writes no `.py` files and needs no Python: argv
@@ -21,8 +20,8 @@
 //! the config's `hook_command`) is `'<binary>' agy-policy`. The native
 //! launcher reads its default config from `<cwd>/.vesper-run/agy-config.json`,
 //! where the Python one used the script's own directory (the same directory,
-//! as turns run in the workspace). With an empty prefix the Go behavior is
-//! kept exactly, Python scripts included.
+//! as turns run in the workspace). With an empty prefix the Python
+//! scripts are written as before.
 
 mod hook;
 mod launch;
@@ -108,7 +107,7 @@ struct ConfigBuild {
     no_tools: bool,
 }
 
-/// The hook environment: Go's python command, or the native subcommand.
+/// The hook environment: the python command, or the native subcommand.
 fn hook_env(
     ws: &Workspace,
     policy_rel: &str,
@@ -473,7 +472,7 @@ impl Harness for Antigravity {
 // ---------------------------------------------------------------- tool names
 
 static AGY_IMAGE_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    // Go's RE2 \s is ASCII-only, so it is spelled out.
+    // RE2-style `\s` is ASCII-only, so it is spelled out.
     agentdef::re(r#"(/[^\t\n\f\r "'<>`\\]+\.(?:png|jpe?g|webp|gif))"#)
 });
 

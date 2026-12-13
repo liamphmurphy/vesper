@@ -1,10 +1,9 @@
-//! vesper-http: the axum HTTP surface of the Rust server, ported from
-//! `server/internal/httpapi`.
+//! vesper-http: the axum HTTP surface of the Rust server.
 //!
 //! # Phase 0 + Phase 3a routes
 //!
 //! Phase 0 landed health, browser sign-in, owner setup/login/password, SSE
-//! `/events`, and Go's middleware stack (`requestLog(signedIn(localUser(mux)))`).
+//! `/events`, and the middleware stack (`requestLog(signedIn(localUser(mux)))`).
 //! Phase 3a mounts:
 //! - `/mcp` and `/api/v1/agent/*` from `vesper-mcp`
 //! - `GET /api/v1/chats/{id}/local-runner` (WebSocket local-runner handshake)
@@ -53,8 +52,7 @@ pub use middleware::CompanionAuth;
 pub use signin::{SIGN_IN_PAGE, SIGN_IN_PATH};
 pub use vesper_mcp::{ApplicationServices, ApplicationServicesConfig};
 
-/// Runtime status of the desktop app's mobile companion TLS listener (Go's
-/// `httpapi.CompanionRuntimeInfo`).
+/// Runtime status of the desktop app's mobile companion TLS listener.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompanionRuntimeInfo {
     pub enabled: bool,
@@ -82,15 +80,14 @@ pub struct AppState {
     pub version: Arc<str>,
     pub public_url: Arc<str>,
     pub web_url: Arc<str>,
-    /// The health endpoint's probes by name (Go's `Server.Checks`).
+    /// The health endpoint's probes by name.
     pub checks: Arc<[(String, Arc<dyn Pinger>)]>,
     /// Serves the person-facing API without a browser session
-    /// (`VESPER_NO_SIGNIN`; Go's `Server.AnonymousAPI`).
+    /// (`VESPER_NO_SIGNIN`).
     pub anonymous_api: bool,
-    /// Whether paired mobile companions may use their bearer tokens (Go's
-    /// `companionEnabled()`). `vesper serve` never enables it: only the
-    /// desktop app runs the companion listener. CLI/TUI device tokens work
-    /// either way.
+    /// Whether paired mobile companions may use their bearer tokens.
+    /// `vesper serve` never enables it: only the desktop app runs the
+    /// companion listener. CLI/TUI device tokens work either way.
     pub companion_enabled: bool,
     /// Harness provider usage readings & background probe/queue service.
     pub usage: Option<Arc<vesper_runner::usage::Service>>,
@@ -100,8 +97,8 @@ pub struct AppState {
     pub secret_box: Option<Arc<SecretBox>>,
     /// Pre-synthesized and streaming speech broker.
     pub speech_broker: Arc<vesper_comms::speech::Broker>,
-    /// The design worker's `(url, token)` when the app supervisor started it
-    /// (Go `Server.DesignWorker`); `None` reads `DESIGN_WORKER_URL`/`_TOKEN`.
+    /// The design worker's `(url, token)` when the app supervisor started it;
+    /// `None` reads `DESIGN_WORKER_URL`/`_TOKEN`.
     pub design_worker: Option<(Arc<str>, Arc<str>)>,
     /// Optional bundled fonts directory for native PDF rendering.
     pub pdf_fonts_dir: Option<PathBuf>,
@@ -142,14 +139,14 @@ pub struct AppState {
 /// The runs service the API, MCP and a runner share: canvas refs and the
 /// ported domains' seams are set, then `configure` adjusts it (e.g. to hand
 /// it the workspace secrets). Without an [`AppState`], so a standalone runner
-/// builds the same service (Go's `runs.Service` literal in `app.go`/`main.go`).
+/// builds the same service.
 pub fn runs_service(
     pool: PgPool,
     blobs: Arc<blob::Store>,
     configure: impl FnOnce(&mut RunsService),
 ) -> RunsService {
     let mut runs = RunsService::new(pool.clone());
-    // Go resolves canvas refs through the canvas package directly.
+    // Canvas refs resolve through the canvas package directly.
     runs.chat_refs = chat_ports::canvas_chat_refs();
     runs_seams::install_runs_seams(&mut runs, pool, blobs);
     configure(&mut runs);
@@ -158,7 +155,7 @@ pub fn runs_service(
 
 impl AppState {
     /// State as `vesper serve` builds it: health checks `postgres` (the pool)
-    /// and `s3` (the blob store), named as in Go.
+    /// and `s3` (the blob store).
     pub fn new(
         pool: PgPool,
         hub: Hub,
@@ -170,7 +167,7 @@ impl AppState {
 
     /// [`AppState::new`] with the runs service adjusted before the API and
     /// MCP share it, e.g. to hand it the workspace secrets and plan-login
-    /// listings its chat model catalog needs (Go sets them on `runs.Service`).
+    /// listings its chat model catalog needs.
     pub fn with_runs(
         pool: PgPool,
         hub: Hub,
@@ -676,7 +673,7 @@ pub(crate) fn acting_user(ext: &axum::http::Extensions) -> Result<&User, ApiErro
     })
 }
 
-/// The root handler (Go's `Server.Handler`).
+/// The root handler.
 pub fn router(state: AppState) -> Router {
     router_with_domains(state, Vec::new())
 }

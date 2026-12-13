@@ -1,10 +1,8 @@
 //! Paths and contracts shared by the sandbox backends.
 //!
-//! Ported from `server/internal/runner/sandbox_shared.go`. The playground
-//! types are stand-ins for the unported `playground` package: [`PlaygroundSpec`]
-//! carries every field of `playground.Spec`, but nothing here validates one
-//! (that is `playground.Spec.Validate`), and [`PlaygroundLogLine`] is
-//! `playground.LogLine`.
+//! The playground types are stand-ins for the unported `playground` package: [`PlaygroundSpec`]
+//! carries every field of `playground.Spec`, but nothing here validates one (that is
+//! `playground.Spec.Validate`), and [`PlaygroundLogLine`] is `playground.LogLine`.
 
 use std::collections::HashMap;
 use std::io;
@@ -30,8 +28,8 @@ pub const CLAUDE_AUTH_PATH: &str = ".claude/.credentials.json";
 /// The Codex login file, relative to the home.
 pub const CODEX_AUTH_PATH: &str = ".codex/auth.json";
 
-/// What a script run in a sandbox produced: its output and exit code are
-/// meaningful even when `error` is set (Go returns all three).
+/// What a script run in a sandbox produced: its output and exit code are meaningful even when
+/// `error` is set.
 #[derive(Debug)]
 pub struct ScriptOutcome {
     pub output: String,
@@ -86,7 +84,7 @@ pub fn proxy_network_name(key: &str) -> String {
     format!("vesper-dkr-{key}")
 }
 
-/// A duration tests may change (Go's package-level `var`s).
+/// A duration tests may change.
 pub struct Tunable(AtomicU64);
 
 impl Tunable {
@@ -314,7 +312,7 @@ pub trait PlaygroundBackend: Send + Sync {
     ) -> BoxFuture<'a, io::Result<()>>;
 }
 
-/// Go's `time.Duration.String` ("15m0s", "1h2m3.5s", "100ms").
+/// Formats a duration as e.g. "15m0s", "1h2m3.5s" or "100ms".
 pub(crate) fn go_duration(d: Duration) -> String {
     fn frac(n: u32, unit_digits: usize) -> String {
         let s = format!("{n:0unit_digits$}");

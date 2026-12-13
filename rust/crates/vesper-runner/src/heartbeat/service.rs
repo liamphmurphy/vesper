@@ -1,5 +1,4 @@
-//! Evaluates threshold-driven Heartbeat digests and persists history. Ported
-//! from `Service` in `server/internal/heartbeat/service.go`.
+//! Evaluates threshold-driven Heartbeat digests and persists history.
 
 use std::sync::Arc;
 
@@ -13,7 +12,7 @@ use super::{Config, Digest, Signal, score_signals, should_interrupt, store};
 
 /// Delivers a low-noise notification to the person.
 ///
-/// Stand-in for the `*msgbridge.Service` Go's heartbeat holds, carrying only
+/// Stand-in for the msgbridge service heartbeat holds, carrying only
 /// the call heartbeat makes (`SendNotification`), until msgbridge is ported.
 pub trait Notifier: Send + Sync {
     /// Sends `body` (with `title`, which heartbeat leaves empty) to the
@@ -33,7 +32,7 @@ pub trait Notifier: Send + Sync {
 pub type Clock = Arc<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>;
 
 /// Evaluates Heartbeat digests. Without a pool it serves defaults and
-/// persists nothing, as Go's nil pool.
+/// persists nothing.
 #[derive(Clone)]
 pub struct Service {
     pool: Option<PgPool>,
@@ -133,7 +132,7 @@ impl Service {
                 "Heartbeat ({score}/{}): {}",
                 cfg.urgency_threshold, digest.summary
             );
-            // Best effort, as in Go: the digest is already saved.
+            // Best effort: the digest is already saved.
             let _ = notifier.send_notification(ws, "", &body, false).await;
         }
 
@@ -158,7 +157,7 @@ impl Service {
                 threshold: r.threshold,
                 interrupted: r.interrupted,
                 summary: r.summary,
-                // Unreadable signals read as none, as Go ignores the error.
+                // Unreadable signals read as none; the error is ignored.
                 signals: serde_json::from_value(r.signals_json).unwrap_or_default(),
                 created_at: r.created_at,
             })

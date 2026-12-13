@@ -1,6 +1,4 @@
-//! `code_review.go` at the workspace boundary (Go's
-//! `TestChatCodeReviewTreeSnapshotAndCleanup`, driven directly rather than
-//! through a chat turn), plus its parsers and credential scrubbing.
+//! `code_review.rs` at the workspace boundary, plus its parsers and credential scrubbing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

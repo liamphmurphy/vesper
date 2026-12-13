@@ -1,14 +1,12 @@
-//! Avatar uploads (ADR Decision 4), ported from
-//! `server/internal/personas/avatar.go`. The type comes from the bytes, never
+//! Avatar uploads (ADR Decision 4). The type comes from the bytes, never
 //! from the declared Content-Type or filename, and the whole file must be
 //! exactly one well-formed PNG, JPEG or WebP (a JPEG may carry appended
 //! JPEGs, such as an Ultra HDR gain map): trailing data, a container that
 //! doesn't parse, or HTML/SVG markup anywhere in the file is refused, so a
 //! polyglot can't pass as an image.
 //!
-//! The container walks are byte-for-byte Go's. Pixel decoding uses the
-//! `image` crate instead of Go's `image/png` and `image/jpeg`, so a file
-//! either decoder alone would reject can be judged differently.
+//! Pixel decoding uses the `image` crate, so a file the container walk
+//! accepts but the decoder rejects (or the reverse) can be judged differently.
 
 use std::io::Cursor;
 use std::sync::LazyLock;
@@ -31,8 +29,7 @@ pub const MAX_AVATAR_SIDE: u32 = 2048;
 /// The content types an avatar may have.
 pub const AVATAR_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
 
-/// An upload refused with a specific HTTP status (413 or 415), Go's
-/// `*personas.AvatarError`.
+/// An upload refused with a specific HTTP status (413 or 415).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{msg}")]
 pub struct AvatarError {
@@ -41,7 +38,7 @@ pub struct AvatarError {
 }
 
 /// Why an avatar was refused: a 422 field error ([`AppError`]) or a 413/415
-/// [`AvatarError`]. Go returns both through `error`.
+/// [`AvatarError`].
 #[derive(Debug, thiserror::Error)]
 pub enum AvatarCheckError {
     #[error(transparent)]
@@ -99,16 +96,16 @@ fn re(p: &str) -> Regex {
 /// is long enough that compressed pixel data won't match it by chance. It's
 /// defence in depth: the real control is that avatars are only ever served
 /// with an image Content-Type, nosniff and a sandbox CSP, so any new path
-/// that serves these blobs must send the same headers. (Go's `\s` is ASCII.)
+/// that serves these blobs must send the same headers. (`\s` is ASCII.)
 static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)<(?:script|html|svg|iframe|body|head|object|embed|style|meta|link|form|base|img|video|audio|math)[\t\n\f\r />]|<!doctype[\t\n\f\r ]+html|<\?xml-stylesheet|javascript:",
     )
 });
 
-/// The image types Go's `http.DetectContentType` can name from these
-/// leading bytes, limited to the three an avatar may be: every earlier
-/// signature in Go's sniff table needs a first byte none of these has.
+/// The image types that can be named from these leading bytes (the
+/// content-sniffing rules), limited to the three an avatar may be: every
+/// earlier signature in the sniff table needs a first byte none of these has.
 fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -320,7 +317,7 @@ fn check_webp(b: &[u8]) -> Result<(), AvatarCheckError> {
     Ok(())
 }
 
-/// CRC-32 (IEEE), as PNG chunks use and Go's `crc32.ChecksumIEEE` computes.
+/// CRC-32 (IEEE), as PNG chunks use.
 pub(crate) fn crc32(data: &[u8]) -> u32 {
     static TABLE: LazyLock<[u32; 256]> = LazyLock::new(|| {
         let mut t = [0u32; 256];

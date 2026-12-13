@@ -1,9 +1,7 @@
 //! A run's checkout in a folder on the person's machine.
 //!
-//! Ported from `server/internal/runner/microvm_hostfolders.go`. The Go methods
-//! belong to the unported `MicroVM` type; the logic that needs only its
-//! `HostWorkspaces` and `StateDir` settings is here as free functions
-//! ([`ensure_host_workspace`], [`host_workspace_path`]), with
+//! The logic that needs only the `HostWorkspaces` and `StateDir` settings is here as free
+//! functions ([`ensure_host_workspace`], [`host_workspace_path`]), with
 //! [`ensure_safe_host_git_config`] unchanged. `os.Root` is [`Root`].
 
 use std::collections::HashSet;
@@ -30,8 +28,7 @@ pub const DANGEROUS_HOST_GIT_CONFIG_REGEXP: &str = r"^(include\.path|includeif\.
 /// The error [`ensure_host_workspace`] returns when no folder is configured.
 pub const ERR_HOST_WORKSPACES_OFF: &str = "runner: RUNNER_HOST_WORKSPACES_DIR is not set";
 
-/// Rejects run ids that could name another directory (`safeVMRunKey` in
-/// `microvm_backend.go`).
+/// Rejects run ids that could name another directory.
 pub fn safe_vm_run_key(run_id: &str) -> io::Result<&str> {
     if run_id.is_empty()
         || run_id == "."

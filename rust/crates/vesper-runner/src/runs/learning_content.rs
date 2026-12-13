@@ -1,9 +1,8 @@
-//! Port of `server/internal/runs/learning_content.go`: lessons and their
+//! Lessons and their
 //! checks as authors submit them, reviewers' verdicts, grading, and the
 //! learner's attempts and tutor messages.
 //!
-//! The diagram and chart checks (Go `CheckLessonDiagram` and
-//! `CheckLessonChart`, `visuals.go`) come through [`LessonVisualChecker`] on
+//! The diagram and chart checks come through [`LessonVisualChecker`] on
 //! [`Service::learning_visuals`](super::Service).
 
 use std::collections::{HashMap, HashSet};
@@ -33,8 +32,7 @@ pub(super) const LEARNING_MAX_CAPTION_RUNES: usize = 500;
 /// How many wrong tries it takes to show the answer.
 pub(super) const LEARNING_REVEAL_AFTER: usize = 2;
 
-/// The most captions a step-through diagram has (Go `visualMaxSteps`,
-/// `visuals.go`).
+/// The most captions a step-through diagram has .
 pub(super) const VISUAL_MAX_STEPS: usize = 12;
 
 fn db(e: sqlx::Error) -> AppError {
@@ -45,8 +43,7 @@ fn is_zero(v: &i64) -> bool {
     *v == 0
 }
 
-/// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
-/// `CheckLessonChart`, `visuals.go`, implemented by
+/// Checks a lesson's diagrams and charts (implemented by
 /// [`super::visuals::LessonVisuals`]); a trait so tests can substitute one.
 /// An `Err` is the reason the visual was refused.
 pub trait LessonVisualChecker: Send + Sync {

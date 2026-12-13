@@ -1,5 +1,5 @@
-//! The sqlc queries `designs` uses (`server/internal/store/designs.sql.go`
-//! and the few others it reaches), copied verbatim with columns expanded.
+//! The SQL queries `designs` uses (and the few others it reaches), with
+//! columns expanded.
 
 use serde_json::Value;
 use sqlx::PgConnection;

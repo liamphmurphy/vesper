@@ -1,5 +1,5 @@
-//! Ports of `anchors_test.go` and `canvas_test.go`, plus database tests for
-//! the service paths the Go tests left to the HTTP layer.
+//! Tests for anchors and canvases, plus database tests for the service paths
+//! the HTTP layer exercises.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +56,7 @@ fn u16_index(s: &str, u16: i64) -> usize {
     byte_offset(s, u16).unwrap_or(0)
 }
 
-// ---- anchors_test.go ----
+// ---- anchors ----
 
 #[test]
 fn text_anchors_count_utf16() {
@@ -121,7 +121,7 @@ fn svg_anchor_describes_the_element() {
     );
 }
 
-// ---- canvas_test.go ----
+// ---- canvases ----
 
 #[test]
 fn stamp_adds_ids_and_leaves_the_source_alone() {

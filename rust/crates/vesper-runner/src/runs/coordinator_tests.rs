@@ -1,6 +1,5 @@
-//! Ports of `coordinator_test.go`. The Go tests also read the Needs You
-//! inbox (`ListInbox`, not ported) and read the saved Space memory back
-//! through `memory.Get`; here [`RowSaver`] writes the memory row and the test
+//! Tests of the coordinator. The Needs You inbox (not ported) and the memory
+//! service aren't read here; [`RowSaver`] writes the memory row and the test
 //! reads it with SQL.
 
 use sqlx::PgPool;

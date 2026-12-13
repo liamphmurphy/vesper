@@ -1,5 +1,4 @@
-//! The agent palette and the persona of a work record, ported from
-//! `server/internal/agents/persona.go`. Agents and personas are one actor
+//! The agent palette and the persona of a work record. Agents and personas are one actor
 //! (migration 00134).
 
 use sqlx::PgConnection;
@@ -24,7 +23,7 @@ pub fn hue_color(i: i32) -> &'static str {
     HUES[i.rem_euclid(HUES.len() as i32) as usize]
 }
 
-/// Go's `fmt.Sscanf(h, "%02x%02x%02x", &r, &g, &b)`: up to two hex digits
+/// Reads `%02x%02x%02x` like `sscanf`: up to two hex digits
 /// per channel, stopping at the first that doesn't scan (the rest stay 0).
 fn rgb(h: &str) -> (i32, i32, i32) {
     let mut rest = h.strip_prefix('#').unwrap_or(h);

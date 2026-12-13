@@ -1,15 +1,12 @@
 //! Extra CA roots for TLS-inspecting proxies.
 //!
-//! Ported from `server/internal/runner/microvm_trust.go`. A TLS-inspecting
-//! proxy (Zscaler, Netskope and the like) re-signs every HTTPS connection with
-//! the company's own root. The host trusts that root through its keychain, but
-//! the VM's connections leave through the host with the guest's trust store,
-//! which is the image's, so they fail verification. `MicroVM.ExtraCACerts` adds
-//! those roots to every VM it boots. The `MicroVM` type is not ported, so the
-//! methods are free functions over the extra bundle and the guest client.
+//! A TLS-inspecting proxy (Zscaler, Netskope and the like) re-signs every HTTPS connection with the
+//! company's own root. The host trusts that root through its keychain, but the VM's connections
+//! leave through the host with the guest's trust store, which is the image's, so they fail
+//! verification. `ExtraCACerts` adds those roots to every VM it boots; the methods are free
+//! functions over the extra bundle and the guest client.
 //!
-//! Go validates each certificate with `x509.ParseCertificate`; without an X.509
-//! crate here, [`parse_certificate_der`] checks the DER structure of a
+//! Without an X.509 crate, [`parse_certificate_der`] checks the DER structure of a
 //! certificate (outer SEQUENCE of tbsCertificate, signatureAlgorithm and
 //! signatureValue, with the tbsCertificate's leading fields) and not its
 //! contents.
@@ -46,9 +43,8 @@ struct PemBlock {
     bytes: Vec<u8>,
 }
 
-/// Finds the next PEM block in `data` at or after `from` (Go's `pem.Decode`):
-/// text between blocks is ignored and a malformed block is skipped. Returns the
-/// block and where to resume.
+/// Finds the next PEM block in `data` at or after `from`: text between blocks is ignored and a
+/// malformed block is skipped. Returns the block and where to resume.
 fn pem_decode(data: &[u8], from: usize) -> Option<(PemBlock, usize)> {
     const BEGIN: &[u8] = b"-----BEGIN ";
     const DASHES: &[u8] = b"-----";
@@ -113,7 +109,7 @@ fn find_line_start(data: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     None
 }
 
-/// Encodes one PEM block (Go's `pem.Encode`: 64-column base64 lines).
+/// Encodes one PEM block.
 fn pem_encode(kind: &str, der: &[u8]) -> Vec<u8> {
     let b64 = STANDARD.encode(der);
     let mut out = format!("-----BEGIN {kind}-----\n");
@@ -187,7 +183,7 @@ pub fn parse_certificate_der(data: &[u8]) -> Result<usize, &'static str> {
     Ok(hdr + len)
 }
 
-/// Parses concatenated binary DER certificates (Go's `x509.ParseCertificates`).
+/// Parses concatenated binary DER certificates.
 fn parse_certificates_der(mut data: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
     let mut out = Vec::new();
     while !data.is_empty() {

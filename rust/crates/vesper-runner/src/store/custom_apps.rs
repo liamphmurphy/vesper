@@ -1,10 +1,9 @@
-//! Port of the sqlc queries in `server/internal/store/queries/custom_apps.sql` the
-//! runs and runner packages call.
+//! Queries on the custom apps tables, called by the runs and runner modules.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// Go's `store.ListCustomAppsWithMCPRow`.
+/// A row of the `ListCustomAppsWithMCP` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListCustomAppsWithMcpRow {
     pub id: Uuid,

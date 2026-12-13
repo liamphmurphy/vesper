@@ -89,7 +89,7 @@ const RESERVED_ENV_PREFIXES: [&str; 11] = [
     "GIT_",
 ];
 
-/// Go's `path.Clean(p) == p` for an absolute path: no empty, `.` or `..`
+/// Whether `p` is a clean absolute path (unchanged by lexical cleaning): no empty, `.` or `..`
 /// elements and no trailing slash.
 fn is_clean_abs(p: &str) -> bool {
     let Some(rest) = p.strip_prefix('/') else {

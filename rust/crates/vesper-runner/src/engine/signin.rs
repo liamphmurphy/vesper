@@ -1,7 +1,6 @@
-//! Harness sign-ins started from Settings: the provider's own CLI runs in a
-//! throwaway container, the runner relays its link and code to the person,
-//! and the login it produces is stored as the provider's secret. Only the
-//! microVM backend can do this. Port of `server/internal/runner/signin.go`.
+//! Harness sign-ins started from Settings: the provider's own CLI runs in a throwaway container,
+//! the runner relays its link and code to the person, and the login it produces is stored as the
+//! provider's secret. Only the microVM backend can do this.
 
 use std::collections::HashMap;
 use std::io;
@@ -34,7 +33,7 @@ use crate::chatmodels::{
 };
 use crate::store::runner::{self as qr, SignInRow};
 
-/// Starts the containers sign-ins run in (Go `LoginStarter`).
+/// Starts the containers sign-ins run in.
 pub trait LoginStarter: Send + Sync {
     fn start_login<'a>(
         &'a self,
@@ -43,8 +42,7 @@ pub trait LoginStarter: Send + Sync {
     ) -> BoxFuture<'a, io::Result<Box<dyn LoginProcess>>>;
 }
 
-/// Saves a sign-in's login as a workspace secret (Go `SecretStorer`, which is
-/// `secrets.Service.Set`).
+/// Saves a sign-in's login as a workspace secret.
 pub trait SecretStorer: Send + Sync {
     fn store<'a>(
         &'a self,
@@ -167,7 +165,7 @@ impl Provider {
     }
 
     /// Whether the login is in the output, so the CLI needn't exit. No
-    /// provider needs it today; Go keeps the hook.
+    /// provider needs it today; the hook is kept.
     fn complete(self, _out: &str) -> bool {
         false
     }

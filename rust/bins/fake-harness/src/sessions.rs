@@ -1,4 +1,4 @@
-//! Persistent sessions (Go's sessions.go): Claude's stream-json stdin, the
+//! Persistent sessions: Claude's stream-json stdin, the
 //! codex app-server's JSON-RPC and agy's ACP, plus the in-turn policy checks
 //! each one asks its client to approve.
 
@@ -387,7 +387,7 @@ pub fn run_codex_app_server(args: &[String]) -> Turn {
                 reply_opt(&msg.id, J::Obj(Vec::new()));
             }
             _ => {
-                // Like Go's channel send: blocks once 16 wait unread.
+                // Like a bounded channel send: blocks once 16 wait unread.
                 let _ = tx.send(msg);
             }
         }

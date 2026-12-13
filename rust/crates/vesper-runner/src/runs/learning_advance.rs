@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/learning_advance.go`: moving building
+//! Moving building
 //! courses forward (scoping, research, authoring, review) from the runner's
 //! sweep and from the end of a course's or researcher's run, so nothing
 //! depends on any one signal.

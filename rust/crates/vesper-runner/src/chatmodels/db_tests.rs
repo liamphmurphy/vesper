@@ -1,7 +1,7 @@
-//! Database tests ported from `server/internal/chatmodels/planlistings_test.go`.
+//! Database tests for plan listings.
 //!
-//! Go's tests store secrets through `secrets.Service`, which isn't ported;
-//! [`TestSecrets`] does the same with [`SecretBox`] and the `secrets` table
+//! The secrets service isn't ported, so [`TestSecrets`] stores secrets with
+//! [`SecretBox`] and the `secrets` table
 //! (seal bound to the secret's name, `UpsertSecret`, `FindSecret` +
 //! `TouchSecret` on reveal).
 

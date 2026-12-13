@@ -1,5 +1,4 @@
-//! Custom App manifest, capabilities, mounts, and file validation/editing,
-//! ported from `server/internal/customapps/manifest.go`.
+//! Custom App manifest, capabilities, mounts, and file validation/editing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -434,7 +433,7 @@ pub fn default_capabilities(requested: &Capabilities) -> Capabilities {
     out
 }
 
-/// Cleans a POSIX-style relative path identically to Go's `path.Clean`.
+/// Cleans a POSIX-style relative path: collapses `.`, `..` and repeated slashes.
 pub(crate) fn clean_posix_path(raw: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for seg in raw.split('/') {

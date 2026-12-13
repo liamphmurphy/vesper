@@ -132,7 +132,7 @@ async fn list_returns_the_users_private_pages_as_a_bare_table() {
     assert_eq!(all, ["Notes/Hello", "Other/Bye"]);
     assert_eq!(table["rows"][0]["audience"], "private");
 
-    // Query-string filters reach the query, as in Go.
+    // Query-string filters reach the query.
     let (_, by_folder) = call(
         &app,
         Method::GET,

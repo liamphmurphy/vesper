@@ -51,9 +51,7 @@ and six-digit opaque hex values; unknown fields and invalid colors are discarded
 
 ## Implementation
 
-`web/lib/palettes.ts` owns presets, validation, derivation, and contrast calculations.
-`web/lib/palette-defaults.ts` captures the existing Dusk defaults from `tokens.css`, plus visualization
-roles. Keep these aligned when modifying Dusk. Typography, spacing, and layout continue to use CSS.
-`appearance-script.ts` serializes the preset table and self-contained resolver into the head script;
-`components/shell/theme.tsx` owns live mode/palette changes, storage events, and OS updates.
+`macos/Sources/VesperCore/Settings/PaletteTokens.swift` owns presets, validation, derivation, and
+contrast calculations, including the Dusk defaults and the visualization roles. Keep the Dusk values
+aligned with this document when modifying them.
 `useVizPalette` resolves concrete CSS colors for SVG images, which cannot inherit variables from the page.

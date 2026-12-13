@@ -1,14 +1,10 @@
 //! Turns of the local-model harness, run in-process on the runner host.
-//! Port of `server/internal/runner/local_turn.go`.
 //!
-//! Differences from Go:
 //! - The secrets box that opens a provider's stored API key is
-//!   [`Runner::secret_box`] (Go reads it off `Secrets.(*secrets.Service)`);
-//!   without one, a provider with a stored key can't be resolved and the
+//!   [`Runner::secret_box`]; without one, a provider with a stored key can't be resolved and the
 //!   turn reports that.
-//! - The persona of a compact chat prompt is loaded here (Go's
-//!   `chatPersona`), with its memory from [`Runner::chat_sources`]; that
-//!   failing falls back to the generic prompt, as in Go.
+//! - The persona of a compact chat prompt is loaded here, with its memory from
+//!   [`Runner::chat_sources`]; that failing falls back to the generic prompt.
 
 use std::collections::HashMap;
 use std::io;
@@ -59,11 +55,10 @@ pub const LOCAL_HISTORY_MAX_ROWS: i64 = 30;
 const RAW_LOG_LIMIT: usize = 64 << 20;
 /// Bounds connecting to Vesper's MCP endpoint and listing its tools.
 const LOCAL_MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bounds each MCP request, tool calls included (Go's http.Client timeout).
+/// Bounds each MCP request, tool calls included.
 const LOCAL_MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The first `n` characters of `s` (Go `clipRunes`, from
-/// `chat_suggestions.go`).
+/// The first `n` characters of `s`.
 pub fn clip_runes(s: &str, n: usize) -> String {
     match s.char_indices().nth(n) {
         Some((i, _)) => s[..i].to_string(),
@@ -71,8 +66,7 @@ pub fn clip_runes(s: &str, n: usize) -> String {
     }
 }
 
-/// What the supervisor stops in a local turn: cancelling the agent loop
-/// (Go `localCancelProcess`).
+/// What the supervisor stops in a local turn: cancelling the agent loop.
 struct LocalCancelProcess {
     cancel: CancellationToken,
 }
@@ -100,8 +94,7 @@ impl Process for LocalCancelProcess {
     }
 }
 
-/// Runs the model's tool calls through Vesper's MCP endpoint, after the
-/// turn's policy allows them (Go's `execFn` in `connectLocalMCP`).
+/// Runs the model's tool calls through Vesper's MCP endpoint, after the turn's policy allows them.
 struct LocalMcpExecutor {
     session: Arc<McpSession>,
     check: Option<PolicyFn>,
@@ -138,8 +131,8 @@ impl ToolExecutor for LocalMcpExecutor {
     }
 }
 
-/// A provider model's context window: the discovered one, else 4096 for
-/// Apple Foundation Models, else unknown (0) (Go `localModelContextWindow`).
+/// A provider model's context window: the discovered one, else 4096 for Apple Foundation Models,
+/// else unknown (0).
 pub fn local_model_context_window(p: &Provider, model_id: &str) -> i64 {
     if let Some(dm) = p
         .discovered_models
@@ -162,7 +155,7 @@ fn append_raw(raw: &Mutex<Vec<u8>>, line: &[u8]) {
     }
 }
 
-/// What `run_local_turn` produced (Go's `harness.Result, []byte, int, error`).
+/// What `run_local_turn` produced.
 struct LocalOutcome {
     res: TurnResult,
     raw: Vec<u8>,
@@ -171,8 +164,8 @@ struct LocalOutcome {
 }
 
 impl Runner {
-    /// Vesper's /mcp as this host reaches it (Go `hostMCPURL`): internal
-    /// microVM hostnames only resolve inside the guest, so they give "".
+    /// Vesper's /mcp as this host reaches it: internal microVM hostnames only resolve inside the
+    /// guest, so they give "".
     pub fn host_mcp_url(&self) -> String {
         let u = self.cfg.host_mcp_url.trim();
         if !u.is_empty() {
@@ -185,10 +178,9 @@ impl Runner {
         u.to_string()
     }
 
-    /// Runs a local-model turn in-process on the runner host, so it can reach
-    /// loopback/LAN providers (Apple Foundation Models on 127.0.0.1:11439,
-    /// Ollama, MLX, OpenAI-compatible servers) without booting a microVM
-    /// whose egress blocks loopback and private IPs (Go `finishLocalTurn`).
+    /// Runs a local-model turn in-process on the runner host, so it can reach loopback/LAN
+    /// providers (Apple Foundation Models on 127.0.0.1:11439, Ollama, MLX, OpenAI-compatible
+    /// servers) without booting a microVM whose egress blocks loopback and private IPs.
     #[allow(clippy::too_many_arguments)]
     pub async fn finish_local_turn(
         self: &Arc<Self>,
@@ -360,8 +352,7 @@ impl Runner {
             .await;
     }
 
-    /// Resolves the turn's provider and runs the agent loop against it
-    /// (Go `runLocalTurn`).
+    /// Resolves the turn's provider and runs the agent loop against it.
     #[allow(clippy::too_many_arguments)]
     async fn run_local_turn(
         self: &Arc<Self>,
@@ -481,7 +472,7 @@ impl Runner {
         }
         if !api_key.is_empty() {
             sensitive.insert("VESPER_LOCAL_API_KEY".into(), api_key.clone());
-            // Go's streamer shares this map; ours holds a copy.
+            // The streamer holds its own copy of this map.
             if let Some(s) = &c.streamer {
                 s.add_sensitive("VESPER_LOCAL_API_KEY", &api_key);
             }
@@ -669,9 +660,8 @@ impl Runner {
         }
     }
 
-    /// Connects to Vesper's MCP endpoint with the turn's token and lists its
-    /// tools as OpenAI function definitions (Go `connectLocalMCP`). Any
-    /// failure is logged and leaves the turn without tools.
+    /// Connects to Vesper's MCP endpoint with the turn's token and lists its tools as OpenAI
+    /// function definitions. Any failure is logged and leaves the turn without tools.
     async fn connect_local_mcp(
         &self,
         cancel: &CancellationToken,
@@ -679,7 +669,7 @@ impl Runner {
         token: &str,
     ) -> Option<(Arc<McpSession>, Vec<ToolDefinition>)> {
         let conn_cancel = cancel.child_token();
-        // One budget for connecting and listing tools, as Go's connCtx.
+        // One budget for connecting and listing tools.
         let deadline = tokio::time::Instant::now() + LOCAL_MCP_CONNECT_TIMEOUT;
         let connected = tokio::time::timeout_at(
             deadline,
@@ -732,8 +722,7 @@ impl Runner {
         Some((Arc::new(session), tools))
     }
 
-    /// The system prompt: the turn's instructions, or for a compact model a
-    /// short persona line (Go `localSystemPrompt`).
+    /// The system prompt: the turn's instructions, or for a compact model a short persona line.
     async fn local_system_prompt(&self, c: &RunCtx, section: &[u8], compact: bool) -> String {
         let text = String::from_utf8_lossy(section);
         if !compact {
@@ -766,9 +755,7 @@ impl Runner {
         clip_runes(text.trim(), LOCAL_COMPACT_SYSTEM_CHARS)
     }
 
-    /// The chat's speaking persona's name, tone and instructions (Go
-    /// `chatPersona`, which also loads its memory: a memory failure fails
-    /// it the same way). `None` is the built-in Assistant.
+    /// The chat's speaking persona's name, tone and instructions. `None` is the built-in Assistant.
     async fn local_chat_persona(
         &self,
         c: &RunCtx,
@@ -795,8 +782,7 @@ impl Runner {
         Ok(Some((p.name, p.tone, p.custom_instructions)))
     }
 
-    /// The chat's earlier user and assistant messages, oldest first, within
-    /// `max_total_chars` (Go `localChatHistory`).
+    /// The chat's earlier user and assistant messages, oldest first, within `max_total_chars`.
     async fn local_chat_history(
         &self,
         chat_id: Uuid,

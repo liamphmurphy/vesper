@@ -2387,8 +2387,7 @@ fn is_allowed_loopback_host(host: &str, port: u16) -> bool {
         || lower == format!("[::1]:{port}")
 }
 
-/// Refuses requests whose `Host` header is not a loopback name for `port`,
-/// mirroring `loopbackHostOnly` in `server/cmd/vesper/app.go`.
+/// Refuses requests whose `Host` header is not a loopback name for `port`.
 ///
 /// Applied ONLY to the outer `127.0.0.1` listener — NOT to the in-process
 /// `MicroVm` router (`api.vesper.internal`) or the companion TLS listener.
@@ -2601,7 +2600,7 @@ async fn run_app_with_db(
     let companion_info = Arc::clone(&state.companion_info);
     let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
     // Mount `/api/v1/system/vm-image` outside auth middleware so the native shell
-    // can poll VM image readiness during startup (matching Go's `buildAppMux`).
+    // can poll VM image readiness during startup.
     let api_router = vz::vm_image_router(Arc::clone(&rootfs_status)).merge(http_router(state));
 
     // Companion TLS listener intentionally omits `loopback_host_only` because

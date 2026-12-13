@@ -1,9 +1,8 @@
 //! The outbox: where an image-generating chat copies the pictures it made.
 //!
-//! Ported from `server/internal/runner/outbox.go`. The outbox is
-//! `.vesper-run/outbox` in the run's workspace. After each turn the runner
-//! takes what it finds there, whatever the agent wrote: only regular files,
-//! within these limits, and the caller sniffs their content.
+//! The outbox is `.vesper-run/outbox` in the run's workspace. After each turn the runner takes what
+//! it finds there, whatever the agent wrote: only regular files, within these limits, and the
+//! caller sniffs their content.
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -325,7 +324,7 @@ fn pax_records(data: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-/// Go's `path.Clean` for the slash-separated names of a tar.
+/// Lexically cleans the slash-separated names of a tar.
 fn path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
@@ -353,7 +352,7 @@ fn path_clean(p: &str) -> String {
     }
 }
 
-/// Go's `path.Base`.
+/// The last element of a slash-separated path.
 pub(crate) fn path_base(p: &str) -> String {
     if p.is_empty() {
         return ".".into();

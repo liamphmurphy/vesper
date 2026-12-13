@@ -1,6 +1,5 @@
 //! Deep Reader helpers & full 19-parameter FSRS-5 spaced-repetition scheduler
-//! (matching `server/internal/retention/fsrs.go`), interval formatting, deck stats,
-//! and request path/query helpers.
+//! interval formatting, deck stats, and request path/query helpers.
 
 use std::collections::BTreeMap;
 

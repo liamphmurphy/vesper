@@ -1,9 +1,6 @@
-//! Other routes Go registers on the mux outside OpenAPI: dock chats, automations triggers/templates/events, doctor, mission, message speech stream.
-//!
-//! Ported from `server/internal/httpapi/{dock_chats,automations,doctor,mission,persona_voice}.go`
-//! and `server/internal/doctor`.
-//!
-//! Where a Go handler ends in a response builder another module owns privately
+//! Other routes registered on the mux outside OpenAPI: dock chats, automations
+//! triggers/templates/events, doctor, mission, message speech stream.
+//! Where a handler ends in a response builder another module owns privately
 //! (`toChats`, `toWorkflow`, `readAllInbox`), the handler asks that module's
 //! router in-process (see [`dispatch`]) instead of copying the logic, so both
 //! routes answer with the same shape.
@@ -117,12 +114,12 @@ fn invalid(field: &str, message: impl Into<String>) -> ApiError {
     ApiError::from(AppError::invalid(field, message))
 }
 
-/// `uuid.Parse(strings.TrimSpace(...))` with Go's `apperr.Invalid(field, "must be a UUID")`.
+/// Parses a trimmed UUID, or a "must be a UUID" validation error on `field`.
 fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw.trim()).map_err(|_| invalid(field, "must be a UUID"))
 }
 
-/// Go's `writeSemanticJSON`: JSON with `Cache-Control: no-store`.
+/// JSON with `Cache-Control: no-store`.
 fn json_no_store<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
     let mut resp = json_response(status, value);
     resp.headers_mut()
@@ -178,7 +175,7 @@ fn secrets_service(state: &AppState) -> Result<SecretsService, ApiError> {
 }
 
 // ---------------------------------------------------------------------------
-// Dock chats (`dock_chats.go`)
+// Dock chats
 // ---------------------------------------------------------------------------
 
 /// `dockScope`: `^(page:[0-9a-f-]{36}|app:[a-z0-9][a-z0-9_:-]{0,63})$`.
@@ -236,7 +233,7 @@ async fn list_dock_chats(
     for id in ids {
         sessions.push(super::chats_runs::own_chat(&state.pool, user, id).await?);
     }
-    // The same shape as GET /chats (Go `toChats`).
+    // The same shape as GET /chats.
     let chats = super::chats_runs::to_chats(&state, user, &sessions).await?;
     Ok(json_no_store(StatusCode::OK, &json!({ "chats": chats })))
 }
@@ -274,7 +271,7 @@ async fn add_dock_chat(State(state): State<AppState>, ext: Extensions, body: Bod
 }
 
 // ---------------------------------------------------------------------------
-// Automations (`automations.go`)
+// Automations
 // ---------------------------------------------------------------------------
 
 async fn list_triggers(State(state): State<AppState>, ext: Extensions) -> Handled {
@@ -283,7 +280,7 @@ async fn list_triggers(State(state): State<AppState>, ext: Extensions) -> Handle
     Ok(json_no_store(StatusCode::OK, &json!({ "triggers": items })))
 }
 
-/// `runs.TriggerCreateInput` decoded the way Go does: absent fields are zero values.
+/// `runs.TriggerCreateInput` decoded so absent fields are zero values.
 #[derive(Deserialize, Default)]
 struct TriggerCreateBody {
     #[serde(default)]
@@ -469,7 +466,7 @@ async fn install_template(
     ))
 }
 
-/// Go's `writeError(w, status, "<code>", message, "")` for codes outside the OpenAPI enum.
+/// An error response for codes outside the OpenAPI enum.
 fn raw_error(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, &json!({ "code": code, "message": message }))
 }
@@ -552,7 +549,7 @@ async fn webhook_trigger(
 }
 
 // ---------------------------------------------------------------------------
-// Doctor (`doctor.go`, `internal/doctor`)
+// Doctor
 // ---------------------------------------------------------------------------
 
 /// A single diagnostic check (`doctor.Check`).
@@ -579,7 +576,7 @@ pub struct DoctorReport {
     pub overall: String,
     pub checked_at: DateTime<Utc>,
     pub host_os: String,
-    /// Go reports its toolchain version here; this server reports its own build.
+    /// The server's own build version (the field keeps its historical name).
     pub go_version: String,
     pub checks: Vec<DoctorCheck>,
 }
@@ -610,7 +607,7 @@ fn check(id: &str, name: &str, category: &str) -> DoctorCheck {
     }
 }
 
-/// `GOOS/GOARCH` spelling of the host, as Go's `runtime.GOOS + "/" + runtime.GOARCH`.
+/// `GOOS/GOARCH` spelling of the host.
 fn host_os() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -901,7 +898,7 @@ async fn repair_doctor(State(state): State<AppState>, ext: Extensions, body: Bod
 }
 
 // ---------------------------------------------------------------------------
-// Mission Control (`mission.go`)
+// Mission Control
 // ---------------------------------------------------------------------------
 
 /// One pending push request as `missionPushRequestItem` encodes it: the
@@ -1298,7 +1295,7 @@ async fn dismiss_knowledge_reviews(
 }
 
 // ---------------------------------------------------------------------------
-// Message speech stream (`persona_voice.go`)
+// Message speech stream
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize, Default)]
@@ -1602,7 +1599,7 @@ async fn stream_chat_message_speech(
                 }
                 match rx.recv().await {
                     Some(SpeechMsg::Chunk(b, _)) => Some((Ok(Bytes::from(b)), Some((None, rx)))),
-                    // A failure after the first audio just ends the stream (Go logs it).
+                    // A failure after the first audio just ends the stream.
                     Some(SpeechMsg::Done(_)) | None => None,
                 }
             });

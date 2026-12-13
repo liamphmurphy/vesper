@@ -1,4 +1,4 @@
-//! Port of `server/internal/deck/templates.go`: built-in themes, layout
+//! Built-in themes, layout
 //! placeholders, new decks and the WCAG contrast ratio.
 
 use std::collections::BTreeMap;
@@ -10,8 +10,8 @@ use super::schema::{
     THEME_COLORS, Theme, WIDTH, invalid, new_id,
 };
 
-/// A built-in theme. The web app's theme picker lists the same names and
-/// colours (`web/lib/slides/themes.ts`).
+/// A built-in theme. The native theme picker lists the same names and
+/// colours.
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeDef {
     pub key: &'static str,

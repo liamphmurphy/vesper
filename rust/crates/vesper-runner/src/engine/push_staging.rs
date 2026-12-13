@@ -1,5 +1,4 @@
-//! Push requests a coding chat stages. Port of
-//! `server/internal/runner/push_staging.go`.
+//! Push requests a coding chat stages.
 //!
 //! Everything Vesper pushes for a coding chat leaves the persona's checkout
 //! in two steps, so the token never meets anything the persona controls. The
@@ -15,9 +14,9 @@
 //!      bundle and pushes to the repository's https URL, never to a remote
 //!      the checkout names.
 //!
-//! Partial port. Two domains it calls aren't ported, each behind a
+//! Two domains it calls aren't ported, each behind a
 //! stand-in on [`Runner`] (without one the feature is off, never faked):
-//! - [`PushGitHub`] (`Runner::push_github`), Go's `pushreq` GitHub client,
+//! - [`PushGitHub`] (`Runner::push_github`), the GitHub client of push requests,
 //!   `Ship`/`Finish` and checkpoint cleanup: without it nothing auto-ships
 //!   (a staged request waits for the person), an existing draft pull
 //!   request isn't promoted, and checkpoints aren't checked against or
@@ -66,19 +65,17 @@ pub const WORKFLOWS_MARKER: &str = "vesper-workflows-changed";
 pub const PUSH_ROOT: &str = ".vesper-run/push";
 pub const BUNDLE_REF_NAME: &str = "refs/vesper/push";
 
-/// The refs the runner stages reviewed commits on, under the hidden
-/// namespace Vesper already pushes checkpoints to (Go `pushreq.StagingPrefix`).
+/// The refs the runner stages reviewed commits on, under the hidden namespace Vesper already pushes
+/// checkpoints to.
 pub static STAGING_PREFIX: LazyLock<String> =
     LazyLock::new(|| format!("{CHECKPOINT_REF_PREFIX}push/"));
 
-/// Where request `id`'s commit waits for the person (Go
-/// `pushreq.StagingBranch`).
+/// Where request `id`'s commit waits for the person.
 pub fn staging_branch(id: Uuid) -> String {
     format!("{}{id}", *STAGING_PREFIX)
 }
 
-/// Where a stored checkpoint or staging name may be on the remote, most
-/// likely first (Go `pushreq.CheckpointRefs`).
+/// Where a stored checkpoint or staging name may be on the remote, most likely first.
 pub fn checkpoint_refs(name: &str) -> Vec<String> {
     if name.starts_with("refs/") {
         return vec![name.to_string()];
@@ -102,8 +99,7 @@ static PR_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static pull request regex")
 });
 
-/// Owner and name of a github.com repository URL, https or SSH; `None` for
-/// any other host (Go `pushreq.ParseRepo`).
+/// Owner and name of a github.com repository URL, https or SSH; `None` for any other host.
 pub fn parse_repo(repo_url: &str) -> Option<(String, String)> {
     let m = REPO_RE.captures(repo_url.trim())?;
     Some((
@@ -112,15 +108,13 @@ pub fn parse_repo(repo_url: &str) -> Option<(String, String)> {
     ))
 }
 
-/// The https form of a github.com repository URL, the only one the runner
-/// pushes to with a token (Go `pushreq.HTTPSURL`).
+/// The https form of a github.com repository URL, the only one the runner pushes to with a token.
 pub fn https_url(repo_url: &str) -> Option<String> {
     let (owner, name) = parse_repo(repo_url)?;
     Some(format!("https://github.com/{owner}/{name}.git"))
 }
 
-/// Owner, name and number of a GitHub pull request URL (Go
-/// `pushreq.ParsePRURL`).
+/// Owner, name and number of a GitHub pull request URL.
 pub fn parse_pr_url(raw: &str) -> Option<(String, String, i64)> {
     let m = PR_URL_RE.captures(raw.trim())?;
     let n: i64 = m.get(3)?.as_str().parse().ok()?;
@@ -359,7 +353,7 @@ pub fn last_line(out: &str, err: Option<&str>) -> String {
     err.unwrap_or("no output").to_string()
 }
 
-/// The pull request fields the runner reads (Go `pushreq.PullRequest`).
+/// The pull request fields the runner reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitHubPullRequest {
     pub state: String,
@@ -371,8 +365,8 @@ pub struct GitHubPullRequest {
     pub base_sha: String,
 }
 
-/// GitHub as push staging and chat checkpoints use it: a stand-in for Go's
-/// `pushreq` package (its REST client against `Cfg.GitHubAPIURL`, `Ship`,
+/// GitHub as push staging and chat checkpoints use it: a stand-in for
+/// the push-request package (its REST client against `Cfg.GitHubAPIURL`, `Ship`,
 /// `Finish` and checkpoint cleanup) until that is ported. Every call gets
 /// the workspace's token; implementations must never log or return it.
 pub trait PushGitHub: Send + Sync {
@@ -448,11 +442,10 @@ pub trait PushGitHub: Send + Sync {
 }
 
 /// Pushes from the runner's host instead of the workspace: a stand-in for
-/// Go's `microvm_git.go` (`stageOnHost`, `pushCheckpointOnHost`), which the
-/// microVM backend needs, until it is ported.
+/// `microvm_git.rs` (`stage_on_host`, `push_checkpoint_on_host`), which the
+/// microVM backend uses by default.
 pub trait HostGitPusher: Send + Sync {
-    /// Stages a push request (Go `stageOnHost`); an error is the reason the
-    /// request fails, already free of the token.
+    /// Stages a push request; an error is the reason the request fails, already free of the token.
     #[allow(clippy::too_many_arguments)]
     fn stage_on_host<'a>(
         &'a self,
@@ -465,9 +458,8 @@ pub trait HostGitPusher: Send + Sync {
         token: &'a str,
     ) -> BoxFuture<'a, Result<PushRequest, String>>;
 
-    /// Saves one checkout to `branch` (Go `pushCheckpointOnHost`), with the
-    /// output `push_chat_checkpoint` documents; `skip` says whether a
-    /// commit is already in one of the chat's pull requests.
+    /// Saves one checkout to `branch`, with the output `push_chat_checkpoint` documents; `skip`
+    /// says whether a commit is already in one of the chat's pull requests.
     #[allow(clippy::too_many_arguments)]
     fn push_checkpoint_on_host<'a>(
         &'a self,
@@ -583,9 +575,7 @@ impl Runner {
         self.backend.isolates()
     }
 
-    /// Whether git that needs credentials runs on the host rather than in
-    /// the workspace (Go asks for `HostGitBackend.HostGitOnly`, which only
-    /// the microVM backend implements, as true).
+    /// Whether git that needs credentials runs on the host rather than in the workspace.
     pub fn uses_host_git_auth(&self) -> bool {
         self.backend.name() == "microvm"
     }

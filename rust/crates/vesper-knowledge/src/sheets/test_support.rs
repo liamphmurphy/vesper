@@ -1,5 +1,5 @@
-//! Shared fixture for the sheets tests: the Go `setupService` helper of
-//! `service_test.go`, with a wiki service attached for Base bindings.
+//! Shared fixture for the sheets tests: the sheets service setup helper, with a wiki service
+//! attached for Base bindings.
 
 use std::sync::Arc;
 

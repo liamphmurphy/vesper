@@ -1,12 +1,11 @@
 //! Host-side client for `vesper-guest-agent` on `PORT_RPC`.
 //!
-//! Like the Go client, every call dials its own connection and sends exactly
+//! Every call dials its own connection and sends exactly
 //! one request with id 1; nothing is multiplexed. Unary calls close the
 //! connection after the response, `open_file` keeps it for the file stream and
 //! `start_exec` keeps it for the process's stdio.
 //!
-//! Cancellation replaces Go's `context.Context`: dropping a call's future
-//! drops its connection, which is what Go's deadline/`AfterFunc` close does.
+//! Cancellation: dropping a call's future drops its connection.
 //! Bound a call with `tokio::time::timeout` for a deadline.
 
 use std::future::Future;
@@ -34,11 +33,11 @@ use crate::proto::*;
 /// before it hangs up the stream.
 pub const KILL_GRACE: Duration = Duration::from_secs(10);
 
-/// Largest stdin payload per `FRAME_STDIN`, matching the Go client.
+/// Largest stdin payload per `FRAME_STDIN`.
 const STDIN_CHUNK: usize = 64 << 10;
 
 /// Buffer between the exec read loop and the caller's stdout/stderr readers.
-/// It is small on purpose: like Go's `io.Pipe`, output nobody reads must push
+/// It is small on purpose: like a pipe, output nobody reads must push
 /// back on the guest instead of piling up in host memory.
 const PIPE_BUFFER: usize = 64 << 10;
 
@@ -71,7 +70,7 @@ pub struct Client<D> {
     dial: D,
 }
 
-/// Payload type for requests that send no `v` (Go's nil payload).
+/// Payload type for requests that send no `v`.
 const NO_PAYLOAD: Option<&()> = None;
 
 impl<D: Dial> Client<D> {
@@ -245,7 +244,7 @@ impl<D: Dial> Client<D> {
 
 /// The file stream of [`Client::open_file`], read through `AsyncRead`.
 ///
-/// Like Go's reader, a connection that ends exactly on a frame boundary
+/// A connection that ends exactly on a frame boundary
 /// without `FRAME_FILE_EOF` reads as a clean end of file.
 #[derive(Debug)]
 pub struct RemoteFile<C> {
@@ -343,8 +342,7 @@ impl<C: AsyncRead + Unpin> AsyncRead for RemoteFile<C> {
             }
             let frame = match ready!(this.poll_frame(cx)) {
                 Ok(frame) => frame,
-                // Go hands ReadFrame's io.EOF straight to the caller, which
-                // reads it as end of file; keep that.
+                // A clean EOF from the frame reader reads as end of file.
                 Err(Error::Eof) => return Poll::Ready(Ok(())),
                 Err(e) => return Poll::Ready(Err(e.into_io())),
             };
@@ -372,7 +370,7 @@ type ExitSlot = Option<Result<ExecExit>>;
 /// A background task reads the stream until `FRAME_EXEC_EXIT`, the connection
 /// ends or [`close`](Self::close) is called; then it publishes the outcome for
 /// [`wait`](Self::wait), ends stdout/stderr and drops the connection. Dropping
-/// the handle does not stop that task, matching Go: the stream lives until the
+/// the handle does not stop that task: the stream lives until the
 /// guest reports the exit. Call `close` to hang up early.
 pub struct RemoteProcess<C> {
     writer: Arc<SyncWriter<WriteHalf<C>>>,
@@ -483,8 +481,7 @@ where
 }
 
 /// Writes `f` unless the stream is closed. Racing the close token keeps a
-/// write blocked on a backed-up connection from outliving `close`, as Go's
-/// `conn.Close` unblocks a pending `Write`.
+/// write blocked on a backed-up connection from outliving `close`.
 async fn write_unless_closed<W: AsyncWrite + Unpin>(
     writer: &SyncWriter<W>,
     closed: &CancellationToken,
@@ -510,7 +507,7 @@ async fn read_loop<C: AsyncRead + AsyncWrite + Unpin>(
         () = closed.cancelled() => Err(Error::Closed),
         r = pump(&mut rd, &mut stdout, &mut stderr) => r,
     };
-    // Go's order: publish the exit, then end the pipes, then close the conn.
+    // Publish the exit, then end the pipes, then close the conn.
     exit_tx.send_replace(Some(outcome));
     drop(stdout);
     drop(stderr);
@@ -542,8 +539,7 @@ async fn forward(pipe: &mut DuplexStream, data: &[u8]) {
         return;
     }
     // A caller that dropped its reader has stopped caring about this stream;
-    // keep reading so the exit report still arrives (Go ignores the same
-    // pipe write error).
+    // keep reading so the exit report still arrives.
     let _ = pipe.write_all(data).await;
 }
 

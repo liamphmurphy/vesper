@@ -1,5 +1,4 @@
-//! Throwaway databases for integration tests (feature `testdb`), ported from
-//! `server/internal/testdb`.
+//! Throwaway databases for integration tests (feature `testdb`).
 //!
 //! [`new`] clones a template database migrated once per migration set and
 //! shared by every test process on the server, which is far faster than
@@ -8,8 +7,8 @@
 //! tests may create databases on).
 //!
 //! Without `TEST_DATABASE_URL` they return [`TestDbError::Unset`]; inside a
-//! Vesper run or on CI they return [`TestDbError::Required`] instead, as
-//! Go's `requiredBy` fails rather than skips there. A test may treat
+//! Vesper run or on CI they return [`TestDbError::Required`] instead, so a
+//! missing database fails rather than skips there. A test may treat
 //! `Unset` as a skip (see [`TestDbError::is_skip`]) and `.expect()` the rest.
 //!
 //! # Lifetimes
@@ -19,7 +18,7 @@
 //!   connection open whose `application_name` is the template's name for the
 //!   life of the process: sweeps leave the template alone while any process
 //!   using it lives and drop it once they have all exited (even if killed).
-//!   Unlike Go's per-binary template, it is named by a hash of the embedded
+//!   Unlike a per-binary template, it is named by a hash of the embedded
 //!   migrations and built once under an advisory lock, because cargo-nextest
 //!   runs every test in its own process; binaries built from different
 //!   migrations still get different templates on one server.
@@ -62,7 +61,7 @@ impl TestDbError {
     }
 }
 
-/// What requires database tests to run rather than skip (Go's `requiredBy`).
+/// What requires database tests to run rather than skip.
 fn required_by() -> Option<&'static str> {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     if set("VESPER_RUN_ID") || set("LAZYAGENTS_RUN_ID") {

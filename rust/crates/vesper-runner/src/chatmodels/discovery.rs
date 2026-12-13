@@ -1,5 +1,5 @@
 //! Listing a harness's models over its provider's API with an API key,
-//! ported from `server/internal/chatmodels/discovery.go`. Credentials and
+//! Credentials and
 //! provider response bodies never leave this server: errors are fixed text.
 
 use std::collections::HashSet;
@@ -93,7 +93,7 @@ struct Page {
     last_id: String,
 }
 
-/// Up to `BODY_LIMIT` bytes of the body, truncated like Go's `io.LimitReader`.
+/// Up to `BODY_LIMIT` bytes of the body, truncated at that limit.
 async fn read_limited(resp: reqwest::Response) -> Result<Vec<u8>, reqwest::Error> {
     let mut stream = resp.bytes_stream();
     let mut out = Vec::new();
@@ -110,8 +110,7 @@ async fn read_limited(resp: reqwest::Response) -> Result<Vec<u8>, reqwest::Error
     Ok(out)
 }
 
-/// The first JSON value in `body`, as Go's `json.Decoder.Decode` reads it
-/// (trailing data is ignored).
+/// The first JSON value in `body` (trailing data is ignored).
 fn decode_first(body: &[u8]) -> Option<Page> {
     serde_json::Deserializer::from_slice(body)
         .into_iter::<Option<Page>>()
@@ -120,8 +119,7 @@ fn decode_first(body: &[u8]) -> Option<Page> {
         .map(Option::unwrap_or_default)
 }
 
-/// `endpoint` with `after_id` set, its query re-encoded sorted by key as Go's
-/// `url.Values.Encode` does.
+/// `endpoint` with `after_id` set, its query re-encoded sorted by key.
 fn with_after_id(endpoint: &str, last_id: &str) -> Result<String, DiscoverError> {
     let mut u = url::Url::parse(endpoint).map_err(|e| DiscoverError::msg(e.to_string()))?;
     let mut pairs: Vec<(String, String)> = u

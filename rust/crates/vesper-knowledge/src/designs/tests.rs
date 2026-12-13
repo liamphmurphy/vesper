@@ -1,7 +1,7 @@
-//! Port of `worker_test.go` (`TestWorkerClient`).
+//! Tests for the design worker client.
 //!
-//! `TestWorkerLiveDesignWorkerE2E` isn't ported: it needs `node` and an
-//! installed `design-worker/node_modules`, and skips without them in Go too.
+//! A live end-to-end test against the real worker isn't included: it needs
+//! `node` and an installed `design-worker/node_modules`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

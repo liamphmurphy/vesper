@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/user_secrets.sql` the
-//! runs and runner packages call.
+//! Queries on the user secrets tables, called by the runs and runner modules.
 
 /// HasPendingUserSecretApproval.
 pub async fn has_pending_user_secret_approval<'e>(

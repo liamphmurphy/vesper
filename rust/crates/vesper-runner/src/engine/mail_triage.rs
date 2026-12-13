@@ -1,8 +1,7 @@
-//! Mail Butler LLM triage worker: claims pending `mail_triage_queue` batches,
-//! builds an injection-hardened prompt over untrusted email metadata/snippets,
-//! runs a tool-less Fast-tier harness session, validates and normalizes JSON
-//! verdicts against the account's allowed-folder allowlist, and saves decisions
-//! back to Postgres. Port of `server/internal/runner/mail_triage.go`.
+//! Mail Butler LLM triage worker: claims pending `mail_triage_queue` batches, builds an
+//! injection-hardened prompt over untrusted email metadata/snippets, runs a tool-less Fast-tier
+//! harness session, validates and normalizes JSON verdicts against the account's allowed-folder
+//! allowlist, and saves decisions back to Postgres.
 //!
 //! Stand-in seam: IMAP folder move execution (`mail.Service` /
 //! `mail.Client.MoveByUID`, not yet ported) is represented by the narrow
@@ -42,7 +41,7 @@ use crate::store::mail::{
 };
 
 /// Executes an approved IMAP folder move for triaged messages (a narrow
-/// stand-in for Go's `mail.Service` / `mail.Client.MoveByUID` until the
+/// stand-in for the mail service until the
 /// `mail` package is ported).
 pub trait MailMover: Send + Sync {
     fn move_by_uid<'a>(
@@ -58,22 +57,19 @@ pub const MAIL_TRIAGE_BATCH_SIZE: i32 = 15;
 pub const MAIL_TRIAGE_TIMEOUT: Duration = Duration::from_secs(90);
 pub const MAIL_TRIAGE_STALE: Duration = Duration::from_secs(5 * 60);
 
-/// Maximum attempts before a triage queue item is marked `failed` (Go
-/// `mail.MaxTriageAttempts`).
+/// Maximum attempts before a triage queue item is marked `failed`.
 pub const MAX_TRIAGE_ATTEMPTS: i32 = 3;
 
-/// Default non-inbox fallback folder (Go `mail.DefaultFolder`).
+/// Default non-inbox fallback folder.
 pub const DEFAULT_FOLDER: &str = "Low Priority";
 
-/// Maximum plain-text snippet length in characters (Go `mail.MaxSnippetRunes`).
+/// Maximum plain-text snippet length in characters.
 pub const MAX_SNIPPET_RUNES: usize = 600;
 
-/// Small Claude model fallback when the catalog has not listed models yet (Go
-/// `chatSuggestionClaudeModel`).
+/// Small Claude model fallback when the catalog has not listed models yet.
 const CHAT_SUGGESTION_CLAUDE_MODEL: &str = "haiku-5.5";
 
-/// Default plain-English triage instructions when the account has not set a
-/// custom policy (Go `mail.DefaultTriagePolicy`).
+/// Default plain-English triage instructions when the account has not set a custom policy.
 pub const DEFAULT_TRIAGE_POLICY: &str = "Keep in INBOX:\n\
 - Personal emails from real humans, friends, family, or colleagues\n\
 - Important notices: bills, invoices, statements, payment due notices, banking/financial alerts, tax documents, medical/dental/insurance notices, government mail, travel/flight confirmations, account security alerts, and direct order/delivery problems\n\
@@ -114,8 +110,7 @@ pub struct MailTriageVerdict {
     pub reason: String,
 }
 
-/// Collapses whitespace and truncates a plain-text body preview (Go
-/// `mail.SanitizeSnippet`).
+/// Collapses whitespace and truncates a plain-text body preview.
 pub fn sanitize_snippet(s: &str, max_runes: usize) -> String {
     let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let limit = if max_runes == 0 {
@@ -126,9 +121,8 @@ pub fn sanitize_snippet(s: &str, max_runes: usize) -> String {
     clip_runes(&collapsed, limit)
 }
 
-/// Trims, deduplicates (case-insensitively), and removes `INBOX` from allowed
-/// folder lists, appending `fallback` and defaulting to [`DEFAULT_FOLDER`] if
-/// empty (Go `mail.CleanFolders`).
+/// Trims, deduplicates (case-insensitively), and removes `INBOX` from allowed folder lists,
+/// appending `fallback` and defaulting to [`DEFAULT_FOLDER`] if empty.
 pub fn clean_folders(in_folders: &[String], fallback: &str) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(in_folders.len() + 1);

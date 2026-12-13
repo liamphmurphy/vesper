@@ -1,5 +1,4 @@
 //! Saved places: a user's home, work, favorites, and dated stays.
-//! Ported from `server/internal/calendar/places.go`.
 
 use chrono::NaiveDate;
 use serde::Deserialize;

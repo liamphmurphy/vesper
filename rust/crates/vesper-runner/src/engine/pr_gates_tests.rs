@@ -1,6 +1,5 @@
-//! Ports of `pr_gates_cache_test.go` and, at the workspace boundary with
-//! real git in the fake backend, the parts of `pr_gates_test.go` and
-//! `pr_gates_finalize_test.go` the Rust scaffolding can express.
+//! Tests for the PR gate cache and, at the workspace boundary with real git in the fake
+//! backend, gate execution and finalization.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

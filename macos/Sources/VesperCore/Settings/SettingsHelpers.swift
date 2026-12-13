@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-// MARK: - Memory helpers (`web/lib/memory-ui.ts`)
+// MARK: - Memory helpers
 
 
 public enum MemoryUIHelpers {
@@ -51,7 +51,7 @@ public enum MemoryUIHelpers {
     }
 }
 
-// MARK: - Persona helpers (`web/lib/persona-ui.ts`)
+// MARK: - Persona helpers
 
 extension PersonaToneInfo: Identifiable {
     public var id: String { value.rawValue }
@@ -141,7 +141,7 @@ public enum PersonaUIHelpers {
     }
 }
 
-// MARK: - Provider & API Secrets helpers (`web/lib/settings.ts` & `web/lib/secrets-ui.ts`)
+// MARK: - Provider & API Secrets helpers
 
 extension ProviderConnection: Identifiable {
     public var id: String { name }
@@ -300,7 +300,7 @@ public enum APISecretsHelpers {
     }
 }
 
-// MARK: - Workspace Setup & Image Engine helpers (`web/lib/setup.ts` & `web/lib/image-engine.ts`)
+// MARK: - Workspace Setup & Image Engine helpers
 
 public typealias SetupChecklistItem = ShSetSetupChecklistItem
 

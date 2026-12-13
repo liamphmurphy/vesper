@@ -1,5 +1,4 @@
-//! Ad-hoc panel generation and ephemeral persona normalization ported from
-//! `server/internal/warroom/panel.go`.
+//! Ad-hoc panel generation and ephemeral persona normalization.
 
 use std::collections::HashSet;
 

@@ -1,13 +1,9 @@
 //! Nix packages in a run's VM and the host pull-through caches.
 //!
-//! Ported from `server/internal/runner/microvm_vmdeps.go`. Go's methods return
-//! a progress value and an error together; here a failure is a
-//! [`ProgressError`] that carries both. [`parse_nix_manifest`] ports
-//! `testenv.ParseNixManifest`, the only part of that package this file needs.
+//! A failure is a [`ProgressError`] that carries the progress value and the error together.
+//! [`parse_nix_manifest`] is the only part of the test-environment package this file needs.
 //!
-//! One deviation: a package install's output is drained past the 64 KiB kept
-//! (Go stops reading at the cap, which can leave the guest blocked on a full
-//! pipe).
+//! One deviation: a package install's output is drained past the 64 KiB kept.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -50,9 +46,8 @@ impl<P: Default> From<io::Error> for ProgressError<P> {
     }
 }
 
-/// Materializes approved Nix packages into a live run's microVM, inspects
-/// installed profile packages, and reports/prunes host-side pull-through caches
-/// (Go's `RunDependencyBackend`).
+/// Materializes approved Nix packages into a live run's microVM, inspects installed profile
+/// packages, and reports/prunes host-side pull-through caches.
 pub trait RunDependencyBackend: Send + Sync {
     fn install_nix_packages<'a>(
         &'a self,
@@ -84,8 +79,7 @@ pub trait RunDependencyBackend: Send + Sync {
     fn set_nixpkgs_rev(&self, rev: &str);
 }
 
-/// Pre-warms several nixpkgs attributes inside one ephemeral microVM boot
-/// (Go's `BatchPrewarmBackend`).
+/// Pre-warms several nixpkgs attributes inside one ephemeral microVM boot.
 pub trait BatchPrewarmBackend: Send + Sync {
     fn prewarm_nix_packages<'a>(
         &'a self,
@@ -98,8 +92,7 @@ pub trait BatchPrewarmBackend: Send + Sync {
     >;
 }
 
-/// Host pull-through caches with automatic age and size-cap LRU eviction (Go's
-/// `CacheLRUBackend`).
+/// Host pull-through caches with automatic age and size-cap LRU eviction.
 pub trait CacheLruBackend: Send + Sync {
     fn prune_cache_lru(
         &self,
@@ -119,7 +112,7 @@ pub trait CacheLruBackend: Send + Sync {
     }
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9._+/:-]*#[A-Za-z0-9._+-]+$` (Go's `installableRe`).
+/// `^[A-Za-z0-9][A-Za-z0-9._+/:-]*#[A-Za-z0-9._+-]+$`.
 pub fn is_installable(p: &str) -> bool {
     let Some((flake, attr)) = p.split_once('#') else {
         return false;

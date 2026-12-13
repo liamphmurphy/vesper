@@ -1,8 +1,6 @@
-//! Port of `server/internal/canvas/canvas.go`: the documents and SVG mockups
-//! that sit beside a chat.
+//! The canvas service: documents and SVG mockups that sit beside a chat.
 //!
-//! The `jsonschema` struct tags on Go's `Op` (the MCP tool descriptions) are
-//! not ported; they belong to the MCP layer.
+//! The MCP tool descriptions for `Op` belong to the MCP layer.
 
 use std::collections::BTreeMap;
 
@@ -44,7 +42,7 @@ pub(crate) fn db(e: sqlx::Error) -> AppError {
 /// Who wrote a version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
-    /// `user` or an agent type (Go `Type`).
+    /// `user` or an agent type.
     pub kind: String,
     pub id: Uuid,
 }
@@ -239,8 +237,8 @@ impl Service {
     }
 
     /// Holds the canvas row in a transaction, so versions and anchors change
-    /// together (Go `Service.locked` / `Locked`, which take a callback; here
-    /// the caller gets the transaction back and commits it). Not found when
+    /// together (the caller gets the transaction back and
+    /// commits it). Not found when
     /// the canvas isn't in the chat.
     pub async fn lock(&self, chat: Uuid, id: Uuid) -> Result<Locked, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;

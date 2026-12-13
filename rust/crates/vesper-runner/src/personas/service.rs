@@ -1,6 +1,5 @@
-//! A person's Assistant personas, ported from
-//! `server/internal/personas/personas.go` (wiki: Architecture/ADR -
-//! Assistant personas). Personas are private: every call takes the
+//! A person's Assistant personas (wiki: Architecture/ADR - Assistant
+//! personas). Personas are private: every call takes the
 //! [`Owner`] and every query filters on it, so another person's persona is
 //! [`AppError::NotFound`].
 
@@ -50,7 +49,7 @@ pub struct Owner {
     pub user_id: Uuid,
 }
 
-/// The persona service (Go `personas.Service`).
+/// The persona service.
 #[derive(Debug, Clone)]
 pub struct Service {
     pub pool: PgPool,
@@ -137,8 +136,7 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// sqlc's `:one` on a missing row is `pgx.ErrNoRows`, a 500 where the row
-/// must exist.
+/// A missing row is a 500 where the row must exist.
 fn must<T>(row: Option<T>) -> Result<T, AppError> {
     row.ok_or_else(|| AppError::internal("no rows in result set"))
 }

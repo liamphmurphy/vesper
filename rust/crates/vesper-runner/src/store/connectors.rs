@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/connectors.sql` the
-//! runs and runner packages call.
+//! Queries on the connectors tables, called by the runs and runner modules.
 
 /// GetConnector.
 pub async fn get_connector<'e>(

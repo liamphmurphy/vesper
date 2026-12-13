@@ -1,5 +1,4 @@
 //! Media provider descriptor and configuration schema types.
-//! Ported from `server/internal/media/descriptor.go`.
 
 use std::collections::HashMap;
 

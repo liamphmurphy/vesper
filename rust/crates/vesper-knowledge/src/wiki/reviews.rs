@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/reviews.go`: per-change review of a
+//! Per-change review of a
 //! suggested (or directly published) version, and restoring an old version.
 
 use serde::{Deserialize, Serialize};

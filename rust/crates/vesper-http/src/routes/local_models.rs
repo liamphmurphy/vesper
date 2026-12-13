@@ -1,5 +1,4 @@
-//! Local LLM provider and privacy-lock routes, ported from
-//! `server/internal/httpapi/local_models.go`.
+//! Local LLM provider and privacy-lock routes.
 //!
 //! Mounts all 10 routes:
 //! - `GET    /api/v1/local-models/providers`

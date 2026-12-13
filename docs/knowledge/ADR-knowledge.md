@@ -1,6 +1,7 @@
 # ADR: Knowledge: one store for Docs and the wiki, audience, identity, properties, suggestions, migration and Obsidian import
 
 - **Status:** Accepted. Liam approved it via the relayed review reply, conditional on the changes recorded in §6 (2 GB import limit; a reversible Docs migration that keeps the canvases).
+- **Note:** The code references in §4 (file names, line numbers, function names) point at the original Go implementation, which was audited at the time. The backend is now Rust (`rust/crates/vesper-knowledge`), and the UI is the native Swift app.
 - **Ticket:** [[LAZYAGENTS-174]], the first ticket of the epic "Knowledge: one store for Docs and the wiki, a Zettelkasten, Obsidian import".
 - **Plan:** canvas `01a1d1ee-bd4f-7c2d-9ace-42812e262274`, sections 1, 2 and 7 (requirement ids R-A, R-I, R-P, R-V, R-M below are the plan's).
 - **Evidence:** `rust/crates/vesper-knowledge/src/wiki/wiki_tests.rs` (§5), run against `TEST_DATABASE_URL`.
@@ -41,7 +42,7 @@ The epic makes one store, keeps people's private writing out of runs, gives page
 | Option | Verdict |
 |---|---|
 | **A. `artifacts.audience` (`private` \| `shared` \| `agent`) + `owner_user_id`, enforced in SQL by one function every note query calls, with a guard test** | **Chosen.** One rule, checkable mechanically (epic criterion 2). |
-| B. Filter in Go after the query | Rejected. Counts, ranks, snippets, link-count boosts and `LIMIT`s are computed before Go sees the rows, so they leak and paginate wrongly. |
+| B. Filter in application code after the query | Rejected. Counts, ranks, snippets, link-count boosts and `LIMIT`s are computed before the application sees the rows, so they leak and paginate wrongly. |
 | C. Postgres row-level security | Rejected for now. The API connects as one role; RLS would need a per-request `SET` on pooled connections, and sqlc tests could not see the rule. Revisit if a second service reads the tables. |
 | D. A separate private store per person | Rejected. Breaks links between a person's private and shared pages and duplicates the store we just merged. |
 
@@ -127,7 +128,7 @@ ALTER TABLE artifacts
 - **R-A6 Attaching to a ticket.** Attaching a private page to a ticket (`tracker.AttachArtifact`) or a plan (`ResolveChatRefs` with `uuid.Nil` chat) is refused with "Share the page first", because ticket and planning runs get attachments as context files (`runner.ContextFiles`).
 - **R-A7 Paths don't leak.** Uniqueness becomes two partial indexes: shared/agent pages unique on `(workspace_id, lower(path))`; private pages unique on `(workspace_id, owner_user_id, lower(path))`. A person's lookup prefers their own private page, then shared. Sharing a page whose path a shared page already has is refused with "Rename it first".
 
-**Enforcement.** One SQL function and one Go type:
+**Enforcement.** One SQL function and one typed viewer in the store:
 
 ```sql
 -- viewer NULL = a run with no person behind it (ticket, epic, planning, workflow, research, delegated).
@@ -254,7 +255,7 @@ Callers are named by who ultimately triggers them: **P** a person over REST/UI, 
 | attention `suggestion:` branch (attention.sql:63) | suggested/decided note versions | Needs-you feed P | viewer |
 | `ListArtifactCitations` / `ListArtifactReaders` / `ListArtifactUnlinkedReaders` (wiki.sql:304,327; artifacts.sql:67) | reads of an artifact | `httpapi.GetWikiCitations` (wiki.go:355) P | viewer on the artifact (checked by the handler's lookup) |
 
-### 4.2 Go functions
+### 4.2 Service functions
 
 | Function | Reads (queries) | Callers | Rule |
 |---|---|---|---|
@@ -283,7 +284,7 @@ Callers are named by who ultimately triggers them: **P** a person over REST/UI, 
 
 ## 5. How a bare `[[Note]]` resolves today (measured)
 
-`server/internal/wiki/resolve_nested_test.go` (Go era, since ported to Rust) (`TestBareLinkToNestedPage`) ran against `TEST_DATABASE_URL` on 2026-11-12 and passes: `go test ./internal/wiki -run TestBareLinkToNestedPage` → `ok`. It shows:
+The bare-link resolution test (`TestBareLinkToNestedPage`, since ported to Rust) ran against `TEST_DATABASE_URL` on 2026-11-12 and passed. It shows:
 
 | Link | Page(s) | Resolves to | vs Obsidian |
 |---|---|---|---|

@@ -1,6 +1,4 @@
-//! Tests for `audio.rs` (Go `chat_audio_test.go`, from the runner's side:
-//! Go's tests start and finish jobs through the API's audio tools, which
-//! aren't in this crate, so the jobs are made with SQL here).
+//! Tests for `audio.rs`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,7 +65,7 @@ fn job_dir(e: &Env, c: &RunCtx, id: Uuid) -> PathBuf {
     d
 }
 
-// progress.json decodes as Go's json.Unmarshal does.
+// progress.json decodes leniently: `null` leaves a field at its zero value.
 #[test]
 fn progress_decodes_leniently_like_go() {
     let p = |b: &[u8]| parse_audio_progress(b);
@@ -121,9 +119,8 @@ fn progress_and_filenames_are_cleaned() {
     );
 }
 
-// Go TestChatAudioRendersAndSavesToLibrary, from the runner's side: the
-// renderer's progress is copied once per change, and a saved job's file is
-// stored, kept in the Library with its waveform, and the job finished.
+// The renderer's progress is copied once per change, and a saved job's file is stored, kept in the
+// Library with its waveform, and the job finished.
 #[tokio::test]
 async fn progress_is_copied_and_a_finished_file_saved_to_the_library() {
     let Some(e) = setup().await else { return };
@@ -186,9 +183,7 @@ async fn progress_is_copied_and_a_finished_file_saved_to_the_library() {
     e.finish().await;
 }
 
-// Go TestChatAudioFinishedWithoutAFileFails and
-// TestChatAudioUndecodableFormatKeepsNoWaveform's failure side: a missing
-// file fails at the turn's end, a mislabelled one at once.
+// A missing file fails at the turn's end, a mislabelled one at once.
 #[tokio::test]
 async fn a_missing_or_mislabelled_file_fails_the_job() {
     let Some(e) = setup().await else { return };
@@ -243,8 +238,7 @@ async fn a_missing_or_mislabelled_file_fails_the_job() {
     e.finish().await;
 }
 
-// Go TestChatAudioUnfinishedFailsAtTurnEnd: jobs still running when the
-// turn ends fail, as stopped when the run was.
+// Jobs still running when the turn ends fail, as stopped when the run was.
 #[tokio::test]
 async fn unfinished_jobs_fail_when_the_turn_ends() {
     let Some(e) = setup().await else { return };

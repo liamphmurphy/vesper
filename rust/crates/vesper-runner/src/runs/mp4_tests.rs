@@ -1,4 +1,4 @@
-//! Tests of `mp4.go` (Go `mp4_test.go`).
+//! Tests of `mp4.rs`.
 
 use super::*;
 

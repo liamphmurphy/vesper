@@ -1,5 +1,4 @@
-//! Pairing codes and revocable device bearer tokens. The SQL mirrors
-//! `server/internal/store/queries/companion.sql`.
+//! Pairing codes and revocable device bearer tokens.
 
 use std::time::Duration;
 
@@ -53,8 +52,8 @@ pub struct CompanionDevice {
     pub live_activity_start_updated_at: Option<DateTime<Utc>>,
 }
 
-/// The JSON encoded inside the QR pairing URI. Go marshals nil host slices as
-/// `null`; empty Vecs serialize as `[]` (Go's callers always pass non-nil LAN hosts).
+/// The JSON encoded inside the QR pairing URI. Empty host lists serialize as `[]`,
+/// never `null`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingPayload {
     #[serde(rename = "v")]
@@ -200,7 +199,7 @@ pub async fn authenticate_device_token(
     .await?;
     let Some(dev) = dev else { return Ok(None) };
     if Utc::now() - dev.last_used_at > chrono::Duration::minutes(1) {
-        // Best effort, as in Go: a failed touch doesn't fail authentication.
+        // Best effort: a failed touch doesn't fail authentication.
         let _ = sqlx::query("UPDATE companion_devices SET last_used_at = now() WHERE id = $1")
             .bind(dev.id)
             .execute(pool)
@@ -236,7 +235,7 @@ mod tests {
             .strip_prefix("vesper-pair://v1?data=")
             .expect("scheme/host");
         let raw = URL_SAFE_NO_PAD.decode(data).unwrap();
-        // Golden: Go's json.Marshal of the same struct.
+        // Golden: the expected JSON for the same struct.
         assert_eq!(
             std::str::from_utf8(&raw).unwrap(),
             r#"{"v":1,"name":"MacBook Pro","port":8443,"cert_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","code":"vcp_testcode","lan_hosts":["192.168.1.42"],"tailscale_hosts":["macbook.tailnet.ts.net","100.64.0.10"],"bonjour_service":"_vesper._tcp"}"#

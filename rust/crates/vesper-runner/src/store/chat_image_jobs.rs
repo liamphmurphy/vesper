@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/chat_image_jobs.sql` the
-//! runs and runner packages call.
+//! Queries on the chat image jobs tables, called by the runs and runner modules.
 
 use super::models::{ChatImageJob, RunTurn};
 use chrono::{DateTime, Utc};
@@ -230,7 +229,7 @@ pub async fn set_chat_image_job_session<'e>(
         .map(|_| ())
 }
 
-/// Go's `store.ChatImageJobsForFollowupRow`.
+/// A row of the `ChatImageJobsForFollowup` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatImageJobsForFollowupRow {
     pub id: Uuid,

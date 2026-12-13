@@ -1,5 +1,5 @@
-//! Migrates `DATABASE_URL` with the Rust migrator (used by
-//! `tests/goose_parity.sh`). `MIGRATE_TO=<version>` stops at that version.
+//! Migrates `DATABASE_URL` with the Rust migrator.
+//! `MIGRATE_TO=<version>` stops at that version.
 
 use std::time::Duration;
 

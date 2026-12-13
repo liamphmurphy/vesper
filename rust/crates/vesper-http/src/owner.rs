@@ -1,4 +1,4 @@
-//! Password sign-in for the instance's owner (Go's `httpapi/owner_signin.go`).
+//! Password sign-in for the instance's owner.
 //!
 //! A fresh install is unclaimed: the first browser to open it picks a
 //! username and password at setup, which claims it for good. After that,
@@ -39,7 +39,7 @@ const MAX_LOGIN_FAILURES: usize = 10;
 
 type Handled = Result<Response, ApiError>;
 
-/// The user the local-user middleware attached; Go answers 503 without one.
+/// The user the local-user middleware attached; without one the answer is 503.
 fn acting_user(user: Option<axum::Extension<User>>) -> Result<User, ApiError> {
     user.map(|axum::Extension(u)| u).ok_or_else(|| {
         ApiError::new(
@@ -303,7 +303,7 @@ async fn hash_off_thread(password: String) -> Result<String, ApiError> {
         .map_err(|e| ApiError::internal("hash password", e))
 }
 
-/// Go's `writeAuthStatus`, with the session cookie when one was started.
+/// The auth status response, with the session cookie when one was started.
 fn auth_status(u: &User, signed_in: bool, cookie: Option<HeaderValue>) -> Response {
     let st = AuthStatus {
         claimed: u.claimed_at.is_some(),
@@ -390,10 +390,9 @@ async fn read_bounded_json_value(body: Body) -> Option<Value> {
         .ok()
 }
 
-/// Decodes credentials the way Go's `json.NewDecoder(MaxBytesReader(body,
-/// 4 KiB)).Decode` does: the first JSON value in the first 4 KiB (anything
+/// Decodes credentials from at most 4 KiB: the first JSON value (anything
 /// after it is ignored), `null` as empty credentials, keys matched
-/// case-insensitively and null fields left empty. `None` when Go's decode
+/// case-insensitively and null fields left empty. `None` when the decode
 /// would fail.
 async fn decode_credentials(body: Body) -> Option<AuthCredentials> {
     let value = read_bounded_json_value(body).await?;
@@ -503,7 +502,7 @@ fn prune(failures: &mut Vec<Instant>, now: Instant) {
     failures.drain(..expired);
 }
 
-/// Go's `subtle.ConstantTimeCompare`: lengths may leak, contents don't.
+/// Lengths may leak, contents don't.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

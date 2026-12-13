@@ -216,7 +216,7 @@ mod linux {
             Poll::Ready(Ok(()))
         }
 
-        /// Half-closes (SHUT_WR), as Go's `shutdownVSockWrite`.
+        /// Half-closes (SHUT_WR).
         fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(self.fd.get_ref().shutdown(std::net::Shutdown::Write))
         }

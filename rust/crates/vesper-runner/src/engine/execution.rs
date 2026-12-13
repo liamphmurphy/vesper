@@ -1,8 +1,6 @@
-//! Execution leases: a claimed run setup or turn stays owned only while its
-//! worker lives. Port of `server/internal/runner/execution.go`.
+//! Execution leases: a claimed run setup or turn stays owned only while its worker lives.
 //!
-//! Go threads the lease token through `context.Context` (`executionKey`);
-//! here it travels in [`Ctx`] beside the cancellation token. The helpers that
+//! The lease token travels in [`Ctx`] beside the cancellation token. The helpers that
 //! map store results onto [`AppError`] live here too.
 
 use std::future::Future;
@@ -26,7 +24,7 @@ use crate::store::runs as qs;
 /// How long a claim lasts before it must be renewed.
 pub const EXECUTION_TTL: Duration = Duration::from_secs(60);
 
-/// What Go's runner carries in a `context.Context`: cancellation, and the
+/// What the runner carries through its work: cancellation, and the
 /// execution lease the work holds, if any.
 #[derive(Clone, Debug, Default)]
 pub struct Ctx {
@@ -42,7 +40,7 @@ impl Ctx {
         }
     }
 
-    /// Go's `ctx.Err() != nil`.
+    /// Whether the work has been cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
     }
@@ -69,12 +67,12 @@ pub(crate) fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// A `:one` query's row, or Go's `pgx.ErrNoRows` (see [`is_no_rows`]).
+/// A `:one` query's row, or a no-rows error (see [`is_no_rows`]).
 pub(crate) fn one<T>(r: sqlx::Result<Option<T>>) -> Result<T, AppError> {
     r.map_err(db)?.ok_or_else(|| db(sqlx::Error::RowNotFound))
 }
 
-/// Go's `errors.Is(err, pgx.ErrNoRows)`.
+/// Whether `err` is a no-rows error.
 pub(crate) fn is_no_rows(e: &AppError) -> bool {
     match e {
         AppError::Internal(inner) => matches!(
@@ -85,7 +83,7 @@ pub(crate) fn is_no_rows(e: &AppError) -> bool {
     }
 }
 
-/// Runs `fut` until `ctx` is cancelled, as Go's context-bound calls do.
+/// Runs `fut` until `ctx` is cancelled.
 pub(crate) async fn cancellable<T>(
     ctx: &Ctx,
     fut: impl Future<Output = Result<T, AppError>>,
@@ -96,7 +94,7 @@ pub(crate) async fn cancellable<T>(
     }
 }
 
-/// Runs `fut` within Go's `controlTimeout`, or until `ctx` is cancelled.
+/// Runs `fut` within the control timeout, or until `ctx` is cancelled.
 pub(crate) async fn control<T>(
     ctx: &Ctx,
     fut: impl Future<Output = sqlx::Result<T>>,
@@ -110,8 +108,7 @@ pub(crate) async fn control<T>(
     }
 }
 
-/// Fails when `ctx` carries a lease the run no longer holds (Go
-/// `verifyExecution`).
+/// Fails when `ctx` carries a lease the run no longer holds.
 pub async fn verify_execution(
     ctx: &Ctx,
     conn: &mut PgConnection,
@@ -203,8 +200,7 @@ impl Runner {
         token: Option<Uuid>,
         expires: Option<DateTime<Utc>>,
     ) {
-        // A claim always carries its expiry; one without fires the guard at
-        // once (Go's time.Until on a nil pointer would panic instead).
+        // A claim always carries its expiry; one without fires the guard at once.
         let guard = tokio::time::sleep_until(guard_at(expires.unwrap_or_else(Utc::now)));
         tokio::pin!(guard);
         let mut tick = tokio::time::interval_at(

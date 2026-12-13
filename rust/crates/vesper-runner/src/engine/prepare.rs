@@ -1,5 +1,4 @@
-//! A run's secrets, setup script and turn context. Partial port of
-//! `server/internal/runner/prepare.go`.
+//! A run's secrets, setup script and turn context.
 //!
 //! Ported: branch names, the setup scripts, the turn wrapper, harness keys,
 //! the secret plan and the env it reveals, the commit author, and a chat
@@ -352,14 +351,12 @@ pub fn turn_wrapper() -> Vec<String> {
     ]
 }
 
-/// A file delivered with a turn and listed in its ## Context (Go's
-/// `ContextFile`).
+/// A file delivered with a turn and listed in its ## Context.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextFile {
     pub path: String,
     pub body: Vec<u8>,
-    /// The artifact a reference came from; nil otherwise. (Go's `VersionID`
-    /// joins when a caller needs it.)
+    /// The artifact a reference came from; nil otherwise.
     pub artifact_id: Uuid,
 }
 
@@ -428,7 +425,7 @@ pub fn github_ssh(repo_url: &str) -> bool {
         || repo_url.starts_with("ssh://git@github.com:22/")
 }
 
-/// Where a refreshed Codex login is stored (Go `CodexAuthScope`).
+/// Where a refreshed Codex login is stored.
 pub fn codex_auth_scope(ws: Uuid, project: Option<Uuid>) -> String {
     match project {
         None => ws.to_string(),
@@ -644,7 +641,7 @@ impl Runner {
     }
 
     /// See [`narrow_chat_secrets`]. Fails for a spec whose harness has no
-    /// credential mapping, like Go's `HarnessKey` error would have.
+    /// credential mapping.
     pub fn chat_secret_plan(
         &self,
         plan: Vec<SecretDecision>,
@@ -828,19 +825,18 @@ impl Runner {
         Ok(sensitive_values(env))
     }
 
-    /// See [`turn_wrapper`] (Go's `TurnWrapper`).
+    /// See [`turn_wrapper`].
     pub fn turn_wrapper(&self) -> Result<Vec<String>, AppError> {
         Ok(turn_wrapper())
     }
 }
 
-/// The prompt parts of domains that aren't ported yet: the person's memory,
-/// skills learned from proposals, and the PR gate policy prompt. A chat turn
-/// without one leaves that part out of its instructions (Go reads each from
-/// its own package).
+/// The prompt parts of domains that aren't ported yet: the person's memory, skills learned from
+/// proposals, and the PR gate policy prompt. A chat turn without one leaves that part out of its
+/// instructions.
 pub trait ChatContextSources: Send + Sync {
-    /// The always-loaded index of the memory of the person the chat belongs
-    /// to (Go `memory.IndexMarkdown`): titles and summaries only.
+    /// The always-loaded index of the memory of the person the chat belongs to: titles and
+    /// summaries only.
     fn memory_index<'a>(
         &'a self,
         ws: Uuid,
@@ -848,8 +844,7 @@ pub trait ChatContextSources: Send + Sync {
         space: Option<Uuid>,
     ) -> BoxFuture<'a, Result<String, AppError>>;
 
-    /// A persona's own memory, loaded in full within a budget
-    /// (Go `memory.PersonaMarkdown`).
+    /// A persona's own memory, loaded in full within a budget.
     fn persona_memory<'a>(
         &'a self,
         ws: Uuid,
@@ -857,9 +852,7 @@ pub trait ChatContextSources: Send + Sync {
         persona: Uuid,
     ) -> BoxFuture<'a, Result<String, AppError>>;
 
-    /// The skills the person approved for this chat (Go
-    /// `skillproposals.ResolveChatSkills`); `targets` are the speaker's id
-    /// and name.
+    /// The skills the person approved for this chat; `targets` are the speaker's id and name.
     fn learned_skills<'a>(
         &'a self,
         ws: Uuid,
@@ -867,9 +860,7 @@ pub trait ChatContextSources: Send + Sync {
         targets: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<Skill>, AppError>>;
 
-    /// The PR gate section of a coding persona's instructions (Go
-    /// `Policy.PromptMarkdown`, with the repository's override and storage
-    /// mode); empty when nothing applies.
+    /// The PR gate section of a coding persona's instructions; empty when nothing applies.
     fn pr_gates_prompt<'a>(
         &'a self,
         persona_name: &'a str,

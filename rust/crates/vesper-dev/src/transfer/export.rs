@@ -1,5 +1,4 @@
-//! Catalog-driven Postgres + blob archive exporter ported from
-//! `server/internal/transfer/export.go`.
+//! Catalog-driven Postgres + blob archive exporter.
 
 use std::io::{Cursor, Write};
 

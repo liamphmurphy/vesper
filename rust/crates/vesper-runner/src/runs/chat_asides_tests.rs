@@ -1,6 +1,5 @@
-//! Ports of `chat_asides_test.go` and `chat_asides_db_test.go`. The check
-//! that queueing a follow-up on an aside conflicts is left out: follow-ups
-//! (`chat_followups.go`) aren't ported yet.
+//! Tests of asides. The check that queueing a follow-up on an aside
+//! conflicts is left out: follow-ups aren't ported yet.
 
 use std::sync::Arc;
 

@@ -1,7 +1,5 @@
-//! Ports of Go's `execution_test.go` lease tests
-//! (TestLeaseLossStopsProcessBeforeReclaim,
-//! TestExecutionLeaseRenewsWhileWorkerRuns), and reconcile releasing an
-//! abandoned chat.
+//! Lease tests (lease loss stops a process before reclaim; the lease renews while the worker
+//! runs), and reconcile releasing an abandoned chat.
 
 use std::time::Instant;
 
@@ -14,7 +12,7 @@ use crate::engine::test_support::setup;
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::models::RunTurn;
 
-/// Go's `completionTest`, without the chat: a running managed run whose
+/// A test fixture without the chat: a running managed run whose
 /// turn this test has claimed.
 async fn claimed_turn() -> Option<(Arc<Runner>, RunTurn, testdb::TestDb)> {
     let db = match testdb::new().await {
@@ -152,10 +150,8 @@ async fn execution_lease_renews_while_worker_runs() {
     db.close().await;
 }
 
-// A paused chat whose stopped turn's lease lapsed goes back to waiting on
-// its person, with the chat idle (Go covers this through the runner in
-// TestRecoveryDeliversMessageThatInterruptedDeadTurn, which needs turns to
-// run).
+// A paused chat whose stopped turn's lease lapsed goes back to waiting on its person, with the chat
+// idle.
 #[tokio::test]
 async fn reconcile_releases_an_abandoned_chat() {
     let Some(e) = setup().await else { return };

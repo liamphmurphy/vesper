@@ -1,5 +1,4 @@
-//! A turn of a running run: claimed by `tick`, run through the harness and
-//! settled. Port of `server/internal/runner/runner.go`.
+//! A turn of a running run: claimed by `tick`, run through the harness and settled.
 //!
 //! Domains outside the runner that aren't ported sit behind stand-in traits
 //! on [`Runner`] (documented on each field); without one the feature is
@@ -56,7 +55,7 @@ use crate::runs::{PURPOSE_CHAT, VERB_RUN_CANCELLED, VERB_RUN_FAILED, is_chat_pur
 use crate::store::models::RunTurn;
 use crate::store::{artifacts as qa, chat as qc, runner as qr, runs as qs};
 
-/// Stops a turn's background worker (Go's returned `func()`). Some stops
+/// Stops a turn's background worker. Some stops
 /// wait for their worker, so stopping is async.
 pub struct StopFn(Option<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>);
 
@@ -77,16 +76,15 @@ impl StopFn {
     }
 }
 
-/// Runs Go's deferred stops, last registered first.
+/// Runs the deferred stops, last registered first.
 async fn run_deferred(stops: Vec<StopFn>) {
     for s in stops.into_iter().rev() {
         s.stop().await;
     }
 }
 
-/// Finds the session's running usage totals in the latest of `turns`
-/// before `seq` that recorded them (Go `sessionBaseline`; `None` is its
-/// `false`).
+/// Finds the session's running usage totals in the latest of `turns` before `seq` that recorded
+/// them.
 pub fn session_baseline(
     turns: &[RunTurn],
     seq: i32,
@@ -139,7 +137,7 @@ pub fn session_baseline(
     None
 }
 
-/// Go's `time.ParseDuration`, with an error as zero (the turn ignores it).
+/// Parses a duration like "1h30m", with an error as zero (the turn ignores it).
 fn parse_duration(s: &str) -> Duration {
     match go_parse_duration(s) {
         Some(ns) if ns > 0 => Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX)),
@@ -147,7 +145,7 @@ fn parse_duration(s: &str) -> Duration {
     }
 }
 
-/// Go's `int64(usd * 1e6)`.
+/// Converts dollars to micro-dollars, truncating.
 pub(crate) fn usd_micros(usd: f64) -> i64 {
     (usd * 1e6) as i64
 }
@@ -253,8 +251,7 @@ impl Runner {
                 return;
             }
         }
-        // Go passes maxRuntime-used, negative without a limit; the
-        // supervisor treats zero as none the same way.
+        // The supervisor treats zero as no limit.
         let remaining = max_runtime.saturating_sub(used);
 
         if c.run.purpose == PURPOSE_WORKFLOW
@@ -399,7 +396,7 @@ impl Runner {
                 return;
             }
         };
-        // Go's deferred calls: run once the turn is done, last first.
+        // Deferred calls: run once the turn is done, last first.
         let mut deferred = Vec::new();
         let p = Prepared {
             c,
@@ -430,9 +427,8 @@ impl Runner {
         }
     }
 
-    /// The turn once its harness and token are ready. What Go defers goes on
-    /// `deferred`. Returns whether a parked warm session took over the
-    /// turn's token (Go's `keepToken`).
+    /// The turn once its harness and token are ready. What is deferred goes on `deferred`. Returns
+    /// whether a parked warm session took over the turn's token.
     async fn run_turn(
         self: &Arc<Self>,
         ctx: &Ctx,
@@ -794,7 +790,7 @@ impl Runner {
             env.clone()
         };
         // Sessions report their id from a synchronous callback; the write
-        // runs beside the turn with Go's control timeout.
+        // runs beside the turn with the control timeout.
         let on_session: StrCallback = {
             let r = Arc::clone(self);
             let run_id = c.run.id;
@@ -929,7 +925,7 @@ impl Runner {
                 // A parked warm process must outlive this turn's context;
                 // WarmSession::close owns cancelling it on eviction or
                 // shutdown. Until then this guard cancels it when the turn
-                // returns, as Go's deferred procCancel does.
+                // returns.
                 let mut proc_cancel = CancelOnDrop(None);
                 let start_cancel = if warm_eligible {
                     let t = CancellationToken::new();
@@ -1231,8 +1227,8 @@ impl Runner {
     }
 }
 
-/// Cancels a warm-eligible process's own context when dropped, unless a
-/// parked session took it over (Go's deferred `procCancel`).
+/// Cancels a warm-eligible process's own context when dropped, unless a parked session took it
+/// over.
 struct CancelOnDrop(Option<CancellationToken>);
 
 impl Drop for CancelOnDrop {
@@ -1251,11 +1247,9 @@ struct WarmIdentity {
 }
 
 impl Runner {
-    /// Opens a persistent session on a freshly started process and runs the
-    /// turn on it, parking it afterwards when it's healthy (Go's
-    /// `PersistentSessionHarness` branch of `runTurn`). Returns the turn's
-    /// outcome and whether the parked (or closed) session now owns the
-    /// turn's token.
+    /// Opens a persistent session on a freshly started process and runs the turn on it, parking it
+    /// afterwards when it's healthy. Returns the turn's outcome and whether the parked (or closed)
+    /// session now owns the turn's token.
     #[allow(clippy::too_many_arguments)]
     async fn open_warm_turn(
         self: &Arc<Self>,
@@ -1377,11 +1371,10 @@ impl Runner {
 }
 
 impl Runner {
-    /// Records each delivered context file that came from a page as one read
-    /// by the run's agent (Go's `artifacts.RecordRead` loop in `runTurn`).
-    /// A chat's delivered context sits just before the turn, so it isn't
-    /// cited as something the assistant looked up (see `runs.ChatCitations`).
-    /// Like Go, a page that can't be read or recorded is skipped.
+    /// Records each delivered context file that came from a page as one read by the run's agent. A
+    /// chat's delivered context sits just before the turn, so it isn't cited as something the
+    /// assistant looked up (see `runs.ChatCitations`). A page that can't be read or
+    /// recorded is skipped.
     pub(super) async fn record_context_reads(
         &self,
         c: &RunCtx,

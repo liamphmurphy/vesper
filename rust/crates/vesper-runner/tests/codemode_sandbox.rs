@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! End-to-end integration tests for `vesper_runner::codemode` against the real
-//! `vesper-sandbox` binary (ported from `server/internal/codemode/codemode_test.go`).
+//! `vesper-sandbox` binary.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

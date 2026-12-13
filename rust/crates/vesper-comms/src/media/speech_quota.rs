@@ -1,5 +1,4 @@
 //! Speech quota / rate-limit circuit breaker.
-//! Ported from `server/internal/media/speech_quota.go`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

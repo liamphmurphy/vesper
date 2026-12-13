@@ -1,13 +1,13 @@
-//! Byte-for-byte reproductions of the Go standard-library formatting the
-//! harness output depends on. Instructions files, SKILL.md frontmatter, TOML
-//! config values and validation messages are read by the same CLIs and the
-//! same database the Go server feeds, so "close enough" formatting would show
-//! up as churn in every generated file.
+//! Exact-format helpers (quoting, durations, number encoding) that the harness
+//! output depends on, named after the Go formatting rules they follow.
+//! Instructions files, SKILL.md frontmatter, TOML config values and validation
+//! messages are read by the CLIs and stored in the database, so "close enough"
+//! formatting would show up as churn in every generated file.
 
 use serde::{Deserialize, Deserializer, Serializer};
 
-/// Go's `strconv.Quote` (and `fmt`'s `%q` on strings): a double-quoted Go
-/// string literal with non-printable runes escaped.
+/// A double-quoted string literal with non-printable runes escaped (the
+/// `%q` format).
 pub fn go_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -34,12 +34,12 @@ pub fn go_quote(s: &str) -> String {
     out
 }
 
-/// Go's `unicode.IsPrint`: letters, marks, numbers, punctuation, symbols and
+/// Whether a rune is printable: letters, marks, numbers, punctuation, symbols and
 /// the ASCII space. Rust has no general-category tables in std, so this
-/// excludes the categories Go rejects explicitly (controls, non-ASCII spaces,
+/// excludes the categories rejected explicitly (controls, non-ASCII spaces,
 /// line/paragraph separators, format characters, private use and the
-/// noncharacters U+FFFE/U+FFFF). Unassigned code points (Go: not printable)
-/// pass through raw; they don't occur in the names and messages quoted here.
+/// noncharacters U+FFFE/U+FFFF). Unassigned code points (not printable by
+/// the reference rules) pass through raw; they don't occur in the names and messages quoted here.
 pub fn go_is_print(c: char) -> bool {
     let u = c as u32;
     if (0x20..=0x7e).contains(&u) {
@@ -64,13 +64,13 @@ pub fn go_is_print(c: char) -> bool {
 
 /// `strings.Join(strings.Fields(s), " ")`: collapses every run of Unicode
 /// white space to one space and trims the ends. Rust's `split_whitespace`
-/// uses the same White_Space set as Go's `unicode.IsSpace`.
+/// uses the Unicode White_Space set.
 pub fn collapse_fields(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Go's `time.ParseDuration`, in nanoseconds: `[-+]?(\d*(\.\d*)?unit)+` or a
-/// bare `0`. Returns `None` where Go returns an error.
+/// Parses a duration string such as `1h30m`, in nanoseconds: `[-+]?(\d*(\.\d*)?unit)+` or a
+/// bare `0`. Returns `None` on malformed input.
 pub fn go_parse_duration(s: &str) -> Option<i128> {
     let (neg, mut rest) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),
@@ -119,9 +119,9 @@ pub fn go_parse_duration(s: &str) -> Option<i128> {
     Some(if neg { -nanos } else { nanos })
 }
 
-/// Serializes an `f64` the way Go's encoding/json does for the values usage
+/// Serializes an `f64` the way the JSON encoding expects for the values usage
 /// and pricing carry: integral values without a fraction (`0`, not `0.0`).
-/// Other values use serde_json's shortest form, which matches Go everywhere
+/// Other values use serde_json's shortest form, which matches everywhere
 /// except magnitudes in [1e-6, 1e-5) and [1e16, 1e21), where both parse to
 /// the same number (and jsonb normalizes them anyway).
 pub fn go_f64<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
@@ -132,8 +132,8 @@ pub fn go_f64<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
     }
 }
 
-/// Deserializes Go's `null` (a nil slice or map) as the type's default, so
-/// specs and events written by Go decode however they were encoded.
+/// Deserializes `null` (a nil slice or map) as the type's default, so specs
+/// and events decode however they were encoded.
 pub fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,

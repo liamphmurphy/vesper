@@ -1,5 +1,4 @@
-//! Phase 3b Custom Apps, DB Studio, and HTTP Client MCP tools —
-//! `agentapi/{custom_apps,codegraph_db_studio,http_client}.go`.
+//! Phase 3b Custom Apps, DB Studio, and HTTP Client MCP tools.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -40,7 +39,7 @@ use crate::{Deps, ToolContext, ToolDef, ToolRegistry};
 
 /// Registers all Custom Apps, DB Studio, and HTTP Client MCP tools.
 pub fn register(reg: &mut ToolRegistry) {
-    // ---- Custom Apps (`agentapi/custom_apps.go`) ----
+    // ---- Custom Apps ----
     reg.register(ToolDef::new(
         "list_custom_apps",
         "List the person's user-built Custom Apps (/apps/<slug>): slug, name, description, version, dependencies, nix_packages, capabilities, tool_scope, and URL.",
@@ -264,7 +263,7 @@ pub fn register(reg: &mut ToolRegistry) {
         sync_custom_app_nix_profile,
     ));
 
-    // ---- DB Studio (`agentapi/codegraph_db_studio.go`) ----
+    // ---- DB Studio ----
     reg.register(ToolDef::new(
         "db_inspect_schema",
         "Inspect live Postgres or Custom App SQLite database connections, table schemas, columns, indexes, foreign-key ERD relationships, and compact DDL.",
@@ -314,7 +313,7 @@ pub fn register(reg: &mut ToolRegistry) {
         db_run_readonly_query,
     ));
 
-    // ---- HTTP Client (`agentapi/http_client.go`) ----
+    // ---- HTTP Client ----
     reg.register(ToolDef::new(
         "http_list_workspaces",
         "List HTTP Client workspaces (collections for apps/services, active environment, and default auth/headers).",
@@ -534,7 +533,7 @@ fn select_app_files(
 }
 
 // ---------------------------------------------------------------------------
-// Custom Apps handlers (`agentapi/custom_apps.go`)
+// Custom Apps handlers
 // ---------------------------------------------------------------------------
 
 async fn list_custom_apps(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
@@ -939,7 +938,7 @@ async fn custom_app_sql(ctx: ToolContext, args: Value) -> Result<Value, McpError
 }
 
 // ---------------------------------------------------------------------------
-// DB Studio handlers (`agentapi/codegraph_db_studio.go`)
+// DB Studio handlers
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -1075,8 +1074,7 @@ async fn db_run_readonly_query(ctx: ToolContext, args: Value) -> Result<Value, M
 }
 
 // ---------------------------------------------------------------------------
-// HTTP Client models, redaction, and execution (`agentapi/http_client.go` +
-// `server/internal/httpclient/`)
+// HTTP Client models, redaction, and execution
 // ---------------------------------------------------------------------------
 
 const AUTH_INHERIT: &str = "inherit";
@@ -1469,7 +1467,7 @@ fn is_var_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-')
 }
 
-/// Returns true if `raw` is a pure `{{ variable }}` placeholder (matching Go's
+/// Returns true if `raw` is a pure `{{ variable }}` placeholder (matching
 /// `^\{\{\s*[a-zA-Z0-9_.:-]+\s*\}\}$`).
 fn is_pure_var_placeholder(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -2123,7 +2121,7 @@ async fn check_local_only_egress(
 }
 
 // ---------------------------------------------------------------------------
-// HTTP Client handlers (`agentapi/http_client.go`)
+// HTTP Client handlers
 // ---------------------------------------------------------------------------
 
 async fn http_list_workspaces(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {

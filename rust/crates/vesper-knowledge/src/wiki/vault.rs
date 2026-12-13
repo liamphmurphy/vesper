@@ -1,9 +1,7 @@
-//! Port of `server/internal/wiki/vault.go`: exporting the wiki as an
-//! Obsidian-compatible vault zip, the simple one-transaction import, and
+//! Exporting the wiki as an Obsidian-compatible vault zip, the simple one-transaction import, and
 //! frontmatter splitting.
 //!
-//! Go streams the zip to an `io.Writer`; the Rust `zip` writer needs `Seek`,
-//! so the archive is built in memory and then written out.
+//! The Rust `zip` writer needs `Seek`, so the archive is built in memory and then written out.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -51,7 +49,7 @@ pub(crate) fn go_path_base(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// Go `path.Ext`.
+/// The file extension of a slash-separated path, including the dot.
 pub(crate) fn go_path_ext(p: &str) -> &str {
     for (i, c) in p.char_indices().rev() {
         if c == '/' {

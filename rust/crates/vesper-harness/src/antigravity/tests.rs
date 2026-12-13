@@ -1,4 +1,4 @@
-//! Unit tests that need the adapter's private state (Go's agySessionState
+//! Unit tests that need the adapter's private state (the session-state
 //! tests and the ACP golden vectors); the public API's parity tests live in
 //! tests/antigravity_*.rs.
 
@@ -53,7 +53,7 @@ pub(super) fn result_json(r: &crate::core::TurnResult) -> Value {
     })
 }
 
-/// Values as Go's encoding/json would read them back, so integers and floats
+/// Values as a JSON round trip reads them back, so integers and floats
 /// compare by value.
 fn norm(v: Value) -> Value {
     serde_json::from_str(&v.to_string()).unwrap()
@@ -130,7 +130,7 @@ fn tool_names_in_events() {
     let (tool, input) = antigravity_tool("call_mcp_tool", args.as_object());
     assert_eq!(tool, "mcp__vesper__list_tickets");
     assert_eq!(input.unwrap().get("q"), Some(&Value::from("x")));
-    // Unknown tools without arguments keep Go's nil input.
+    // Unknown tools without arguments keep a nil input.
     assert_eq!(antigravity_tool("browser_subagent", None).1, None);
 }
 
@@ -252,7 +252,7 @@ fn images_the_tool_saved() {
         "Saved /home/agent/.gemini/antigravity-cli/artifacts/c/fox.png and /etc/cron.d/x.sh, again /home/agent/.gemini/antigravity-cli/artifacts/c/fox.png\u{a0}/x/y.webp",
     );
     // Only image files count (the runner decides where they may come from);
-    // Go's \s is ASCII, so a no-break space stays part of the path.
+    // `\s` is ASCII, so a no-break space stays part of the path.
     assert_eq!(
         images,
         [

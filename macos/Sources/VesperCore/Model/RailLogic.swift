@@ -2,7 +2,7 @@ import Foundation
 import VesperClient
 
 /// Pure model builder, filtering, and action routing for the native macOS right rail.
-/// Swift counterpart of `web/lib/native-shell/models/rail.ts` and `web/lib/github-reviews.ts`
+/// Swift model for the right rail,
 /// so the native shell owns the rail without needing `AppShell` mounted in a hidden `WKWebView`.
 /// Backed by the Rust core (`shell/nav/rail.rs`).
 public enum RailLogic {

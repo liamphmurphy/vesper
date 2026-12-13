@@ -8,8 +8,7 @@ use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
 #[test]
 fn is_chat_purpose_is_only_chat_and_space_coordinator() {
     assert!(is_chat_purpose(PURPOSE_CHAT) && is_chat_purpose(PURPOSE_SPACE_COORDINATOR));
-    // Go names these PurposeResearch, PurposeWorkflow and PurposeLearning,
-    // which aren't ported yet.
+    // The research, workflow and learning purposes aren't ported yet.
     for p in ["ticket", "planning", "research", "workflow", "learning", ""] {
         assert!(!is_chat_purpose(p), "is_chat_purpose({p:?}) = true");
     }

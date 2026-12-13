@@ -1,5 +1,4 @@
-//! Playground spec validation and routing, ported from
-//! `server/internal/playground/spec.go`.
+//! Playground spec validation and routing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -120,7 +119,7 @@ fn valid_commit(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Matches Go `testenv.installableRe`: `^[A-Za-z0-9][A-Za-z0-9._+/:-]*#[A-Za-z0-9._+-]+$`.
+/// Matches `^[A-Za-z0-9][A-Za-z0-9._+/:-]*#[A-Za-z0-9._+-]+$`.
 fn valid_nix_installable(s: &str) -> bool {
     let Some((lhs, rhs)) = s.split_once('#') else {
         return false;

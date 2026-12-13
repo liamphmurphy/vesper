@@ -1,7 +1,5 @@
 //! Chat Audio/Music, Chat Videos, Message Speech, Library Posters, Persona
 //! Voices, and Image Engine routes.
-//!
-//! Ported from `server/internal/httpapi/{chat_audio,chat_videos,persona_voice,image_engine}.go`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -247,7 +245,7 @@ async fn library_item_peaks(
 }
 
 // ---------------------------------------------------------------------------
-// Blob streaming & HTTP Range support (Go's contentResponse / serveRanged)
+// Blob streaming & HTTP Range support
 // ---------------------------------------------------------------------------
 
 fn is_inline_safe(content_type: &str) -> bool {
@@ -378,7 +376,6 @@ enum ByteRange {
 }
 
 /// Parses a single `Range: bytes=...` header against a file of `size` bytes.
-/// Matches Go's `parseByteRange` in `server/internal/httpapi/chat_videos.go`.
 fn parse_byte_range(header_val: &str, size: i64) -> ByteRange {
     let Some(spec) = header_val.trim().strip_prefix("bytes=") else {
         return ByteRange::Full;

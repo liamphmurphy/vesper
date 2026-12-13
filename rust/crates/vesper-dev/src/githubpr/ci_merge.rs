@@ -1,5 +1,4 @@
-//! CI status rollup and PR merging, ported from
-//! `server/internal/githubpr/ci_merge.go`.
+//! CI status rollup and PR merging.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

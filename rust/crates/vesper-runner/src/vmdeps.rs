@@ -1,9 +1,6 @@
 //! Domain model, validation, policy rules, and Hydra channel resolver for
 //! dynamic microVM Nix packages, runtime capabilities, pinned nixpkgs
 //! revisions, and the workspace approved toolbox.
-//!
-//! Ported from `server/internal/vmdeps/vmdeps.go` and
-//! `server/internal/vmdeps/resolver.go`.
 
 use std::collections::HashSet;
 use std::future::Future;

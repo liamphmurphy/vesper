@@ -1,5 +1,5 @@
-//! Repository gate configuration: a port of `server/internal/prgates/config.go`
-//! without `MarshalYAML` and `ParseGateStorage` (the API's; `runs::pr_gates`
+//! Repository gate configuration, without `MarshalYAML` and
+//! `ParseGateStorage` (the API's; `runs::pr_gates`
 //! reaches those through its stand-in).
 
 use std::collections::{BTreeMap, HashSet};
@@ -180,7 +180,7 @@ pub fn parse_human_duration_seconds(raw: &str) -> Result<i64, String> {
 }
 
 /// Compiled-program size cap for repo-supplied patterns. The `regex` crate's
-/// default (10 MiB) rejects some patterns Go's RE2 accepts; bounded repeats
+/// default (10 MiB) rejects some patterns RE2 accepts; bounded repeats
 /// like `\w{1,1000}` are the usual cause.
 const PATTERN_SIZE_LIMIT: usize = 32 << 20;
 
@@ -193,7 +193,7 @@ pub fn compile_pattern(pattern: &str) -> Result<Regex, regex::Error> {
 }
 
 /// One YAML/JSON scalar read as text. yaml.v3 decodes any scalar (int, float,
-/// bool) into a Go `string` field, so a gates.yaml with `name: 2024`,
+/// bool) into a string field, so a gates.yaml with `name: 2024`,
 /// `id: 1` or `command: true` must keep loading. Null is the empty string.
 ///
 /// yaml.v3 keeps the scalar's source text; serde_yaml parses the number
@@ -280,8 +280,8 @@ fn scalar_paths_map<'de, D: serde::Deserializer<'de>>(
         .collect())
 }
 
-/// A single repository verification command (Go `CommandSpec`). Fields
-/// serialize in Go's order with Go's `omitempty`, followed by optional v2
+/// A single repository verification command. Fields
+/// serialize in a fixed order and omit empty values, followed by optional v2
 /// execution metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandSpec {
@@ -576,6 +576,7 @@ pub fn effective_lane(cmd: &CommandSpec) -> String {
     } else if !dir.is_empty() {
         format!("dir:{dir}")
     } else if lower.contains("worker")
+        || lower.contains("vesper_changed js ")
         || lower.contains("npm ")
         || lower.contains("pnpm ")
         || lower.contains("yarn ")
@@ -657,8 +658,8 @@ pub struct PatternRule {
 }
 
 /// A checked-in `.vesper/gates.yaml` or a per-repository override saved in
-/// Vesper (`repository_push_policies.gate_config`). Go's `omitempty` never
-/// drops the `commands` struct, so neither does this.
+/// Vesper (`repository_push_policies.gate_config`). The `commands` struct is
+/// never dropped when empty, so it is always serialized.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoConfig {
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -810,7 +811,7 @@ impl RepoConfig {
     }
 
     /// Trims fields, checks limits, verifies regex syntax and keeps dirs
-    /// inside the checkout (Go `NormalizeAndValidate`). Supports both
+    /// inside the checkout. Supports both
     /// `version: 1` (`commands`) and `version: 2` (`paths`, `artifacts`,
     /// `checks` lowered into `commands`).
     pub fn normalize_and_validate(&mut self) -> Result<(), AppError> {
@@ -1353,7 +1354,7 @@ impl RepoConfig {
     }
 }
 
-/// Decodes a stored JSON repository override (Go `ParseRepoConfigJSON`):
+/// Decodes a stored JSON repository override:
 /// empty for nothing, `{}`, `null` or undecodable input.
 pub fn parse_repo_config_json(raw: &serde_json::Value) -> RepoConfig {
     match raw {
@@ -1389,6 +1390,7 @@ const COMMAND_KEYS_V1: &[&str] = &[
     "lane",
     "when_changed",
     "timeout_seconds",
+    "hermetic",
 ];
 const COMMAND_KEYS_V2: &[&str] = &[
     "id",
@@ -1491,8 +1493,8 @@ fn check_known_fields(doc: &serde_yaml::Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Parses and strictly validates a `.vesper/gates.yaml` document (Go
-/// `ParseYAML`). An empty document is version 1 with nothing configured.
+/// Parses and strictly validates a `.vesper/gates.yaml` document. An empty
+/// document is version 1 with nothing configured.
 pub fn parse_yaml(data: &[u8]) -> Result<RepoConfig, AppError> {
     if data.len() > MAX_GATES_YAML_BYTES {
         return Err(AppError::invalid(
@@ -1763,11 +1765,11 @@ pub fn command_matches_changed(cmd: &CommandSpec, changed_paths: &[String]) -> b
     true
 }
 
-/// Go's `path.Match` for one path segment: `None` for a malformed pattern
-/// (`ErrBadPattern`, which the Go caller treats as "no match").
+/// Matches a glob against one path segment (`path.Match` semantics): `None`
+/// for a malformed pattern, which callers treat as "no match".
 ///
-/// A line-for-line port of Go's chunk algorithm (`Match`, `scanChunk`,
-/// `matchChunk`, `getEsc`), so matching is polynomial: a `*` only retries
+/// The chunk algorithm (`scan_chunk`, `match_chunk`, `get_esc`) keeps
+/// matching polynomial: a `*` only retries
 /// its own chunk at each skip position, never the whole remaining pattern.
 pub fn path_match(pattern: &str, name: &str) -> Option<bool> {
     let mut pattern: &[char] = &pattern.chars().collect::<Vec<_>>();
@@ -1825,7 +1827,7 @@ pub fn path_match(pattern: &str, name: &str) -> Option<bool> {
     Some(name.is_empty())
 }
 
-/// Go's `scanChunk`: leading stars, then the pattern up to the next `*`
+/// Leading stars, then the pattern up to the next `*`
 /// outside a class.
 fn scan_chunk(mut pattern: &[char]) -> (bool, &[char], &[char]) {
     let mut star = false;
@@ -1854,7 +1856,7 @@ fn scan_chunk(mut pattern: &[char]) -> (bool, &[char], &[char]) {
     (star, chunk, rest)
 }
 
-/// Go's `matchChunk`: matches `chunk` at the start of `s`, returning what is
+/// Matches `chunk` at the start of `s`, returning what is
 /// left of `s`. After a mismatch the chunk is still read to the end so a
 /// malformed pattern is reported (`Err`) whether or not `s` ran out.
 fn match_chunk<'a>(mut chunk: &[char], mut s: &'a [char]) -> Result<Option<&'a [char]>, ()> {
@@ -1928,7 +1930,7 @@ fn match_chunk<'a>(mut chunk: &[char], mut s: &'a [char]) -> Result<Option<&'a [
     Ok(if failed { None } else { Some(s) })
 }
 
-/// Go's `getEsc`: one (possibly escaped) class character. A class has to
+/// One (possibly escaped) class character. A class has to
 /// be terminated, so running out of pattern after it is an error too.
 fn get_esc(mut chunk: &[char]) -> Result<(char, &[char]), ()> {
     match chunk.first() {

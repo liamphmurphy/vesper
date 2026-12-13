@@ -41,7 +41,7 @@ fn skills() -> Vec<Skill> {
     ]
 }
 
-/// Compares with a file Go generated, printing the first differing line.
+/// Compares with a golden file, printing the first differing line.
 #[track_caller]
 fn golden(got: &str, want: &str) {
     if got == want {

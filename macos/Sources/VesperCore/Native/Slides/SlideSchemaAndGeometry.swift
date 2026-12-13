@@ -734,7 +734,7 @@ public enum SlideSchema: Sendable {
     }
 }
 
-// MARK: - Preset Shape Geometry (exact port of web/lib/slides/geometry.ts; shared with Designs)
+// MARK: - Preset Shape Geometry
 
 public typealias SlidePathSeg = SlPathSeg
 

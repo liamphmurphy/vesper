@@ -1,7 +1,7 @@
 //! Agent identities, their versioned definitions, the Personal Assistant
-//! and agent bearer tokens, ported from `server/internal/agents`.
+//! and agent bearer tokens.
 //!
-//! - [`service`]: definitions and versions (`service.go`), with [`store`]
+//! - [`service`]: definitions and versions, with [`store`]
 //!   holding the sqlc queries the package runs.
 //! - [`assistant`] and [`assistant_skills`]: the Personal Assistant's brief,
 //!   per-turn prompt sections and chat skills.

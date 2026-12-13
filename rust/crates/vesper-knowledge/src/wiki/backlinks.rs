@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/backlinks.go`: linked and unlinked mentions
+//! Linked and unlinked mentions
 //! of a page or agent, linking a mention, and resolving a typed reference.
 
 use std::collections::HashMap;
@@ -186,7 +186,7 @@ static CODE_OR_LINK: LazyLock<Regex> = LazyLock::new(|| {
     .expect("static regex")
 });
 
-/// Go `strings.ToLower`: per character, so offsets match the original where
+/// Lowercases per character, so offsets match the original where
 /// the mapping is one character.
 fn lower(s: &str) -> String {
     s.chars()

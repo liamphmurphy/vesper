@@ -1,5 +1,4 @@
-//! Catalog-driven Postgres + blob archive importer ported from
-//! `server/internal/transfer/import.go`.
+//! Catalog-driven Postgres + blob archive importer.
 
 use std::collections::HashMap;
 use std::fs::{self, File};

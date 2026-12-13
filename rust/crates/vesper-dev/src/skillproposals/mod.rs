@@ -1,5 +1,3 @@
-//! Port of `server/internal/skillproposals`.
-//!
 //! Proposal-gated skill extraction, active learned skills, usage telemetry,
 //! friction-based mining jobs, and the proposal-only Skill Curator.
 

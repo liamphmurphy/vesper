@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/capture.go`: page templates, the daily page
+//! Page templates, the daily page
 //! and filing an inbox capture.
 
 use std::sync::LazyLock;
@@ -55,7 +55,7 @@ pub fn template(name: &str) -> Option<&'static str> {
 static TEMPLATE_VAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{([\w.-]+)\}\}").expect("static regex"));
 
-/// Go `fmt.Sprint` of a JSON value.
+/// Renders a JSON value as plain text.
 fn sprint(v: &Value) -> String {
     match v {
         Value::Null => "<nil>".to_owned(),

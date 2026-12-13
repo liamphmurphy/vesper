@@ -211,7 +211,7 @@ public struct APIRequest<Response: Sendable>: Sendable {
         self.decoding = decode
     }
 
-    /// `path?query`, with query values escaped strictly (a `+` reaches Go as `+`, not a space).
+    /// `path?query`, with query values escaped strictly (a `+` reaches the server as `+`, not a space).
     public var pathAndQuery: String {
         let encoded = APIQuery.encode(query)
         return encoded.isEmpty ? path : path + "?" + encoded

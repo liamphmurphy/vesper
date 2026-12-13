@@ -1,5 +1,4 @@
-//! Port of the parts of `server/internal/store/queries/vm_deps.sql` (sqlc's
-//! `server/internal/store/vm_deps.sql.go`) the runner calls, plus the
+//! The parts of the vm_deps queries the runner calls, plus the
 //! constructors its tests need.
 //!
 //! Dynamic microVM dependency and capability requests, chat grants, workspace
@@ -17,7 +16,7 @@ const VM_DEP_COLUMNS: &str = "id, workspace_id, user_id, chat_id, run_id, person
 const CACHE_JOB_COLUMNS: &str =
     "id, workspace_id, op, target, flake_ref, status, result, error, created_at, completed_at";
 
-/// A `runner_cache_jobs` row (Go `store.RunnerCacheJob`).
+/// A `runner_cache_jobs` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunnerCacheJob {
     pub id: Uuid,
@@ -32,7 +31,7 @@ pub struct RunnerCacheJob {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
-/// A `chat_vm_grants` row (Go `store.ChatVmGrant`).
+/// A `chat_vm_grants` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatVmGrant {
     pub chat_id: Uuid,

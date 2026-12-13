@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-// Swift mirror of web/lib/native-shell/protocol.ts (version 1). Change both together and add a
+// The page-to-shell protocol (version 1). Change it together with its fixtures: add a
 // fixture in protocol/native-bridge/. Page messages are decoded; commands are encoded (and
 // decodable, for the fixture round-trip test).
 

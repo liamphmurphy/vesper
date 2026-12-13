@@ -1,11 +1,9 @@
 //! Turn gate: lets a chat turn's harness start before the turn's services and
 //! Docker API are up.
 //!
-//! Ported from `server/internal/runner/turngate.go`. The gate is a bash
-//! startup file (`BASH_ENV`) that makes each shell command wait for the
-//! backend's ready marker, then exports what the environment exposes. File
-//! reads and MCP tools never wait; only shell commands, which are how tests
-//! reach services.
+//! The gate is a bash startup file (`BASH_ENV`) that makes each shell command wait for the
+//! backend's ready marker, then exports what the environment exposes. File reads and MCP tools
+//! never wait; only shell commands, which are how tests reach services.
 
 use std::collections::HashMap;
 use std::io;

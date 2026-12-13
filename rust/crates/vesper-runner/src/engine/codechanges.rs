@@ -1,9 +1,7 @@
 //! What a coding chat turn reports about its changes.
 //!
-//! Ported from `server/internal/runner/codechanges.go`: `git diff` parsing and
-//! the contract's size budgets. Go strings built from raw git bytes are
-//! converted lossily here (`ToValidUTF8` runs of invalid bytes become one
-//! U+FFFD in Go; here each maximal invalid sequence does).
+//! `git diff` parsing and the contract's size budgets. Raw git bytes are converted lossily: each
+//! maximal invalid UTF-8 sequence becomes one U+FFFD.
 
 use std::collections::HashSet;
 

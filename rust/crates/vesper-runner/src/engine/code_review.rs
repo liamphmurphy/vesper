@@ -1,5 +1,4 @@
-//! Code reviews and push credentials of coding chats. Port of
-//! `server/internal/runner/code_review.go`.
+//! Code reviews and push credentials of coding chats.
 //!
 //! A coding chat's Code dock shows each repository's branch against the
 //! default branch, committed and uncommitted, while the persona works and
@@ -7,11 +6,9 @@
 //! reports a turn's changes with (`codechanges_run.rs`) and keeps the latest
 //! in `chat_code_reviews`.
 //!
-//! Go reads the checkout's directory from the context (`inRepository`); here
-//! it is a `git_dir` argument ("" is the workspace root).
+//! A checkout's directory is a `git_dir` argument ("" is the workspace root).
 //!
-//! Go's `CodeReviewInterval` is a variable tests may change; here it is the
-//! constant [`CODE_REVIEW_INTERVAL`].
+//! The review interval is the constant [`CODE_REVIEW_INTERVAL`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -48,15 +45,14 @@ pub const CODE_REVIEW_INTERVAL: Duration = Duration::from_secs(2);
 /// Bounds the commits a review lists.
 const REVIEW_COMMIT_LIMIT: usize = 100;
 
-/// One commit a request ships or a review lists, as the card shows it (Go
-/// `pushreq.Commit`).
+/// One commit a request ships or a review lists, as the card shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
     pub sha: String,
     pub subject: String,
 }
 
-/// Whether `s` is a full commit id (Go's `commitRe`, `^[0-9a-f]{40,64}$`).
+/// Whether `s` is a full commit id.
 pub fn is_commit(s: &str) -> bool {
     (40..=64).contains(&s.len())
         && s.bytes()
@@ -214,8 +210,7 @@ fn pax_records(body: &[u8]) -> HashMap<String, String> {
 }
 
 /// Reads the files and symlinks of a tar archive (as `git archive` writes
-/// it), each file's data cut at `limit` bytes. Like Go's `tar.Reader` loop,
-/// it stops at the first malformed header.
+/// it), each file's data cut at `limit` bytes. It stops at the first malformed header.
 fn read_tar(data: &[u8], limit: usize) -> Vec<TarEntry> {
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -845,10 +840,9 @@ impl Runner {
         (Some(cache), stop)
     }
 
-    /// A coding chat turn's environment without anything that can push:
-    /// personas ask with request_push and the runner ships what the person
-    /// approves. Setup, checkpoints and staging still get the credentials, in
-    /// their own containers. Never fails (Go returns no error).
+    /// A coding chat turn's environment without anything that can push: personas ask with
+    /// request_push and the runner ships what the person approves. Setup, checkpoints and staging
+    /// still get the credentials, in their own containers. Never fails.
     pub fn without_push_credentials(
         &self,
         env: &HashMap<String, String>,
@@ -878,11 +872,10 @@ impl Runner {
         }
     }
 
-    /// Ends the git part of a coding chat's setup: what follows (the
-    /// repository's dependency installs, which run its own scripts) and the
-    /// turn itself get no credential that can push. The SSH key file is
-    /// removed too, as the turn shares the home volume it was written to.
-    /// Never fails (Go returns no error).
+    /// Ends the git part of a coding chat's setup: what follows (the repository's dependency
+    /// installs, which run its own scripts) and the turn itself get no credential that can push.
+    /// The SSH key file is removed too, as the turn shares the home volume it was written to. Never
+    /// fails.
     pub fn chat_setup_credentials_done(&self, c: &RunCtx) -> Result<String, AppError> {
         if c.run.purpose != PURPOSE_CHAT || !allowed_scope(&c.spec, "repo:write") {
             return Ok(String::new());

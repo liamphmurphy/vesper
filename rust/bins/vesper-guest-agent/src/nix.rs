@@ -1,5 +1,5 @@
-//! The Nix daemon (nix_linux.go): started on demand, as root, the first time
-//! a turn needs it. Off Linux there is none (init_other.go).
+//! The Nix daemon: started on demand, as root, the first time
+//! a turn needs it. Off Linux there is none.
 
 #[cfg(not(target_os = "linux"))]
 pub async fn ensure_nix_daemon(

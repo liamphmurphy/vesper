@@ -1,5 +1,5 @@
-//! Quiet-hours check, ported privately from `InQuietHours` and `parseHHMM` in
-//! `server/internal/msgbridge/security.go` until msgbridge is ported.
+//! Quiet-hours check (`InQuietHours` and `parseHHMM`), kept private here until
+//! msgbridge is ported.
 
 use chrono::{DateTime, TimeZone, Timelike};
 
@@ -25,7 +25,7 @@ pub(super) fn in_quiet_hours<Tz: TimeZone>(
     }
 }
 
-/// Minutes past midnight of `H:M`, read as Go's `fmt.Sscanf("%d:%d")` does:
+/// Minutes past midnight of `H:M`, read like `sscanf("%d:%d")`:
 /// leading spaces and a sign are allowed before each number, and anything
 /// after the minutes is ignored.
 fn parse_hhmm(s: &str) -> Option<u32> {

@@ -1,6 +1,6 @@
-//! Tests of `handoff_artifacts.go`. Go's `handoff_artifacts_test.go` covers
-//! the rendering half, which was ported with it into `handoff_tests.rs`; what
-//! is here is `loadHandoffContext`, against a database.
+//! Tests of `handoff_artifacts.rs`. The rendering half is covered in
+//! `handoff_tests.rs`; what is here is `load_handoff_context`, against a
+//! database.
 
 use vesper_db::testdb;
 

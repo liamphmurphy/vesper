@@ -1,5 +1,4 @@
-//! Readable page text extraction for space sources, ported from
-//! `server/internal/linkpreview/pagetext.go`.
+//! Readable page text extraction for space sources.
 
 use scraper::{ElementRef, Html, Node};
 

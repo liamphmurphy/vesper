@@ -1,4 +1,4 @@
-//! Port of `bidirectional_test.go` (`TestChartsAndPivotSummaries`).
+//! Tests for chart and pivot summaries.
 
 use vesper_core::error::AppError;
 

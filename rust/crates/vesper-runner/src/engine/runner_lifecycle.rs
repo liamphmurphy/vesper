@@ -1,21 +1,17 @@
-//! The runner's configuration, host-local poll loop (sign-ins, listings,
-//! playgrounds, VM dependencies, sweeps, heartbeat), slots, run context
-//! loading, run events and endings. Port of
-//! `server/internal/runner/runner_lifecycle.go`.
+//! The runner's configuration, host-local poll loop (sign-ins, listings, playgrounds, VM
+//! dependencies, sweeps, heartbeat), slots, run context loading, run events and endings.
 //!
 //! Runs and turns are never claimed from the database here: the control
 //! plane leases them to Node Link runners (`vesper runner`, or the in-process
 //! loopback node of `vesper app` / `vesper serve`).
 //!
-//! Notes on differences from Go:
-//! - Go's interface assertions on `Runner.Backend` (`HostFolders`,
-//!   `SpareWarmer`, `ModelLister`, `UsageProber`, `CacheBackend`,
-//!   `RunDependencyBackend`, `BatchPrewarmBackend`, `CacheLRUBackend`,
-//!   `PlaygroundBackend`) are the
-//!   explicit [`BackendCaps`] the runner is built with.
+//! Notes:
+//! - What the backend offers beyond [`Backend`] (`HostFolders`, `SpareWarmer`, `ModelLister`,
+//!   `UsageProber`, `CacheBackend`, `RunDependencyBackend`, `BatchPrewarmBackend`,
+//!   `CacheLRUBackend`, `PlaygroundBackend`) is the explicit [`BackendCaps`] the runner is
+//!   built with.
 //! - Collaborators of unported external packages sit behind narrow stand-in
-//!   traits on [`Runner`] (documented on each field). Go's nil `Pool` (unit
-//!   tests only) has no Rust equivalent.
+//!   traits on [`Runner`] (documented on each field).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
@@ -76,11 +72,11 @@ use crate::vmdeps::ChannelResolver;
 /// The env var that carries a turn's agent token.
 pub const TOKEN_ENV: &str = "VESPER_TOKEN";
 
-/// Research runs (Go `runs.PurposeResearch`).
+/// Research runs.
 pub const PURPOSE_RESEARCH: &str = "research";
-/// Course runs (Go `runs.PurposeLearning`).
+/// Course runs.
 pub const PURPOSE_LEARNING: &str = "learning";
-/// Workflow step runs (Go `runs.PurposeWorkflow`).
+/// Workflow step runs.
 pub const PURPOSE_WORKFLOW: &str = "workflow";
 
 const DEFAULT_ACTIVE_POLL: Duration = Duration::from_secs(1);
@@ -100,7 +96,7 @@ const RUN_EVENT_BATCH_FLUSH_WAIT: Duration = Duration::from_millis(50);
 /// Text that says a run was stranded by a runner shutdown.
 pub const STRANDED_RESUME_MESSAGE: &str = "Vesper's runner restarted while your last turn was running, so it was cut short. Continue where you left off, in the same checkout.";
 
-/// Tunes a runner (Go `Config`). Zero durations mean "the default", as in Go.
+/// Tunes a runner. Zero durations mean "the default".
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     /// Unique per runner process.
@@ -131,9 +127,8 @@ pub struct Config {
     pub max_hold: Duration,
     pub max_hold_attempts: i32,
     pub hold_backoff: Duration,
-    /// How long a `requires_approval` tool call blocks waiting for a person:
-    /// `None` is the 90s default, `Some(ZERO)` disables blocking (Go's
-    /// negative `ToolApprovalWait`).
+    /// How long a `requires_approval` tool call blocks waiting for a person: `None` is the 90s
+    /// default, `Some(ZERO)` disables blocking.
     pub tool_approval_wait: Option<Duration>,
     /// Overrides `runs::Service`'s approval poll interval.
     pub tool_approval_poll: Option<Duration>,
@@ -144,13 +139,12 @@ pub struct Config {
     /// commit (RUNNER_REPO_MAP, `repomap.rs`).
     pub repo_map: bool,
     /// Keeps a chat's initialized stdio harness process alive between turns
-    /// to avoid CLI/MCP cold-start latency; zero disables warm reuse (Go
-    /// `WarmSessionTTL`; Vesper's commands set
+    /// to avoid CLI/MCP cold-start latency; zero disables warm reuse (Vesper's
+    /// commands set
     /// [`DEFAULT_WARM_SESSION_TTL`](super::warm_session::DEFAULT_WARM_SESSION_TTL)).
     pub warm_session_ttl: Duration,
-    /// Vesper's /mcp as the runner host reaches it, for in-process local
-    /// model turns (Go `HostMCPURL`); empty falls back to `mcp_url` unless
-    /// that only resolves inside a microVM.
+    /// Vesper's /mcp as the runner host reaches it, for in-process local model turns; empty falls
+    /// back to `mcp_url` unless that only resolves inside a microVM.
     pub host_mcp_url: String,
     /// Serves chats' playgrounds on gateway ports (`RUNNER_PLAYGROUND_PORTS`, `playgrounds.rs`).
     pub playgrounds: PlaygroundConfig,
@@ -184,7 +178,7 @@ impl Config {
     }
 }
 
-/// Stores raw logs and generated chat images (Go `Blobs`, a `blob.Store`).
+/// Stores raw logs and generated chat images.
 pub trait Blobs: Send + Sync {
     fn put<'a>(
         &'a self,
@@ -196,12 +190,10 @@ pub trait Blobs: Send + Sync {
     fn delete<'a>(&'a self, bucket: &'a str, key: &'a str) -> BoxFuture<'a, Result<(), AppError>>;
 }
 
-/// Deletes stale chat attachments (Go `AttachmentStore`, a `blob.Store`;
-/// reading them comes with `chat_attachments.go`).
+/// Deletes stale chat attachments.
 pub trait AttachmentStore: Send + Sync {
     fn delete<'a>(&'a self, bucket: &'a str, key: &'a str) -> BoxFuture<'a, Result<(), AppError>>;
-    /// Reads at most `limit` bytes of an object; a missing one is
-    /// [`AppError::NotFound`] (Go `blob.ErrNotFound`).
+    /// Reads at most `limit` bytes of an object; a missing one is [`AppError::NotFound`].
     fn get<'a>(
         &'a self,
         bucket: &'a str,
@@ -210,8 +202,7 @@ pub trait AttachmentStore: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<u8>, AppError>>;
 }
 
-/// What the backend offers beyond [`Backend`]: Go asserts each of these on
-/// `Runner.Backend`.
+/// What the backend offers beyond [`Backend`]; each is optional.
 #[derive(Clone, Default)]
 pub struct BackendCaps {
     pub host_folders: Option<Arc<dyn HostFolders>>,
@@ -221,33 +212,28 @@ pub struct BackendCaps {
     /// Starts the throwaway containers sign-ins run in; only the microVM
     /// backend can.
     pub login_starter: Option<Arc<dyn LoginStarter>>,
-    /// The backend's shared dependency cache as turns see it (Go
-    /// `CacheBackend.DependencyCacheDir`); "" when it has none.
+    /// The backend's shared dependency cache as turns see it; "" when it has none.
     pub dependency_cache_dir: String,
-    /// Starts a turn's service containers (Go `ServiceBackend`); `None`
-    /// skips them, as the fake backend does.
+    /// Starts a turn's service containers; `None` skips them, as the fake backend does.
     pub services: Option<Arc<dyn ServiceBackend>>,
-    /// Serves a turn its own Docker API (Go `ProxyBackend`).
+    /// Serves a turn its own Docker API.
     pub docker_proxy: Option<Arc<dyn ProxyBackend>>,
-    /// Gates a chat turn's shell commands on its environment (Go
-    /// `TurnGateBackend`).
+    /// Gates a chat turn's shell commands on its environment.
     pub turn_gate: Option<Arc<dyn TurnGateBackend>>,
-    /// Installs approved Nix packages into a run's VM and keeps the host
-    /// pull-through caches (Go `RunDependencyBackend`); `None` records
-    /// approved packages without installing anything, as the fake backend
-    /// does.
+    /// Installs approved Nix packages into a run's VM and keeps the host pull-through caches;
+    /// `None` records approved packages without installing anything, as the fake backend does.
     pub run_deps: Option<Arc<dyn RunDependencyBackend>>,
-    /// Pre-warms several packages in one VM boot (Go `BatchPrewarmBackend`).
+    /// Pre-warms several packages in one VM boot.
     pub batch_prewarm: Option<Arc<dyn BatchPrewarmBackend>>,
-    /// Evicts stale host cache entries (Go `CacheLRUBackend`).
+    /// Evicts stale host cache entries.
     pub cache_lru: Option<Arc<dyn CacheLruBackend>>,
-    /// Starts and serves chat playgrounds (Go `PlaygroundBackend`).
+    /// Starts and serves chat playgrounds.
     pub playground: Option<Arc<dyn PlaygroundBackend>>,
     /// Host disk accounting, orphan reaping, and on-demand storage pruning.
     pub storage: Option<Arc<dyn RunnerStorageBackend>>,
 }
 
-/// A counter that waits for in-flight work (Go's `sync.WaitGroup`).
+/// A counter that waits for in-flight work.
 #[derive(Default)]
 pub struct WaitGroup {
     n: AtomicUsize,
@@ -286,16 +272,15 @@ struct Slots {
     slot_limit: usize,
 }
 
-/// The job runner (Go `Runner`). Build it with [`Runner::new`], set the
-/// optional collaborators, and share it as an `Arc`.
+/// The job runner. Build it with [`Runner::new`], set the optional collaborators, and share it as
+/// an `Arc`.
 pub struct Runner {
     pub cfg: Config,
     pub pool: PgPool,
     pub backend: Arc<dyn Backend>,
     pub caps: BackendCaps,
     pub secrets: Option<Arc<dyn SecretReader>>,
-    /// Saves a sign-in's login as the provider's secret (Go `StoreSecret`);
-    /// `None` leaves sign-ins unanswered.
+    /// Saves a sign-in's login as the provider's secret; `None` leaves sign-ins unanswered.
     pub store_secret: Option<Arc<dyn SecretStorer>>,
     /// The prompt parts of domains not ported yet (memory, learned skills,
     /// PR gates); `None` leaves those out of a chat turn's instructions.
@@ -313,28 +298,28 @@ pub struct Runner {
     /// chat catalog, temporary-chat sweeps); `None` builds one from `pool`.
     /// Scheduled tasks are started by `AppWorkers`, never by the runner.
     pub scheduled: Option<runs::Service>,
-    /// Resolves a chat message's canvas context refs when a turn is prepared;
-    /// the default has no canvas domain (Go reads it directly).
+    /// Resolves a chat message's canvas context refs when a turn is prepared; the default has no
+    /// canvas domain.
     pub chat_refs: runs::chatrefs::ChatRefs,
     /// Streams ephemeral chat deltas and run events over /events.
     pub events: Option<Arc<dyn EventPublisher>>,
     /// Records which skill playbooks turns read; `None` records nothing.
     pub skill_usage: Option<Arc<dyn SkillUsageRecorder>>,
-    /// Publishes a chat turn's settled design drafts (a stand-in for Go's
+    /// Publishes a chat turn's settled design drafts (a stand-in for the
     /// designs service); `None` leaves them to be published when opened.
     pub design_drafts: Option<Arc<dyn DesignDraftPublisher>>,
-    /// Starts voicing a spoken turn's reply (a stand-in for Go's
-    /// `preSynthesizeReply`); `None` voices replies only when asked.
+    /// Starts voicing a spoken turn's reply (a stand-in for the
+    /// speech broker); `None` voices replies only when asked.
     pub reply_voicer: Option<Arc<dyn ReplyVoicer>>,
-    /// Makes images in-process with the Gemini API (a stand-in for Go's
-    /// `media.Service`); `None` fails Gemini image jobs and workflow steps
-    /// as not configured, as Go does without one.
+    /// Makes images in-process with the Gemini API (a stand-in for the
+    /// media service); `None` fails Gemini image jobs and workflow steps
+    /// as not configured.
     pub media: Option<Arc<dyn ImageMedia>>,
-    /// Recalls context for a chat turn (a stand-in for Go's `Semantic`
-    /// and the memory index); `None` leaves Auto-RAG off, as in Go.
+    /// Recalls context for a chat turn (a stand-in for the semantic service and the memory index);
+    /// `None` leaves Auto-RAG off.
     pub recall: Option<Arc<dyn TurnRecall>>,
-    /// GitHub for push staging and chat checkpoints (a stand-in for Go's
-    /// `pushreq`, see `push_staging.rs`); `None`: nothing auto-ships, draft
+    /// GitHub for push staging and chat checkpoints (a stand-in for the
+    /// push-request package, see `push_staging.rs`); `None`: nothing auto-ships, draft
     /// pull requests aren't promoted and checkpoints aren't checked against
     /// pull requests.
     pub push_github: Option<Arc<dyn PushGitHub>>,
@@ -343,11 +328,11 @@ pub struct Runner {
     /// `Runner::stage_on_host` and `Runner::push_checkpoint_on_host` directly.
     pub host_git: Option<Arc<dyn HostGitPusher>>,
     /// Opens local model providers' stored API keys for in-process local
-    /// turns (Go reads it off `Secrets.(*secrets.Service).Box`); `None`
+    /// turns; `None`
     /// can't resolve a provider that stores one.
     pub secret_box: Option<Arc<vesper_core::secrets::SecretBox>>,
-    /// The code-graph index PR gates read (a stand-in for Go's
-    /// `resolveCodeGraphIndex` and `prgates.CheckUnwiredExports`); `None`
+    /// The code-graph index PR gates read (a stand-in for the
+    /// code-graph index and the unwired-exports check); `None`
     /// skips `no_unwired_exports` and finds no affected tests.
     pub pr_gate_code_graph: Option<Arc<dyn PrGateCodeGraph>>,
     /// The code-graph index and query engine the in-turn worker calls
@@ -356,27 +341,24 @@ pub struct Runner {
     /// symbol enrichment.
     pub code_graph: Option<Arc<dyn CodeGraphEngine>>,
     /// Backs committed work up as a draft PR before slow PR gates (a
-    /// stand-in for Go's `pushreq` and the draft bundle push); `None` backs
+    /// stand-in for the push-request package and the draft bundle push); `None` backs
     /// nothing up.
     pub draft_pr_backup: Option<Arc<dyn DraftPrBackup>>,
-    /// Checks browser session cookies for the playground gateway (Go `auth.ValidSession`).
+    /// Checks browser session cookies for the playground gateway.
     pub playground_auth: Option<Arc<dyn PlaygroundAuth>>,
-    /// Executes IMAP folder moves for triaged mail (a stand-in for Go's
-    /// `mail.Service` / `mail.Client.MoveByUID`); `None` leaves moves to the
+    /// Executes IMAP folder moves for triaged mail (a stand-in for the
+    /// mail service); `None` leaves moves to the
     /// mail poller.
     pub mail_mover: Option<Arc<dyn MailMover>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Resolves a nixpkgs channel to its latest Hydra-built commit for
-    /// workspaces with auto-update on (Go `NixpkgsResolver`); `None` never
-    /// advances a pin.
+    /// Resolves a nixpkgs channel to its latest Hydra-built commit for workspaces with auto-update
+    /// on; `None` never advances a pin.
     pub nixpkgs_resolver: Option<Arc<dyn ChannelResolver>>,
-    /// The clock nixpkgs refreshes and cache sweeps read (Go `NixpkgsNow`);
-    /// `None` is the system clock.
+    /// The clock nixpkgs refreshes and cache sweeps read; `None` is the system clock.
     pub nixpkgs_now: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
-    /// How old a host Nix cache entry may get before the hourly sweep evicts
-    /// it: `None` is `DEFAULT_NIX_CACHE_MAX_AGE`, `Some(ZERO)` turns the age
-    /// limit off (Go's zero and negative `NixCacheMaxAge`).
+    /// How old a host Nix cache entry may get before the hourly sweep evicts it: `None` is
+    /// `DEFAULT_NIX_CACHE_MAX_AGE`, `Some(ZERO)` turns the age limit off.
     pub nix_cache_max_age: Option<Duration>,
     /// The host Nix cache's size budget: `None` is
     /// `DEFAULT_NIX_CACHE_MAX_BYTES`, `Some(0)` turns it off.
@@ -408,8 +390,7 @@ pub struct Runner {
     pub(crate) repo_maps: RepoMapCache,
     /// Parked warm harness sessions (`warm_session.rs`).
     pub(crate) warm_sessions: Arc<WarmSessionPool>,
-    /// Passing per-command Tier 2 PR gate results across turns (Go
-    /// `prGateHist`).
+    /// Passing per-command Tier 2 PR gate results across turns.
     pub(crate) pr_gate_hist: PrGateCommandCache,
     /// Commit-keyed LRU cache of base code-graph indexes (`codegraph_worker.rs`).
     pub(crate) code_graph_cache: CodeGraphCache,
@@ -424,8 +405,8 @@ pub struct Runner {
     pub(crate) last_nix_lru_at: AtomicI64,
 }
 
-/// What a run's work needs to know about it (Go `runCtx`). The fields of
-/// unported files (`isolateGit`) come with them.
+/// What a run's work needs to know about it. The fields of unported files (`isolateGit`) come with
+/// them.
 #[derive(Clone)]
 pub struct RunCtx {
     pub run: Run,
@@ -440,14 +421,11 @@ pub struct RunCtx {
     pub chat_id: Uuid,
     pub streamer: Option<ChatDeltaStreamer>,
     pub skill_reads: Option<Arc<SkillReadTracker>>,
-    /// The turn's services and Docker API once the turn has started them
-    /// (Go `runCtx.turnEnv`).
+    /// The turn's services and Docker API once the turn has started them.
     pub turn_env: Option<Arc<TurnEnvironment>>,
-    /// Passing Tier 2 results of this turn's run_pr_gates, for its push
-    /// staging (Go `runCtx.prGateCache`).
+    /// Passing Tier 2 results of this turn's run_pr_gates, for its push staging.
     pub pr_gate_cache: Option<Arc<PrGateTier2Cache>>,
-    /// How many consecutive pr_gate_remediation turns end at this one (Go
-    /// `runCtx.remediationAttempt`).
+    /// How many consecutive pr_gate_remediation turns end at this one.
     pub remediation_attempt: i32,
 }
 
@@ -469,7 +447,7 @@ pub struct PendingRunEvent {
     pub payload: Vec<u8>,
 }
 
-/// Wakes the run loop without blocking (Go `signalNonBlocking`).
+/// Wakes the run loop without blocking.
 fn signal(tx: &mpsc::Sender<()>) {
     let _ = tx.try_send(());
 }
@@ -516,15 +494,14 @@ pub fn redact(s: &str, env: &HashMap<String, String>) -> String {
     s
 }
 
-/// The first 8 characters of a UUID, as Go's `id.String()[:8]`.
+/// The first 8 characters of a UUID.
 pub fn short_id(id: Uuid) -> String {
     let mut s = id.to_string();
     s.truncate(8);
     s
 }
 
-/// A ticker that skips the immediate first tick and delays after a stall,
-/// like Go's `time.Ticker`.
+/// A ticker that skips the immediate first tick and delays after a stall.
 fn ticker(period: Duration) -> tokio::time::Interval {
     let mut t = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1445,8 +1422,8 @@ impl Runner {
         .await;
     }
 
-    /// Runs a script in a directory of the workspace, returning its output
-    /// (stdout then stderr), exit code and any error (Go `execIn`).
+    /// Runs a script in a directory of the workspace, returning its output (stdout then stderr),
+    /// exit code and any error.
     pub async fn exec_in(
         &self,
         ctx: &Ctx,

@@ -1,7 +1,7 @@
-//! The Antigravity adapter against vectors dumped from the Go adapter
+//! The Antigravity adapter against golden vectors
 //! (testdata/agy_*.json): stream-json events and results line by line, and
-//! the invocations (argv, env, files) of representative turns, in Go's
-//! python mode and in native mode.
+//! the invocations (argv, env, files) of representative turns, in python
+//! mode and in native mode.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -36,7 +36,7 @@ fn result_json(r: &TurnResult) -> Value {
     })
 }
 
-/// As Go's encoding/json reads it back, so numbers compare by value.
+/// As a JSON round trip reads it back, so numbers compare by value.
 fn norm(v: Value) -> Value {
     serde_json::from_str(&v.to_string()).unwrap()
 }
@@ -160,8 +160,8 @@ fn cases() -> Vec<Case> {
             let w = &g["ws"];
             let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
             let mut spec = g["turn"]["spec"].clone();
-            // Go's test specs leave a scope's source empty, which only Go
-            // decodes; agy never reads it.
+            // The golden specs leave a scope's source empty, which the spec
+            // decoder rejects; agy never reads it.
             for sc in spec["scopes"].as_array_mut().into_iter().flatten() {
                 sc["source"] = json!("agent");
             }
@@ -263,7 +263,7 @@ fn invocations_match_go() {
 
 const BIN: &str = "/opt/vesper/bin/vesper-harness";
 
-/// Native mode is Go's invocation with the documented substitutions only:
+/// Native mode is the python-mode invocation with the documented substitutions only:
 /// the launcher and hook are `vesper-harness` subcommands and no `.py` file
 /// is written.
 #[test]

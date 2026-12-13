@@ -1,5 +1,4 @@
-//! Ports of the Go `prgates` tests the ported pieces cover
-//! (`prgates_test.go`, `skip_test.go`, `gate_storage_test.go`).
+//! Tests of the `prgates` pieces: policies, checks, skipping and gate storage.
 
 use super::config::*;
 use super::eval::*;

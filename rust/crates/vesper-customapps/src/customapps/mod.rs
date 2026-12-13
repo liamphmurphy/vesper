@@ -1,4 +1,5 @@
-//! Port of `server/internal/customapps`.
+//! Custom Apps: manifests, bundling, microVM and Nix runtimes, per-app SQLite,
+//! media relays, home feeds and the lifecycle service.
 
 pub mod bundler;
 pub mod bundler_vm;

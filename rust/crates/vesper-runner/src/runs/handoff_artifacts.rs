@@ -1,11 +1,11 @@
-//! Port of `server/internal/runs/handoff_artifacts.go`: what a fresh harness
+//! What a fresh harness
 //! segment gets about the chat besides its messages: the work its messages
 //! only point at (canvases and the prompts behind generated images).
 //!
-//! The pure half (`fencedBlocks`, `compactArtifacts`, `renderArtifacts`, and
-//! the `HandoffArtifact`, `HandoffContext` and `HandoffCanvas` types) was
-//! ported with `handoff.go` in [`handoff`](super::handoff). What is here is
-//! `loadHandoffContext` and `handoffCanvases`, which read the database.
+//! The pure half (fenced blocks, compact artifacts, rendered artifacts, and
+//! the `HandoffArtifact`, `HandoffContext` and `HandoffCanvas` types) lives
+//! in [`handoff`](super::handoff). What is here is
+//! `load_handoff_context` and the canvas loading, which read the database.
 
 use sqlx::PgConnection;
 use uuid::Uuid;

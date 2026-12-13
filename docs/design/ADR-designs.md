@@ -1,6 +1,7 @@
 # ADR: Designs: body schema, persistence, persona suggestions, rendering and export
 
 - **Status:** Proposed. Implementation tickets ([[LAZYAGENTS-146]] onwards) start once Liam approves it.
+- **Note:** This ADR records the original design. The implementation is now Rust (`rust/crates/vesper-design`, `rust/crates/client/vesper-client-scenes`) and Swift (`macos/`). The `web/` paths and the Node design worker below no longer exist.
 - **Ticket:** [[LAZYAGENTS-145]], the first ticket of the epic "Designs app: flows, diagrams and wireframes with personas"
 - **Mockups (approved):**
   - Home: `docs/design/designs-home.svg`
@@ -43,7 +44,7 @@ The hard constraints that Slides didn't have:
 
 | Option | Verdict |
 |---|---|
-| **A. Our own JSON tree (pages → nodes), stored as a new canvas kind `design`** | **Chosen.** Same reasoning as Slides §2. Stable ids give per-node review, merge, undo, comments and proposals. One validator in Go and one in TypeScript. Fits the canvas version and 409 machinery unchanged. |
+| **A. Our own JSON tree (pages → nodes), stored as a new canvas kind `design`** | **Chosen.** Same reasoning as Slides §2. Stable ids give per-node review, merge, undo, comments and proposals. One validator in Rust and one in Swift. Fits the canvas version and 409 machinery unchanged. |
 | B. SVG canvas (`kind=svg`, `data-vid` ops) | Rejected. It has no auto layout, components, connectors-as-relations or prototype links, and no text wrapping. |
 | C. Reuse the Slides deck schema with an "infinite slide" | Rejected. Slides' geometry is absolute and flat, with one group level. Auto layout, nesting, instances and connectors would turn it into a different schema anyway. We reuse its **text model** and **shape presets** instead (§3.4). |
 | D. tldraw / Excalidraw / Penpot engines | Rejected. Same as Slides: licence (tldraw is commercial), whiteboard-only semantics (Excalidraw), or a whole separate app (Penpot, MPL, Clojure). We'd still need our own schema for proposals, inspect and export. |
@@ -146,7 +147,7 @@ Asset      { mime: "image/png"|"image/jpeg", w, h, alt? }    // bytes in the blo
   - a component can't contain an instance of itself;
   - connectors join two non-connector nodes on the same page and never sit in a group;
   - links go to a top-level frame, and `after-delay` needs `delay_ms`. A link whose target no longer exists (a merge removed the frame) stays valid but **broken**: the Prototype tab flags it, Present and `design_flows` skip it ([[LAZYAGENTS-149]]). A target that exists but isn't a top-level frame is still refused.
-- **Shared test cases:** the Go and TS validators run the same table of invalid bodies (the §5.1 list, kept as `web/lib/designs/fixtures/invalid/*.json`).
+- **Shared test cases:** the Rust and Swift validators run the same table of invalid bodies (the §5.1 list, kept as `web/lib/designs/fixtures/invalid/*.json`).
 
 **Caps** (one constant each, in `rust/crates/vesper-knowledge/src/design`; `canvas.maxBodyFor(kind)` is the single place the body cap is applied):
 
@@ -348,10 +349,10 @@ design_proposals(id uuid PK, canvas_id → chat_canvases ON DELETE CASCADE, chat
   - `<DesignSvg>` (React): editor canvas, thumbnails, review, Present, and the Design card. Selection handles, pins, prototype wires and presence are overlays on top, not ops.
   - `toSvg(ops)` (string): SVG export, and the worker's input.
   - **The design worker:** `web/design-worker/` (`handler.ts` maps `POST /internal/designs/{render,layout,inspect,import}` onto `web/lib/designs/worker.ts`), a standalone Node process bundled to `dist/design-worker/server.mjs`.
-    - It's called by the Go API with `Authorization: Bearer $DESIGN_WORKER_TOKEN` (a new env var shared by api and the worker) at `DESIGN_WORKER_URL` (`vesper app` starts the worker on a free loopback port and points the API at it).
-    - It isn't routed publicly: the gateway's `/api`, `/events` and `/mcp` go to Go, and `/internal/*` is refused by middleware unless the token matches.
+    - It's called by the API with `Authorization: Bearer $DESIGN_WORKER_TOKEN` (a new env var shared by api and the worker) at `DESIGN_WORKER_URL` (`vesper app` starts the worker on a free loopback port and points the API at it).
+    - It isn't routed publicly: the gateway's `/api`, `/events` and `/mcp` go to the API, and `/internal/*` is refused by middleware unless the token matches.
     - The input is body JSON, a node id and a scale. The output is a PNG.
-    - Asset bytes are posted with the request as data URIs by Go, which owns the blob store. The worker has no database or storage access.
+    - Asset bytes are posted with the request as data URIs by the API, which owns the blob store. The worker has no database or storage access.
     - Resource limits: 4096 px longest edge, scale ≤ 3, at most 4 renders at a time (others get 503 and are retried), and a 10 s timeout.
     - `@resvg/resvg-js` is the one native module: `web/scripts/build-design-worker.mjs` leaves it external and copies it, with its platform binding, next to the bundle.
 - **Pan/zoom** (proven in §5.2):
@@ -575,7 +576,7 @@ The fixture's token snapshot hash equals the current `tokens.css` (`tokensInSync
 | Feature | Ticket |
 |---|---|
 | ADR, schema, fixture, PoC evidence | 1 [[LAZYAGENTS-145]] |
-| Migration (kind, app, settings, assets, proposals, frame links); Go validator + TS validator with shared cases; body cap; 409; CRUD/duplicate/settings/assets/proposal endpoints; OpenAPI | 2 [[LAZYAGENTS-146]] |
+| Migration (kind, app, settings, assets, proposals, frame links); Rust validator + Swift validator with shared cases; body cap; 409; CRUD/duplicate/settings/assets/proposal endpoints; OpenAPI | 2 [[LAZYAGENTS-146]] |
 | Apps entry; Home (starters, recent, filters); editor shell; `web/lib/designs` display list + `<DesignSvg>`; pan/zoom with culling; frames + presets; shapes; paths (vector pen); text in Inter; images; groups; auto layout + constraints; pages; layers; inspector Design tab; selection, multi-select and shortcuts; autosave, undo/redo, conflicts | 3 [[LAZYAGENTS-147]] |
 | `design_list/outline/read/render/patch/comments/comment/reply`; design worker (render, layout); `canvas_*` on designs; proposals; Review overlay; direct-edit switch; presence; selection context; activity kinds | 4 [[LAZYAGENTS-148]] |
 | `design_create`; + menu and `/design`; Design card; beside-chat panel with Pause; `design` scene | 5 [[LAZYAGENTS-151]] |
@@ -632,7 +633,7 @@ The fixture's token snapshot hash equals the current `tokens.css` (`tokensInSync
 - **Costs:**
   - A Node-side worker with a new internal hop and a shared secret (`DESIGN_WORKER_URL`, `DESIGN_WORKER_TOKEN`), and a native addon (`@resvg/resvg-js`) in the web image.
   - Inter files: ~3.3 MB of TTF on the server and ~0.9 MB of WOFF2 in the browser, cached.
-  - A second schema to keep in sync between Go and TS, guarded by the shared fixture and invalid cases.
+  - A second schema to keep in sync between Rust and Swift, guarded by the shared fixture and invalid cases.
   - A 2 MB body cap for this kind.
   - A migration a person must apply.
 - **Risks to watch:**

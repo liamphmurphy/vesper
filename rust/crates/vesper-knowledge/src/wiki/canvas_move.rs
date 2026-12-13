@@ -1,5 +1,4 @@
-//! Port of `server/internal/wiki/canvas_move.go`: "Save to Knowledge" for a
-//! text canvas in an ordinary chat.
+//! "Save to Knowledge" for a text canvas in an ordinary chat.
 //!
 //! The chat session read is cut down to the two columns used (`id`,
 //! `created_by`), and the canvas queries are written inline.

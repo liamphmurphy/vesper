@@ -1,5 +1,3 @@
-//! Port of `server/internal/artifacts/review_snapshot.go`.
-//!
 //! A review snapshot is the PNG a person saw when they reviewed a mockup
 //! version. Runs get it beside the SVG, so an agent builds from exactly the
 //! picture that was approved rather than its own reading of the source.
@@ -54,7 +52,7 @@ pub fn decode_review_snapshot(
     if png_base64.len() / 4 * 3 > MAX_REVIEW_SNAPSHOT_BYTES + 3 {
         return Err(too_big());
     }
-    // Go's decoder skips line breaks.
+    // The decoder must skip line breaks.
     let compact: String = png_base64
         .chars()
         .filter(|c| *c != '\r' && *c != '\n')

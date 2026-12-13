@@ -1,5 +1,4 @@
 //! Video matting backends (`VisionMatter` on macOS, `FFmpegChromaMatter` fallback).
-//! Ported from `server/internal/media/looppack/matter.go`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

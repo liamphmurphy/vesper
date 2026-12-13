@@ -1,4 +1,4 @@
-//! Owner password sign-in: `server/internal/httpapi/owner_signin.go`.
+//! Owner password sign-in.
 //!
 //! - `GET  /api/v1/auth/status`   → [`AuthStatus`]
 //! - `POST /api/v1/auth/setup`    [`AuthCredentials`] → [`AuthStatus`]
@@ -20,7 +20,7 @@ pub const AUTH_PASSWORD_PATH: &str = "/api/v1/auth/password";
 /// Exchanges owner credentials directly for a revocable `vcd_` device token.
 pub const AUTH_DEVICE_TOKEN_PATH: &str = "/api/v1/auth/device-token";
 
-/// Password length bounds, in Unicode scalar values (Go counts runes).
+/// Password length bounds, in Unicode scalar values (runes, not bytes).
 pub const MIN_PASSWORD_LEN: usize = 8;
 pub const MAX_PASSWORD_LEN: usize = 256;
 /// Largest request body the auth routes read.
@@ -31,21 +31,20 @@ pub const FIELD_LOGIN: &str = "login";
 /// `ErrorBody.field` for an invalid password.
 pub const FIELD_PASSWORD: &str = "password";
 
-/// Sign-in state (`authStatus` in Go).
+/// Sign-in state.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AuthStatus {
     pub claimed: bool,
     pub password_set: bool,
     pub signed_in: bool,
-    /// The owner's username, sent only to a signed-in caller. Go's
-    /// `omitempty` on a string: empty means absent.
+    /// The owner's username, sent only to a signed-in caller.
+    /// Empty means absent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub login: String,
 }
 
-/// Username and password (`authCredentials` in Go). Missing fields decode as
-/// empty strings, as Go's decoder leaves them, so validation (not decoding)
-/// rejects them.
+/// Username and password. Missing fields decode as empty strings, so
+/// validation (not decoding) rejects them.
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AuthCredentials {
     #[serde(default)]

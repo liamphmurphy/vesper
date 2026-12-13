@@ -1,7 +1,6 @@
 //! The Heartbeat Digest: aggregates actionable signals (Needs You, mail, PR
 //! reviews, FSRS cards, calendar), scores their urgency and interrupts the
-//! person only past a threshold and outside quiet hours. Port of
-//! `server/internal/heartbeat/service.go`.
+//! person only past a threshold and outside quiet hours.
 
 mod quiet;
 mod service;
@@ -14,7 +13,7 @@ use uuid::Uuid;
 pub use service::{Clock, Notifier, Service};
 
 /// How the Heartbeat Digest aggregates signals and decides whether urgency is
-/// high enough to interrupt the person. Missing JSON fields take Go's zero
+/// high enough to interrupt the person. Missing JSON fields take their zero
 /// values.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,7 +35,7 @@ pub struct Config {
 }
 
 impl Default for Config {
-    /// Go's zero `Config` (not [`Config::defaults`]).
+    /// The zero `Config` (not [`Config::defaults`]).
     fn default() -> Self {
         Self {
             workspace_id: Uuid::nil(),
@@ -58,7 +57,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Sensible low-noise defaults (Go's `DefaultConfig`).
+    /// Sensible low-noise defaults.
     pub fn defaults(workspace_id: Uuid) -> Self {
         Self {
             workspace_id,
@@ -79,7 +78,7 @@ impl Config {
     }
 }
 
-/// Go's zero `time.Time`, which a config not yet saved reports.
+/// The zero time, which a config not yet saved reports.
 fn go_zero_time() -> DateTime<Utc> {
     NaiveDate::from_ymd_opt(1, 1, 1)
         .and_then(|d| d.and_hms_opt(0, 0, 0))
@@ -115,7 +114,7 @@ pub struct Digest {
     pub created_at: DateTime<Utc>,
 }
 
-/// A bounded 0–100 composite urgency score (capped above only, as in Go)
+/// A bounded 0–100 composite urgency score (capped above only)
 /// and a concise human summary of `signals`.
 pub fn score_signals(signals: &[Signal]) -> (i32, String) {
     if signals.is_empty() {

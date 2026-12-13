@@ -1,6 +1,6 @@
 //! Chat attachments (LAZYAGENTS-72): files a person uploads in the assistant
 //! conversation. The extension decides the stored type; the bytes must
-//! agree. Port of `server/internal/runs/attachments.go`.
+//! agree.
 
 use uuid::Uuid;
 use vesper_core::error::AppError;
@@ -18,12 +18,10 @@ pub const MAX_CHAT_ATTACHMENT_STORAGE_BYTES: i64 = 500 << 20;
 /// workspace, separately from their uploads.
 pub const MAX_GENERATED_IMAGE_STORAGE_BYTES: i64 = 1 << 30;
 
-/// The stored content type of a zip upload (Go `ChatAttachmentZipType`,
-/// `zip_attachment.go`, not otherwise ported yet).
+/// The stored content type of a zip upload.
 pub const CHAT_ATTACHMENT_ZIP_TYPE: &str = "application/zip";
 
-/// Whether `name` has the `.zip` extension (Go `IsZipName`,
-/// `zip_attachment.go`).
+/// Whether `name` has the `.zip` extension.
 pub fn is_zip_name(name: &str) -> bool {
     go_ext(name).eq_ignore_ascii_case(".zip")
 }
@@ -88,7 +86,7 @@ pub fn chat_attachment_name(name: &str) -> String {
     name
 }
 
-/// Go's `path.Base`.
+/// The last element of a slash path, with trailing slashes removed.
 fn go_base(path: &str) -> &str {
     if path.is_empty() {
         return ".";
@@ -183,14 +181,14 @@ fn is_text(head: &[u8]) -> bool {
     false
 }
 
-/// Go's `utf8.FullRune`: whether `p` begins with a full UTF-8 encoding of a
+/// Whether `p` begins with a full UTF-8 encoding of a
 /// character. An invalid encoding counts as full (it decodes as one error
 /// character).
 fn full_rune(p: &[u8]) -> bool {
     let Some(&b0) = p.first() else {
         return false;
     };
-    // (encoded length, accepted range of the second byte) per Go's tables.
+    // (encoded length, accepted range of the second byte).
     let (size, lo, hi) = match b0 {
         0x00..=0x7f | 0x80..=0xc1 | 0xf5..=0xff => return true,
         0xc2..=0xdf => (2, 0x80, 0xbf),

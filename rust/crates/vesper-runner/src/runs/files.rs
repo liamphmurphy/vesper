@@ -3,12 +3,11 @@
 //! runs, renders or unpacks them. Downloads are attachments, a zip is only
 //! listed (its central directory is read, no entry is extracted), and
 //! executables and disk images are refused so the Library can't be used to
-//! pass one along. Port of `server/internal/runs/files.go`.
+//! pass one along.
 //!
-//! Go leans on its standard library here (`net/http.DetectContentType`,
-//! `mime.TypeByExtension`, `archive/zip`, `encoding/csv`); the crate has no
-//! equivalents, so the parts used are ported privately below, each naming
-//! its Go source.
+//! Content sniffing, MIME lookup by extension, zip directory reading and CSV
+//! parsing are implemented privately below, since the crate has no
+//! equivalent dependencies.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -110,7 +109,7 @@ fn known_file_type(ext: &str) -> Option<&'static str> {
     })
 }
 
-/// Go's `path.Ext`: the suffix from the final element's last dot, or "".
+/// The suffix from the final path element's last dot, or "".
 pub(crate) fn go_ext(name: &str) -> &str {
     for (i, b) in name.bytes().enumerate().rev() {
         match b {
@@ -210,7 +209,7 @@ fn preview_kind(name: &str, head: &[u8]) -> &'static str {
 
 /// Describes the file in `r` (`size` bytes). It reads at most a megabyte of
 /// text, streams a table to count its rows, and for a zip reads only the
-/// directory. (Go takes an `io.ReaderAt`; a seekable reader stands in.)
+/// directory.
 pub fn build_file_preview<R: Read + Seek>(
     name: &str,
     r: &mut R,
@@ -328,8 +327,8 @@ fn table_preview<R: BufRead>(name: &str, r: R) -> io::Result<FilePreview> {
     Ok(out)
 }
 
-/// Go's `encoding/csv.Reader` with `LazyQuotes`, `FieldsPerRecord = -1` and
-/// no comment character: the only settings `tablePreview` uses. With lazy
+/// A CSV reader with lazy quotes, a variable number of fields per record and
+/// no comment character: the only settings the table preview uses. With lazy
 /// quotes a record can't be malformed, so only I/O errors are returned.
 struct CsvReader<R> {
     r: R,
@@ -338,7 +337,7 @@ struct CsvReader<R> {
 
 impl<R: BufRead> CsvReader<R> {
     /// One line, `\r\n` normalized to `\n` and a trailing `\r` dropped at
-    /// end of file (Go `readLine`); empty at end of file.
+    /// end of file; empty at end of file.
     fn read_line(&mut self) -> io::Result<Vec<u8>> {
         let mut line = Vec::new();
         self.r.read_until(b'\n', &mut line)?;
@@ -353,7 +352,7 @@ impl<R: BufRead> CsvReader<R> {
         Ok(line)
     }
 
-    /// The next record, or `None` at end of file (Go `readRecord`).
+    /// The next record, or `None` at end of file.
     fn read_record(&mut self) -> io::Result<Option<Vec<String>>> {
         // Skip empty lines.
         let mut line = loop {
@@ -461,7 +460,7 @@ struct ZipFile {
 }
 
 impl ZipFile {
-    /// Go's `FileInfo().IsDir()`: a trailing slash, or directory mode bits
+    /// Whether this is a directory: a trailing slash, or directory mode bits
     /// for archives made on Unix, macOS or DOS/Windows.
     fn is_dir(&self) -> bool {
         if self.name.ends_with('/') {
@@ -477,8 +476,7 @@ impl ZipFile {
 
 const DIRECTORY_END_LEN: usize = 22;
 
-/// The central directory, the way Go's `zip.NewReader` reads it: `None` for
-/// anything it would reject as malformed (`archive/zip/reader.go`).
+/// The zip central directory: `None` for anything malformed.
 fn zip_directory<R: Read + Seek>(r: &mut R, size: u64) -> io::Result<Option<Vec<ZipFile>>> {
     // readDirectoryEnd: the end record is in the last 1 KiB, or 65 KiB.
     let mut found = None;
@@ -508,7 +506,7 @@ fn zip_directory<R: Read + Seek>(r: &mut R, size: u64) -> io::Result<Option<Vec<
         return Ok(None);
     }
     if records == 0xffff || dir_size == 0xffff || dir_offset == 0xffff_ffff {
-        // zip64 (Go findDirectory64End, readDirectory64End): a missing or
+        // zip64 (find and read the 64-bit directory end): a missing or
         // foreign locator leaves the 32-bit values in place.
         if let Some(loc_offset) = end_offset.checked_sub(20) {
             let mut loc = [0u8; 20];
@@ -564,18 +562,18 @@ fn zip_directory<R: Read + Seek>(r: &mut R, size: u64) -> io::Result<Option<Vec<
         match read_directory_header(&mut dir)? {
             Header::File(f) => files.push(f),
             Header::Bad => break,
-            // Go returns io.EOF from NewReader: the archive is unreadable.
+            // The archive is unreadable.
             Header::Eof => return Ok(None),
         }
     }
-    // Only the low 16 bits of the count are compared, as in Go.
+    // Only the low 16 bits of the count are compared.
     if files.len() as u16 != records as u16 {
         return Ok(None);
     }
     Ok(Some(files))
 }
 
-/// Go's `findSignatureInBlock`.
+/// Finds the end-of-directory signature in a block.
 fn find_signature_in_block(b: &[u8]) -> Option<usize> {
     if b.len() < DIRECTORY_END_LEN {
         return None;
@@ -595,11 +593,11 @@ enum Header {
     File(ZipFile),
     /// `ErrFormat` or an unexpected end: the directory stops here.
     Bad,
-    /// Nothing left to read (Go `io.EOF`), which fails the whole reader.
+    /// Nothing left to read, which fails the whole reader.
     Eof,
 }
 
-/// Go's `readDirectoryHeader`, keeping the fields the preview uses.
+/// Reads a directory header, keeping the fields the preview uses.
 fn read_directory_header<R: Read>(r: &mut R) -> io::Result<Header> {
     let mut hdr = [0u8; 46];
     match read_full(r, &mut hdr)? {
@@ -675,8 +673,7 @@ fn read_directory_header<R: Read>(r: &mut R) -> io::Result<Header> {
     }))
 }
 
-/// How much of a buffer [`read_full`] filled (Go `io.ReadFull`'s nil,
-/// `ErrUnexpectedEOF` and `EOF`).
+/// How much of a buffer [`read_full`] filled (all, some, or none of it).
 enum Full {
     Yes,
     Short,
@@ -696,7 +693,7 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<Full> {
     Ok(Full::Yes)
 }
 
-/// Little-endian reads over a slice the caller has sized (Go `readBuf`).
+/// Little-endian reads over a slice the caller has sized.
 struct ZipBuf<'a>(&'a [u8]);
 
 impl ZipBuf<'_> {
@@ -764,7 +761,7 @@ pub fn export_key(ws: Uuid, user: Uuid, source: Uuid, data: &[u8]) -> String {
     )
 }
 
-/// A letter or decimal digit (Go `unicode.IsLetter || unicode.IsDigit`).
+/// A letter or decimal digit.
 #[allow(clippy::expect_used)]
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{Nd}]").expect("static regex"));
@@ -784,7 +781,7 @@ pub fn count_of(n: usize, noun: &str) -> String {
     plural(n, noun)
 }
 
-// ---- Go's net/http.DetectContentType (net/http/sniff.go) ----
+// ---- Content sniffing ----
 
 enum Sig {
     Html(&'static [u8]),
@@ -960,7 +957,7 @@ impl Sig {
     }
 }
 
-/// Go's `http.DetectContentType`: the WHATWG sniffing algorithm over at most
+/// Detects the content type: the WHATWG sniffing algorithm over at most
 /// the first 512 bytes, falling back to `application/octet-stream`.
 pub fn detect_content_type(data: &[u8]) -> &'static str {
     let data = &data[..data.len().min(512)];
@@ -974,9 +971,9 @@ pub fn detect_content_type(data: &[u8]) -> &'static str {
         .unwrap_or("application/octet-stream")
 }
 
-// ---- Go's mime.TypeByExtension (mime/type.go, mime/type_unix.go) ----
+// ---- MIME type by extension ----
 
-/// Go's built-in table, before the system's files are read.
+/// The built-in table, before the system's files are read.
 const BUILTIN_MIME_TYPES: &[(&str, &str)] = &[
     (".avif", "image/avif"),
     (".css", "text/css; charset=utf-8"),
@@ -1011,7 +1008,7 @@ struct MimeTable {
 }
 
 impl MimeTable {
-    /// Go's `setExtensionType`: a text type without a charset gets UTF-8.
+    /// Sets an extension's type: a text type without a charset gets UTF-8.
     fn set(&mut self, ext: &str, mime: &str) {
         let mut mime = mime.to_owned();
         if mime.starts_with("text/") && !mime.to_lowercase().contains("charset=") {
@@ -1021,7 +1018,7 @@ impl MimeTable {
         self.lower.insert(ext.to_lowercase(), mime);
     }
 
-    /// Go's `loadMimeGlobsFile`; false when the file can't be read.
+    /// Loads a MIME globs file; false when the file can't be read.
     fn load_globs(&mut self, path: &str) -> bool {
         let Ok(text) = std::fs::read_to_string(path) else {
             return false;
@@ -1046,7 +1043,7 @@ impl MimeTable {
         true
     }
 
-    /// Go's `loadMimeFile`: later entries override earlier ones.
+    /// Loads a MIME types file: later entries override earlier ones.
     fn load_types(&mut self, path: &str) {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
@@ -1080,7 +1077,7 @@ static MIME_TABLE: LazyLock<MimeTable> = LazyLock::new(|| {
     t
 });
 
-/// Go's `mime.TypeByExtension`, including the host's MIME database: "" when
+/// The MIME type for an extension, including the host's MIME database: "" when
 /// the extension is unknown.
 pub fn type_by_extension(ext: &str) -> String {
     let t = &*MIME_TABLE;

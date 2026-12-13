@@ -1,6 +1,5 @@
-//! Identity crypto, ported from `server/internal/auth`: password hashing
-//! (`password.go`), the browser-session secret helpers (`browser.go`) and
-//! the person's email-address rules (`emails.go`).
+//! Identity crypto: password hashing, the browser-session secret helpers and
+//! the person's email-address rules.
 //!
 //! The sign-in code and session queries themselves (`NewSignInCode`,
 //! `RedeemSignInCode`, `NewSession`, `ValidSession`, `RevokeOtherSessions`)
@@ -32,7 +31,7 @@ pub const SIGN_IN_CODE_TTL: Duration = Duration::from_secs(15 * 60);
 /// How long a browser stays signed in.
 pub const SESSION_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-// OWASP-recommended argon2id parameters (m=19MiB, t=2, p=1), as in Go.
+// OWASP-recommended argon2id parameters (m=19MiB, t=2, p=1).
 const ARGON_TIME: u32 = 2;
 const ARGON_MEMORY: u32 = 19 * 1024;
 const ARGON_THREADS: u32 = 1;
@@ -41,8 +40,8 @@ const SALT_LEN: usize = 16;
 /// Argon2 version 1.3, written as `v=19` in PHC strings.
 const ARGON_VERSION: u32 = 0x13;
 
-/// Go's `base64.RawStdEncoding` decoder: no padding, non-zero trailing bits
-/// tolerated.
+/// A base64 decoder for the raw standard alphabet: no padding, non-zero trailing
+/// bits tolerated.
 const GO_RAW_STD_BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new()
@@ -62,7 +61,7 @@ pub enum AuthError {
 }
 
 /// Returns a PHC-format argon2id hash
-/// (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<key>`), the same format Go writes.
+/// (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<key>`).
 pub fn hash_password(password: &str) -> Result<String, AuthError> {
     let mut salt = [0u8; SALT_LEN];
     SysRng.try_fill_bytes(&mut salt)?;
@@ -82,15 +81,14 @@ pub fn hash_password(password: &str) -> Result<String, AuthError> {
     ))
 }
 
-/// Reports whether `password` matches a hash from [`hash_password`] (or Go's
-/// `HashPassword`). The comparison is constant-time.
+/// Reports whether `password` matches a hash from [`hash_password`]. The
+/// comparison is constant-time.
 ///
-/// Parsing follows Go's `fmt.Sscanf`: leading spaces before a number and a
-/// `+` on the version are accepted, and text after the last number in a
-/// field is ignored. Parameters Go would panic on (zero time or threads, an
-/// empty key) and ones the argon2 crate refuses (a salt under 8 bytes, a key
-/// under 4 bytes, memory under 8 KiB per thread, which Go silently raises)
-/// are [`AuthError::BadHash`]. Hashes this package writes never hit those.
+/// Parsing is `sscanf`-like: leading spaces before a number and a `+` on the
+/// version are accepted, and text after the last number in a field is ignored.
+/// Parameters that can't work (zero time or threads, an empty key) and ones the
+/// argon2 crate refuses (a salt under 8 bytes, a key under 4 bytes, memory
+/// under 8 KiB per thread) are [`AuthError::BadHash`]. Hashes this package writes never hit those.
 pub fn check_password(hash: &str, password: &str) -> Result<bool, AuthError> {
     let parts: Vec<&str> = hash.split('$').collect();
     if parts.len() != 6 || parts[1] != "argon2id" {
@@ -119,7 +117,7 @@ pub fn check_password(hash: &str, password: &str) -> Result<bool, AuthError> {
     Ok(constant_time_eq(&got, &want))
 }
 
-/// Parses `m=%d,t=%d,p=%d` with Go's types (uint32, uint32, uint8).
+/// Parses `m=%d,t=%d,p=%d` as (u32, u32, u8).
 fn parse_params(field: &str) -> Option<(u32, u32, u8)> {
     let (scan, m) = Scan::new(field).literal("m=")?.uint()?;
     let (scan, t) = scan.literal(",t=")?.uint()?;
@@ -131,7 +129,7 @@ fn parse_params(field: &str) -> Option<(u32, u32, u8)> {
     ))
 }
 
-/// The subset of Go's `fmt.Sscanf` that `CheckPassword`'s formats use:
+/// The subset of `sscanf` that the hash formats use:
 /// literals match exactly, `%d` skips leading spaces, and whatever follows
 /// the last verb is ignored.
 #[derive(Clone, Copy)]
@@ -151,7 +149,7 @@ impl<'a> Scan<'a> {
         s.split_at(end)
     }
 
-    /// A signed decimal (Go `%d` into an int).
+    /// A signed decimal.
     fn int(self) -> Option<(Self, i64)> {
         let s = self.0.trim_start_matches(' ');
         let (neg, s) = match s.as_bytes().first() {
@@ -164,7 +162,7 @@ impl<'a> Scan<'a> {
         Some((Self(rest), if neg { -n } else { n }))
     }
 
-    /// An unsigned decimal (Go `%d` into a uint; no sign accepted).
+    /// An unsigned decimal.
     fn uint(self) -> Option<(Self, u64)> {
         let (num, rest) = Self::digits(self.0.trim_start_matches(' '));
         Some((Self(rest), num.parse().ok()?))
@@ -190,8 +188,7 @@ fn argon2id(
     Ok(out)
 }
 
-/// Compares two byte strings in time that depends only on their lengths
-/// (Go `subtle.ConstantTimeCompare`).
+/// Compares two byte strings in time that depends only on their lengths.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -286,8 +283,8 @@ pub fn normalize_emails(input: &[String]) -> Result<Vec<String>, AppError> {
     Ok(out)
 }
 
-/// Reports whether Go's `mail.ParseAddress(s)` would succeed with an
-/// `Address` equal to `s` and no display name. That holds exactly for an
+/// Reports whether `s` parses as a single address, equal to `s`, with no display
+/// name. That holds exactly for an
 /// RFC 5322 dot-atom local part, `@`, and a dot-atom domain or an IP
 /// domain-literal, with nothing around them: quoted local parts come back
 /// unquoted, and comments or angle brackets add text, so neither round-trips.
@@ -310,7 +307,7 @@ fn is_dot_atom(s: &str) -> bool {
             .all(|atom| !atom.is_empty() && atom.chars().all(is_atext))
 }
 
-/// RFC 5322 atext as Go's `net/mail` defines it (multi-byte runes allowed,
+/// RFC 5322 atext (multi-byte runes allowed,
 /// per RFC 6532).
 fn is_atext(c: char) -> bool {
     !matches!(
@@ -327,7 +324,7 @@ fn is_vchar(c: char) -> bool {
     ('!'..='~').contains(&c) || !c.is_ascii()
 }
 
-/// Go's `strings.EqualFold`, compared rune by rune under simple case folding.
+/// Case-insensitive equality, compared rune by rune under simple case folding.
 fn equal_fold(a: &str, b: &str) -> bool {
     fn fold(c: char) -> char {
         let mut lower = c.to_lowercase();
@@ -344,7 +341,7 @@ fn equal_fold(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Written by Go's `auth.HashPassword("correct horse battery staple")`.
+    /// A hash of "correct horse battery staple" written by a previous implementation.
     const GO_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$FfA+ABJjmNnoBmARr5FH9Q$mNO67LEY8Rkj1XmoMHzZFN9M/wCKh/6rzh08kzPCcmM";
 
     #[test]
@@ -367,7 +364,7 @@ mod tests {
 
     #[test]
     fn malformed_hashes_match_go() {
-        // Each case was run through Go's CheckPassword with password "x".
+        // Each case was checked against an independent implementation with password "x".
         let mismatch = [
             "$argon2id$v=19junk$m=8,t=1,p=1$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAA",
             "$argon2id$v=+19$m=8,t=1,p=1junk$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAA",
@@ -385,7 +382,7 @@ mod tests {
             "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHRzYWx0=$AAAAAAAAAAAAAAAAAAAAAA",
             "$argon2id$v=19$m=-8,t=1,p=1$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAA",
             "$argon2id$v=19$t=1,m=8,p=1$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAA",
-            // Go panics on these; Rust refuses them.
+            // Parameters that can't work are refused.
             "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$",
             "$argon2id$v=19$m=8,t=0,p=1$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAA",
         ];

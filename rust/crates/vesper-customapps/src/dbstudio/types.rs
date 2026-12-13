@@ -1,5 +1,4 @@
-//! Wire types and constants for Native Database Studio, ported from
-//! `server/internal/dbstudio/types.go`.
+//! Wire types and constants for Native Database Studio.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-// MARK: - Push Request Placement (`web/lib/code-review.ts` placePushRequests)
+// MARK: - Push Request Placement
 
 /// What placement needs from a push request.
 public protocol ChatPlaceablePush {

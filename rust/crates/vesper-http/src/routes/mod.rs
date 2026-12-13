@@ -1,7 +1,7 @@
 //! Domain route modules for Phase 3a of `vesper-http`.
 //!
-//! Each module owns a disjoint group of Go `server/internal/httpapi/*.go`
-//! files so parallel helpers can implement them without merge conflicts.
+//! Each module owns a disjoint group of
+//! routes so parallel helpers can implement them without merge conflicts.
 
 pub mod auth_profiles;
 pub mod canvas_actions;

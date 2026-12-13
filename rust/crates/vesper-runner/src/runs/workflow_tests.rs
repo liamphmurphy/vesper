@@ -1,5 +1,4 @@
-//! Tests of `workflow.go` (the Go suite has none of its own beyond
-//! `workflow_graph_test.go`): authoring, proposals, running a graph through
+//! Tests of `workflow.rs`: authoring, proposals, running a graph through
 //! gates, checks and outputs, with stand-ins for the unported services.
 
 use std::sync::{Arc, Mutex};

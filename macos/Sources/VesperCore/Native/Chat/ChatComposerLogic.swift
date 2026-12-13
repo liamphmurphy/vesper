@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-// MARK: - Slash Commands (`web/lib/chat-commands.ts`)
+// MARK: - Slash Commands
 
 public typealias ChatSlashCommand = CcChatSlashCommand
 
@@ -53,7 +53,7 @@ public enum ChatSlashCommandLogic {
         ccChatComposerLiteralBody(text: text)
     }
 
-    /// Single-line `/command [arg]` parser matching `web/lib/chat-commands.ts`.
+    /// Single-line `/command [arg]` parser.
     public static func parseCommand(_ text: String) -> ChatParsedCommand? {
         ccChatComposerParseCommand(text: text)
     }
@@ -143,7 +143,7 @@ public enum ChatMentionLogic {
     }
 }
 
-// MARK: - Attachment Queue & Validation (`web/lib/attachments.ts`)
+// MARK: - Attachment Queue & Validation
 
 public enum ChatAttachmentRules {
     public static let maxBytes = 25 * 1024 * 1024

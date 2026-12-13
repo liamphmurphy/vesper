@@ -1,8 +1,7 @@
-//! A persona's PR quality gate policy: a partial port of
-//! `server/internal/prgates/policy.go`, just the `Policy` type with its JSON
+//! A persona's PR quality gate policy: just the `Policy` type with its JSON
 //! shape, presets and `Normalize`, which personas run before storing a policy
 //! (`MarshalJSONBytes`). The gate catalog, evaluators, repo configuration and
-//! prompt rendering stay in Go until `prgates` itself is ported.
+//! prompt rendering live in `prgates`.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -46,7 +45,7 @@ pub const VALID_PRESETS: [&str; 5] = [
     PRESET_CUSTOM,
 ];
 
-/// The number of check-listable gates (Go `TotalGates`).
+/// The number of check-listable gates.
 pub const TOTAL_GATES: usize = 10;
 
 fn is_false(v: &bool) -> bool {
@@ -57,8 +56,8 @@ fn is_zero(v: &i64) -> bool {
     *v == 0
 }
 
-/// A persona's check-listable PR quality gate configuration (Go
-/// `prgates.Policy`). Fields serialize in Go's order with Go's `omitempty`.
+/// A persona's check-listable PR quality gate configuration. Fields serialize in a fixed order and
+/// omit empty values.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Policy {
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -121,7 +120,7 @@ fn default_sections() -> Vec<String> {
         .collect()
 }
 
-/// The canonical policy for a named preset (Go `PresetPolicy`); unknown
+/// The canonical policy for a named preset; unknown
 /// names give the Off policy.
 pub fn preset_policy(preset: &str) -> Policy {
     let base = Policy {
@@ -179,10 +178,10 @@ pub fn preset_policy(preset: &str) -> Policy {
     }
 }
 
-/// Go's `UnmarshalJSON`: when a built-in preset (fast, standard, strict) is
+/// Custom deserialization: when a built-in preset (fast, standard, strict) is
 /// named alongside a subset of fields, the preset is expanded first and only
-/// the keys present in the JSON are overlaid. Keys match case-insensitively,
-/// as `encoding/json` does; a `null` clears a pointer or slice field and
+/// the keys present in the JSON are overlaid. Keys match case-insensitively;
+/// a `null` clears a pointer or slice field and
 /// leaves any other field alone.
 impl<'de> Deserialize<'de> for Policy {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -286,7 +285,7 @@ impl Policy {
             None => {}
             Some(Value::Null) => self.required_sections.clear(),
             Some(Value::Array(items)) => {
-                // Go decodes a JSON null element of a []string as "".
+                // A JSON null element of a string list decodes as "".
                 self.required_sections = items
                     .iter()
                     .map(|v| match v {
@@ -309,8 +308,7 @@ impl Policy {
         Ok(())
     }
 
-    /// Normalizes and marshals the policy for the `pr_gates` jsonb column
-    /// (Go `MarshalJSONBytes`).
+    /// Normalizes and marshals the policy for the `pr_gates` jsonb column.
     pub fn marshal_json_value(&self) -> Result<Value, AppError> {
         let mut p = self.clone();
         p.normalize()?;
@@ -318,7 +316,7 @@ impl Policy {
     }
 
     /// Fills defaults, validates bounds and reconciles `preset` with the
-    /// enabled checkboxes (Go `Normalize`).
+    /// enabled checkboxes.
     pub fn normalize(&mut self) -> Result<(), AppError> {
         self.run_mode = self.run_mode.trim().to_lowercase();
         if !self.run_mode.is_empty()
@@ -690,9 +688,9 @@ impl Policy {
     }
 }
 
-/// Decodes a stored policy (Go `ParsePolicy`): the Off policy for empty,
+/// Decodes a stored policy: the Off policy for empty,
 /// `{}`, `null` or undecodable input; otherwise normalized, ignoring a
-/// normalization error as Go does.
+/// normalization error.
 pub fn parse_policy(raw: &Value) -> Policy {
     match raw {
         Value::Null => return preset_policy(PRESET_OFF),
@@ -722,8 +720,7 @@ fn bound(v: &mut i64, default: i64, min: i64, max: i64, field: &str) -> Result<(
     Ok(())
 }
 
-/// Go's `strings.EqualFold` (simple Unicode case folding, approximated by
-/// lower-casing both sides).
+/// Case-insensitive equality (approximated by lower-casing both sides).
 fn eq_fold(a: &str, b: &str) -> bool {
     a == b || a.to_lowercase() == b.to_lowercase()
 }
@@ -732,7 +729,7 @@ fn eq_fold(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
-    // Ported from prgates_test.go TestPolicyPresetsAndNormalize.
+    // Presets and normalization.
     #[test]
     fn personas_prgates_presets_and_normalize() {
         let off = preset_policy(PRESET_OFF);
@@ -809,8 +806,8 @@ mod tests {
         }
     }
 
-    // Ported from the policy half of prgates_test.go
-    // TestAutoRemediationPolicyAndPrompt (PromptMarkdown isn't ported).
+    // The policy half of the auto-remediation tests (prompt rendering isn't
+    // covered here).
     #[test]
     fn personas_prgates_auto_remediation_policy() {
         let legacy: Value = serde_json::from_str(

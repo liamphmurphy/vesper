@@ -1,7 +1,7 @@
 //! Slide deck schema, built-in themes, color/paint/font resolution, layout placeholders,
 //! relayout, slide title extraction, and WCAG contrast checks.
 //!
-//! Parity with `server/internal/deck` and `macos/Sources/VesperCore/Native/Slides/SlideSchemaAndGeometry.swift`.
+//! Kept in step with `macos/Sources/VesperCore/Native/Slides/SlideSchemaAndGeometry.swift`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};

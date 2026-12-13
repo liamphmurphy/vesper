@@ -1,7 +1,6 @@
-//! Query port for the semantic package: the sqlc-generated Go in
-//! `server/internal/store/semantic.sql.go` and `memory_insights.sql.go`,
-//! copied as runtime sqlx queries with columns expanded. Rows that are not a
-//! whole table (sqlc's per-query `...Row` types) are declared here.
+//! Query port for the semantic package: runtime sqlx queries with columns
+//! expanded. Rows that are not a whole table (per-query `...Row` types) are
+//! declared here.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -19,7 +18,7 @@ const EMBEDDING_COLUMNS: &str = "workspace_id, source_kind, source_id, chunk_ind
 
 const INSIGHT_COLUMNS: &str = "id, workspace_id, user_id, persona_id, kind, status, fingerprint, title, summary, detail, source_refs, confidence, created_at, updated_at, resolved_at";
 
-/// Go `store.UpsertSemanticEmbeddingParams`.
+/// Parameters for upserting a semantic embedding.
 #[derive(Debug, Clone)]
 pub(crate) struct UpsertEmbedding {
     pub workspace_id: Uuid,
@@ -89,7 +88,7 @@ pub(crate) struct SourceChatMessage {
     pub seq: i64,
     pub role: String,
     pub body_md: String,
-    #[allow(dead_code)] // selected for parity with the Go row; ordering is by seq
+    #[allow(dead_code)] // selected with the row; ordering is by seq
     pub created_at: DateTime<Utc>,
 }
 
@@ -97,7 +96,7 @@ pub(crate) struct SourceChatMessage {
 pub(crate) struct SourceLibraryItem {
     pub id: Uuid,
     pub user_id: Uuid,
-    #[allow(dead_code)] // part of the Go row; the SQL filters on it
+    #[allow(dead_code)] // part of the row; the SQL filters on it
     pub kind: String,
     pub title: String,
     pub filename: String,
@@ -175,7 +174,7 @@ pub(crate) struct SourceSheet {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Go `ListWorkspaceLiveMemoriesForLivingRow`.
+/// A workspace's live memory, as the Living Memory engine reads it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct LiveMemory {
     pub id: Uuid,
@@ -191,7 +190,7 @@ pub(crate) struct LiveMemory {
     pub recall_count: i32,
 }
 
-/// Go `ListUserLiveMemoriesForFreshnessRow`.
+/// A user's live memory, as the freshness check reads it.
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct FreshnessMemory {
     pub id: Uuid,
@@ -201,7 +200,7 @@ pub(crate) struct FreshnessMemory {
     pub recall_count: i32,
 }
 
-/// Go `UpsertMemoryInsightParams`.
+/// Parameters for upserting a memory insight.
 #[derive(Debug, Clone)]
 pub(crate) struct UpsertInsight {
     pub workspace_id: Uuid,
@@ -715,8 +714,8 @@ pub(crate) async fn upsert_semantic_source_setting(
     .map_err(db)
 }
 
-/// `name` and `instructions` of one chat space (Go `GetChatSpace`, narrowed to
-/// the columns the semantic package reads).
+/// `name` and `instructions` of one chat space (only the columns the semantic
+/// package reads).
 pub(crate) async fn get_chat_space_seed(
     pool: &PgPool,
     id: Uuid,

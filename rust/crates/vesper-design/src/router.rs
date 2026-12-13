@@ -1,5 +1,5 @@
-//! Orthogonal connector router (exact port of `web/lib/designs/route.ts` and
-//! `DesignConnectorRouter` in `DesignLayoutAndRouter.swift`).
+//! Orthogonal connector router (kept in step with `DesignConnectorRouter` in
+//! `DesignLayoutAndRouter.swift`).
 
 use std::collections::HashMap;
 

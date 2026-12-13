@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/library.sql` the
-//! runs and runner packages call.
+//! Queries on the library tables, called by the runs and runner modules.
 
 use super::models::LibraryItem;
 use sqlx::PgExecutor;

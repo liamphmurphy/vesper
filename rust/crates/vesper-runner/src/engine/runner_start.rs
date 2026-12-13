@@ -1,8 +1,7 @@
-//! Starting a queued run: its workspace and setup. Port of
-//! `server/internal/runner/runner_start.go`.
+//! Starting a queued run: its workspace and setup.
 //!
-//! Setup builds on `prepare.go`, `checkpoint.go`, `repomap.go`,
-//! `testenv.go` and `dependencies.go`; the parts of those still stubbed are
+//! Setup builds on `prepare.rs`, `checkpoint.rs`, `repomap.rs`,
+//! `testenv.rs` and `dependencies.rs`; the parts of those still stubbed are
 //! listed in `runner.rs`.
 
 use std::sync::Arc;
@@ -26,7 +25,7 @@ use crate::runs::{self, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::Run;
 use crate::store::{chat as qc, runner as qr, runs as qs};
 
-/// Whether the spec grants `scope` outright (Go `allowedScope`).
+/// Whether the spec grants `scope` outright.
 pub use vesper_harness::core::scope_allowed as allowed_scope;
 
 /// Names the workspace a run executes in.
@@ -134,8 +133,7 @@ impl Runner {
         let repo_access =
             allowed_scope(&c.spec, "repo:read") || allowed_scope(&c.spec, "repo:write");
         // Setup may clone a private repo even when the agent can only read
-        // it. Go calls Reveal on its (always set) secrets store; a runner
-        // without one has nothing to reveal.
+        // it. A runner without a secrets store has nothing to reveal.
         if env.get("GH_TOKEN").is_none_or(String::is_empty)
             && repo_access
             && let Some(secrets) = &self.secrets

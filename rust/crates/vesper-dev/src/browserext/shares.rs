@@ -1,5 +1,4 @@
-//! Browser tab share lifecycle, ported from
-//! `server/internal/browserext/shares.go`.
+//! Browser tab share lifecycle.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;

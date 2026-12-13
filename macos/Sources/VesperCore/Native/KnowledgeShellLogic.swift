@@ -1167,7 +1167,7 @@ public enum KnowledgeShellLogic: Sendable {
         knShellUnresolvedTargets(network: KnShellAdapters.fromNetwork(network))
     }
 
-    // MARK: Start & Capture Helpers (web/lib/start.ts & capture.tsx)
+    // MARK: Start & Capture Helpers
 
     public static func isDeckBrief(_ s: String) -> Bool {
         knShellIsDeckBrief(s: s)

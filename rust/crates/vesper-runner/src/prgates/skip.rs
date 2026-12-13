@@ -1,5 +1,4 @@
-//! Skipping the gates at the person's request: a port of
-//! `server/internal/prgates/skip.go`.
+//! Skipping the gates at the person's request.
 
 use super::eval::{GateResult, Report, STATUS_SKIPPED};
 use super::{GATE_NO_SECRETS_AND_PATTERNS, gate_descriptor};

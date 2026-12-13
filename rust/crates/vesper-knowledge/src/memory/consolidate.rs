@@ -1,5 +1,4 @@
-//! Background duplicate-memory consolidation, ported from
-//! `server/internal/memory/consolidate.go`.
+//! Background duplicate-memory consolidation.
 
 use std::collections::HashSet;
 use std::future::Future;

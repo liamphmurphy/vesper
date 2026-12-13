@@ -1,4 +1,4 @@
-//! Integration tests for `vesper_dev::transfer` Go-compatible archive layout,
+//! Integration tests for `vesper_dev::transfer` archive layout,
 //! manifest inspection, encrypted archive round-trips, and optional live
 //! Postgres export/import round-trip.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -21,7 +21,7 @@ fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-/// Builds a synthetic Go-compatible `.zip` export archive in memory containing
+/// Builds a synthetic `.zip` export archive in memory containing
 /// `db/workspaces.csv`, `blobs/artifacts/hello.txt`, and `manifest.json`.
 fn build_go_compatible_archive(secrets_key: &str) -> (Vec<u8>, Manifest, Vec<u8>, Vec<u8>) {
     let table_csv = b"00000000-0000-0000-0000-000000000001,Acme,acme\n".to_vec();

@@ -1,9 +1,8 @@
-//! Port of `server/internal/semantic/pdf_text.go`: local plain-text extraction
-//! from Library items for indexing.
+//! Local plain-text extraction from Library items for indexing.
 //!
 //! `unicode.IsPrint` is approximated by "a space, or neither a control nor a
 //! whitespace character", and the byte-oriented HTML stripper lowercases
-//! ASCII only (Go's `strings.ToLower` can shift byte offsets on a few Unicode
+//! ASCII only (Unicode lowercasing can shift byte offsets on a few
 //! characters).
 
 use std::io::Read;

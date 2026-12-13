@@ -1,5 +1,5 @@
-//! Port of `bidirectional_test.go` (OFX, QIF, PDF, JSON path and smart import
-//! tests), plus cases for the helpers around them.
+//! Tests for OFX, QIF, PDF, JSON path and smart import, plus cases for the
+//! helpers around them.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -280,7 +280,7 @@ fn flexible_dates_normalize() {
     ] {
         assert_eq!(normalize_flex_date(raw, 2024), want, "{raw}");
     }
-    // A leap day in a non-leap default year rolls like Go's time.Date.
+    // A leap day in a non-leap default year rolls into the next month.
     assert_eq!(normalize_flex_date("2/29", 2026), "2026-03-01");
 }
 

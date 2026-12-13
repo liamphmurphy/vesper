@@ -1,12 +1,10 @@
-//! A first recipe from what a repository already declares. Port of
-//! `server/internal/testenv/infer.go`.
+//! A first recipe from what a repository already declares.
 //!
-//! Go decodes YAML into typed structs (`yaml.v3`); here documents are walked
-//! as [`serde_yaml::Value`] with the same outcome: a document whose structure
-//! doesn't fit (say `jobs` is a list) contributes nothing, scalars decode
-//! into string fields, and only string, integer, float and bool values count
-//! as literal map values. One known difference: a float Go would print in
-//! exponent form (`1e+21`) prints in full here.
+//! Documents are walked as [`serde_yaml::Value`] with typed-struct semantics:
+//! a document whose structure doesn't fit (say `jobs` is a list) contributes
+//! nothing, scalars decode into string fields, and only string, integer,
+//! float and bool values count as literal map values. One known quirk: a
+//! float that would print in exponent form (`1e+21`) prints in full here.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
@@ -97,7 +95,7 @@ fn literal(v: &str) -> bool {
 }
 
 /// A YAML mapping field, `Some(None)` when absent or null; `None` when it is
-/// there but not a mapping (Go's decode error).
+/// there but not a mapping (a type mismatch).
 fn mapping<'a>(m: &'a Mapping, key: &str) -> Option<Option<&'a Mapping>> {
     match m.get(key) {
         None | Some(Value::Null) => Some(None),
@@ -115,8 +113,8 @@ fn sequence<'a>(m: &'a Mapping, key: &str) -> Option<Option<&'a Vec<Value>>> {
     }
 }
 
-/// A scalar decoded into a Go `string` field ("" when absent); `None` for a
-/// collection (Go's decode error).
+/// A scalar decoded into a string field ("" when absent); `None` for a
+/// collection (a type mismatch).
 fn scalar_string(v: Option<&Value>) -> Option<String> {
     match v {
         None | Some(Value::Null) => Some(String::new()),
@@ -128,8 +126,8 @@ fn scalar_string(v: Option<&Value>) -> Option<String> {
     }
 }
 
-/// `fmt.Sprint` of the value `yaml.v3` decodes into `any`, for the types Go
-/// keeps (string, int, float64, bool); `None` for anything else.
+/// The string form of a decoded value, for the types kept (string, int,
+/// float, bool); `None` for anything else.
 fn kept_scalar(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
@@ -147,7 +145,7 @@ fn kept_scalar(v: &Value) -> Option<String> {
     }
 }
 
-/// A mapping's string keys (Go's `map[string]any` decode).
+/// A mapping's string keys.
 fn string_key(k: &Value) -> Option<String> {
     match k {
         Value::String(s) => Some(s.clone()),
@@ -189,7 +187,7 @@ struct Workflow {
     jobs: Vec<(String, Job)>,
 }
 
-/// Decodes a workflow the way Go's typed `yaml.Unmarshal` does, or `None`.
+/// Decodes a workflow with typed-struct semantics, or `None`.
 fn parse_workflow(b: &[u8]) -> Option<Workflow> {
     let doc: Value = serde_yaml::from_slice(b).ok()?;
     let root = match doc {
@@ -467,8 +465,7 @@ struct ComposeService {
     healthcheck_test: Option<Value>,
 }
 
-/// Decodes a compose file the way Go's typed `yaml.Unmarshal` does, or
-/// `None`.
+/// Decodes a compose file with typed-struct semantics, or `None`.
 fn parse_compose(b: &[u8]) -> Option<Vec<(String, ComposeService)>> {
     let doc: Value = serde_yaml::from_slice(b).ok()?;
     let root = match doc {
@@ -540,7 +537,7 @@ fn from_compose(b: &[u8], services: &mut Vec<Service>) {
     }
 }
 
-/// `fmt.Sprint` of any decoded value; collections print as Go would only
+/// The string form of any decoded value; collections print only
 /// approximately, which no healthcheck relies on.
 fn sprint_any(v: &Value) -> String {
     match v {

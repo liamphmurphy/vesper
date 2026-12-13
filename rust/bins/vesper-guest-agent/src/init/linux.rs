@@ -1,4 +1,4 @@
-//! init_linux.go: PID 1 bootstrap inside the microVM and the per-exec cgroup
+//! PID 1 bootstrap inside the microVM and the per-exec cgroup
 //! plumbing.
 
 use std::ffi::CString;
@@ -671,7 +671,7 @@ pub fn sync_and_drop_caches() -> Result<(), OsError> {
 }
 
 /// `powerOffGuest`. As a non-root process the reboot call fails (EPERM),
-/// which, as in Go, is ignored.
+/// which is ignored.
 pub fn power_off_guest() {
     unsafe {
         libc::sync();

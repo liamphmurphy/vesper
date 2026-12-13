@@ -1,5 +1,4 @@
-//! Tests for host-side microVM git plumbing (`microvm_git.rs`), porting
-//! `server/internal/runner/microvm_git_env_test.go` and covering upload proxy
+//! Tests for host-side microVM git plumbing (`microvm_git.rs`), covering the upload proxy
 //! security boundaries, `rewrite_git_instead_of_env`, `copy_guest_file_to_host`,
 //! `run_host_push_script`, host git helpers, `stage_on_host`, and
 //! `push_checkpoint_on_host`.
@@ -141,7 +140,7 @@ async fn send_proxy_req(
 }
 
 // ---------------------------------------------------------------------------
-// Ports of server/internal/runner/microvm_git_env_test.go
+// Git env rewriting
 
 // Git credentials stay on the host: the fetch proxy and host-side pushes use
 // them, so no form of one reaches a VM process's environment.

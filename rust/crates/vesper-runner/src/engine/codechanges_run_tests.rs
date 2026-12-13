@@ -1,6 +1,4 @@
-//! `codechanges_run.go` at the workspace boundary: real git in the fake
-//! backend's workspace. (Go's `codechanges_test.go` covers the parsers,
-//! ported with `codechanges.rs`.)
+//! `codechanges_run.rs` at the workspace boundary: real git in the fake backend's workspace.
 
 use std::path::Path;
 use std::process::Command;

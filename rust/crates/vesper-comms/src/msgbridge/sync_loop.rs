@@ -1,5 +1,4 @@
 //! Background Needs You dispatcher and inbound transport listener loop.
-//! Ported from `server/internal/msgbridge/loop.go`.
 
 use std::sync::Arc;
 use std::time::Duration;

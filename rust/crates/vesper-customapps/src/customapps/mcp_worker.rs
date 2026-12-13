@@ -1,5 +1,4 @@
-//! Sandboxed Custom App MCP server worker & capability-gated RPC dispatcher,
-//! ported from `server/internal/customapps/mcp_worker.go`.
+//! Sandboxed Custom App MCP server worker & capability-gated RPC dispatcher.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -39,8 +38,7 @@ pub fn host_mcp_worker_allowed(explicit: bool) -> bool {
 
 pub type WorkerBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Outbound HTTP request used by `http_fetch` and `secret_fetch`
-/// (Go `usersecrets.Request` in `server/internal/usersecrets/send.go`).
+/// Outbound HTTP request used by `http_fetch` and `secret_fetch`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OutboundHttpRequest {
     pub method: String,
@@ -51,8 +49,7 @@ pub struct OutboundHttpRequest {
     pub body: String,
 }
 
-/// Outbound HTTP response returned to a custom app MCP worker
-/// (Go `usersecrets.Response` in `server/internal/usersecrets/send.go`).
+/// Outbound HTTP response returned to a custom app MCP worker.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OutboundHttpResponse {
     pub status: u16,
@@ -62,8 +59,7 @@ pub struct OutboundHttpResponse {
     pub body: String,
 }
 
-/// Narrow stand-in seam for unported `server/internal/usersecrets/service.go`
-/// (`usersecrets.Service`) and `server/internal/usersecrets/send.go`.
+/// Narrow seam over the user-secrets service.
 ///
 /// Handles host-side secret-injected HTTP requests (`secret_fetch`) so secret
 /// plaintext never crosses into a Custom App's sandboxed worker or microVM.
@@ -101,7 +97,7 @@ pub type PublicFetchFn = Arc<
 >;
 
 /// Supplies host-side dependencies and capability policy for one custom app MCP
-/// server invocation (Go `MCPCallContext`).
+/// server invocation.
 #[derive(Clone, Default)]
 pub struct McpCallContext {
     pub workspace_id: Uuid,

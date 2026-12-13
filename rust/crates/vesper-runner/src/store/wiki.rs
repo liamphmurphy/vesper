@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/wiki.sql` the
-//! runs and runner packages call.
+//! Queries on the wiki tables, called by the runs and runner modules.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;

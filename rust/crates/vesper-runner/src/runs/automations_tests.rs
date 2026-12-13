@@ -1,8 +1,7 @@
-//! Tests of `automations.go` (Go's `automations_test.go`, the trigger half of
-//! `TestEventTriggersDedupRateLimitLoopGuardWebhookAndTemplates`, and
-//! `TestCausationDepthAndUntrustedPropagatedThroughContext` in
-//! `sec08_automations_test.go`). The workflow engine they ran through is a
-//! stand-in here ([`FakeWorkflows`]); its own tests belong to `workflow.go`.
+//! Tests of `automations.rs`: event triggers (dedup, rate limit, loop guard,
+//! webhooks and templates) and causation depth with untrusted propagation. The
+//! workflow engine they run through is a stand-in ([`FakeWorkflows`]); its own
+//! tests belong to `workflow.rs`.
 
 use std::sync::{Arc, Mutex};
 
@@ -497,7 +496,7 @@ fn templates_are_well_formed() {
         dedup.dedup();
         assert_eq!(dedup.len(), ids.len(), "{}: unique node ids", t.slug);
     }
-    // Go omits zero coordinates and empty edge fields.
+    // Zero coordinates and empty edge fields are omitted.
     let n = node("a", "chat", "A", 0.0, 5.0, json!({}));
     assert!(n.get("x").is_none());
     assert_eq!(n["y"], 5.0);
@@ -925,7 +924,7 @@ async fn webhook_dry_run_dedup_and_loop_guard() {
     deep.causation_depth = MAX_AUTOMATION_CAUSATION_DEPTH;
     assert_eq!(e.svc.emit_event(deep).await.unwrap(), 0);
 
-    // The log lists newest first, filtered by trigger, with Go's limits.
+    // The log lists newest first, filtered by trigger, within the limits.
     let log = e
         .svc
         .list_automation_events(ws, user, Some(view.id), 0)

@@ -1,5 +1,5 @@
 //! ActivityKit Live Activity token storage, APNs start/update/end delivery,
-//! and run-status formatting (port of `server/internal/push/live_activity.go`).
+//! and run-status formatting.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

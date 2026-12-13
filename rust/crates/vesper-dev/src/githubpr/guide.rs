@@ -1,6 +1,5 @@
 //! Deterministic PR review guide (risk ordering, mechanical file filtering,
-//! evidence linking, and viewed-state tracking), ported from
-//! `server/internal/githubpr/guide.go`.
+//! evidence linking, and viewed-state tracking).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

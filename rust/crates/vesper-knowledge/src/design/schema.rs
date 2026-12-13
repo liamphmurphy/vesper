@@ -1,4 +1,4 @@
-//! Designs body schema (port of `server/internal/design/schema.go`):
+//! Designs body schema:
 //! validation, normalisation, and canonical JSON encoding.
 
 use std::collections::{HashMap, HashSet};
@@ -119,7 +119,7 @@ pub fn parse(body: &str) -> Result<Doc, AppError> {
         Some(v) => v.map_err(|e| invalid(format!("isn't valid JSON: {e}")))?,
         None => return Err(invalid("isn't valid JSON: empty body")),
     };
-    // Ensure there is no trailing data (Go's decoder.More check).
+    // Ensure there is no trailing data.
     let rest = body.get(stream.byte_offset()..).unwrap_or("").trim();
     if !rest.is_empty() {
         return Err(invalid("has data after the design"));

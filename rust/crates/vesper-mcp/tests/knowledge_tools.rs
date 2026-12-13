@@ -418,7 +418,7 @@ async fn create_page_from_a_persons_chat_publishes_a_page_they_can_open() {
         .expect("read_page by path");
     assert!(read.to_string().contains("Curtain flow."), "{read}");
 
-    // The person's private pages are visible to their chat, as in Go.
+    // The person's private pages are visible to their chat.
     let (private, _) = make_page(&h, "Private plans", "private", Some(h.user)).await;
     let read = h
         .dispatch("read_artifact", json!({"artifact": private.to_string()}))

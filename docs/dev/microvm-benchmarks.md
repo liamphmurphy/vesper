@@ -52,10 +52,9 @@ Measured on Apple Silicon (`darwin/arm64`) against the packaged `Vesper.app` bun
 
 | Artifact / Metric | Measured Value | Notes |
 |---|---|---|
-| `Vesper-arm64.dmg` | `223 MiB` (`223M`) | Compressed macOS ARM64 DMG including `Vesper.app`, Electron, Go, Postgres 17, Next standalone (`node_modules` + signed native addons), and `vmlinux` |
+| `Vesper-arm64.dmg` | `223 MiB` (`223M`) | Compressed macOS ARM64 DMG measured when the app was Electron-based; it included `Vesper.app`, Electron, Postgres 17 and `vmlinux` |
 | Bundled `vesper` (`bin/vesper`) | `42 MiB` (`42M`) | Ad-hoc signed with `com.apple.security.virtualization` without `--options runtime` |
 | Bundled PostgreSQL 17 (`postgres/`) | `104 MiB` (`104M`) | Relocatable `initdb`/`postgres` + `pg_trgm` + `@loader_path` dylibs, zero `/nix/store` refs, Unix-socket-only (`-h ""`) |
 | Bundled guest kernel (`images/vmlinux`) | `54 MiB` (`54M`) | Linux arm64 kernel (`agent-base.erofs` copied/fetched on first launch into data dir) |
-| Bundled Next standalone (`web/`) | `122 MiB` (`122M`) | Run via Electron `ELECTRON_RUN_AS_NODE=1`, proxied single-origin behind `vesper app` |
-| Packaged cold boot (`VESPER_READY_URL`) | `2444.6 ms` | Fresh data dir (`initdb` + schema migrations + `pg_trgm` + sealed user + Next standalone + health 200) |
+| Packaged cold boot (`VESPER_READY_URL`) | `2444.6 ms` | Fresh data dir (`initdb` + schema migrations + `pg_trgm` + sealed user + health 200) |
 | First-launch `agent-base.erofs` ready | `3277.4 ms` | `1,901,375,488`-byte image verified & APFS `cp -c` cloned from local image cache into data dir |

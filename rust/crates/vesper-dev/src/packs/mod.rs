@@ -1,5 +1,3 @@
-//! Port of `server/internal/packs`.
-//!
 //! Git-friendly bundle format for Vesper capabilities (Custom Apps, Knowledge
 //! Bases, Workflows/Triggers, and SKILL.md modules) with static pre-install
 //! safety inspection and diff computation.

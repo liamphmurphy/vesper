@@ -1,6 +1,5 @@
 //! Deterministic security and prompt-injection scanner for untrusted ingestion
 //! boundaries (Memory, Knowledge, Triggers, Skills, Packs).
-//! Ported from `server/internal/ingestguard/guard.go`.
 
 use std::collections::HashSet;
 use std::fmt;

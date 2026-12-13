@@ -1,5 +1,4 @@
-//! GitHub PR service core, GraphQL/REST client, and review-requests feed,
-//! ported from `server/internal/githubpr/review_requests.go`.
+//! GitHub PR service core, GraphQL/REST client, and review-requests feed.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -18,7 +17,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.github.com";
 pub const DEFAULT_TTL: Duration = Duration::from_secs(60);
 pub(crate) const SEARCH_QUERY: &str = "is:pr is:open review-requested:@me sort:updated-desc";
 
-/// Matches Go's `url.PathEscape` (leaves `-`, `_`, `.`, `~` unescaped).
+/// Matches URL path-segment escaping (leaves `-`, `_`, `.`, `~` unescaped).
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -461,7 +460,7 @@ mod tests {
     use super::*;
 
     // GitHub returns `null` for search nodes the token can't see and for
-    // nullable objects; Go's decoder treats them as zero values.
+    // nullable objects; they decode as zero values.
     #[test]
     fn review_requests_response_tolerates_null_nodes_and_objects() {
         let raw = r#"{"data":{"viewer":null,"search":{"nodes":[

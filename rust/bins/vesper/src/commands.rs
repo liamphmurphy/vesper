@@ -1,5 +1,4 @@
-//! The small subcommands and what they share with `serve`, ported from
-//! `server/cmd/vesper/main.go`: `connect`, `migrateOnly`, `healthcheck`,
+//! The small subcommands and what they share with `serve`: `connect`, `migrateOnly`, `healthcheck`,
 //! `printSignInLink`, and the process-wide shutdown signal.
 
 use std::time::Duration;
@@ -11,7 +10,7 @@ use vesper_core::config::Config;
 use vesper_http::SIGN_IN_PATH;
 use vesper_http::session::new_sign_in_code;
 
-/// Set once SIGINT or SIGTERM arrives (Go's `signal.NotifyContext`).
+/// Set once SIGINT or SIGTERM arrives.
 #[derive(Clone)]
 pub struct Shutdown(watch::Receiver<bool>);
 
@@ -57,8 +56,8 @@ async fn wait_for_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// Opens the database and applies migrations, all within Go's 60s budget;
-/// a signal cancels it, as Go's context would.
+/// Opens the database and applies migrations, all within a 60s budget;
+/// a signal cancels it.
 pub async fn connect(cfg: &Config, shutdown: Shutdown) -> anyhow::Result<PgPool> {
     let open_and_migrate = async {
         let pool = vesper_db::open(&cfg.database_url, Duration::from_secs(60)).await?;
@@ -126,7 +125,7 @@ pub async fn healthcheck() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Go's `time.Duration.String` for whole seconds ("15m0s").
+/// Formats whole seconds like `time.Duration.String` ("15m0s").
 pub fn go_duration(d: Duration) -> String {
     let s = d.as_secs();
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);

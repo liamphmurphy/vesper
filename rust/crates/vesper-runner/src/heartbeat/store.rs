@@ -1,6 +1,4 @@
-//! Heartbeat's SQL, copied verbatim from the inline queries in
-//! `server/internal/heartbeat/service.go`. A `:one` with no rows is
-//! `Ok(None)`.
+//! Heartbeat's SQL. A `:one` with no rows is `Ok(None)`.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -9,7 +7,7 @@ use uuid::Uuid;
 
 use super::Config;
 
-/// A `heartbeat_configs` row (Go's `store.HeartbeatConfig`).
+/// A `heartbeat_configs` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct HeartbeatConfig {
     pub workspace_id: Uuid,
@@ -49,7 +47,7 @@ impl From<HeartbeatConfig> for Config {
     }
 }
 
-/// A `heartbeat_digests` row (Go's `store.HeartbeatDigest`).
+/// A `heartbeat_digests` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct HeartbeatDigest {
     pub id: Uuid,
@@ -129,7 +127,7 @@ pub async fn upsert_config<'e>(
 }
 
 /// Inserts a digest and returns the stored `created_at`.
-#[allow(clippy::too_many_arguments)] // one bind per column, as in Go
+#[allow(clippy::too_many_arguments)] // one bind per column
 pub async fn insert_digest<'e>(
     db: impl PgExecutor<'e>,
     id: Uuid,

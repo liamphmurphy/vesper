@@ -1,5 +1,5 @@
 //! `ValidateYAMLWithSamples` and supporting YAML config parsing/validation/glob
-//! helpers ported from `server/internal/prgates/{config.go,eval.go}`.
+//! helpers.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
@@ -1011,7 +1011,7 @@ pub struct ValidateYamlPreviewResult {
 
 /// Parses and validates a candidate `.vesper/gates.yaml`, optionally
 /// dry-running its `when_changed` filters and `forbidden_patterns` against
-/// sample paths and diff lines (Go `ValidateYAMLWithSamples`).
+/// sample paths and diff lines.
 pub fn validate_yaml_with_samples(
     raw_yaml: &str,
     sample_paths: &[String],
@@ -1267,7 +1267,7 @@ fn match_segments(p_segs: &[&str], r_segs: &[&str]) -> bool {
     match_segments(&p_segs[1..], &r_segs[1..])
 }
 
-/// Matches a single path segment with `*` and `?` (matching Go `path.Match`
+/// Matches a single path segment with `*` and `?` (following `path.Match`
 /// semantics for non-bracket globs, plus basic `[abc]` character classes).
 fn match_single_segment(pat: &str, text: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();

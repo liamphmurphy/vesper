@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use super::*;
 
-/// A transport answering from a closure (Go's `roundTripFunc`).
+/// A transport answering from a closure.
 struct FnTransport<F>(F);
 
 impl<F> DockerTransport for FnTransport<F>

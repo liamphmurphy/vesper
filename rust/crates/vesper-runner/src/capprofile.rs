@@ -1,6 +1,5 @@
 //! Capability profiles unifying tool-prefix policies, ticket edit rules, and
 //! Knowledge page controls for Spaces, Triggers, and Messaging Bridges.
-//! Ported from `server/internal/capprofile/profiles.go`.
 
 use serde::{Deserialize, Serialize};
 

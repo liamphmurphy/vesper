@@ -1,4 +1,4 @@
-//! Ports of `audience_test.go` and `reviews_test.go`.
+//! Tests for page audiences and reviews.
 
 use std::collections::HashMap;
 

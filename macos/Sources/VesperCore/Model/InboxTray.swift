@@ -1,8 +1,8 @@
 import Foundation
 import VesperClient
 
-// Port of the pure parts of web/lib/inbox.ts's tray (trayItems, trayAction, isOpen, isExternalHref),
-// so the native Needs-you popover groups and acts on items exactly as the web tray does.
+// Pure parts of the Needs-you tray (trayItems, trayAction, isOpen, isExternalHref),
+// so the native Needs-you popover groups and acts on items exactly as the web tray did.
 
 public typealias InboxTrayTab = ShBrInboxTrayTab
 

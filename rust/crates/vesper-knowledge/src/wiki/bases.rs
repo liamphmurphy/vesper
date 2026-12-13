@@ -1,11 +1,9 @@
-//! Port of `server/internal/wiki/bases.go`: Knowledge Bases, saved views over
-//! pages (table, board, gallery) with filters, sorting, computed columns,
-//! covers and grouping.
+//! Knowledge Bases, saved views over pages (table, board, gallery) with filters, sorting, computed
+//! columns, covers and grouping.
 //!
-//! Go's dynamic `any` values are [`serde_json::Value`]; the one non-JSON
-//! value Go carries (`updated_at` as a `time.Time`) is the [`Cell::Time`]
-//! variant. `EvaluateBase` takes one connection where Go took a pool and a
-//! `*store.Queries`.
+//! Dynamic values are [`serde_json::Value`]; the one non-JSON value
+//! (`updated_at` as a timestamp) is the [`Cell::Time`] variant. Evaluating a
+//! base takes one connection.
 
 use std::cmp::Ordering;
 use std::sync::LazyLock;
@@ -122,8 +120,7 @@ pub struct BaseSpec {
     pub limit: i64,
 }
 
-/// JSON `null` decodes as an empty value, as Go's `json.Unmarshal` leaves a
-/// slice nil.
+/// JSON `null` decodes as an empty value.
 fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,

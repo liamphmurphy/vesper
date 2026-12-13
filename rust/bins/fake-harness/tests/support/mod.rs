@@ -154,7 +154,7 @@ fn serve(conn: TcpStream, proto: Proto, rec: &Mutex<Vec<Recorded>>) {
             if k == "content-length" {
                 len = v.parse().unwrap_or(0);
             }
-            // reqwest adds `Accept: */*` to the DELETE Go sends without one;
+            // reqwest adds `Accept: */*` to a DELETE sent without one;
             // transport defaults (User-Agent, Accept-Encoding) aren't compared.
             let accept = k == "accept" && method != "DELETE";
             if accept

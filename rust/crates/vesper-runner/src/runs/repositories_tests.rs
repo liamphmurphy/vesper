@@ -1,5 +1,4 @@
-//! Tests for `SetChatRepository` (the Go tests live in the `runner` and
-//! `httpapi` packages and move with them).
+//! Tests for `SetChatRepository`.
 
 use vesper_db::testdb;
 

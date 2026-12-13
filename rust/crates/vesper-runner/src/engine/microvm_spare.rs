@@ -1,10 +1,8 @@
 //! Spare VMs booted ahead of the runs that will use them.
 //!
-//! Ported from `server/internal/runner/microvm_spare.go`. Most of the Go file
-//! is methods on the unported `MicroVM` type (the spare pool's mutex and wait
-//! group, `bootVM`, `createDisks`, `claimSpare`, `closeSpares`), so only the
-//! self-contained parts are here: the spare record, the pool selection rule,
-//! teardown, and the sizing helpers.
+//! The pool itself is part of the `MicroVm` backend (its mutex and wait group, `bootVM`,
+//! `createDisks`, `claimSpare`, `closeSpares`); only the self-contained parts are here: the
+//! spare record, the pool selection rule, teardown, and the sizing helpers.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +18,7 @@ pub trait SpareWarmer: Send + Sync {
     fn warm_spares(&self);
 }
 
-/// When a VM was paused: Go's `time.Time` carries both clocks, and the elapsed
+/// When a VM was paused: the instant carries both clocks, and the elapsed
 /// time is the greater of the two (the monotonic clock can freeze across host
 /// sleep).
 #[derive(Debug, Clone, Copy)]

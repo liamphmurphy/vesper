@@ -1,5 +1,4 @@
-//! Ports of the `Infer` tests in `server/internal/prgates/prgates_test.go`
-//! and `gate_storage_test.go`.
+//! Tests of stack inference and gate storage.
 
 use std::collections::BTreeMap;
 
@@ -61,7 +60,15 @@ fn infer_multi_stack_repo() {
     assert_eq!(c.build[0].name, "Go build (server)");
     assert_eq!(c.build[0].when_changed, ["server/**"]);
     assert_eq!(c.build[1].run, "npm run typecheck");
-    assert_eq!(c.lint[0].run, r#"go vet ./... && test -z "$(gofmt -l .)""#);
+    assert_eq!(c.lint[0].run, "vesper_changed go lint");
+    assert!(
+        !c.lint[0].hermetic,
+        "changed-only commands must skip the tree cache"
+    );
+    // vitest and eslint scripts get changed-only commands too.
+    assert_eq!(c.tests[1].run, "vesper_changed js test");
+    assert_eq!(c.lint[1].run, "vesper_changed js lint");
+    assert!(res.notes.iter().any(|n| n == CHANGED_ONLY_NOTE));
     assert_eq!(
         res.evidence,
         ["Makefile", "server/go.mod", "web/package.json"]
@@ -84,6 +91,83 @@ fn infer_yaml_round_trips_to_the_suggested_config() {
             .starts_with("version: 1\ncommands:\n  build:\n    - name: ")
     );
     assert!(res.suggested_yaml.contains("  - '**/*_test.go'\n"));
+    assert!(
+        res.suggested_yaml
+            .contains("      run: vesper_changed python pytest\n")
+    );
+    assert!(res.suggested_yaml.contains("      hermetic: false\n"));
+}
+
+#[test]
+fn infer_java_maven_and_gradle() {
+    let res = infer(&files(&[
+        ("pom.xml", "<project/>"),
+        ("core/pom.xml", "<project/>"),
+        ("android/settings.gradle.kts", ""),
+        ("android/build.gradle.kts", ""),
+    ]));
+    assert_eq!(res.stacks, ["java"]);
+    let c = &res.suggested_config.commands;
+    let runs = |l: &[CommandSpec]| -> Vec<(String, String)> {
+        l.iter().map(|c| (c.name.clone(), c.run.clone())).collect()
+    };
+    // core/pom.xml is a module of the root reactor; android gets one Gradle
+    // command set despite having two Gradle files.
+    assert_eq!(
+        runs(&c.build),
+        [
+            (
+                "Gradle build (android)".into(),
+                "vesper_changed gradle build".into()
+            ),
+            ("Maven build".into(), "vesper_changed maven build".into()),
+        ]
+    );
+    assert_eq!(
+        runs(&c.tests),
+        [
+            (
+                "Gradle test (android)".into(),
+                "vesper_changed gradle test".into()
+            ),
+            ("Maven test".into(), "vesper_changed maven test".into()),
+        ]
+    );
+    assert_eq!(c.tests[0].when_changed, ["android/**"]);
+    assert!(c.tests.iter().all(|t| !t.hermetic));
+    assert!(
+        res.suggested_config
+            .test_globs
+            .contains(&"**/src/test/**".to_string())
+    );
+    assert_eq!(res.evidence, ["android/build.gradle.kts", "pom.xml"]);
+
+    // A root Gradle build owns its subprojects' build files.
+    let gradle = infer(&files(&[("settings.gradle", ""), ("app/build.gradle", "")]));
+    let tests = &gradle.suggested_config.commands.tests;
+    assert_eq!(tests.len(), 1);
+    assert_eq!(
+        (tests[0].dir.as_str(), tests[0].name.as_str()),
+        ("", "Gradle test")
+    );
+}
+
+#[test]
+fn infer_js_keeps_unscopable_scripts_whole() {
+    let res = infer(&files(&[(
+        "package.json",
+        r#"{"scripts":{"test":"node --test","lint":"eslint . && prettier --check ."}}"#,
+    )]));
+    let c = &res.suggested_config.commands;
+    assert_eq!(c.tests[0].run, "npm test");
+    assert!(c.tests[0].hermetic);
+    assert_eq!(c.lint[0].run, "npm run lint");
+    assert!(res.notes.iter().all(|n| n != CHANGED_ONLY_NOTE));
+    assert!(js_test_is_scopable("jest --ci"));
+    assert!(js_test_is_scopable("NODE_ENV=test vitest run"));
+    assert!(!js_test_is_scopable("jester"));
+    assert!(js_lint_is_scopable("biome check ."));
+    assert!(!js_lint_is_scopable("next lint"));
 }
 
 #[test]
@@ -91,7 +175,7 @@ fn infer_package_managers_and_root_swift_note() {
     let res = infer(&files(&[
         (
             "web/package.json",
-            r#"{"scripts":{"typecheck":"tsc --noEmit","lint":"eslint .","test":"vitest"},"devDependencies":{"typescript":"^5"}}"#,
+            r#"{"scripts":{"typecheck":"tsc --noEmit","lint":"eslint .","test":"mocha"},"devDependencies":{"typescript":"^5"}}"#,
         ),
         ("web/pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
         ("Package.swift", "// swift-tools-version: 6.0\n"),

@@ -1,5 +1,4 @@
 //! Speaker voiceprints and acoustic cluster matching.
-//! Ported from `server/internal/recordings/diarization.go`.
 
 use std::collections::{HashMap, HashSet};
 

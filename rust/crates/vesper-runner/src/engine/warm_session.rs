@@ -1,17 +1,16 @@
-//! Parked persistent harness sessions: a chat's initialized stdio harness
-//! process kept alive between back-to-back turns (e.g. Live Voice), so a
-//! follow-up message skips CLI boot, the MCP handshake and session resume.
-//! Port of `server/internal/runner/warm_session.go`.
+//! Parked persistent harness sessions: a chat's initialized stdio harness process kept alive
+//! between back-to-back turns (e.g. Live Voice), so a follow-up message skips CLI boot, the MCP
+//! handshake and session resume.
 //!
 //! Differences forced by Rust:
-//! - Go's fire-and-forget `go ws.close()` calls run on the pool's tracked
+//! - Fire-and-forget session closes run on the pool's tracked
 //!   background tasks, which [`WarmSessionPool::close_all`] joins on
 //!   shutdown, and the idle timer is a task its session aborts on close.
 //! - A [`WarmSession`]'s harness session sits behind an async mutex (its
 //!   `run_turn` takes `&mut self`); `alive` reads it only when no turn holds
 //!   it, and a held session counts as not alive.
-//! - The session owns the process's stdout (`SessionIo`), so closing doesn't
-//!   drain it as Go does: it waits for the process to exit instead.
+//! - The session owns the process's stdout (`SessionIo`), so closing doesn't drain it: it waits for
+//!   the process to exit instead.
 //! - Token revocation is an async callback ([`RevokeFn`]).
 
 use std::collections::HashMap;
@@ -42,33 +41,31 @@ use crate::agents::tokens::revoke_token;
 use crate::runs::{VERB_RUN_CANCELLED, is_chat_purpose};
 use crate::store::models::RunTurn;
 
-/// Keeps a chat's initialized stdio harness process alive across
-/// back-to-back turns (Go `DefaultWarmSessionTTL`).
+/// Keeps a chat's initialized stdio harness process alive across back-to-back turns.
 pub const DEFAULT_WARM_SESSION_TTL: Duration = Duration::from_secs(3 * 60);
 
 /// Stderr kept per session (1 MiB).
 const STDERR_TAIL_LIMIT: usize = 1 << 20;
-/// The longest stderr line read (Go's scanner buffer).
+/// The longest stderr line read.
 const STDERR_MAX_LINE: usize = 4 << 20;
 /// Raw log kept per turn.
 const RAW_LOG_LIMIT: usize = 64 << 20;
 
-/// Revokes a parked session's turn token once it closes (Go's `onRevoke`).
+/// Revokes a parked session's turn token once it closes.
 pub type RevokeFn = Arc<dyn Fn(Uuid, Uuid) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Reads a process's stderr from the moment it starts, keeping up to 1 MiB
-/// of it as `[stderr] ` lines (Go `stderrTail`). It has to start with the
-/// process: in a microVM, stdout and stderr share one unbuffered stream, so a
-/// harness that writes to stderr while only stdout is read (say, before it
-/// answers `initialize`) blocks both, and the answer never arrives.
+/// Reads a process's stderr from the moment it starts, keeping up to 1 MiB of it as `[stderr] `
+/// lines. It has to start with the process: in a microVM, stdout and stderr share one unbuffered
+/// stream, so a harness that writes to stderr while only stdout is read (say, before it answers
+/// `initialize`) blocks both, and the answer never arrives.
 pub struct StderrTail {
     buf: Mutex<Vec<u8>>,
     done: CancellationToken,
     task: Mutex<Option<AbortHandle>>,
 }
 
-/// Starts reading `proc`'s stderr (Go `drainStderr`). The reader ends when
-/// stderr closes; [`StderrTail::wait`] aborts it if that takes too long.
+/// Starts reading `proc`'s stderr. The reader ends when stderr closes; [`StderrTail::wait`] aborts
+/// it if that takes too long.
 pub fn drain_stderr(proc: &dyn Process) -> Arc<StderrTail> {
     let s = Arc::new(StderrTail {
         buf: Mutex::new(Vec::new()),
@@ -91,8 +88,8 @@ async fn read_tail(rd: Option<ProcessReader>, s: &StderrTail) {
     let mut line = Vec::new();
     loop {
         line.clear();
-        // Read at most one byte past the cap (plus the newline), like Go's
-        // scanner with a 4 MiB buffer, so a line with no newline can't grow
+        // Read at most one byte past the cap (plus the newline), with a 4 MiB
+        // buffer, so a line with no newline can't grow
         // without bound.
         let cap = u64::try_from(STDERR_MAX_LINE + 2).unwrap_or(u64::MAX);
         match (&mut rd).take(cap).read_until(b'\n', &mut line).await {
@@ -102,7 +99,7 @@ async fn read_tail(rd: Option<ProcessReader>, s: &StderrTail) {
                     line.pop();
                 }
                 if line.len() > STDERR_MAX_LINE {
-                    break; // Go's scanner stops; the rest is discarded
+                    break; // stop reading; the rest is discarded
                 }
                 let mut buf = s.buf.lock().unwrap_or_else(|e| e.into_inner());
                 if buf.len() < STDERR_TAIL_LIMIT {
@@ -137,9 +134,8 @@ impl StderrTail {
     }
 }
 
-/// The chat's failure message for a harness that exited before its session
-/// opened: the last lines it wrote to stderr (Go `harnessStartFailure`). It
-/// is "" when there are none, or when they report a usage limit or a session
+/// The chat's failure message for a harness that exited before its session opened: the last lines
+/// it wrote to stderr. It is "" when there are none, or when they report a usage limit or a session
 /// that can't be resumed, which the turn's normal stderr checks handle.
 pub fn harness_start_failure(name: &str, stderr: &[u8], env: &HashMap<String, String>) -> String {
     let text = String::from_utf8_lossy(stderr);
@@ -169,13 +165,13 @@ pub fn harness_start_failure(name: &str, stderr: &[u8], env: &HashMap<String, St
     format!("{name} stopped before it was ready: {msg}")
 }
 
-/// The last `n` bytes of `b`, for logging (Go `tailString`).
+/// The last `n` bytes of `b`, for logging.
 pub fn tail_string(b: &[u8], n: usize) -> String {
     let start = b.len().saturating_sub(n);
     String::from_utf8_lossy(&b[start..]).into_owned()
 }
 
-/// A parked (or running) persistent harness process (Go `warmSession`).
+/// A parked (or running) persistent harness process.
 pub struct WarmSession {
     pub run_id: Uuid,
     pub fingerprint: String,
@@ -192,7 +188,7 @@ pub struct WarmSession {
 }
 
 impl WarmSession {
-    /// Go `newWarmSession`; a `None` stderr starts reading it now.
+    /// Creates a warm session; a `None` stderr starts reading it now.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         run_id: Uuid,
@@ -269,7 +265,7 @@ impl WarmSession {
     }
 }
 
-/// Parked warm sessions by run (Go `warmSessionPool`).
+/// Parked warm sessions by run.
 #[derive(Default)]
 pub struct WarmSessionPool {
     sessions: Mutex<HashMap<Uuid, Arc<WarmSession>>>,
@@ -395,8 +391,7 @@ impl WarmSessionPool {
     }
 }
 
-/// Whether a turn may run on (and park) a warm session (Go
-/// `warmSessionEligible`).
+/// Whether a turn may run on (and park) a warm session.
 pub fn warm_session_eligible(
     r: &Runner,
     c: &RunCtx,
@@ -427,8 +422,8 @@ pub fn warm_session_eligible(
     true
 }
 
-/// Identifies what a warm process was started with, so a turn reuses it only
-/// when nothing it was booted with changed (Go `warmSessionFingerprint`).
+/// Identifies what a warm process was started with, so a turn reuses it only when nothing it was
+/// booted with changed.
 pub fn warm_session_fingerprint(
     spec: &Resolved,
     dir: &str,
@@ -484,14 +479,12 @@ fn append_raw(raw: &Mutex<Vec<u8>>, b: &[u8]) {
 }
 
 impl Runner {
-    /// Shuts down every parked warm harness process and revokes its token
-    /// (Go `CloseWarmSessions`).
+    /// Shuts down every parked warm harness process and revokes its token.
     pub async fn close_warm_sessions(&self) {
         self.warm_sessions.close_all().await;
     }
 
-    /// Revokes a parked session's turn token with Go's control timeout (Go
-    /// `revokeToken`).
+    /// Revokes a parked session's turn token with the control timeout.
     pub fn revoke_token_fn(&self) -> RevokeFn {
         let pool = self.pool.clone();
         Arc::new(move |agent_id, token_id| {
@@ -509,10 +502,8 @@ impl Runner {
         })
     }
 
-    /// Runs one turn on an already-open persistent session (Go
-    /// `runWarmTurn`). The `bool` reports whether any output or activity
-    /// arrived, so a parked session that died between turns can be retried
-    /// cold.
+    /// Runs one turn on an already-open persistent session. The `bool` reports whether any output
+    /// or activity arrived, so a parked session that died between turns can be retried cold.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_warm_turn(
         self: &Arc<Self>,
@@ -566,7 +557,7 @@ impl Runner {
             let control = Arc::clone(&control);
             Arc::new(move || control.lock().unwrap_or_else(|p| p.into_inner()).clone())
         };
-        // Go hands the supervisor a stream-error channel nothing writes to.
+        // The supervisor gets a stream-error channel nothing writes to.
         let sup = self.supervise(
             ctx,
             c,

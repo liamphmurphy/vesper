@@ -2,9 +2,6 @@
 //! commit-keyed LRU index cache with dirty working-tree overlay, git HEAD/diff
 //! helpers, and all 5 query methods (`packages` / `package_deps`,
 //! `blast_radius`, `dead_symbols`, `symbols`, `definition`).
-//!
-//! Port of `server/internal/codegraph/explorer.go` and the host cache resolver
-//! in `server/internal/codegraph/index.go`.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -33,7 +30,7 @@ pub const REPO_SOURCE_WORKSPACE: &str = "workspace";
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A local repository root indexed by the CodeGraph Explorer (Go `codegraph.WatchedRepo`).
+/// A local repository root indexed by the CodeGraph Explorer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchedRepo {
     pub id: String,
@@ -53,7 +50,7 @@ pub struct WatchedRepo {
     pub last_indexed_at: Option<DateTime<Utc>>,
 }
 
-/// Request payload to register a local repository directory (Go `codegraph.AddRepoInput`).
+/// Request payload to register a local repository directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddRepoInput {
     #[serde(default)]
@@ -95,7 +92,7 @@ struct IndexCacheInner {
 }
 
 /// Bounded, thread-safe LRU cache of base commit [`Index`] snapshots keyed by
-/// `repo_key@commit` (Go `codegraph.Cache`).
+/// `repo_key@commit`.
 pub struct IndexCache {
     inner: Mutex<IndexCacheInner>,
 }
@@ -151,7 +148,7 @@ impl IndexCache {
 
     /// Resolves the effective [`Index`] for a repository directory at `commit`,
     /// applying any dirty or deleted working-tree files on top of the cached
-    /// base commit index (Go `Cache.ResolveDir`).
+    /// base commit index.
     pub fn resolve_dir(
         &self,
         repo_key: &str,
@@ -244,8 +241,7 @@ fn count_unique_rel_paths(a: &[String], b: &[String]) -> usize {
 // Explorer
 
 /// Host-side CodeGraph Explorer managing watched local repository roots,
-/// commit-cached CodeGraph indexes, and git diff inspection
-/// (Go `codegraph.Explorer`).
+/// commit-cached CodeGraph indexes, and git diff inspection.
 pub struct Explorer {
     pool: Option<PgPool>,
     default_repo_path: Option<PathBuf>,
@@ -673,7 +669,7 @@ impl Explorer {
 }
 
 /// Returns deduplicated changed source paths between `base_ref` and `HEAD`
-/// combined with current working-tree modifications (Go `codegraph.GitChangedFiles`).
+/// combined with current working-tree modifications.
 pub async fn git_changed_files(repo_path: &Path, base_ref: &str) -> Result<Vec<String>, AppError> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();

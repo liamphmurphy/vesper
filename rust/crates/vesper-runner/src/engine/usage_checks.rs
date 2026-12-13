@@ -1,5 +1,4 @@
-//! Answering the API's queued plan-login usage checks. Port of
-//! `server/internal/runner/usage_checks.go`.
+//! Answering the API's queued plan-login usage checks.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

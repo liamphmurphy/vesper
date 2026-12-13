@@ -1,5 +1,4 @@
 //! Gemini native image generation (Nano Banana Pro / Nano Banana 2) over REST.
-//! Ported from `server/internal/media/providers/gemini/image.go`.
 
 use base64::Engine as _;
 use futures_util::future::BoxFuture;

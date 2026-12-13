@@ -1,5 +1,4 @@
-//! Ports of the push staging parts of Go's `push_requests_test.go` that the
-//! Rust scaffolding can express (the scripts against real git, the error
+//! Tests for push staging (the scripts against real git, the error
 //! summaries), plus `stage_push_requests` at the database and workspace
 //! boundary with local bare repositories standing in for github.com.
 

@@ -1,6 +1,5 @@
 //! The Phase 0 routes end to end against a migrated clone
-//! (TEST_DATABASE_URL), ported from Go's `signin_test.go` and
-//! `owner_signin_test.go` plus the middleware's edge cases.
+//! (TEST_DATABASE_URL): sign-in, owner sign-in and the middleware's edge cases.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -197,7 +196,7 @@ async fn person_facing_api_requires_browser_session() {
 
     let cookie = sign_in(&f).await;
     // Signed in, a person-facing request reaches the router (an unrouted path
-    // gets Go's mux 404).
+    // gets the mux 404).
     let resp = get(&app, UNROUTED, Some(&cookie)).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(
@@ -361,7 +360,7 @@ async fn password_sign_in() {
             "{\"code\":\"unauthenticated\",\"message\":\"That username and password don't match.\"}\n"
         );
     }
-    // Malformed bodies are a 400, as Go's decoder fails them.
+    // Malformed bodies are a 400.
     for body in ["not json", "[1]", r#"{"login":1}"#] {
         let resp = post(&app, "/api/v1/auth/login", body, None, &[]).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");

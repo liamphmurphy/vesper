@@ -1,5 +1,4 @@
-//! 19-parameter FSRS-5 spaced-repetition scheduler, ported from
-//! `server/internal/retention/fsrs.go`.
+//! 19-parameter FSRS-5 spaced-repetition scheduler.
 
 use std::fmt;
 use std::time::Duration;

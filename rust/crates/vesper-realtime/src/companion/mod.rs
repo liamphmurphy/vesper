@@ -1,6 +1,5 @@
 //! Companion (iPhone) pairing, device tokens, network discovery and the
-//! self-signed TLS certificate for the companion listener (port of
-//! `server/internal/companion`).
+//! self-signed TLS certificate for the companion listener.
 
 mod auth;
 mod network;

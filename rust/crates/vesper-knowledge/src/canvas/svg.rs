@@ -1,9 +1,8 @@
-//! Port of `server/internal/canvas/svg.go`: SVG canvases. Well-formed XML is
-//! indexed by byte offset so edits leave the rest of the source untouched.
+//! SVG canvases. Well-formed XML is indexed by byte offset so edits leave the
+//! rest of the source untouched.
 //!
-//! Go's `encoding/xml` is replaced by `quick_xml`. Differences: duplicate
-//! attributes aren't refused, and element and attribute names aren't checked
-//! against XML's name rules beyond what quick-xml's tokenizer needs.
+//! XML is read with `quick_xml`. Duplicate attributes aren't refused, and element and attribute
+//! names aren't checked against XML's name rules beyond what quick-xml's tokenizer needs.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -23,7 +22,7 @@ pub(crate) const SVG_NS: &str = "http://www.w3.org/2000/svg";
 pub const VID_ATTR: &str = "data-vid";
 
 /// Matches ` name="value"` or ` name='value'`; the whitespace class is
-/// ASCII, as in Go's `\s`.
+/// ASCII only.
 static ATTR_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r#"[ \t\n\x0c\r]+([^ \t\n\x0c\r=/>]+)[ \t\n\x0c\r]*=[ \t\n\x0c\r]*("[^"]*"|'[^']*')"#,
@@ -73,8 +72,8 @@ fn not_well_formed(e: impl std::fmt::Display) -> AppError {
     invalid("body", format!("not well-formed SVG: {e}"))
 }
 
-/// Checks an entity reference name (`amp`, `#38`, `#x26`) the way Go's strict
-/// decoder does: the five predefined entities and character references.
+/// Checks an entity reference name (`amp`, `#38`, `#x26`) the way a strict
+/// XML decoder does: the five predefined entities and character references.
 fn entity_ok(name: &str) -> bool {
     if let Some(num) = name.strip_prefix('#') {
         let code = match num.strip_prefix('x') {
@@ -280,7 +279,7 @@ pub(crate) fn set_attr(tag: &str, name: &str, value: Option<&str>) -> String {
     format!("{}{}{}", &tag[..off], out, &tag[off..])
 }
 
-/// Escapes text as Go's `xml.EscapeText` does.
+/// Escapes text for XML character data.
 pub(crate) fn escape(s: &str) -> String {
     let mut b = String::with_capacity(s.len());
     for c in s.chars() {
@@ -374,7 +373,7 @@ pub(crate) fn apply_svg_op(body: &str, all: &[Elem], op: &Op) -> Result<String, 
                 return Err(invalid("attrs", "set at least one attribute"));
             }
             let mut tag = body[t.start..t.tag_end].to_owned();
-            // BTreeMap iterates in sorted key order, as Go's slices.Sorted(maps.Keys).
+            // BTreeMap iterates in sorted key order.
             for (name, v) in &op.attrs {
                 if !is_attr_name(name) || name == VID_ATTR {
                     return Err(invalid("attrs", format!("can't set {name:?}")));

@@ -1,5 +1,4 @@
-//! Core skill proposal, active skill, usage telemetry, and Curator service,
-//! ported from `server/internal/skillproposals/service.go`.
+//! Core skill proposal, active skill, usage telemetry, and Curator service.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

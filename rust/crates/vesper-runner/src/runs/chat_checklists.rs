@@ -1,6 +1,5 @@
 //! Markdown task lists in assistant replies, with the person's ticks
-//! persisted per message. Port of `server/internal/runs/chat_checklists.go`,
-//! (the chat turn path is its only caller so far).
+//! persisted per message (the chat turn path is its only caller so far).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -14,7 +13,7 @@ use vesper_core::error::AppError;
 
 use crate::store::chat::list_recent_assistant_checklist_messages;
 
-/// Go's `\s` and `\d` are ASCII, spelled out here.
+/// `\s` and `\d` are ASCII, spelled out here.
 #[allow(clippy::expect_used)]
 static TASK_LIST_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([\t\n\f\r ]*(?:[-*+]|[0-9]+\.)[\t\n\f\r ]+)\[([ xX])\]([\t\n\f\r ]+.*)$")

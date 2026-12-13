@@ -1,6 +1,4 @@
 //! Imports Bruno (`.bru` / zip), OpenAPI 3 and cURL into an HTTP workspace.
-//!
-//! Ported from `server/internal/httpclient/importer.go`.
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -201,7 +199,7 @@ impl Service {
                     if (parsed.auth.kind != AUTH_INHERIT || !parsed.headers.is_empty())
                         && let Ok(row) = self.get_folder(ws, fid).await
                     {
-                        // Best effort, as in Go.
+                        // Best effort.
                         let _ = self
                             .update_folder(
                                 ws,
@@ -419,10 +417,9 @@ impl Service {
 }
 
 // ---------------------------------------------------------------------------
-// Go `path` helpers
+// Path helpers
 // ---------------------------------------------------------------------------
 
-/// Go `path.Clean`.
 fn path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_owned();
@@ -452,7 +449,6 @@ fn path_clean(p: &str) -> String {
     }
 }
 
-/// Go `path.Dir`.
 fn path_dir(p: &str) -> String {
     match p.rfind('/') {
         Some(i) => path_clean(&p[..=i]),
@@ -460,7 +456,6 @@ fn path_dir(p: &str) -> String {
     }
 }
 
-/// Go `path.Base`.
 fn path_base(p: &str) -> String {
     if p.is_empty() {
         return ".".to_owned();
@@ -472,7 +467,6 @@ fn path_base(p: &str) -> String {
     t.rsplit('/').next().unwrap_or(t).to_owned()
 }
 
-/// Go `path.Ext`.
 fn path_ext(p: &str) -> String {
     for (i, c) in p.char_indices().rev() {
         if c == '/' {

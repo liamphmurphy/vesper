@@ -1,10 +1,9 @@
 //! The Personal Assistant: its standing brief, the per-turn prompt sections
-//! chats add, and creating the workspace's assistant agent. Ported from
-//! `server/internal/agents/assistant.go`.
+//! chats add, and creating the workspace's assistant agent.
 //!
-//! The prompt text is copied verbatim from the Go constants (including the
-//! shared `agentdef` guides they splice in), so Go and Rust servers brief a
-//! chat identically. Constants built from other constants use `concat!`
+//! The prompt text includes the shared `agentdef` guides it splices in, so
+//! every server briefs a chat identically. Constants built from other
+//! constants use `concat!`
 //! over small `macro_rules!` literals; the one that splices in `agentdef`
 //! constants from another crate is a lazily built `String`.
 
@@ -437,7 +436,7 @@ You cannot approve a child thread's gated actions, pushes, or budget continuatio
 
 /// [`ASSISTANT_INSTRUCTIONS`] with the sections a persona's capabilities
 /// add. `coding` is whether the chat may write and run code; the legacy
-/// repository and branch arguments of Go's signature are gone because live
+/// repository and branch arguments are gone because live
 /// attachment context is written for each turn. `images` is whether the
 /// persona may generate images, and `codex` whether the chat's harness can
 /// make them itself (any other harness asks an image engine through

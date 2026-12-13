@@ -1,5 +1,4 @@
-//! War Room session CRUD, queue claiming, and 3-phase blind deliberation
-//! engine ported from `server/internal/warroom/service.go`.
+//! War Room session CRUD, queue claiming, and 3-phase blind deliberation engine.
 
 use std::collections::HashMap;
 use std::sync::Arc;

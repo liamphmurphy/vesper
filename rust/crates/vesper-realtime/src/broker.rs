@@ -1,5 +1,4 @@
-//! Performs approval-gated actions on an agent's behalf (port of
-//! `server/internal/broker`, docs/dev/plan.md §6.3, run_gated). The agent never
+//! Performs approval-gated actions on an agent's behalf (`run_gated`). The agent never
 //! holds the credential: the broker reads it server-side and runs exactly the
 //! action a person approved.
 
@@ -13,7 +12,7 @@ use serde_json::{Map, Value};
 use sqlx::Either;
 use sqlx::{Connection, Executor, PgConnection};
 
-/// Decoded approval detail (Go: `map[string]any`).
+/// Decoded approval detail.
 pub type Detail = Map<String, Value>;
 
 /// Stored on the approval and returned to the agent.
@@ -62,7 +61,7 @@ pub fn for_scope(scope: &str) -> Option<&'static dyn Action> {
     }
 }
 
-/// Every registered scope (Go: the keys of `Registry`).
+/// Every registered scope.
 pub const REGISTERED_SCOPES: &[&str] = &["db:migrate"];
 
 /// Applies SQL to the database in the `db:staging` secret, in one transaction

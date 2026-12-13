@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import VesperCore
 
-/// Maps the web's icon names (web/components/ui/icon.tsx) to SF Symbols.
+/// Maps the web's icon names to SF Symbols.
 enum SidebarIcons {
     static let table: [String: String] = [
         "dashboard": "square.grid.2x2", "inbox": "tray", "tickets": "checkmark.circle", "slides": "play.rectangle",

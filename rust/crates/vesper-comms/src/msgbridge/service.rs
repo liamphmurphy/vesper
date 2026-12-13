@@ -1,6 +1,5 @@
 //! Messaging Bridge service: per-workspace config, triage codes, security
 //! boundaries, rate limiting, and pluggable transports.
-//! Ported from `server/internal/msgbridge/service.go`.
 
 use std::collections::HashMap;
 use std::future::Future;

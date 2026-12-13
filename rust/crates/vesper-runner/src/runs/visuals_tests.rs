@@ -1,4 +1,4 @@
-//! Tests of `visuals.go` (Go `visuals_test.go`).
+//! Tests of `visuals.rs`.
 
 use super::*;
 

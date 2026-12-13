@@ -1,5 +1,4 @@
 //! MCP connectors service, validation, credential sealing, and Streamable HTTP MCP client.
-//! Ported from `server/internal/connectors/connectors.go`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;

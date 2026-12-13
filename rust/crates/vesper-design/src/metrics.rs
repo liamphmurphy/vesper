@@ -1,4 +1,4 @@
-//! Embedded Inter font advance metrics (exact parity with `web/lib/designs/measure.ts`).
+//! Embedded Inter font advance metrics (shared with the native measurer).
 //!
 //! Embeds `macos/Sources/VesperCore/Resources/designs/inter-metrics.json` at compile time so text
 //! measurement works identically on macOS, iOS, and Linux with zero bundle lookups.
@@ -98,7 +98,7 @@ pub fn face(weight: i32, italic: bool) -> &'static FaceMetrics {
         .unwrap_or_else(|| fallback_face())
 }
 
-/// Width in design px of `text` in Inter at a weight and size (matches `web/lib/designs/measure.ts`).
+/// Width in design px of `text` in Inter at a weight and size (matches the native measurer).
 pub fn measure(text: &str, weight: i32, italic: bool, size: f64) -> f64 {
     let f = face(weight, italic);
     let mut w = 0.0;

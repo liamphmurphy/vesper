@@ -1,5 +1,5 @@
-//! Pseudo-terminals for `tty` execs (pty_linux.go). Off Linux, TTY execs
-//! fail as in init_other.go.
+//! Pseudo-terminals for `tty` execs. Off Linux, TTY execs
+//! fail.
 
 #[cfg(target_os = "linux")]
 pub use linux::*;

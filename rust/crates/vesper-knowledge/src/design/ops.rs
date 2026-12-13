@@ -1,4 +1,4 @@
-//! Design patch operations (port of `server/internal/design/ops.go`).
+//! Design patch operations.
 
 use std::collections::{HashMap, HashSet};
 

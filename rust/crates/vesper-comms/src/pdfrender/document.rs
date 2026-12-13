@@ -1,5 +1,4 @@
 //! HTML document wrapping and bundled font CSS generation.
-//! Ported from `server/internal/pdfrender/document.go`.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;

@@ -1,7 +1,6 @@
-//! Helpers `server/internal/sheets` shares between its Go files
-//! (`cleanColumnList`, `findEvaluatedSheet`, `resolveRangeBounds` from
-//! `base_binding.go`, `normalizeAmountString` from `feeds.go`), kept here so
-//! the files that port them don't depend on each other.
+//! Helpers shared between `base_binding` and `feeds` (column-list cleaning,
+//! evaluated-sheet lookup, range bounds, amount normalization), kept here so
+//! those files don't depend on each other.
 
 use std::collections::HashSet;
 

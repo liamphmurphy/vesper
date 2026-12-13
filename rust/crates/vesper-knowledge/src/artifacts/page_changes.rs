@@ -1,4 +1,5 @@
-//! Port of `server/internal/artifacts/page_changes.go`.
+//! Reviewable page changes: diffs between versions and applying a change
+//! (with context checks) to a newer head.
 
 use std::collections::BTreeSet;
 
@@ -28,8 +29,8 @@ pub struct PageChange {
     pub reason: String,
 }
 
-/// Go's `strings.SplitAfter(s, "\n")`: the pieces keep their newline, and a
-/// final empty piece follows a trailing newline.
+/// Splits after each `\n`: the pieces keep their newline, and a final empty
+/// piece follows a trailing newline.
 fn split_after(s: &str) -> Vec<&str> {
     let mut v: Vec<&str> = s.split_inclusive('\n').collect();
     if s.is_empty() || s.ends_with('\n') {
@@ -38,9 +39,9 @@ fn split_after(s: &str) -> Vec<&str> {
     v
 }
 
-/// Go's `json.Marshal` of a value: HTML-sensitive characters and the line
-/// separators U+2028/2029 are escaped, so before/after strings written by Go
-/// and Rust compare equal.
+/// Serializes a value to JSON with HTML-sensitive characters and the line
+/// separators U+2028/2029 escaped, so before/after strings written at
+/// different times compare equal.
 pub(crate) fn go_json(v: &Value) -> String {
     serde_json::to_string(v)
         .unwrap_or_else(|_| "null".to_owned())

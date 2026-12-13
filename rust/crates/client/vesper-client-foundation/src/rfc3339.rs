@@ -38,7 +38,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Strict RFC 3339 fast-path parser matching Go's `2006-01-02T15:04:05[.fff...](Z|±07:00)`.
+/// Strict RFC 3339 fast-path parser for `2006-01-02T15:04:05[.fff...](Z|±07:00)`.
 /// Fractions are truncated to milliseconds. Lowercase separators or other layouts return `None`.
 pub fn parse_rfc3339(input: &str) -> Option<f64> {
     let b = input.as_bytes();

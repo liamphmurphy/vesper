@@ -1,5 +1,4 @@
-//! Saves usage readings and keeps them fresh. Ported from
-//! `server/internal/usage/service.go`.
+//! Saves usage readings and keeps them fresh.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,7 +31,7 @@ const FAILED_RETRY: Duration = Duration::from_secs(10 * 60);
 /// or too old.
 const SETTLED_RETRY: Duration = Duration::from_secs(30 * 60);
 
-/// Checks a harness through its CLI (Go's `Service.Probe` field).
+/// Checks a harness through its CLI.
 pub type ProbeFn =
     Arc<dyn Fn(String) -> BoxFuture<'static, Result<Snapshot, ProbeError>> + Send + Sync>;
 
@@ -254,7 +253,7 @@ impl Service {
     }
 
     async fn check(&self, probe: ProbeFn, ws: Uuid, harness: &'static str, key: String) {
-        // One budget for the check and saving what it found, as Go's context.
+        // One budget for the check and saving what it found.
         let deadline = Instant::now() + PROBE_TIMEOUT + Duration::from_secs(5);
         let result = tokio::time::timeout_at(deadline, probe(harness.to_owned()))
             .await

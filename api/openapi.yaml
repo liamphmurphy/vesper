@@ -4,7 +4,7 @@ info:
   version: 0.2.0
   description: |
     REST contract for the Vesper UI and agents. This file is the source of
-    truth: `make gen` regenerates the Go server interfaces and the TypeScript client.
+    truth: the Rust and Swift API types are generated from it.
 
     There is no login for now: every request acts as the workspace's local
     user (its first user). Errors share the `Error` shape: 404 not found,
@@ -11335,6 +11335,9 @@ components:
         run: { type: string }
         when_changed: { type: array, items: { type: string } }
         timeout_seconds: { type: integer }
+        hermetic:
+          type: boolean
+          description: "false when the result depends on the changed files (e.g. vesper_changed changed-only commands), so it is never reused from the tree-hash result cache. Omitted means true."
     PRGateCommandSet:
       type: object
       properties:

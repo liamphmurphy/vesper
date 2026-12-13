@@ -1,4 +1,4 @@
-//! Codex (ported from `codex.go` and `codex_session.go`): `codex exec --json`
+//! Codex: `codex exec --json`
 //! for one-shot turns and `codex app-server --listen stdio://` for sessions.
 //! Codex reads AGENTS.md itself; MCP servers and policy go in `-c`
 //! overrides (codex-cli 0.167.0 or newer: features.image_generation needs
@@ -58,7 +58,7 @@ fn option<'a>(spec: &'a Resolved, key: &str) -> &'a str {
     spec.harness_options.get(key).map_or("", String::as_str)
 }
 
-/// Go's `path.Clean` (lexical, `/`-separated); `filepath` matches it on Unix.
+/// Lexical path cleaning, `/`-separated.
 fn clean_path(p: &str) -> String {
     let rooted = p.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
@@ -83,7 +83,7 @@ fn clean_path(p: &str) -> String {
     }
 }
 
-/// Go's `path.Join` of two elements.
+/// Joins two path elements and cleans the result.
 fn join_path(a: &str, b: &str) -> String {
     match (a.is_empty(), b.is_empty()) {
         (true, true) => String::new(),
@@ -459,7 +459,7 @@ fn started_event(model: &str, session_id: &str) -> Event {
 }
 
 /// An MCP tool call's result event. `result` and `error` are the raw JSON
-/// Codex sent (absent: empty), shown verbatim as Go does.
+/// Codex sent (absent: empty), shown verbatim.
 fn mcp_result_event(
     u: &mut Usage,
     id: &str,
@@ -809,8 +809,8 @@ impl CodexParser {
         }
         let mut out = Vec::new();
         if text.len() > self.reply_offset {
-            // Go slices bytes; a snapshot that splits a character (never seen
-            // from Codex) is scanned from the next boundary instead of panicking.
+            // A snapshot that splits a character (never seen from Codex) is
+            // scanned from the next boundary instead of panicking.
             let delta = text.get(self.reply_offset..).unwrap_or("");
             self.reply_offset = text.len();
             let blocks = self.reply.feed(delta);

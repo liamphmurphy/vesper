@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/formula_types.go`.
-//!
 //! The workbook model, evaluated output types, A1 reference helpers and the
 //! internal value model the formula evaluator works on.
 
@@ -33,7 +31,7 @@ pub(crate) fn is_empty_str(s: &str) -> bool {
     s.is_empty()
 }
 
-/// Go decodes JSON `null` into a nil map/slice; serde needs it spelled out.
+/// Decodes JSON `null` into the default value; serde needs it spelled out.
 pub(crate) fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -343,14 +341,12 @@ impl Val {
     }
 }
 
-/// Go `strconv.FormatFloat(n, 'f', -1, 64)`: the shortest decimal that
-/// round-trips, never in exponent form.
+/// The shortest decimal that round-trips, never in exponent form.
 pub(crate) fn format_float(n: f64) -> String {
     format!("{n}")
 }
 
-/// A JSON number the way Go marshals a `float64`: whole values without a
-/// fractional part.
+/// A JSON number: whole values without a fractional part.
 pub(crate) fn number_json(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         return Value::from(n as i64);
@@ -358,7 +354,7 @@ pub(crate) fn number_json(n: f64) -> Value {
     serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
 }
 
-/// Go `strconv.ParseFloat` limited to finite values.
+/// Parses a float, accepting finite values only.
 pub(crate) fn parse_finite(s: &str) -> Option<f64> {
     let n: f64 = s.parse().ok()?;
     n.is_finite().then_some(n)

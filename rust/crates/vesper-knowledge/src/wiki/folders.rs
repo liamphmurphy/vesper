@@ -1,5 +1,3 @@
-//! Port of `server/internal/wiki/folders.go`.
-//!
 //! Folders aren't rows: a folder is the shared prefix of its pages' paths, as
 //! in an Obsidian vault. Moving or deleting one acts on every page under it in
 //! one transaction, so a clash part way through leaves nothing half-moved.

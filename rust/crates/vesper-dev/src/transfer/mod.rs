@@ -1,5 +1,3 @@
-//! Port of `server/internal/transfer`.
-//!
 //! Catalog-driven Postgres + blob archive export/import with optional chunked
 //! Argon2id + AES-256-GCM (`VSPBENC1`) encryption.
 

@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, Command};
 
 /// JSON response for `GET /api/v1/system/vm-image`, matching `StackController.swift`
-/// (`RootfsStatus`) and Go's `server/cmd/vesper/images.go`.
+/// (`RootfsStatus`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RootfsStatus {
@@ -145,8 +145,7 @@ pub fn resolve_vz_bin(explicit: Option<&str>, exe_dir: Option<&Path>) -> Option<
     None
 }
 
-/// Resolves the Linux arm64 `vmlinux` kernel image, mirroring `ResolveKernelPath`
-/// in `server/cmd/vesper/images.go`.
+/// Resolves the Linux arm64 `vmlinux` kernel image.
 pub fn resolve_kernel_path(
     explicit: &str,
     data_dir: Option<&Path>,
@@ -191,7 +190,7 @@ fn update_status(status: &RwLock<RootfsStatus>, f: impl FnOnce(&mut RootfsStatus
 }
 
 /// Checks `VESPER_ROOTFS_SHA256` or a bundled/cached `agent-base.erofs.sha256`
-/// sidecar, mirroring `ExpectedRootfsSHA256` in `server/cmd/vesper/images.go`.
+/// sidecar.
 pub fn expected_rootfs_sha256(exe_dir: Option<&Path>, data_dir: Option<&Path>) -> Option<String> {
     if let Ok(raw) = std::env::var("VESPER_ROOTFS_SHA256") {
         let trimmed = raw.trim();
@@ -328,7 +327,7 @@ async fn ensure_rootfs_with_url(
 
     // The cached copy is missing or stale (e.g. the app was upgraded with a new
     // image): install a local source that matches before falling back to the
-    // network, as Go's `EnsureRootfs` does. The bundled image is the one the
+    // network. The bundled image is the one the
     // bundled `.sha256` sidecar describes, so it normally wins here.
     for src in rootfs_copy_sources(exe_dir) {
         if src == dest || !verifies(&src, expected.as_deref()).await {

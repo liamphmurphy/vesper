@@ -1,5 +1,5 @@
 import json
-# Vesper Dusk tokens (web/styles/tokens.css)
+# Vesper Dusk tokens (tokens.css)
 BG="#0C0B12"; SIDE="#100F18"; PANEL="#0E0D15"; SURF="#15141F"; RAISED="#1B1A27"; SUNK="#110F19"
 HOVER="#1A1925"; SEL="#201E2C"; BORDER="#24222F"; SUBTLE="#1E1C29"; STRONG="#2E2B3B"
 TEXT="#EEEDF3"; TEXT2="#CBC9D6"; SEC="#A4A1B3"; TER="#8C899C"; FAINT="#5E5B6E"

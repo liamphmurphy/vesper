@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/pr_feedback.sql` the
-//! runs and runner packages call.
+//! Queries on the pr feedback tables, called by the runs and runner modules.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;

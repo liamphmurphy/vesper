@@ -1,6 +1,5 @@
-//! Tests of `research.go` (Go `research_style_test.go` and
-//! `research_sources_db_test.go`), plus the research flow end to end, which
-//! Go leaves to its API tests.
+//! Tests of `research.rs` (report style and sources), plus the research flow
+//! end to end.
 
 use std::sync::Arc;
 

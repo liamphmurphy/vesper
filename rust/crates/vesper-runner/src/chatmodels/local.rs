@@ -1,6 +1,5 @@
 //! Listing models through a harness CLI's control protocol, without sending
-//! a prompt or starting inference, ported from
-//! `server/internal/chatmodels/local.go`.
+//! a prompt or starting inference.
 
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -20,11 +19,11 @@ use vesper_harness::gocompat::null_default;
 use super::{DiscoverError, Model, known_efforts};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
-/// Go's `io.LimitReader` on `agy models` output.
+/// Byte limit on `agy models` output.
 const AGY_OUTPUT_LIMIT: u64 = 1 << 20;
-/// Go's `bufio.Scanner` buffer cap for protocol lines.
+/// Buffer cap for protocol lines.
 const MAX_LINE: u64 = 4 << 20;
-/// Go's default `bufio.Scanner` token limit, which `ParseAgyModels` keeps.
+/// Token limit for a line of `agy models` output.
 const MAX_AGY_LINE: usize = 64 * 1024;
 const ENDED: &str = "local harness ended before returning models";
 
@@ -117,7 +116,7 @@ async fn parse_agy_output<R: AsyncRead + Unpin>(output: R) -> Result<Vec<Model>,
     parse_agy_models(&String::from_utf8_lossy(&raw))
 }
 
-/// Writes one JSON line, as Go's `json.Encoder` does.
+/// Writes one JSON line.
 async fn send<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> Result<(), DiscoverError> {
     let mut line = serde_json::to_vec(v).map_err(|e| DiscoverError::msg(e.to_string()))?;
     line.push(b'\n');
@@ -162,12 +161,12 @@ struct ClaudeResponse {
     response: ClaudeInner,
 }
 
-/// A field that is present, even as `null` (Go's `json.RawMessage`).
+/// A field that is present, even as `null`.
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
-/// One line from either protocol (Go decodes both into one struct).
+/// One line from either protocol (both decode into one struct).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Message {

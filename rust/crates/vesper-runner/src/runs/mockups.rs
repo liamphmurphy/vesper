@@ -1,14 +1,12 @@
-//! Port of `server/internal/runs/mockups.go`: mockups a chat persona drafts or
+//! Mockups a chat persona drafts or
 //! revises with a person, and the person's review of them.
 //!
-//! The artifact store (Go `artifacts.Service` and `AddVersionTx`) joins as the
-//! stand-in [`MockupArtifacts`] on
+//! The artifact store joins as the stand-in [`MockupArtifacts`] on
 //! [`Service::mockup_artifacts`](super::Service). Without one a mockup can't be
-//! created or revised and a review can't carry a snapshot, as in Go (where a
-//! nil `Artifacts` is an error or a panic). The pure helpers of the artifacts
-//! package this file calls (`CleanReviewPins`, `GatherReviewNote`,
-//! `SourceSHA256`) are reproduced here, so a review without a snapshot works
-//! with no store.
+//! created or revised and a review can't carry a snapshot. The pure helpers of
+//! the artifacts package this file calls (`clean_review_pins`,
+//! `gather_review_note`, `source_sha256`) are reproduced here, so a review
+//! without a snapshot works with no store.
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -32,8 +30,7 @@ pub const REVIEW_APPROVED: &str = "approved";
 /// A mockup review decision: changes requested.
 pub const REVIEW_CHANGES_REQUESTED: &str = "changes_requested";
 
-/// Limits on pinned review comments (Go `artifacts.MaxReviewPins` and
-/// `MaxReviewPinText`).
+/// Limits on pinned review comments.
 pub const MAX_REVIEW_PINS: usize = 50;
 pub const MAX_REVIEW_PIN_TEXT: usize = 500;
 
@@ -41,7 +38,7 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// The author of an artifact or version (Go `artifacts.Actor`).
+/// The author of an artifact or version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Actor {
     /// user | agent
@@ -50,8 +47,7 @@ pub struct Actor {
 }
 
 /// A comment a reviewer pinned on a mockup version. `x` and `y` are fractions
-/// of the drawing's width and height, so a pin stays put at any zoom (Go
-/// `artifacts.ReviewPin`).
+/// of the drawing's width and height, so a pin stays put at any zoom.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReviewPin {
     pub x: f64,
@@ -59,7 +55,7 @@ pub struct ReviewPin {
     pub text: String,
 }
 
-/// A decoded, checked snapshot ready to store (Go `artifacts.ReviewSnapshot`).
+/// A decoded, checked snapshot ready to store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReviewSnapshot {
     pub png: Vec<u8>,
@@ -67,11 +63,10 @@ pub struct ReviewSnapshot {
     pub source_sha256: String,
 }
 
-/// The artifact store a chat's mockups live in (Go `artifacts.Service`). A
+/// The artifact store a chat's mockups live in. A
 /// stand-in until that domain is ported.
 pub trait MockupArtifacts: Send + Sync {
-    /// Creates a mockup from SVG source inside the caller's transaction (Go
-    /// `CreateMockupTx`).
+    /// Creates a mockup from SVG source inside the caller's transaction.
     fn create_mockup_tx<'a>(
         &'a self,
         conn: &'a mut PgConnection,
@@ -82,8 +77,7 @@ pub trait MockupArtifacts: Send + Sync {
     ) -> BoxFuture<'a, Result<Artifact, AppError>>;
 
     /// Validates SVG source and adds it as a new version of a locked mockup
-    /// in the caller's transaction (Go `artifacts.Mockup` then
-    /// `AddVersionTx` with a note).
+    /// in the caller's transaction, with a note.
     fn add_mockup_version_tx<'a>(
         &'a self,
         conn: &'a mut PgConnection,
@@ -95,8 +89,7 @@ pub trait MockupArtifacts: Send + Sync {
 
     /// Stores a snapshot's PNG under a new key, returning it. The caller
     /// records the key in the same transaction as the review and calls
-    /// [`MockupArtifacts::delete_review_snapshot`] if that fails (Go
-    /// `PutReviewSnapshot` and its cleanup function).
+    /// [`MockupArtifacts::delete_review_snapshot`] if that fails.
     fn put_review_snapshot<'a>(
         &'a self,
         ws: Uuid,
@@ -105,12 +98,12 @@ pub trait MockupArtifacts: Send + Sync {
     ) -> BoxFuture<'a, Result<String, AppError>>;
 
     /// Removes a stored snapshot. A failure leaves only an unreferenced blob
-    /// behind, so it isn't reported (Go `DeleteReviewSnapshot`).
+    /// behind, so it isn't reported.
     fn delete_review_snapshot<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ()>;
 }
 
 /// Trims each pin's text and rejects too many pins, empty or overlong
-/// comments, and positions off the drawing (Go `artifacts.CleanReviewPins`).
+/// comments, and positions off the drawing.
 pub fn clean_review_pins(pins: Vec<ReviewPin>) -> Result<Vec<ReviewPin>, AppError> {
     if pins.len() > MAX_REVIEW_PINS {
         return Err(AppError::invalid(
@@ -145,7 +138,7 @@ pub fn clean_review_pins(pins: Vec<ReviewPin>) -> Result<Vec<ReviewPin>, AppErro
 
 /// Appends the pins to the reviewer's note as a numbered list, each with its
 /// position in percent, so anything that reads `review_note` (the waiting
-/// agent, the ticket's mockup gate) sees them (Go `artifacts.GatherReviewNote`).
+/// agent, the ticket's mockup gate) sees them.
 pub fn gather_review_note(note: &str, pins: &[ReviewPin]) -> String {
     if pins.is_empty() {
         return note.to_owned();
@@ -157,7 +150,7 @@ pub fn gather_review_note(note: &str, pins: &[ReviewPin]) -> String {
     }
     b.push_str("Pinned comments (% across, % down the drawing):");
     for (i, p) in pins.iter().enumerate() {
-        // Go's math.Round rounds half away from zero, as f64::round does.
+        // Rounds half away from zero, as f64::round does.
         b.push_str(&format!(
             "\n{}. ({}%, {}%) {}",
             i + 1,
@@ -169,8 +162,7 @@ pub fn gather_review_note(note: &str, pins: &[ReviewPin]) -> String {
     b
 }
 
-/// The hex SHA-256 a snapshot names its source by (Go
-/// `artifacts.SourceSHA256`).
+/// The hex SHA-256 a snapshot names its source by.
 pub fn source_sha256(body: &str) -> String {
     hex::encode(Sha256::digest(body.as_bytes()))
 }

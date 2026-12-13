@@ -1,6 +1,5 @@
 //! Command `vesper-screenshot` is `screenshot` in a run's Linux VM: it renders
-//! a web page in headless Chromium and saves it as a PNG (ported from
-//! `server/cmd/vesper-screenshot/main.go`).
+//! a web page in headless Chromium and saves it as a PNG.
 
 use std::fs;
 use std::io::{self, Write};

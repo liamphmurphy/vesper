@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/pr_feedback.go`: turning a pull request's
+//! Turning a pull request's
 //! failing CI checks and unresolved review threads into a focused follow-up
 //! prompt for the chat that opened it.
 
@@ -86,8 +86,8 @@ pub struct PrFeedbackData {
 }
 
 /// Parses the JSONB payloads of a `pr_feedback` row. A payload that doesn't
-/// decode leaves its list empty (Go ignores the error and keeps whatever it
-/// decoded before it).
+/// decode leaves its list empty (the error is ignored and whatever decoded
+/// before it is kept).
 pub fn decode_pr_feedback(row: &PrFeedback) -> PrFeedbackData {
     PrFeedbackData {
         ci_state: row.ci_state.clone(),
@@ -230,9 +230,7 @@ fn validate_pr_feedback_mode(mode: &str) -> Result<(), AppError> {
 /// Points a chat at a push request's repository and branch so the next turn
 /// builds on it: attaches and activates the repository, records the branch as
 /// a work branch and reloads the chat. The caller holds the chat lock and has
-/// checked it may code. Shared by the PR feedback and gate remediation flows
-/// (Go repeats these steps in `AddressPushRequestPRFeedback` and
-/// `RemediatePushRequestGates`).
+/// checked it may code. Shared by the PR feedback and gate remediation flows.
 pub(super) async fn attach_push_request_branch(
     conn: &mut PgConnection,
     mut chat: ChatSession,

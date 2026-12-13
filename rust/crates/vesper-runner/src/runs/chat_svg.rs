@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/chat_svg.go`: gating the rich blocks a
+//! Gating the rich blocks a
 //! persona may show (SVG images, workflows) on its capabilities.
 
 use std::borrow::Cow;
@@ -19,7 +19,7 @@ fn db(e: sqlx::Error) -> AppError {
 
 /// Matches the opening of an ```` ```svg-image ```` or ```` ```svg-steps ````
 /// fence wherever Markdown could start one, including inside a list or
-/// blockquote (Go `svgFenceRe`; `\b` is ASCII-only as in RE2).
+/// blockquote (`\b` is ASCII-only as in RE2).
 static SVG_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
     // The pattern is a literal that compiles.
     #[allow(clippy::expect_used)]

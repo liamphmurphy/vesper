@@ -1,5 +1,5 @@
-//! Port of `bidirectional_test.go (TestTwoWayKnowledgeBaseSyncAndWriteback)`,
-//! plus pure tests for the helpers.
+//! Tests for two-way Knowledge Base sync and writeback, plus pure tests for
+//! the helpers.
 
 use std::collections::BTreeMap;
 
@@ -195,7 +195,7 @@ async fn two_way_knowledge_base_sync_and_writeback() {
         .await
         .expect("save b");
 
-    // Pause persona edits on page B (Go `SetPageControls`).
+    // Pause persona edits on page B.
     sqlx::query("UPDATE artifacts SET persona_paused = true WHERE id = $1")
         .bind(page_b.note.id)
         .execute(e.pool())

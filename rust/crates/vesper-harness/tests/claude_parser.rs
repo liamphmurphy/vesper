@@ -1,6 +1,5 @@
-//! The Go Claude parser's behavior tests (context_usage_test.go,
-//! subagents_test.go, cache_usage_test.go, parity_test.go,
-//! claude_webfetch_test.go, session_test.go), ported.
+//! The Claude parser's behavior tests: context usage, subagents, cache usage,
+//! web fetch and sessions.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

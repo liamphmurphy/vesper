@@ -1,8 +1,8 @@
-//! Port of `server/internal/runs/chat_videos.go`: a chat video is rendered by
+//! A chat video is rendered by
 //! the coding chat itself, with code, during its turn. The agent moves the job
 //! through its stages with the video tools; the renderer it wrote reports
 //! progress and preview frames as files in the job's directory, which the
-//! runner copies while the turn runs (`runner/videos.go`).
+//! runner copies while the turn runs.
 //!
 //! `coding_chat_turn`, `clean_video_script` and [`tail_bytes`] are shared with
 //! `chat_audio`.
@@ -96,8 +96,7 @@ pub struct StartChatVideoInput {
     pub script: String,
 }
 
-/// Trims and bounds the agent's checks into the JSON stored on a job (Go does
-/// this inline in `UpdateChatVideo` and `UpdateChatAudio`).
+/// Trims and bounds the agent's checks into the JSON stored on a job.
 pub(super) fn clean_checks(
     checks: &[(String, Option<bool>)],
     max: usize,
@@ -353,7 +352,7 @@ impl Service {
 }
 
 /// Locks one of the run's jobs, which must still be running and not being
-/// saved (Go `moveChatVideo`'s checks).
+/// saved.
 async fn lock_running_video(
     conn: &mut PgConnection,
     run_id: Uuid,
@@ -399,7 +398,7 @@ pub(super) fn clean_video_script(p: &str) -> Result<String, AppError> {
     Ok(clean)
 }
 
-/// Go's `path.Clean`: the shortest equivalent slash-separated path.
+/// Cleans a path: the shortest equivalent slash-separated path.
 fn path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_owned();

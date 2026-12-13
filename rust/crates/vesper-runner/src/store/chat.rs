@@ -1,5 +1,4 @@
-//! Port of `server/internal/store/queries/chat.sql` (sqlc's generated
-//! `server/internal/store/chat.sql.go`): chat sessions, messages,
+//! Queries on chat sessions, messages,
 //! attachments, participants, persona proposals and steers.
 //!
 //! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`); the SQL is
@@ -22,14 +21,14 @@ pub use crate::agents::store::{
     Agent, CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
 };
 
-/// A `ChatLastErrors` row (Go `store.ChatLastErrorsRow`).
+/// A `ChatLastErrors` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatLastErrorsRow {
     pub session_id: Uuid,
     pub body_md: String,
 }
 
-/// A `ChatMessageCounts` row (Go `store.ChatMessageCountsRow`).
+/// A `ChatMessageCounts` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatMessageCountsRow {
     pub session_id: Uuid,
@@ -37,14 +36,14 @@ pub struct ChatMessageCountsRow {
     pub unread: i32,
 }
 
-/// A `ChatParticipants` row (Go `store.ChatParticipantsRow`).
+/// A `ChatParticipants` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatParticipantsRow {
     pub chat_id: Uuid,
     pub persona_id: Uuid,
 }
 
-/// A `ChatTurnCitations` row (Go `store.ChatTurnCitationsRow`).
+/// A `ChatTurnCitations` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatTurnCitationsRow {
     pub artifact_id: Uuid,
@@ -58,7 +57,7 @@ pub struct ChatTurnCitationsRow {
     pub read_at: DateTime<Utc>,
 }
 
-/// A `ExpiredTemporaryChats` row (Go `store.ExpiredTemporaryChatsRow`).
+/// A `ExpiredTemporaryChats` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ExpiredTemporaryChatsRow {
     pub id: Uuid,
@@ -66,14 +65,14 @@ pub struct ExpiredTemporaryChatsRow {
     pub created_by: Uuid,
 }
 
-/// A `InterruptedTurnEvents` row (Go `store.InterruptedTurnEventsRow`).
+/// A `InterruptedTurnEvents` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct InterruptedTurnEventsRow {
     pub r#type: String,
     pub payload: serde_json::Value,
 }
 
-/// A `ListBookmarkedChatMessages` row (Go `store.ListBookmarkedChatMessagesRow`).
+/// A `ListBookmarkedChatMessages` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListBookmarkedChatMessagesRow {
     pub id: Uuid,
@@ -100,7 +99,7 @@ pub struct ListBookmarkedChatMessagesRow {
     pub persona_name: String,
 }
 
-/// A `ListChatVisualAttachments` row (Go `store.ListChatVisualAttachmentsRow`).
+/// A `ListChatVisualAttachments` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListChatVisualAttachmentsRow {
     pub id: Uuid,
@@ -114,7 +113,7 @@ pub struct ListChatVisualAttachmentsRow {
     pub message_role: String,
 }
 
-/// A `ListChatVisualLibraryItems` row (Go `store.ListChatVisualLibraryItemsRow`).
+/// A `ListChatVisualLibraryItems` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListChatVisualLibraryItemsRow {
     pub id: Uuid,
@@ -127,7 +126,7 @@ pub struct ListChatVisualLibraryItemsRow {
     pub message_seq: Option<i64>,
 }
 
-/// A `ListRecentAssistantChecklistMessages` row (Go `store.ListRecentAssistantChecklistMessagesRow`).
+/// A `ListRecentAssistantChecklistMessages` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListRecentAssistantChecklistMessagesRow {
     pub id: Uuid,
@@ -136,7 +135,7 @@ pub struct ListRecentAssistantChecklistMessagesRow {
     pub checklist_state: serde_json::Value,
 }
 
-/// A `ListRecentChatMessages` row (Go `store.ListRecentChatMessagesRow`).
+/// A `ListRecentChatMessages` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListRecentChatMessagesRow {
     pub seq: i64,
@@ -148,7 +147,7 @@ pub struct ListRecentChatMessagesRow {
     pub persona_name: String,
 }
 
-/// A `PersonaDockChats` row (Go `store.PersonaDockChatsRow`).
+/// A `PersonaDockChats` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct PersonaDockChatsRow {
     pub id: Uuid,
@@ -167,7 +166,7 @@ pub struct PersonaDockChatsRow {
     pub last_seq: i64,
 }
 
-/// A `PersonaProposalAvatars` row (Go `store.PersonaProposalAvatarsRow`).
+/// A `PersonaProposalAvatars` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct PersonaProposalAvatarsRow {
     pub proposal_id: Uuid,
@@ -175,14 +174,14 @@ pub struct PersonaProposalAvatarsRow {
     pub avatar_state: String,
 }
 
-/// A `RunWebSearchEvents` row (Go `store.RunWebSearchEventsRow`).
+/// A `RunWebSearchEvents` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunWebSearchEventsRow {
     pub r#type: String,
     pub payload: serde_json::Value,
 }
 
-/// A `SearchChatHistory` row (Go `store.SearchChatHistoryRow`).
+/// A `SearchChatHistory` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct SearchChatHistoryRow {
     pub session_id: Uuid,
@@ -195,7 +194,7 @@ pub struct SearchChatHistoryRow {
     pub snippet: String,
 }
 
-/// A `SearchChatMessages` row (Go `store.SearchChatMessagesRow`).
+/// A `SearchChatMessages` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct SearchChatMessagesRow {
     pub id: Uuid,
@@ -256,8 +255,7 @@ RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current
     .await
 }
 
-/// `SetChatConnectors` (`chat.sql`). `None` stores NULL, as Go's nil slice
-/// does.
+/// `SetChatConnectors` (`chat.sql`). `None` stores NULL.
 pub async fn set_chat_connectors<'e>(
     db: impl PgExecutor<'e>,
     id: Uuid,
@@ -2341,9 +2339,9 @@ pub struct CreateForkedChatSessionParams {
     pub repo_url: Option<String>,
     pub commit_email: Option<String>,
     pub space_id: Option<Uuid>,
-    /// `None` is NULL (Go's nil slice).
+    /// `None` is NULL.
     pub connector_ids: Option<Vec<Uuid>>,
-    /// `None` is NULL (Go's nil slice).
+    /// `None` is NULL.
     pub secret_ids: Option<Vec<Uuid>>,
     pub auto_rollover_tokens: Option<i64>,
     pub forked_from_chat_id: Option<Uuid>,

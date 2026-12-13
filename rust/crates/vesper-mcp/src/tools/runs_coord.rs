@@ -1,4 +1,4 @@
-//! Subagent and Space Coordinator tools — `agentapi/{subagent,coordinator}.go`.
+//! Subagent and Space Coordinator tools.
 
 use std::time::Duration;
 
@@ -287,7 +287,7 @@ fn clip_runes(s: &str, max_runes: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Subagent tools (`server/internal/agentapi/subagent.go`)
+// Subagent tools
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default, Deserialize)]
@@ -695,7 +695,7 @@ async fn run_subagents_tool(ctx: ToolContext, args: Value) -> Result<Value, McpE
 }
 
 /// Evaluates a PreToolUse hook check for an active in-turn subagent job
-/// (`checkSubagentJobPolicy` in `server/internal/agentapi/subagent.go`).
+/// (`check_subagent_job_policy`).
 pub async fn check_subagent_job_policy(
     deps: &Deps,
     caller: &Caller,
@@ -733,7 +733,7 @@ pub async fn check_subagent_job_policy(
 }
 
 // ---------------------------------------------------------------------------
-// Space Coordinator tools (`server/internal/agentapi/coordinator.go`)
+// Space Coordinator tools
 // ---------------------------------------------------------------------------
 
 struct CoordinatorScope {

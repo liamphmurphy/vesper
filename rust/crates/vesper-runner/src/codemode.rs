@@ -2,8 +2,6 @@
 //! `vesper-sandbox` binary (Boa bytecode interpreter, zero JIT, empty env,
 //! memory + recursion caps) while dispatching read-only Vesper tool calls in
 //! parallel over stdio JSON-line IPC.
-//!
-//! Ported from `server/internal/codemode/{codemode,sandbox}.go`.
 
 use std::collections::HashSet;
 use std::future::Future;

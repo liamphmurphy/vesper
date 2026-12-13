@@ -1,6 +1,6 @@
 //! Slide display-list layout engine, review diff / 3-way merge, and PPTX OpenXML builder.
 //!
-//! Parity with `web/lib/slides/layout.ts`, `review.ts`, and
+//! Kept in step with
 //! `macos/Sources/VesperCore/Native/Slides/SlideLayoutAndLogic.swift`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};

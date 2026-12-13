@@ -1,5 +1,5 @@
-//! Tests of the rest of `chat_personas.go`. Go has no tests for it beyond
-//! `TestPersonaMentions` and `TestRelayLimitIn`, ported in `chat_tests.rs`.
+//! Tests of the rest of `chat_personas.rs`; the persona mention and relay
+//! limit tests are in `chat_tests.rs`.
 
 use vesper_db::testdb;
 

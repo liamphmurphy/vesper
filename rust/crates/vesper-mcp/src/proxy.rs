@@ -1,10 +1,10 @@
 //! MCP proxy endpoints mounted alongside `/mcp`:
 //! - `/mcp/connectors/{slug}`: dispatches `app_<slug>` to the Custom App MCP
-//!   server handler (`custom_app_mcp.go`) and all other slugs to the upstream
-//!   Connector MCP proxy (`connectors.go`).
+//!   server handler and all other slugs to the upstream
+//!   Connector MCP proxy.
 //! - `/mcp/connectors/vesper_secrets`: serves `list_secrets` and `http_request`
 //!   with host-side secret injection, SSRF protection, approval gating, response
-//!   redaction, and call auditing (`secrets.go`).
+//!   redaction, and call auditing.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -280,7 +280,7 @@ pub(crate) async fn secrets_mcp_post(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Custom App MCP handler (`custom_app_mcp.go`)
+// 1. Custom App MCP handler
 // ---------------------------------------------------------------------------
 
 struct CustomAppRunScope {
@@ -429,7 +429,7 @@ async fn handle_custom_app_mcp(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Upstream Connector MCP proxy (`connectors.go`)
+// 2. Upstream Connector MCP proxy
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Deserialize)]
@@ -834,7 +834,7 @@ async fn handle_connector_mcp(deps: &Deps, caller: &Caller, slug: &str, body: &B
 }
 
 // ---------------------------------------------------------------------------
-// 3. Secrets MCP handler (`/mcp/connectors/vesper_secrets`, `secrets.go`)
+// 3. Secrets MCP handler (`/mcp/connectors/vesper_secrets`)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, sqlx::FromRow)]

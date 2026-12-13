@@ -1,5 +1,4 @@
 //! Events, free-slot discovery, and reminders.
-//! Ported from `server/internal/calendar/events.go`.
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -384,7 +383,7 @@ struct Interval {
 }
 
 /// The instant `hour`:00 on `date` in `tz` (24 means the next midnight). A
-/// wall time a DST jump skips moves forward, as Go's `time.Date` does.
+/// wall time a DST jump skips moves forward.
 fn local_at(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
     let (date, hour) = if hour >= 24 {
         (date.succ_opt()?, 0)
@@ -886,7 +885,7 @@ pub(crate) async fn complete_reminder_q(
     queued_reminder(q, ws, user, r).await
 }
 
-/// Lets `recordings` use this service where the Go package called it directly.
+/// Lets `recordings` use this service as its reminder syncer.
 impl rp::ReminderSyncer for Service {
     fn list_reminders<'a>(
         &'a self,

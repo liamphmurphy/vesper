@@ -138,7 +138,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&inbox).unwrap()).unwrap();
         assert_eq!(inbox_rt.title, "Approve PR");
 
-        // Run with Go-nil arrays (`null` -> empty Vec)
+        // Run with null arrays (`null` -> empty Vec)
         let run_json = r#"{
             "id": "run-1",
             "agent": {"id": "ag-1", "name": "Dev", "handle": "dev", "color_index": 0},

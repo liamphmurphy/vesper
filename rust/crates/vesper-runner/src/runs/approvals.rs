@@ -1,5 +1,4 @@
 //! Approval decisions and pause/resume/cancel controls from people.
-//! Port of `server/internal/runs/approvals.go`.
 
 use std::time::Duration;
 
@@ -21,7 +20,7 @@ pub const DEFAULT_POLL: Duration = Duration::from_millis(500);
 pub const MAX_WAIT: Duration = Duration::from_secs(50);
 
 impl Service {
-    /// How often waits re-check state (Go `poll`).
+    /// How often waits re-check state.
     pub fn poll_interval(&self) -> Duration {
         self.poll.filter(|d| !d.is_zero()).unwrap_or(DEFAULT_POLL)
     }
@@ -65,7 +64,7 @@ impl Service {
         if let Some(id) = chat_bump {
             // Bump after releasing the approval lock so chat_sessions and
             // approval_requests locks never invert with deleteChat
-            // (chat_sessions -> approval_requests). Best effort, as in Go.
+            // (chat_sessions -> approval_requests). Best effort.
             let _ = chat::bump_chat_revision(&self.pool, id).await;
         }
         Ok(ap)
@@ -73,7 +72,7 @@ impl Service {
 
     /// Handles pause, resume and cancel from people.
     ///
-    /// Chat runs cancel through `CancelChat` (`chat.go`), which isn't ported
+    /// Chat runs cancel through `CancelChat`, which isn't ported
     /// yet: cancelling one returns an internal error rather than a half
     /// cancellation.
     pub async fn set_run_control(
@@ -198,7 +197,7 @@ impl Service {
     }
 }
 
-/// Puts a paused run back to running with a new turn (Go `resume`).
+/// Puts a paused run back to running with a new turn.
 async fn resume(conn: &mut PgConnection, run: &Run, trigger: &str, msg: &str) -> sqlx::Result<()> {
     q::set_run_state(&mut *conn, run.id, "running", None, None).await?;
     q::start_turn(&mut *conn, run.id, trigger, msg, None).await?;
@@ -214,7 +213,7 @@ async fn resume(conn: &mut PgConnection, run: &Run, trigger: &str, msg: &str) ->
 
 /// Reports whether `text` @-mentions `handle` as a whole word.
 pub fn mentions(text: &str, handle: &str) -> bool {
-    // `(?-u:…)` keeps Go's ASCII `\w` and `\b`.
+    // `(?-u:…)` keeps `\w` and `\b` ASCII.
     let pattern = format!(r"(?i)(^|[^0-9A-Za-z_@])@{}(?-u:\b)", regex::escape(handle));
     Regex::new(&pattern).is_ok_and(|re| re.is_match(text))
 }
