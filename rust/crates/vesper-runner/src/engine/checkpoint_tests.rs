@@ -216,10 +216,7 @@ async fn run_script_times_out_and_redacts() {
 async fn ended_chat(e: &Env) -> (Uuid, Run) {
     let input = ChatInput {
         title: "Saved".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

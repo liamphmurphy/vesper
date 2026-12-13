@@ -26,10 +26,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 async fn coding_chat(e: &Env) -> (RunCtx, std::path::PathBuf) {
     let input = ChatInput {
         title: "Code".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

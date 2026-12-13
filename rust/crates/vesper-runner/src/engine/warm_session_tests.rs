@@ -473,10 +473,7 @@ async fn start_chat(e: &Env, body: &str) -> Uuid {
     let input = ChatInput {
         title: "Warm".into(),
         no_repo: true,
-        message: Some(ChatMessageInput {
-            body: body.into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body(body.into())),
         ..Default::default()
     };
     let p = talker(e).await;
@@ -546,10 +543,7 @@ fn a_warm_chat_session_reuses_its_process_across_turns() {
                 e.ws,
                 e.me,
                 chat,
-                ChatMessageInput {
-                    body: "second spoken question".into(),
-                    ..Default::default()
-                },
+                ChatMessageInput::with_body("second spoken question".into()),
             )
             .await
             .unwrap();

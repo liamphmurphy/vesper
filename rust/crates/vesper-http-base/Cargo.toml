@@ -1,0 +1,36 @@
+[package]
+name = "vesper-http-base"
+description = "Layer 3 core of the axum HTTP surface: AppState, errors, sessions, sign-in, owner auth, /events, middleware and router assembly."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesper-proto.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-realtime.workspace = true
+vesper-runner.workspace = true
+vesper-knowledge.workspace = true
+vesper-comms.workspace = true
+vesper-customapps.workspace = true
+vesper-dev.workspace = true
+vesper-mcp.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+vesper-db = { workspace = true, features = ["testdb"] }
+tempfile.workspace = true

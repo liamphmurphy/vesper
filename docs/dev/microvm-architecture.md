@@ -155,9 +155,9 @@ All isolation checks use `isolates_backend` rather than hardcoded backend-name c
 - `api/openapi.yaml` (`RunnerInfo.backend` enum `[microvm, fake]`): verified by
   `rust/crates/vesper-http/tests/openapi_contract.rs` and generated into Swift `VesperAPI`.
 
-#### `Driver` & `VM` interface (`rust/crates/vesper-runner/src/microvm/driver.rs`)
+#### `Driver` & `VM` interface (`rust/crates/vesper-microvm/src/microvm/driver.rs`)
 
-- **macOS (`darwin/arm64`):** `rust/crates/vesper-runner/src/microvm/vz_client.rs` communicates with
+- **macOS (`darwin/arm64`):** `rust/crates/vesper-microvm/src/microvm/vz_client.rs` communicates with
   the Swift `VesperVZ` helper (`macos/Sources/VesperVZ`), which wraps Apple's
   `Virtualization.framework` directly (`VZVirtioSocketDevice`, `VZVirtioBlockDevice`,
   `VZVirtioFileSystemDevice` / `virtiofs`, and `VZVirtioTraditionalMemoryBalloonDevice`).
@@ -319,7 +319,7 @@ the same VM. Three controls preserve turn-to-turn integrity from day 1:
 
 The guest has **no virtual NIC** (`VZVirtioNetworkDeviceConfiguration` is
 omitted). Every outbound TCP stream leaves the VM over `vsock` to host
-`Egress` (`rust/crates/vesper-runner/src/microvm/egress.rs`).
+`Egress` (`rust/crates/vesper-microvm/src/microvm/egress.rs`).
 
 #### Solving the `dockerd`, DNS, and CDN traps
 

@@ -62,7 +62,7 @@ enum Command {
         /// Migrated Postgres database URL.
         database_url: String,
     },
-    /// Regenerate `rust/crates/vesper-runner/src/store/models.rs` from a migrated Postgres catalog.
+    /// Regenerate `rust/crates/vesper-runner-base/src/store/models.rs` from a migrated Postgres catalog.
     GenRunnerStoreModels {
         /// Migrated Postgres database URL.
         database_url: String,

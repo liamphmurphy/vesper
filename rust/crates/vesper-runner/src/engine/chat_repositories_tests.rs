@@ -43,10 +43,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 async fn two_repo_chat(e: &Env) -> (RunCtx, Uuid, PathBuf, PathBuf) {
     let input = ChatInput {
         title: "Repos".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

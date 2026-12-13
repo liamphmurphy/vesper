@@ -1,0 +1,44 @@
+[package]
+name = "vesper-http-dev"
+description = "Layer 3 dev workbench, dev infra, GitHub PR, desktop and folder-sync routes of the axum HTTP surface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesper-http-base.workspace = true
+vesper-http-comms.workspace = true
+vesper-proto.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-realtime.workspace = true
+vesper-harness.workspace = true
+vesper-runner.workspace = true
+vesper-knowledge.workspace = true
+vesper-comms.workspace = true
+vesper-dev.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+vesper-guest-proto.workspace = true
+tower.workspace = true

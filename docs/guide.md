@@ -596,10 +596,15 @@ trade-offs.
 | `rust/bins/vesper/` | Rust server binary (`serve`, `runner`, `migrate`, `app`, `export`, `import`) |
 | `rust/crates/vesper-harness/` | Claude Code, Codex and Antigravity adapters: invocation and stream parsing |
 | `rust/crates/vesper-runner/` | Queue, workspaces (microVM or fake), turns, guards |
+| `rust/crates/vesper-runner-runs/` | The runs/turns state machine and chat orchestration (re-exported by `vesper-runner`) |
+| `rust/crates/vesper-runner-base/` | Runner store, agents, personas, chat models, policy, PR gates and codemode (re-exported by `vesper-runner`) |
+| `rust/crates/vesper-microvm/` | microVM host drivers, egress proxy and caches (re-exported by `vesper-runner`) |
 | `deploy/agent-base/` | The image managed runs execute in |
 | `migrations/` | SQL migrations, embedded in `rust/crates/vesper-db` and applied on boot |
 | `rust/crates/vesper-db/` | Postgres pool, migrations, seeding, identity and query helpers |
-| `rust/crates/vesper-http/` | Axum REST API, SSE events, auth and middleware |
+| `rust/crates/vesper-http/` | Axum REST API: assembles the full router, mounts `/mcp` |
+| `rust/crates/vesper-http-base/` | `AppState`, SSE events, auth, sessions and middleware shared by the API route crates |
+| `rust/crates/vesper-http-{knowledge,comms,runs,dev,platform}/` | The API's route groups, compiled in parallel and merged by `vesper-http` |
 | `macos/` | Native Swift/AppKit/SwiftUI macOS app (`Vesper.app`), shared `VesperCore`, and offline Swift helpers (`vesper-pdf`, `vesper-matte`, `vesper-vz`) |
 | `ios/` | Native SwiftUI iPhone Companion app (`VesperCompanion`), Share Extension, and Widgets |
 | `assets/` | Bundled Inter & Liberation fonts (used by in-process `vesper-design` rendering and `vesper-pdf`), logo SVG, and Dusk token stylesheet |
