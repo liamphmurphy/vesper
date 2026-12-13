@@ -5,5 +5,6 @@
 
 mod autorag_tests;
 mod fabric_tests;
+mod indexer_tests;
 mod living_tests;
 mod semantic_tests;

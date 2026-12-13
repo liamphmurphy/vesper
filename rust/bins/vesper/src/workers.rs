@@ -444,7 +444,7 @@ impl AppWorkers {
                 tokio::spawn(async move {
                     tokio::select! {
                         () = cancel.cancelled() => {}
-                        () = sem.run_indexer() => {}
+                        () = sem.run_change_indexer() => {}
                     }
                 }),
             ));

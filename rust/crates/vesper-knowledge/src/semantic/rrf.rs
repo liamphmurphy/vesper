@@ -6,7 +6,6 @@
 //! strings (an ASCII text chunks exactly as in Go).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -49,36 +48,40 @@ pub(crate) fn cmp_f64(a: f64, b: f64) -> Ordering {
 /// naturally outrank single-signal hits, while strong semantic matches with
 /// zero lexical overlap still surface cleanly. `k <= 0` means
 /// [`DEFAULT_RRF_K`].
+///
+/// The ranking itself is [`vesper_search::fuse`], the one RRF implementation;
+/// this adds the scores the callers show and a deterministic tie order
+/// (semantic score, then lexical score, then id).
 pub fn fuse_rrf(lexical: &[RankedId], semantic: &[RankedId], k: f64) -> Vec<FusedId> {
     let k = if k <= 0.0 { DEFAULT_RRF_K } else { k };
-    let mut by_id: HashMap<Uuid, FusedId> = HashMap::with_capacity(lexical.len() + semantic.len());
-    let blank = |id| FusedId {
-        id,
-        fused_score: 0.0,
-        lexical_rank: 0,
-        semantic_rank: 0,
-        lexical_score: 0.0,
-        semantic_score: 0.0,
+    let lex_ids: Vec<Uuid> = lexical.iter().map(|r| r.id).collect();
+    let sem_ids: Vec<Uuid> = semantic.iter().map(|r| r.id).collect();
+    // `fuse` keeps an id's first rank in each list; the score is the one at
+    // that rank.
+    let score_at = |list: &[RankedId], rank: usize| {
+        rank.checked_sub(1)
+            .and_then(|i| list.get(i))
+            .map_or(0.0, |r| r.score)
     };
-    for (i, item) in lexical.iter().enumerate() {
-        let rank = i + 1;
-        let f = by_id.entry(item.id).or_insert_with(|| blank(item.id));
-        if f.lexical_rank == 0 {
-            f.lexical_rank = rank;
-            f.lexical_score = item.score;
-            f.fused_score += 1.0 / (k + rank as f64);
+    let part = |rank: usize| {
+        if rank == 0 {
+            0.0
+        } else {
+            1.0 / (k + rank as f64)
         }
-    }
-    for (i, item) in semantic.iter().enumerate() {
-        let rank = i + 1;
-        let f = by_id.entry(item.id).or_insert_with(|| blank(item.id));
-        if f.semantic_rank == 0 {
-            f.semantic_rank = rank;
-            f.semantic_score = item.score;
-            f.fused_score += 1.0 / (k + rank as f64);
-        }
-    }
-    let mut out: Vec<FusedId> = by_id.into_values().collect();
+    };
+    let mut out: Vec<FusedId> = vesper_search::fuse(&lex_ids, &sem_ids)
+        .into_iter()
+        .map(|f| FusedId {
+            id: f.key,
+            // Equals `f.score` at the default k; recomputed for any other.
+            fused_score: part(f.keyword_rank) + part(f.semantic_rank),
+            lexical_rank: f.keyword_rank,
+            semantic_rank: f.semantic_rank,
+            lexical_score: score_at(lexical, f.keyword_rank),
+            semantic_score: score_at(semantic, f.semantic_rank),
+        })
+        .collect();
     out.sort_by(|a, b| {
         cmp_f64(b.fused_score, a.fused_score)
             .then_with(|| cmp_f64(b.semantic_score, a.semantic_score))
