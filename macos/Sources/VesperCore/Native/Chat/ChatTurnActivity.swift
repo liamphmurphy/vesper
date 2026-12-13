@@ -819,7 +819,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     }
 
     /// Parses a mid-turn assistant narration line, extracting `"New approach:"` / `"Surprise:"` tags
-    /// promised in `AssistantInstructions` (`rust/crates/vesper-runner/src/agents/assistant.rs`).
+    /// promised in `AssistantInstructions` (`rust/crates/vesper-runner-base/src/agents/assistant.rs`).
     public static func parseNarration(_ rawText: String) -> (tag: ChatIntentTag?, text: String)? {
         guard let parsed = taParseNarration(rawText: rawText) else { return nil }
         return (parsed.tag, parsed.text)

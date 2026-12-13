@@ -318,10 +318,7 @@ impl SecretReader for Token {
 async fn coding_chat(e: &Env) -> (RunCtx, PathBuf, PathBuf) {
     let input = ChatInput {
         title: "Push".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

@@ -168,10 +168,7 @@ async fn repo_map_file_uses_the_recorded_base_commit() {
         .repo_map = true;
     let input = ChatInput {
         title: "Map".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

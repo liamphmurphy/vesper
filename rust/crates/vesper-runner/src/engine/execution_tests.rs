@@ -157,10 +157,7 @@ async fn reconcile_releases_an_abandoned_chat() {
     let Some(e) = setup().await else { return };
     let input = ChatInput {
         title: "Abandoned".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

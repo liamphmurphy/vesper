@@ -8109,6 +8109,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-microvm"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rand 0.10.5",
+ "regex",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+ "vesper-guest-proto",
+]
+
+[[package]]
 name = "vesper-node"
 version = "0.1.0"
 dependencies = [
@@ -8179,7 +8210,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
- "chrono-tz",
  "futures-util",
  "hex",
  "http",
@@ -8193,12 +8223,10 @@ dependencies = [
  "rand 0.10.5",
  "regex",
  "reqwest",
- "ring",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2 0.11.3",
- "socket2",
  "sqlx",
  "tar",
  "tempfile",
@@ -8214,9 +8242,73 @@ dependencies = [
  "vesper-db",
  "vesper-guest-proto",
  "vesper-harness",
+ "vesper-microvm",
  "vesper-proto",
  "vesper-realtime",
+ "vesper-runner-base",
+ "vesper-runner-runs",
+]
+
+[[package]]
+name = "vesper-runner-base"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "chrono-tz",
+ "futures-util",
+ "hex",
+ "image",
+ "quick-xml",
+ "rand 0.10.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.3",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "vesper-core",
+ "vesper-db",
+ "vesper-harness",
+ "vesper-realtime",
  "vesper-search",
+]
+
+[[package]]
+name = "vesper-runner-runs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "hex",
+ "percent-encoding",
+ "quick-xml",
+ "rand 0.10.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "vesper-core",
+ "vesper-db",
+ "vesper-harness",
+ "vesper-runner-base",
  "zip",
 ]
 

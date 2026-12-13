@@ -12,7 +12,8 @@ mod local;
 mod planlistings;
 pub mod store;
 mod subagent;
-pub(crate) mod subscription;
+#[doc(hidden)]
+pub mod subscription;
 
 #[cfg(test)]
 mod db_tests;

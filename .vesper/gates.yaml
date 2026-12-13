@@ -39,6 +39,9 @@ paths:
     - "rust/crates/vesper-http/**"
     - "rust/crates/vesper-mcp/**"
     - "rust/crates/vesper-runner/**"
+    - "rust/crates/vesper-microvm/**"
+    - "rust/crates/vesper-runner-base/**"
+    - "rust/crates/vesper-runner-runs/**"
     - "rust/crates/vesper-comms/**"
     - "rust/crates/vesper-customapps/**"
     - "rust/crates/vesper-dev/**"
@@ -206,6 +209,9 @@ forbidden_patterns:
     pattern: '[A-Za-z0-9-]+\.vesper\.internal\b'
     exclude_paths:
       - "rust/crates/vesper-runner/**"
+      - "rust/crates/vesper-microvm/**"
+      - "rust/crates/vesper-runner-base/**"
+      - "rust/crates/vesper-runner-runs/**"
       - "rust/crates/vesper-guest-proto/**"
       - "rust/crates/vesper-core/src/config.rs"
       - "rust/crates/vesper-customapps/src/customapps/rpc_broker.rs"

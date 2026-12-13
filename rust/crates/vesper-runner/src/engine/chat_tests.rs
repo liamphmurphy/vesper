@@ -27,10 +27,7 @@ use crate::store::chat_videos::{CreateChatVideoJobParams, create_chat_video_job}
 async fn running_chat(e: &Env, harness: &str) -> (RunCtx, RunTurn, Uuid) {
     let input = ChatInput {
         title: "Finish".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

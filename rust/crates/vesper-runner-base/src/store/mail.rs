@@ -1,6 +1,6 @@
 //! Mail Butler queries for the runner.
 //!
-//! Covers the runner subset used by [`crate::engine::mail_triage`] and its
+//! Covers the runner subset used by `vesper_runner::engine::mail_triage` and its
 //! tests: discovering due accounts, loading account config, claiming/deciding/
 //! failing triage queue batches, and test helpers for creating accounts and
 //! enqueuing items.

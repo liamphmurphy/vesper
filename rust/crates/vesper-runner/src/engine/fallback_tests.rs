@@ -83,10 +83,7 @@ mod db_tests {
     async fn chain_run(e: &Env) -> RunCtx {
         let input = ChatInput {
             title: "Fallback".into(),
-            message: Some(ChatMessageInput {
-                body: "hello".into(),
-                ..Default::default()
-            }),
+            message: Some(ChatMessageInput::with_body("hello".into())),
             ..Default::default()
         };
         let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

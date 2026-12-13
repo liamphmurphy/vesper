@@ -57,7 +57,8 @@ pub(super) async fn chat_space(
 }
 
 /// The chat's space, if it is in one of its creator's.
-pub(crate) async fn chat_space_of(
+#[doc(hidden)]
+pub async fn chat_space_of(
     conn: &mut PgConnection,
     chat: &ChatSession,
 ) -> Result<Option<ChatSpace>, AppError> {

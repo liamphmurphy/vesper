@@ -18,8 +18,8 @@ const ADAPTER_PLUMBING_RUST: &[&str] = &[
     "**/tests.rs",
     "**/tests/**",
     "rust/crates/vesper-harness/**",
-    "rust/crates/vesper-runner/src/chatmodels/**",
-    "rust/crates/vesper-runner/src/usage/**",
+    "rust/crates/vesper-runner-base/src/chatmodels/**",
+    "rust/crates/vesper-runner-base/src/usage/**",
     "rust/crates/vesper-runner/src/engine/prepare.rs",
     "rust/crates/vesper-runner/src/engine/signin.rs",
     "rust/crates/vesper-runner/src/engine/sandbox_shared.rs",
@@ -48,7 +48,7 @@ fn build_rules() -> Result<Vec<LineRule>> {
 
     let mut rust_native_exc = ADAPTER_PLUMBING_RUST.to_vec();
     rust_native_exc.extend_from_slice(&[
-        "rust/crates/vesper-runner/src/runs/toolpolicy.rs",
+        "rust/crates/vesper-runner-runs/src/runs/toolpolicy.rs",
         "rust/crates/vesper-mcp/src/transport.rs",
         "rust/bins/fake-harness/**",
     ]);

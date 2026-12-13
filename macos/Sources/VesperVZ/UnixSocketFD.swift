@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// POSIX/Darwin Unix domain socket and `SCM_RIGHTS` file-descriptor passing
-/// helpers matching `rust/crates/vesper-runner/src/microvm/vz_client.rs`.
+/// helpers matching `rust/crates/vesper-microvm/src/microvm/vz_client.rs`.
 enum UnixSocketFD {
     /// Darwin's `__DARWIN_ALIGN32(p)` macro from `<sys/socket.h>`:
     /// control headers and payloads are 4-byte aligned on macOS.

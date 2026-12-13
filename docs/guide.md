@@ -596,6 +596,9 @@ trade-offs.
 | `rust/bins/vesper/` | Rust server binary (`serve`, `runner`, `migrate`, `app`, `export`, `import`) |
 | `rust/crates/vesper-harness/` | Claude Code, Codex and Antigravity adapters: invocation and stream parsing |
 | `rust/crates/vesper-runner/` | Queue, workspaces (microVM or fake), turns, guards |
+| `rust/crates/vesper-runner-runs/` | The runs/turns state machine and chat orchestration (re-exported by `vesper-runner`) |
+| `rust/crates/vesper-runner-base/` | Runner store, agents, personas, chat models, policy, PR gates and codemode (re-exported by `vesper-runner`) |
+| `rust/crates/vesper-microvm/` | microVM host drivers, egress proxy and caches (re-exported by `vesper-runner`) |
 | `deploy/agent-base/` | The image managed runs execute in |
 | `migrations/` | SQL migrations, embedded in `rust/crates/vesper-db` and applied on boot |
 | `rust/crates/vesper-db/` | Postgres pool, migrations, seeding, identity and query helpers |

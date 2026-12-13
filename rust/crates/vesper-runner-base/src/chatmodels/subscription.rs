@@ -292,7 +292,7 @@ pub struct AntigravityAuth {
 }
 
 /// Cleans a slash path: the shortest lexically equivalent one.
-pub(crate) fn go_path_clean(p: &str) -> String {
+pub fn go_path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_string();
     }

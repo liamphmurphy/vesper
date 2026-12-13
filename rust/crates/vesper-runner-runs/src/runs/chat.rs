@@ -636,6 +636,19 @@ pub struct ChatMessageInput {
     pub(crate) skip_first_turn_note: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl ChatMessageInput {
+    /// A message carrying only `body`, for tests in other crates: the
+    /// Vesper-set fields are crate-private, so they can't use a struct literal.
+    #[doc(hidden)]
+    pub fn with_body(body: String) -> Self {
+        Self {
+            body,
+            ..Default::default()
+        }
+    }
+}
+
 /// How a turn treats the conversation before it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ChatTurnOptions {
@@ -2485,7 +2498,8 @@ async fn move_chat_to_space(
 /// Completes the chat's current run, if any is still live, and detaches it
 /// so the next message starts a fresh segment. `reason` is recorded on the
 /// `chat_segment_ended` event. The caller holds the chat lock.
-pub(crate) async fn end_chat_segment(
+#[doc(hidden)]
+pub async fn end_chat_segment(
     conn: &mut PgConnection,
     chat: ChatSession,
     outcome: &str,

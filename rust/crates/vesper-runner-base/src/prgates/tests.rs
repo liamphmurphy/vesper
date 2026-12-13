@@ -608,7 +608,7 @@ fn repo_gates_yaml_blocks_vesper_internal_hosts() {
     }
 
     let allowed = [DiffFile {
-        path: "rust/crates/vesper-runner/src/microvm/cache.rs".into(),
+        path: "rust/crates/vesper-microvm/src/microvm/cache.rs".into(),
         patch: "@@ -1 +1 @@\n+const HOST: &str = \"cache.vesper.internal\";\n".into(),
         ..DiffFile::default()
     }];
