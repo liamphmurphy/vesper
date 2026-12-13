@@ -1,8 +1,8 @@
 //! Queries on chat sessions, messages,
 //! attachments, participants, persona proposals and steers.
 //!
-//! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`); the SQL is
-//! sqlc's expanded text. sqlc's `:one` "no rows" is `Ok(None)`. A query whose
+//! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`). A
+//! single-row query that finds no row returns `Ok(None)`. A query whose
 //! custom column list matches a table row exactly returns the
 //! [`models`](super::models) struct; the others declare a `…Row` here.
 //! `AssistantAgent`, `DefaultChatAgent` and `CreateAssistantAgent` were

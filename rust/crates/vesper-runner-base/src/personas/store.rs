@@ -2,8 +2,8 @@
 //! `AddRepositorySource`), with the `Persona` row. They are public so other
 //! modules (chats, runs, the runner) reuse them.
 //!
-//! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`). sqlc's
-//! `:one` "no rows" is `Ok(None)` here.
+//! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`). A
+//! single-row query that finds no row returns `Ok(None)`.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;

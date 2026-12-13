@@ -1115,7 +1115,7 @@ replacing `KnowledgeGraphScreenSlot` and `KnowledgePageSidePanelSlot`).
 ## Native screen: Chat composer
 
 The `/chat` and `/chat/:id` composer is native (`LAZYAGENTS-286`), replacing the placeholder
-`ChatComposerSlot` and removing the standalone Next.js `/chat` routes.
+`ChatComposerSlot` and the old web `/chat` routes.
 
 - **Pure composer logic (`macos/Sources/VesperCore/Native/Chat/ChatComposerLogic.swift`).**
   Foundation-only (zero `AppKit` imports, iOS-portable): `@persona` mention trigger detection,

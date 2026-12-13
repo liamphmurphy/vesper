@@ -3,7 +3,7 @@
 //!
 //! Row structs shared across query files live in [`models`], generated from
 //! the migrated schema; a query with its own column list (sqlc's `…Row`
-//! types) declares its row next to it. sqlc's `:one` "no rows" is `Ok(None)`.
+//! types) declares its row next to it. A single-row query that finds no row returns `Ok(None)`.
 
 pub mod artifacts;
 pub mod attention;
@@ -49,9 +49,8 @@ pub mod workflows;
 #[cfg(test)]
 mod tests;
 
-/// A `tsvector` column: selected with the rest
-/// of a row by sqlc's expanded column lists, but never read, so its value is
-/// discarded on decode.
+/// A `tsvector` column: selected with the rest of a row (`SELECT *` or a
+/// full column list) but never read, so its value is discarded on decode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TsVector;
 
