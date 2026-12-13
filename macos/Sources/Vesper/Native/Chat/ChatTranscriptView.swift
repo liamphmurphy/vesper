@@ -93,6 +93,9 @@ struct ChatTranscriptView: View {
     private var vmDependenciesRequest: APIRequest<API.ChatVMDependenciesResponse> {
         API.listChatVMDependencies(id: chatId)
     }
+    private var chatExecutionRequest: APIRequest<API.ChatExecution> {
+        API.getChatExecution(id: chatId)
+    }
 
     private var isRunning: Bool {
         session?.state == .running
@@ -190,6 +193,7 @@ struct ChatTranscriptView: View {
         let hiddenCount = visibleRange.lowerBound
         // A turn's stored opening line draws inside its reply's row, as the work note it was.
         let workNotes = ChatWorkNoteItem.index(messages)
+        let hostRunIds = context.store.entry(chatExecutionRequest).data?.hostRunIds ?? []
         let visibleMessages = visibleRange
             .filter { !workNotes.noteIds.contains(messages[$0].id) }
             .map { idx in (index: idx, message: messages[idx]) }
@@ -388,6 +392,7 @@ struct ChatTranscriptView: View {
                                     isReadingAloud: readingMessageId == message.id,
                                     isLatestScheduledBoundary: isLatestScheduledBoundary,
                                     isScheduledReply: isScheduledReply,
+                                    isHostRun: ChatExecutionDisplay.isHostRun(runId: message.runId, hostRunIds: hostRunIds),
                                     suppressInlineMaps: suppressInlineMaps,
                                     avatarSize: chatAvatarSize,
                                     onDismissVMDepReceipt: dismissVMDepReceipt,
@@ -917,6 +922,7 @@ struct ChatTranscriptView: View {
         track(pushRequestsRequest)
         track(asidesRequest)
         track(vmDependenciesRequest)
+        track(chatExecutionRequest)
         watched = keys
     }
 
@@ -1136,6 +1142,8 @@ private struct ChatMessageRowView: View, Equatable {
     let isReadingAloud: Bool
     let isLatestScheduledBoundary: Bool
     let isScheduledReply: Bool
+    /// The turn that wrote this reply ran on the person's machine (HOST badge).
+    var isHostRun: Bool = false
     var suppressInlineMaps: Bool = false
     var avatarSize: AppearanceChatAvatarSize? = nil
     /// Dismisses a settled inline VM dependency receipt chip from this turn.
@@ -1178,6 +1186,7 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.isReadingAloud == rhs.isReadingAloud
             && lhs.isLatestScheduledBoundary == rhs.isLatestScheduledBoundary
             && lhs.isScheduledReply == rhs.isScheduledReply
+            && lhs.isHostRun == rhs.isHostRun
             && lhs.suppressInlineMaps == rhs.suppressInlineMaps
             && lhs.avatarSize == rhs.avatarSize
     }
@@ -1290,7 +1299,8 @@ private struct ChatMessageRowView: View, Equatable {
                         ended: endedTurn,
                         personaId: personaId,
                         speakerName: speakerName,
-                        avatarSize: resolvedAvatarSize
+                        avatarSize: resolvedAvatarSize,
+                        isHostRun: isHostRun
                     )
                 }
             }
@@ -1449,7 +1459,8 @@ private struct ChatMessageRowView: View, Equatable {
                         ended: endedTurn,
                         personaId: personaId,
                         speakerName: speakerName,
-                        avatarSize: resolvedAvatarSize
+                        avatarSize: resolvedAvatarSize,
+                        isHostRun: isHostRun
                     )
                 }
             }
@@ -1466,7 +1477,8 @@ private struct ChatMessageRowView: View, Equatable {
                         ended: endedTurn,
                         personaId: personaId,
                         speakerName: speakerName,
-                        avatarSize: resolvedAvatarSize
+                        avatarSize: resolvedAvatarSize,
+                        isHostRun: isHostRun
                     )
                 }
                 ForEach(audios, id: \.id) { audio in
@@ -1481,16 +1493,20 @@ private struct ChatMessageRowView: View, Equatable {
                         onDismiss: onDismissVMDepReceipt
                     )
                 }
-                HStack(spacing: 10) {
-                    Rectangle().fill(p.border).frame(height: 1)
-                    Text(message.bodyMd)
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .foregroundStyle(p.tertiaryText)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Rectangle().fill(p.border).frame(height: 1)
+                if let marker = ChatExecutionDisplay.marker(forSystemBody: message.bodyMd) {
+                    ChatExecutionMarkerChip(text: message.bodyMd, kind: marker)
+                } else {
+                    HStack(spacing: 10) {
+                        Rectangle().fill(p.border).frame(height: 1)
+                        Text(message.bodyMd)
+                            .font(.system(size: theme.pointSize(.micro)))
+                            .foregroundStyle(p.tertiaryText)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Rectangle().fill(p.border).frame(height: 1)
+                    }
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 4)
             }
         } else {
             HStack(alignment: .top, spacing: resolvedAvatarSize.gutterSpacing) {
@@ -1507,6 +1523,7 @@ private struct ChatMessageRowView: View, Equatable {
                         Text(speakerName)
                             .font(.system(size: theme.pointSize(.body), weight: .semibold))
                             .foregroundStyle(p.text)
+                        if isHostRun { HostBadgeView() }
                         Text(APIDate.shortAgo(message.createdAt))
                             .font(.system(size: theme.pointSize(.micro)))
                             .foregroundStyle(p.tertiaryText)
@@ -2184,6 +2201,12 @@ private struct ChatTranscriptProposalsSlot: View {
     private var prGateProposalsRequest: APIRequest<API.ListPRGateProposalsResponse> {
         API.listPRGateProposals(id: chatId)
     }
+    private var executionProposalsRequest: APIRequest<API.ListExecutionBackendProposalsResponse> {
+        API.listExecutionBackendProposals(id: chatId)
+    }
+    private var executionRequest: APIRequest<API.ChatExecution> {
+        API.getChatExecution(id: chatId)
+    }
     private var skillProposalsRequest: APIRequest<SkillProposalListResponse> {
         SkillProposalsAPI.list(status: "pending")
     }
@@ -2213,6 +2236,8 @@ private struct ChatTranscriptProposalsSlot: View {
                 personaProposals: store.entry(personaProposalsRequest).data?.proposals ?? [],
                 characterProposals: store.entry(characterProposalsRequest).data?.proposals ?? [],
                 prGateProposals: store.entry(prGateProposalsRequest).data?.proposals ?? [],
+                executionProposals: store.entry(executionProposalsRequest).data?.proposals ?? [],
+                execution: store.entry(executionRequest).data,
                 skillMiningJobs: chatSkillMiningJobs,
                 skillProposals: chatSkillProposals,
                 onSkillProposalsChanged: {
@@ -2251,6 +2276,8 @@ private struct ChatTranscriptProposalsSlot: View {
         track(personaProposalsRequest)
         track(characterProposalsRequest)
         track(prGateProposalsRequest)
+        track(executionProposalsRequest)
+        track(executionRequest)
         track(skillProposalsRequest)
         track(skillMiningJobsRequest)
         track(calendarProposalsRequest)

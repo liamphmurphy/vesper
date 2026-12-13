@@ -149,6 +149,7 @@
     "promote_canvas",
     "propose_calendar_event",
     "propose_connector",
+    "propose_execution_backend",
     "propose_persona",
     "propose_persona_character",
     "propose_pr_gate_settings",

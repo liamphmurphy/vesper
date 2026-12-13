@@ -148,7 +148,7 @@ impl TestEnv {
 }
 
 #[test]
-fn dev_tools_registry_has_all_16_tools_with_expected_read_only_flags() {
+fn dev_tools_registry_has_all_17_tools_with_expected_read_only_flags() {
     let reg = ToolRegistry::default_phase3a();
     let expected = [
         ("search_repositories", true),
@@ -159,6 +159,7 @@ fn dev_tools_registry_has_all_16_tools_with_expected_read_only_flags() {
         ("validate_gates_yaml", true),
         ("run_pr_gates", false),
         ("propose_pr_gate_settings", false),
+        ("propose_execution_backend", false),
         ("request_packages", false),
         ("list_installed_packages", true),
         ("propose_space_packages", false),
@@ -402,6 +403,10 @@ async fn get_pr_gate_config_merges_space_floor_policy() {
             space_memory: false,
             vm_deps: None,
             pr_gates: Some(json!({ "preset": "standard", "build": true, "lint": true, "tests": true, "pr_contract": true, "clean_worktree": true, "diff_budget": true, "test_paired": true, "no_secrets_and_patterns": true })),
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
         },
     )
     .await
@@ -469,6 +474,10 @@ async fn list_installed_packages_and_request_packages_round_trip() {
             space_memory: false,
             vm_deps: Some(json!({ "nix_packages": ["ripgrep"] })),
             pr_gates: None,
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
         },
     )
     .await

@@ -886,6 +886,10 @@ mod db {
                 space_memory: false,
                 vm_deps: None,
                 pr_gates: None,
+                default_backend: None,
+                host_node_id: None,
+                host_locked: None,
+                host_approval_mode: None,
             },
         )
         .await

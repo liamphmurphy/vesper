@@ -40,17 +40,19 @@ enrollment:
   nodeToken: ""
 
 # Execution profile and runtime tuning.
-# - `profile: "kvm"` requests a Kubernetes KVM device plugin resource (such as
-#   `devices.kubevirt.io/kvm: 1` or `squat.ai/kvm: 1`) and runs hardware-isolated
-#   microVMs (`RUNNER_BACKEND=microvm`).
-# - `profile: "bwrap"` runs rootless bubblewrap sandboxes (`RUNNER_BACKEND=bwrap`)
+# - `profile: "bwrap"` (default) runs rootless bubblewrap sandboxes (`RUNNER_BACKEND=bwrap`)
 #   with no `/dev/kvm` requirement. Note for rootless user namespaces: the host
 #   node kernel must permit unprivileged userns (`kernel.unprivileged_userns_clone=1`
 #   / Ubuntu `kernel.apparmor_restrict_unprivileged_userns=0` or a custom AppArmor/
 #   seccomp profile allowing `CLONE_NEWUSER`, e.g. Kubernetes `hostUsers: false` on
 #   1.30+ or a `Localhost` seccomp profile if `RuntimeDefault` blocks nested `unshare`).
+# - `profile: "kvm"` requests a Kubernetes KVM device plugin resource (such as
+#   `devices.kubevirt.io/kvm: 1` or `squat.ai/kvm: 1`) and sets
+#   `RUNNER_BACKEND=microvm`. NOTE: a standalone `vesper runner` cannot run
+#   microVMs yet and refuses to start with that backend, so the pod exits with an
+#   explanatory error. Use `bwrap`; microVM turns run through `vesper app`.
 runner:
-  profile: "kvm"
+  profile: "bwrap"
   slots: 4
   acOnly: false
   dataDir: "/var/lib/vesper-runner"

@@ -38,10 +38,14 @@ public struct NavItem: Codable, Sendable, Hashable, Identifiable {
     public var expanded: Bool?
     public var disabled: Bool?
     public var contextMenu: [MenuItem]?
+    /// The chat runs directly on the person's machine (amber laptop glyph in the sidebar).
+    public var hostExecution: Bool?
 
     public init(id: String, title: String, subtitle: String? = nil, icon: String? = nil, avatar: Avatar? = nil,
                 badge: NavBadge? = nil, status: Tone? = nil, trailing: String? = nil, href: String? = nil,
-                children: [NavItem]? = nil, expanded: Bool? = nil, disabled: Bool? = nil, contextMenu: [MenuItem]? = nil) {
+                children: [NavItem]? = nil, expanded: Bool? = nil, disabled: Bool? = nil, contextMenu: [MenuItem]? = nil,
+                hostExecution: Bool? = nil) {
+        self.hostExecution = hostExecution
         self.id = id; self.title = title; self.subtitle = subtitle; self.icon = icon; self.avatar = avatar
         self.badge = badge; self.status = status; self.trailing = trailing; self.href = href
         self.children = children; self.expanded = expanded; self.disabled = disabled; self.contextMenu = contextMenu

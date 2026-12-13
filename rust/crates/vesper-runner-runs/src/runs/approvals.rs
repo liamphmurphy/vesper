@@ -25,7 +25,9 @@ impl Service {
         self.poll.filter(|d| !d.is_zero()).unwrap_or(DEFAULT_POLL)
     }
 
-    /// Approves or denies a pending approval request.
+    /// Approves or denies a pending approval request. `allow_in_chat` with
+    /// an approval of a host chat's tool call also allows the same tool and
+    /// program for the rest of the chat (`chat_sessions.host_tool_allows`).
     pub async fn decide(
         &self,
         ws: Uuid,
@@ -33,6 +35,7 @@ impl Service {
         approval_id: Uuid,
         approve: bool,
         note: &str,
+        allow_in_chat: bool,
     ) -> Result<ApprovalRequest, AppError> {
         let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
         let cur = q::lock_approval(&mut *tx, approval_id, ws)
@@ -66,6 +69,9 @@ impl Service {
             // approval_requests locks never invert with deleteChat
             // (chat_sessions -> approval_requests). Best effort.
             let _ = chat::bump_chat_revision(&self.pool, id).await;
+            if approve && allow_in_chat {
+                allow_host_tool_in_chat(&self.pool, id, &ap.action_detail).await?;
+            }
         }
         Ok(ap)
     }
@@ -195,6 +201,70 @@ impl Service {
         tx.commit().await.map_err(AppError::internal)?;
         out.ok_or_else(|| AppError::internal(sqlx::Error::RowNotFound))
     }
+}
+
+/// Most host tool allowances a chat keeps (the oldest drop off).
+pub const MAX_HOST_TOOL_ALLOWS: usize = 50;
+
+/// Adds `{tool, program}` from an approval's action detail to the chat's
+/// host tool allowances (deduplicated, newest last, capped). Details
+/// without a tool name are ignored.
+async fn allow_host_tool_in_chat(
+    pool: &sqlx::PgPool,
+    chat_id: Uuid,
+    detail: &serde_json::Value,
+) -> Result<(), AppError> {
+    let Some(tool) = detail
+        .get("tool_name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|t| !t.is_empty())
+    else {
+        return Ok(());
+    };
+    let input = detail
+        .get("tool_input")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let program = crate::policy::tool::host_tool_program(tool, &input);
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    let cur: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT host_tool_allows FROM chat_sessions WHERE id = $1 FOR UPDATE")
+            .bind(chat_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+    let Some(cur) = cur else { return Ok(()) };
+    let entry = json!({"tool": tool, "program": program});
+    let next = add_host_tool_allow(&cur, entry);
+    crate::store::execution::set_chat_host_tool_allows(&mut *tx, chat_id, &next)
+        .await
+        .map_err(AppError::internal)?;
+    chat::bump_chat_revision(&mut *tx, chat_id)
+        .await
+        .map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)
+}
+
+/// `allows` with `entry` appended (moved to the end if present), keeping
+/// the newest [`MAX_HOST_TOOL_ALLOWS`].
+pub fn add_host_tool_allow(
+    allows: &serde_json::Value,
+    entry: serde_json::Value,
+) -> serde_json::Value {
+    let mut list: Vec<serde_json::Value> = allows
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| *a != entry)
+        .collect();
+    list.push(entry);
+    if list.len() > MAX_HOST_TOOL_ALLOWS {
+        let drop = list.len() - MAX_HOST_TOOL_ALLOWS;
+        list.drain(..drop);
+    }
+    serde_json::Value::Array(list)
 }
 
 /// Puts a paused run back to running with a new turn.

@@ -719,3 +719,241 @@ async fn live_runs_include_chat_surfaces_active_chat_and_coordinator_runs_until_
         "idle warm chat segments waiting for human_reply must not keep the live runs list non-empty"
     );
 }
+
+async fn enroll_node(pool: &PgPool, ws: Uuid, id: &str, backends: &[&str]) {
+    use vesper_db::runner_nodes::{
+        MintEnrollmentTokenParams, RedeemEnrollmentParams, mint_enrollment_token,
+        redeem_enrollment_token,
+    };
+    let minted = mint_enrollment_token(
+        pool,
+        &MintEnrollmentTokenParams {
+            workspace_id: ws,
+            created_by_user_id: None,
+            label: id.into(),
+            ttl: Some(std::time::Duration::from_secs(300)),
+        },
+    )
+    .await
+    .unwrap();
+    redeem_enrollment_token(
+        pool,
+        &minted.plaintext_token,
+        &RedeemEnrollmentParams {
+            node_id: id.into(),
+            name: format!("{id} name"),
+            hostname: format!("{id}.local"),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: backends.iter().map(|b| (*b).to_owned()).collect(),
+            capabilities: vec![],
+            slot_limit: 4,
+            power_state: "ac".into(),
+            ac_only: false,
+            tailscale_addrs: vec![],
+            disk_stats: json!({}),
+            version: "0.1.0".into(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn execution_backends_follow_space_defaults_overrides_and_lock() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces LIMIT 1")
+        .fetch_one(f.pool())
+        .await
+        .unwrap();
+    enroll_node(f.pool(), ws, "mac-host", &["host"]).await;
+    enroll_node(f.pool(), ws, "vm-node", &["microvm"]).await;
+
+    // Only host-class nodes are listed.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/execution/host-nodes",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let nodes = json_body(resp).await;
+    let ids: Vec<&str> = nodes["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["mac-host"]);
+
+    // A Space defaults to microVM; a microVM node can't be its machine.
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chat-spaces",
+        Some(&cookie),
+        Some(json!({"name": "Host work", "host_node_id": "vm-node"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chat-spaces",
+        Some(&cookie),
+        Some(json!({"name": "Host work"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let space = json_body(resp).await;
+    assert_eq!(space["default_backend"], "microvm");
+    assert_eq!(space["host_locked"], false);
+    assert_eq!(space["host_approval_mode"], "prompt");
+    let space_id = space["id"].as_str().unwrap().to_owned();
+
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(&cookie),
+        Some(json!({"default_backend": "host", "host_node_id": "mac-host"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let space = json_body(resp).await;
+    assert_eq!(space["default_backend"], "host");
+    assert_eq!(space["host_node_id"], "mac-host");
+
+    // A new chat's first message is the person's own, so it runs on host.
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chats",
+        Some(&cookie),
+        Some(json!({"title": "On my Mac", "space_id": space_id, "message": {"body": "hi"}})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let chat = json_body(resp).await;
+    assert_eq!(chat["execution_backend"], "host");
+    assert!(chat.get("backend_override").is_none());
+    let chat_id = chat["id"].as_str().unwrap().to_owned();
+    let run_id: Uuid =
+        sqlx::query_scalar("SELECT current_run_id FROM chat_sessions WHERE id = $1::uuid")
+            .bind(&chat_id)
+            .fetch_one(f.pool())
+            .await
+            .unwrap();
+    let iso: String = sqlx::query_scalar(
+        "SELECT coalesce(resolved_spec->'harness_options'->>'isolation', '') FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    assert_eq!(iso, "host");
+
+    let exec_path = format!("/api/v1/chats/{chat_id}/execution");
+    let resp = send_json(&app, Method::GET, &exec_path, Some(&cookie), None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let exec = json_body(resp).await;
+    assert_eq!(exec["backend"], "host");
+    assert_eq!(exec["space_default"], "host");
+    assert_eq!(exec["locked"], false);
+    assert_eq!(exec["host_node"]["id"], "mac-host");
+
+    // The chat switches itself back to microVM without any approval.
+    let resp = send_json(
+        &app,
+        Method::PUT,
+        &exec_path,
+        Some(&cookie),
+        Some(json!({"backend": "microvm"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let exec = json_body(resp).await;
+    assert_eq!(exec["backend"], "microvm");
+    assert_eq!(exec["override"], "microvm");
+
+    let resp = send_json(
+        &app,
+        Method::PUT,
+        &exec_path,
+        Some(&cookie),
+        Some(json!({"backend": "sideways"})),
+    )
+    .await;
+    assert!(resp.status().is_client_error());
+
+    // A locked Space can't default to host, and locking it drops host
+    // overrides.
+    let resp = send_json(
+        &app,
+        Method::PUT,
+        &exec_path,
+        Some(&cookie),
+        Some(json!({"backend": "host"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(&cookie),
+        Some(json!({"host_locked": true})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(&cookie),
+        Some(json!({"host_locked": true, "default_backend": "microvm"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = send_json(&app, Method::GET, &exec_path, Some(&cookie), None).await;
+    let exec = json_body(resp).await;
+    assert_eq!(exec["backend"], "microvm");
+    assert_eq!(exec["locked"], true);
+    assert!(exec.get("override").is_none());
+    let resp = send_json(
+        &app,
+        Method::PUT,
+        &exec_path,
+        Some(&cookie),
+        Some(json!({"backend": "host"})),
+    )
+    .await;
+    assert!(resp.status().is_client_error());
+
+    // Nothing waits for a host machine, and there are no proposals yet.
+    let resp = send_json(
+        &app,
+        Method::POST,
+        &format!("{exec_path}/run-in-microvm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat_id}/execution-proposals"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["proposals"], json!([]));
+}

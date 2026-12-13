@@ -671,6 +671,12 @@ private struct NavRowLabel: View {
                     .monospacedDigit()
                     .foregroundStyle(p.secondaryText)
             }
+            if item.hostExecution == true {
+                Image(systemName: "laptopcomputer")
+                    .font(theme.scaledFont(size: 10.5))
+                    .foregroundStyle(HostTone.text(theme))
+                    .help("Runs on your Mac")
+            }
             if let badge = item.badge { BadgeView(text: badge.text, tone: badge.tone) }
         }
     }

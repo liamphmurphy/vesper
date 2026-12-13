@@ -43,8 +43,30 @@ impl PolicyEnv {
             url: std::env::var("VESPER_POLICY_URL").ok(),
             token: std::env::var("VESPER_POLICY_TOKEN").ok(),
             subagent_job: std::env::var("VESPER_SUBAGENT_JOB_ID").unwrap_or_default(),
-            timeout: POLICY_TIMEOUT,
+            timeout: timeout_from(std::env::var("VESPER_POLICY_TIMEOUT_SECS").ok().as_deref()),
         }
+    }
+}
+
+/// `VESPER_POLICY_TIMEOUT_SECS` when it's a positive integer, else the default.
+pub fn timeout_from(raw: Option<&str>) -> Duration {
+    match raw.and_then(|s| s.trim().parse::<u64>().ok()) {
+        Some(n) if n > 0 => Duration::from_secs(n),
+        _ => POLICY_TIMEOUT,
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn timeout_env_overrides_only_when_positive() {
+        assert_eq!(timeout_from(None), POLICY_TIMEOUT);
+        assert_eq!(timeout_from(Some("")), POLICY_TIMEOUT);
+        assert_eq!(timeout_from(Some("0")), POLICY_TIMEOUT);
+        assert_eq!(timeout_from(Some("x")), POLICY_TIMEOUT);
+        assert_eq!(timeout_from(Some("600")), Duration::from_secs(600));
     }
 }
 

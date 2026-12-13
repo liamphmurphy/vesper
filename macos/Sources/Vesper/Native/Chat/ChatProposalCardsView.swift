@@ -14,6 +14,9 @@ struct ChatProposalsSectionView: View {
     let personaProposals: [API.PersonaProposal]
     let characterProposals: [API.PersonaCharacterProposal]
     var prGateProposals: [API.PRGateProposal] = []
+    var executionProposals: [API.ExecutionBackendProposal] = []
+    /// The chat's execution settings; a host chat's tool approvals show amber.
+    var execution: API.ChatExecution? = nil
     var skillMiningJobs: [SkillMiningJob] = []
     var skillProposals: [SkillProposal] = []
     var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
@@ -34,6 +37,7 @@ struct ChatProposalsSectionView: View {
             || !connectorProposals.isEmpty || !secretProposals.isEmpty
             || !personaProposals.isEmpty || !characterProposals.isEmpty
             || !prGateProposals.isEmpty
+            || !executionProposals.isEmpty
             || !activeSkillMiningJobs.isEmpty
             || !skillProposals.isEmpty
             || !calendarProposals.isEmpty
@@ -44,7 +48,7 @@ struct ChatProposalsSectionView: View {
         if hasAny {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(approvals, id: \.id) { approval in
-                    ChatToolApprovalCardView(approval: approval)
+                    ChatToolApprovalCardView(approval: approval, hostExecution: execution?.currentBackend == .host ? execution : nil)
                 }
                 ForEach(connectorApprovals, id: \.id) { approval in
                     ChatConnectorApprovalCardView(approval: approval)
@@ -69,6 +73,9 @@ struct ChatProposalsSectionView: View {
                 }
                 ForEach(prGateProposals, id: \.id) { proposal in
                     ChatPRGateProposalCardView(chatId: chatId, proposal: proposal)
+                }
+                ForEach(executionProposals, id: \.id) { proposal in
+                    ChatExecutionProposalCardView(chatId: chatId, proposal: proposal)
                 }
                 ForEach(activeSkillMiningJobs) { job in
                     ChatSkillLearningBannerView(job: job)
@@ -96,14 +103,81 @@ struct ChatToolApprovalCardView: View {
     @Environment(\.vesperTheme) private var theme
 
     let approval: API.Approval
+    /// Set when the chat's current segment runs on the person's machine: the card shows amber.
+    var hostExecution: API.ChatExecution? = nil
     @State private var busy = false
     @State private var errorMessage: String?
 
     var body: some View {
+        if let hostExecution, approval.state == .pending {
+            hostCard(hostExecution)
+        } else {
+            standardCard
+        }
+    }
+
+    private func hostCard(_ exec: API.ChatExecution) -> some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    Circle().fill(HostTone.fill(theme))
+                    Circle().stroke(HostTone.stroke(theme))
+                    Image(systemName: "laptopcomputer")
+                        .font(.system(size: 13))
+                        .foregroundStyle(HostTone.text(theme))
+                }
+                .frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ChatExecutionDisplay.liveApprovalTitle(persona: approval.agent.name, node: exec.hostNode))
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                        .foregroundStyle(p.text)
+                    if !approval.riskSummary.isEmpty {
+                        Text(approval.riskSummary)
+                            .font(.system(size: theme.pointSize(.small)))
+                            .foregroundStyle(p.secondaryText)
+                    }
+                }
+            }
+            Text(approval.actionPreview.flatMap { $0.isEmpty ? nil : $0 } ?? approval.actionSummary)
+                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                .foregroundStyle(p.text)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(HostTone.stroke(theme).opacity(0.6)))
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button("Deny") { decide(.deny) }
+                    .buttonStyle(.vesper(.danger))
+                    .disabled(busy)
+                Button("Allow once") { decide(.approve) }
+                    .buttonStyle(.vesper(.outline))
+                    .disabled(busy)
+                Button("Allow in this chat") { decide(.approve, allowInChat: true) }
+                    .buttonStyle(.vesper(.primary))
+                    .disabled(busy)
+            }
+            Text("Waiting for your approval…")
+                .font(.system(size: theme.pointSize(.micro)))
+                .foregroundStyle(p.tertiaryText)
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+        }
+        .padding(12)
+        .background(HostTone.fill(theme).opacity(theme.mode == .dark ? 0.5 : 0.45), in: RoundedRectangle(cornerRadius: 10))
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(HostTone.stroke(theme)))
+    }
+
+    private var standardCard: some View {
         let p = theme.palette
         let badge = ChatCardDisplay.stateBadge(for: approval.state.rawValue)
 
-        VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "hand.raised.fill")
                     .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
@@ -152,14 +226,18 @@ struct ChatToolApprovalCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
     }
 
-    private func decide(_ decision: API.DecideApprovalDecision) {
+    private func decide(_ decision: API.DecideApprovalDecision, allowInChat: Bool = false) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
         Task {
             do {
                 _ = try await context.store.mutate(
-                    API.decideApproval(id: approval.id, decision: decision, body: nil),
+                    API.decideApproval(
+                        id: approval.id,
+                        decision: decision,
+                        body: allowInChat ? API.DecideApprovalBody(allowInChat: true) : nil
+                    ),
                     invalidating: QueryInvalidation(resources: ["chats", "approvals", "inbox"])
                 )
             } catch {

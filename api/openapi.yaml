@@ -872,6 +872,7 @@ paths:
               type: object
               properties:
                 note: { type: string, maxLength: 2000 }
+                allow_in_chat: { type: boolean, description: "With approve, on a host chat's tool approval: also allow the same tool and program for the rest of the chat" }
       responses:
         "200":
           description: Decided
@@ -6265,6 +6266,126 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/{id}/execution:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: getChatExecution
+      summary: Where this chat runs (microVM or host), its machine and whether a turn waits for it
+      tags: [chats]
+      responses:
+        "200":
+          description: The chat's execution settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatExecution" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateChatExecution
+      summary: Switch this chat between microVM and host
+      description: Takes effect on the next turn started by the person's message; a running turn finishes where it is. Allowed while the chat is running. 409 host in a locked space.
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatExecutionUpdate" }
+      responses:
+        "200":
+          description: The updated execution settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatExecution" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/execution/run-in-microvm:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    post:
+      operationId: runPendingTurnInMicroVM
+      summary: Run the turn waiting for an offline host machine in a microVM instead
+      description: For this message only; the chat stays on host. 409 when no turn is waiting for a host machine.
+      tags: [chats]
+      responses:
+        "200":
+          description: The updated execution settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatExecution" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/execution-proposals:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: listExecutionBackendProposals
+      summary: A persona's requests to move this chat to host, oldest first
+      tags: [chats]
+      responses:
+        "200":
+          description: Execution backend proposals, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proposals]
+                properties:
+                  proposals: { type: array, items: { $ref: "#/components/schemas/ExecutionBackendProposal" } }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/execution-proposals/{proposal_id}:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+      - { name: proposal_id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: decideExecutionBackendProposal
+      summary: Approve or decline a persona's request to run this chat on host
+      description: Approving switches the chat to host and, when the chat is idle, starts the persona's next turn there. 409 when already decided or the space is locked.
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, decline] }
+                approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
+      responses:
+        "200":
+          description: The decided proposal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionBackendProposal" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /execution/host-nodes:
+    get:
+      operationId: listHostNodes
+      summary: Enrolled host runner nodes (machines chats can run on directly)
+      tags: [chats]
+      responses:
+        "200":
+          description: Host nodes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" } }
+        default: { $ref: "#/components/responses/Error" }
+
   /pr-gates/catalog:
     get:
       operationId: getPRGatesCatalog
@@ -7391,6 +7512,10 @@ components:
         coordinator_max_parallel: { type: integer, description: "Maximum active parallel child threads in this space" }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates", description: "Space-level PR quality gates enforced as a floor across every persona in this space" }
+        default_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where chats here run unless a chat overrides it. Work outside chats always runs in a microVM." }
+        host_node_id: { type: string, description: "The host runner node (machine) host chats here run on; absent: any online host node" }
+        host_locked: { type: boolean, description: "Never allow host in this space: every chat runs in a microVM and personas can't propose a switch" }
+        host_approval_mode: { $ref: "#/components/schemas/HostApprovalMode", description: "Default tool approvals for chats that switch to host" }
         last_activity_at: { type: string, format: date-time, description: "Most recent chat activity or update in this space" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -7422,6 +7547,10 @@ components:
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        default_backend: { $ref: "#/components/schemas/ExecutionBackend" }
+        host_node_id: { type: string }
+        host_locked: { type: boolean }
+        host_approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
     ChatSpacePatch:
       type: object
       properties:
@@ -7439,6 +7568,10 @@ components:
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        default_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "422 host while the space is (or becomes) locked" }
+        host_node_id: { type: string, description: "A host runner node id, or empty to clear (any online host node)" }
+        host_locked: { type: boolean, description: "Locking moves chats here that were switched to host back to the microVM on their next turn" }
+        host_approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
     SpaceCoordinatorTier:
       type: string
       enum: [auto, fast, standard, deep]
@@ -9058,6 +9191,8 @@ components:
         state: { $ref: "#/components/schemas/ChatState" }
         error: { type: string, description: Why the last turn failed, when state is failed }
         current_run_id: { type: string, format: uuid, description: The run serving the current harness segment; its events show live activity }
+        execution_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the next turn started by the person's message runs (override, else the space default; a locked space is always microvm)" }
+        backend_override: { $ref: "#/components/schemas/ExecutionBackend", description: "The chat's own choice; absent: it follows the space default" }
         workspace_path: { type: string, description: "The folder on the person's machine holding the current run's checkout, while it exists; absent for a checkout on the run's disk image inside the microVM" }
         persona: { $ref: "#/components/schemas/PersonaSummary" }
         participants:
@@ -11517,6 +11652,58 @@ components:
         proposed_gate_storage: { $ref: "#/components/schemas/RepositoryGateStorage" }
         proposed_repo_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
         summary: { type: string }
+        state: { type: string, enum: [pending, approved, declined, superseded] }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+    ExecutionBackend:
+      type: string
+      enum: [microvm, host]
+      description: "microvm: an isolated sandbox (a microVM, or bwrap on Linux). host: directly on an enrolled host runner node, the person's own machine."
+    HostApprovalMode:
+      type: string
+      enum: [prompt, yolo]
+      description: "prompt: tool calls that change things wait for the person's approval. yolo: allow all."
+    HostNode:
+      type: object
+      required: [id, name, hostname, os, online]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        hostname: { type: string }
+        os: { type: string }
+        online: { type: boolean, description: "Connected recently and accepting work" }
+    ChatExecution:
+      type: object
+      required: [backend, space_default, locked, approval_mode, waiting_for_host, host_run_ids, host_nodes]
+      properties:
+        backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the next turn started by the person's message runs" }
+        override: { $ref: "#/components/schemas/ExecutionBackend", description: "The chat's own choice; absent: it follows the space default" }
+        space_default: { $ref: "#/components/schemas/ExecutionBackend" }
+        locked: { type: boolean, description: "The chat's space never allows host" }
+        current_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the chat's current segment runs; absent with no segment" }
+        host_node: { $ref: "#/components/schemas/HostNode", description: "The machine host turns run on; absent: any online host node" }
+        approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
+        waiting_for_host: { type: boolean, description: "A turn is waiting for its host machine to come online" }
+        waiting_since: { type: string, format: date-time }
+        host_run_ids: { type: array, items: { type: string, format: uuid }, description: "This chat's segments that ran on host; assistant messages with these run ids get a HOST badge" }
+        host_nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" }, description: "Enrolled host runner nodes in the workspace" }
+    ChatExecutionUpdate:
+      type: object
+      properties:
+        backend: { type: string, enum: [microvm, host, default], description: "default follows the space default. 409 host in a locked space." }
+        host_node_id: { type: string, description: "A host runner node id, or empty for the space's machine" }
+        approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
+    ExecutionBackendProposal:
+      type: object
+      required: [id, chat_id, backend, reason, approval_mode, state, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        proposed_by: { $ref: "#/components/schemas/PersonaSummary" }
+        backend: { $ref: "#/components/schemas/ExecutionBackend" }
+        host_node: { $ref: "#/components/schemas/HostNode" }
+        reason: { type: string }
+        approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
         state: { type: string, enum: [pending, approved, declined, superseded] }
         created_at: { type: string, format: date-time }
         decided_at: { type: string, format: date-time }

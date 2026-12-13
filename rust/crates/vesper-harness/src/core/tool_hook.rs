@@ -182,6 +182,12 @@ pub fn hook_environment_at(
     env.insert("VESPER_POLICY_URL".into(), u.to_string());
     env.insert("VESPER_STEER_URL".into(), steer.to_string());
     env.insert("VESPER_POLICY_TOKEN".into(), ws.policy_token().to_string());
+    if ws.policy_wait_secs > 0 {
+        env.insert(
+            "VESPER_POLICY_TIMEOUT_SECS".into(),
+            ws.policy_wait_secs.to_string(),
+        );
+    }
     Ok(env)
 }
 
@@ -251,6 +257,28 @@ mod tests {
             none["VESPER_POLICY_HOOK_COMMAND"],
             "'/opt/vesper/bin/vesper-harness' no-tools"
         );
+    }
+
+    #[test]
+    fn policy_wait_sets_the_timeout_env_only_when_positive() {
+        let mut ws = Workspace {
+            dir: "/workspace".into(),
+            mcp_url: "http://api:8000/mcp".into(),
+            token: "tok".into(),
+            ..Workspace::default()
+        };
+        assert!(
+            !hook_environment(&ws)
+                .unwrap()
+                .contains_key("VESPER_POLICY_TIMEOUT_SECS")
+        );
+        assert_eq!(ws.policy_hook_timeout(20), 20);
+        ws.policy_wait_secs = 600;
+        assert_eq!(
+            hook_environment(&ws).unwrap()["VESPER_POLICY_TIMEOUT_SECS"],
+            "600"
+        );
+        assert_eq!(ws.policy_hook_timeout(20), 615);
     }
 
     #[test]

@@ -14,9 +14,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use vesper_node::{
     EnrollNodeRequest, EnrolledNodeCredentials, NODE_KEY_FILENAME, NodeCasBlobClient,
-    NodeCasBlobConfig, NodeError, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor,
-    ProcessTurnExecutorConfig, TurnExecutor, detect_hostname,
+    NodeCasBlobConfig, NodeError, NodeLinkClient, NodeLinkConfig, NodeSandboxMode,
+    ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutor, detect_hostname,
 };
+use vesper_proto::runner_node::{ISOLATION_HOST, ISOLATION_MICROVM};
 
 use crate::commands::Shutdown;
 
@@ -229,6 +230,113 @@ async fn resolve_enrolled_credentials(
     })
 }
 
+/// How a standalone `vesper runner` executes turns, resolved from `RUNNER_BACKEND`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunnerConnectMode {
+    /// Executor sandbox: `Bwrap` wraps harness processes, `Process` runs them directly.
+    pub sandbox: NodeSandboxMode,
+    /// Isolation the node serves (`ISOLATION_MICROVM` or `ISOLATION_HOST`).
+    pub isolation: &'static str,
+    /// Driver advertised in `backends` and as `backend:<driver>` in capabilities.
+    pub driver: &'static str,
+}
+
+impl RunnerConnectMode {
+    /// `(backends, capabilities)` advertised to the control plane.
+    #[must_use]
+    pub fn profile(&self) -> (Vec<String>, Vec<String>) {
+        let mut backends = vesper_node::default_node_backends();
+        if !backends.iter().any(|b| b.eq_ignore_ascii_case(self.driver)) {
+            backends.push(self.driver.to_string());
+        }
+        let capabilities = vec![self.driver.to_string(), format!("backend:{}", self.driver)];
+        (backends, capabilities)
+    }
+}
+
+/// Maps `RUNNER_BACKEND` to the mode a standalone `vesper runner` runs in.
+///
+/// `bwrap_on_path` says whether `bwrap` can be found; `fake_bins_set` whether both
+/// `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN` are set (required for `fake`).
+/// Unset/`microvm` is refused: a standalone runner cannot run microVMs yet.
+pub fn resolve_runner_connect_mode(
+    backend_env: &str,
+    bwrap_on_path: bool,
+    fake_bins_set: bool,
+) -> anyhow::Result<RunnerConnectMode> {
+    let norm = backend_env.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "bwrap" => Ok(RunnerConnectMode {
+            sandbox: NodeSandboxMode::Bwrap,
+            isolation: ISOLATION_MICROVM,
+            driver: "bwrap",
+        }),
+        "auto" if bwrap_on_path => Ok(RunnerConnectMode {
+            sandbox: NodeSandboxMode::Bwrap,
+            isolation: ISOLATION_MICROVM,
+            driver: "bwrap",
+        }),
+        "auto" => bail!(
+            "RUNNER_BACKEND=auto found no `bwrap` on PATH, and a standalone `vesper runner` \
+             cannot run microVMs yet. Install bubblewrap, set RUNNER_BACKEND=host to run turns \
+             directly on this machine, or run microVM turns through `vesper app`"
+        ),
+        "host" => Ok(RunnerConnectMode {
+            sandbox: NodeSandboxMode::Process,
+            isolation: ISOLATION_HOST,
+            driver: "host",
+        }),
+        "fake" => {
+            if !fake_bins_set {
+                bail!(
+                    "RUNNER_BACKEND=fake needs RUNNER_CLAUDE_BIN and RUNNER_CODEX_BIN set to fake \
+                     harness binaries"
+                );
+            }
+            Ok(RunnerConnectMode {
+                sandbox: NodeSandboxMode::Process,
+                isolation: ISOLATION_MICROVM,
+                driver: "fake",
+            })
+        }
+        "" | "microvm" => bail!(
+            "a standalone `vesper runner` cannot run microVMs yet (RUNNER_BACKEND is {}). Set \
+             RUNNER_BACKEND=bwrap (Linux sandbox) or RUNNER_BACKEND=host (run turns directly on \
+             this machine), or run microVM turns through `vesper app`",
+            if norm.is_empty() { "unset" } else { "microvm" }
+        ),
+        other => bail!(
+            "unsupported RUNNER_BACKEND {other:?} for `vesper runner`; use bwrap, auto, host or fake"
+        ),
+    }
+}
+
+/// Finds `name` in the `:`-separated `path` (first executable regular file wins).
+#[must_use]
+pub fn find_executable_on_path(name: &str, path: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+fn resolve_runner_connect_mode_from_env() -> anyhow::Result<RunnerConnectMode> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let bwrap_on_path = non_empty_env("VESPER_BWRAP_BIN").is_some()
+        || find_executable_on_path("bwrap", &path).is_some();
+    let fake_bins_set =
+        non_empty_env("RUNNER_CLAUDE_BIN").is_some() && non_empty_env("RUNNER_CODEX_BIN").is_some();
+    resolve_runner_connect_mode(
+        &non_empty_env("RUNNER_BACKEND").unwrap_or_default(),
+        bwrap_on_path,
+        fake_bins_set,
+    )
+}
+
 pub async fn run_runner_cli(args: RunnerCliArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     enforce_zero_db_env()?;
 
@@ -276,9 +384,10 @@ async fn run_enroll(args: RunnerEnrollArgs) -> anyhow::Result<()> {
     }
     req.slot_limit = args.slots.max(1);
     req.ac_only = args.ac_only;
-    if let Some(backend) = non_empty_env("RUNNER_BACKEND") {
-        req.capabilities.push(format!("backend:{backend}"));
-    }
+    let mode = resolve_runner_connect_mode_from_env()?;
+    let (backends, capabilities) = mode.profile();
+    req.backends = backends;
+    req.capabilities.extend(capabilities);
 
     let enroll_res = vesper_node::enroll::enroll_node(&args.server_url, &enroll_token, &req).await;
     vesper_node::zeroize_string(&mut enroll_token);
@@ -340,6 +449,8 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
             .and_then(|v| v.parse::<bool>().ok())
             .unwrap_or(false);
 
+    let mode = resolve_runner_connect_mode_from_env()?;
+
     let has_enrolled_key = non_empty_env("RUNNER_NODE_TOKEN").is_some()
         || args.data_dir.join(NODE_KEY_FILENAME).is_file();
     if !has_enrolled_key && let Ok(mut enroll_token) = read_enroll_token_from_env() {
@@ -380,7 +491,7 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
         .context("initialize CAS blob client")?,
     );
     let executor = Arc::new(ProcessTurnExecutor::new(
-        ProcessTurnExecutorConfig::from_env(&args.data_dir),
+        ProcessTurnExecutorConfig::from_env(&args.data_dir).with_sandbox_mode(mode.sandbox),
         Some(blob_client),
     ));
 
@@ -397,9 +508,10 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     {
         link_cfg.name = name;
     }
-    if let Some(backend) = non_empty_env("RUNNER_BACKEND") {
-        link_cfg.capabilities.push(format!("backend:{backend}"));
-    }
+    let (backends, capabilities) = mode.profile();
+    link_cfg.backends = backends;
+    link_cfg.capabilities.extend(capabilities);
+    link_cfg.isolation = mode.isolation.to_string();
 
     let client = NodeLinkClient::new(link_cfg, executor).context("build NodeLinkClient")?;
     tracing::info!(
@@ -466,10 +578,23 @@ impl LoopbackNodeLinkHandle {
 
 pub const LOOPBACK_APP_NODE_ID: &str = "local-app-runner";
 pub const LOOPBACK_APP_NODE_NAME: &str = "This Mac (Loopback)";
+/// Node id of the in-process host node that runs `host`-isolation turns directly on
+/// this machine (`vesper app`).
+pub const LOOPBACK_HOST_NODE_ID: &str = "local-app-host";
+
+/// Display name of the loopback host node.
+#[must_use]
+pub fn loopback_host_node_name() -> &'static str {
+    if std::env::consts::OS.eq_ignore_ascii_case("macos") {
+        "This Mac"
+    } else {
+        "This machine"
+    }
+}
 
 /// Computes the canonical `(backends, capabilities)` advertised by the internal
 /// loopback `NodeLinkClient` (`vesper app`, or `vesper serve` with `RUNNER_BACKEND`)
-/// for `backend_norm` (`"fake"`, `"bwrap"`, or microVM).
+/// for `backend_norm` (`"fake"`, `"bwrap"`, `"host"`, or microVM).
 #[must_use]
 pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String>) {
     let mut backends = vesper_node::default_node_backends();
@@ -477,6 +602,7 @@ pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String
     let driver = match norm.as_str() {
         "fake" => "fake",
         "bwrap" => "bwrap",
+        "host" => "host",
         _ => "microvm",
     };
     if !backends.iter().any(|b| b.eq_ignore_ascii_case(driver)) {
@@ -492,6 +618,10 @@ pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String
         "bwrap" => {
             capabilities.push("bwrap".to_string());
             capabilities.push("backend:bwrap".to_string());
+        }
+        "host" => {
+            capabilities.push("host".to_string());
+            capabilities.push("backend:host".to_string());
         }
         _ => {
             if std::env::consts::OS.eq_ignore_ascii_case("macos") {
@@ -568,6 +698,12 @@ pub async fn spawn_loopback_node_link_full(
         let (backends, capabilities) = loopback_app_node_profile(&backend_env);
         cfg.backends = backends;
         cfg.capabilities = capabilities;
+    } else if node_id == LOOPBACK_HOST_NODE_ID {
+        cfg.name = loopback_host_node_name().to_string();
+        let (backends, capabilities) = loopback_app_node_profile("host");
+        cfg.backends = backends;
+        cfg.capabilities = capabilities;
+        cfg.isolation = ISOLATION_HOST.to_string();
     }
     let mut client = NodeLinkClient::new(cfg, executor)
         .context("build loopback NodeLinkClient")?
@@ -605,6 +741,43 @@ pub async fn provision_local_loopback_node(
     slot_limit: u32,
     version: &str,
 ) -> anyhow::Result<String> {
+    provision_loopback_node(
+        pool,
+        LOOPBACK_APP_NODE_ID,
+        LOOPBACK_APP_NODE_NAME,
+        backend_norm,
+        slot_limit,
+        version,
+    )
+    .await
+}
+
+/// Provisions (or rotates) the loopback host node credential (`LOOPBACK_HOST_NODE_ID`)
+/// advertising the `host` backend, and returns its `vrn_…` node token.
+pub async fn provision_local_host_node(
+    pool: &sqlx::PgPool,
+    slot_limit: u32,
+    version: &str,
+) -> anyhow::Result<String> {
+    provision_loopback_node(
+        pool,
+        LOOPBACK_HOST_NODE_ID,
+        loopback_host_node_name(),
+        "host",
+        slot_limit,
+        version,
+    )
+    .await
+}
+
+async fn provision_loopback_node(
+    pool: &sqlx::PgPool,
+    node_id: &str,
+    node_name: &str,
+    backend_norm: &str,
+    slot_limit: u32,
+    version: &str,
+) -> anyhow::Result<String> {
     let local_user = vesper_db::identity::get_local_user(pool)
         .await
         .context("load seeded local user for loopback node")?
@@ -626,8 +799,8 @@ pub async fn provision_local_loopback_node(
         pool,
         &minted.plaintext_token,
         &vesper_db::runner_nodes::RedeemEnrollmentParams {
-            node_id: LOOPBACK_APP_NODE_ID.to_string(),
-            name: LOOPBACK_APP_NODE_NAME.to_string(),
+            node_id: node_id.to_string(),
+            name: node_name.to_string(),
             hostname: detect_hostname(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
@@ -672,6 +845,117 @@ pub async fn spawn_local_loopback_node(
         &base_url,
         node_token,
         LOOPBACK_APP_NODE_ID,
+        slot_limit,
+        executor,
+    )
+    .await
+}
+
+/// Directories searched when the login shell cannot report a `PATH` (an app launched
+/// from Finder has a minimal one).
+#[must_use]
+pub fn fallback_host_path(current: &str, home: Option<&Path>) -> String {
+    let mut dirs: Vec<String> = current
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let mut extra = vec![
+        "/opt/homebrew/bin".to_string(),
+        "/usr/local/bin".to_string(),
+    ];
+    if let Some(home) = home {
+        for rel in [".local/bin", ".npm-global/bin", ".bun/bin"] {
+            extra.push(home.join(rel).to_string_lossy().into_owned());
+        }
+    }
+    for d in extra {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.join(":")
+}
+
+/// Asks the user's login shell for its `PATH` (`$SHELL -l -c 'printf %s "$PATH"'`,
+/// 5s timeout), falling back to [`fallback_host_path`].
+pub async fn resolve_login_shell_path() -> String {
+    let current = std::env::var("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let fallback = || fallback_host_path(&current, home.as_deref());
+    let Some(shell) = non_empty_env("SHELL") else {
+        return fallback();
+    };
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.args(["-l", "-c", "printf %s \"$PATH\""])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            // Rc files may print banners: the PATH is the last line.
+            match path.lines().last().map(str::trim) {
+                Some(p) if p.contains('/') => p.to_string(),
+                _ => fallback(),
+            }
+        }
+        _ => fallback(),
+    }
+}
+
+/// Builds the host node's executor settings from a resolved `path`: the `PATH` extra env
+/// and absolute `claude`/`codex`/`agy` binaries found on it. Entries already in
+/// `existing` (from `RUNNER_*_BIN`) win.
+#[must_use]
+pub fn host_node_exec_settings(
+    path: &str,
+    existing: &std::collections::BTreeMap<String, PathBuf>,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, PathBuf>,
+) {
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("PATH".to_string(), path.to_string());
+    let mut overrides = existing.clone();
+    for name in ["claude", "codex", "agy"] {
+        if !overrides.contains_key(name)
+            && let Some(found) = find_executable_on_path(name, path)
+        {
+            overrides.insert(name.to_string(), found);
+        }
+    }
+    (env, overrides)
+}
+
+/// Spawns the in-process host node (`LOOPBACK_HOST_NODE_ID`): turns the person asked to
+/// run on this machine execute directly (no sandbox) under `data_dir`.
+pub async fn spawn_local_host_node(
+    server_url: &str,
+    node_token: &str,
+    data_dir: PathBuf,
+    slot_limit: u32,
+) -> anyhow::Result<LoopbackNodeLinkHandle> {
+    let base_url = validate_loopback_server_url(server_url)?;
+    tokio::fs::create_dir_all(&data_dir)
+        .await
+        .with_context(|| format!("create host node data_dir {}", data_dir.display()))?;
+    let blob_client = Arc::new(
+        NodeCasBlobClient::new(NodeCasBlobConfig::new(&data_dir, &base_url, node_token))
+            .context("create host node NodeCasBlobClient")?,
+    );
+    let base =
+        ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(NodeSandboxMode::Process);
+    let path = resolve_login_shell_path().await;
+    let (extra_env, overrides) = host_node_exec_settings(&path, &base.binary_overrides);
+    let mut exec_cfg = base.with_extra_env(extra_env);
+    exec_cfg.binary_overrides = overrides;
+    let executor: Arc<dyn TurnExecutor> =
+        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    spawn_loopback_node_link_with_executor(
+        &base_url,
+        node_token,
+        LOOPBACK_HOST_NODE_ID,
         slot_limit,
         executor,
     )
@@ -921,5 +1205,81 @@ mod tests {
         handle.shutdown().await.expect("clean loopback shutdown");
         srv.abort();
         db.close().await;
+    }
+
+    #[test]
+    fn runner_connect_mode_resolution() {
+        let bwrap = resolve_runner_connect_mode("bwrap", false, false).unwrap();
+        assert_eq!(bwrap.sandbox, NodeSandboxMode::Bwrap);
+        assert_eq!(bwrap.isolation, ISOLATION_MICROVM);
+        assert_eq!(bwrap.driver, "bwrap");
+
+        let auto = resolve_runner_connect_mode("auto", true, false).unwrap();
+        assert_eq!(auto.sandbox, NodeSandboxMode::Bwrap);
+        assert!(resolve_runner_connect_mode("auto", false, false).is_err());
+
+        let host = resolve_runner_connect_mode(" Host ", false, false).unwrap();
+        assert_eq!(host.sandbox, NodeSandboxMode::Process);
+        assert_eq!(host.isolation, ISOLATION_HOST);
+        let (backends, caps) = host.profile();
+        assert!(backends.iter().any(|b| b == "host"));
+        // A host node advertises its harnesses alongside the isolation class.
+        assert!(backends.len() > 1, "{backends:?}");
+        assert_eq!(caps, vec!["host", "backend:host"]);
+
+        let fake = resolve_runner_connect_mode("fake", false, true).unwrap();
+        assert_eq!(fake.isolation, ISOLATION_MICROVM);
+        assert_eq!(fake.driver, "fake");
+        assert!(resolve_runner_connect_mode("fake", false, false).is_err());
+
+        for raw in ["", "microvm"] {
+            let err = resolve_runner_connect_mode(raw, true, true).unwrap_err();
+            assert!(err.to_string().contains("cannot run microVMs"), "{err}");
+        }
+        assert!(resolve_runner_connect_mode("nonsense", true, true).is_err());
+    }
+
+    #[test]
+    fn host_loopback_profile_advertises_host() {
+        let (backends, caps) = loopback_app_node_profile("host");
+        assert!(backends.iter().any(|b| b == "host"));
+        assert!(!backends.iter().any(|b| b == "microvm"));
+        assert_eq!(caps, vec!["host", "backend:host"]);
+        let (vm_backends, _) = loopback_app_node_profile("");
+        assert!(!vm_backends.iter().any(|b| b == "host"));
+    }
+
+    #[test]
+    fn host_node_settings_find_binaries_and_respect_overrides() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["claude", "codex"] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("/nonexistent:{}", dir.path().display());
+        let mut existing = std::collections::BTreeMap::new();
+        existing.insert("codex".to_string(), PathBuf::from("/custom/codex"));
+        let (env, overrides) = host_node_exec_settings(&path, &existing);
+        assert_eq!(env.get("PATH"), Some(&path));
+        assert_eq!(overrides.get("claude"), Some(&dir.path().join("claude")));
+        assert_eq!(
+            overrides.get("codex"),
+            Some(&PathBuf::from("/custom/codex"))
+        );
+        assert!(!overrides.contains_key("agy"));
+    }
+
+    #[test]
+    fn fallback_host_path_appends_common_dirs_once() {
+        let p = fallback_host_path("/usr/bin:/usr/local/bin", Some(Path::new("/Users/x")));
+        let parts: Vec<&str> = p.split(':').collect();
+        assert_eq!(parts[0], "/usr/bin");
+        assert_eq!(parts.iter().filter(|d| **d == "/usr/local/bin").count(), 1);
+        assert!(parts.contains(&"/opt/homebrew/bin"));
+        assert!(parts.contains(&"/Users/x/.bun/bin"));
+        assert!(parts.contains(&"/Users/x/.npm-global/bin"));
+        assert!(parts.contains(&"/Users/x/.local/bin"));
     }
 }

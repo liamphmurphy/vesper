@@ -37,6 +37,7 @@ use vesper_runner::prgates::{
 use vesper_runner::repositories::{Owner as RepoOwner, setup_script};
 use vesper_runner::runs::chat_personas::chat_speaker_id;
 use vesper_runner::runs::coordinator::sync_coordinator_child_state;
+use vesper_runner::runs::execution::ProposeExecutionBackendInput;
 use vesper_runner::runs::pr_gates::PrGateProposalInput;
 use vesper_runner::runs::{is_chat_purpose, spec as run_spec};
 use vesper_runner::store::chat::{chat_session_for_run, get_chat_session};
@@ -327,6 +328,31 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         false,
         propose_pr_gate_settings_tool,
+    ));
+    reg.register(ToolDef::new(
+        "propose_execution_backend",
+        "Ask to move this chat between an isolated microVM and the person's own machine (a host runner). Moving to host shows the person an approval card and nothing changes until they approve; moving back to microVM applies at once. Either way the switch takes effect from the next turn, which starts a new session with recent messages carried over. Only ask for host when the work truly needs the person's own machine (their files, apps, Keychain, or macOS-only tools); say why in reason.",
+        json!({
+            "type": "object",
+            "required": ["backend", "reason"],
+            "properties": {
+                "backend": {
+                    "type": "string",
+                    "enum": ["host", "microvm"],
+                    "description": "host: the person's own machine; microvm: back to the isolated VM"
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Why this chat needs to move, shown to the person on the card, at most 800 characters"
+                },
+                "host_node_id": {
+                    "type": "string",
+                    "description": "Optional host runner node id when the person has more than one machine; defaults to the Space's machine"
+                }
+            }
+        }),
+        false,
+        propose_execution_backend_tool,
     ));
 
     // VM deps
@@ -1533,6 +1559,31 @@ struct ProposePRGateSettingsIn {
     repo_config: Option<Value>,
     #[serde(default)]
     summary: String,
+}
+
+async fn propose_execution_backend_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let input: ProposeExecutionBackendInput = parse_args(args)?;
+    let scope = chat_scope_for(&ctx.deps, &ctx.caller).await?;
+    if scope.is_none() {
+        return Err(McpError::conflict(
+            "propose_execution_backend only works in a chat with a person",
+        ));
+    }
+    let run_id = ctx.caller.run_id.ok_or_else(|| {
+        McpError::conflict("propose_execution_backend only works in a chat with a person")
+    })?;
+    let out = ctx
+        .deps
+        .runs
+        .propose_execution_backend(
+            ctx.caller.agent.workspace_id,
+            run_id,
+            // The service attributes the card to the chat's speaker.
+            None,
+            input,
+        )
+        .await?;
+    serde_json::to_value(out).map_err(|e| McpError::internal(e.to_string()))
 }
 
 async fn propose_pr_gate_settings_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {

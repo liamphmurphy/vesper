@@ -58,8 +58,8 @@ use crate::harness_creds::{
     WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
 };
 use crate::runner_node_cmd::{
-    LOOPBACK_APP_NODE_ID, LoopbackNodeLinkHandle, provision_local_loopback_node,
-    spawn_local_loopback_node,
+    LOOPBACK_APP_NODE_ID, LoopbackNodeLinkHandle, provision_local_host_node,
+    provision_local_loopback_node, spawn_local_host_node, spawn_local_loopback_node,
 };
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
@@ -1485,6 +1485,7 @@ impl MicroVmNodeTurnExecutor {
                     .unwrap_or_default(),
                 container_sandbox: true,
                 policy_hook_command: Vec::new(),
+                policy_wait_secs: ctx.spec.approval_wait_secs,
             };
             let resolved_scopes = ctx
                 .spec
@@ -2646,6 +2647,7 @@ async fn run_app_with_db(
     let runner_cancel = CancellationToken::new();
     let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut loopback_node_handle: Option<LoopbackNodeLinkHandle> = None;
+    let mut host_node_handle: Option<LoopbackNodeLinkHandle> = None;
 
     if !disable_runner {
         let host_mcp_url = format!("{base_url}/mcp");
@@ -2753,6 +2755,34 @@ async fn run_app_with_db(
             loopback_node_handle = Some(handle_res?);
             runner_starting.store(false, Ordering::SeqCst);
         } else {
+            // The host node runs turns the person asked to run on this machine
+            // directly (no sandbox). A startup failure only costs that feature.
+            if std::env::var("VESPER_HOST_RUNNER")
+                .map(|v| v.trim() != "0")
+                .unwrap_or(true)
+            {
+                match provision_local_host_node(&pool, 2, &cfg.version).await {
+                    Ok(mut host_token) => {
+                        let spawned = spawn_local_host_node(
+                            &base_url,
+                            &host_token,
+                            data_dir.join("host-node"),
+                            2,
+                        )
+                        .await;
+                        vesper_node::zeroize_string(&mut host_token);
+                        match spawned {
+                            Ok(h) => host_node_handle = Some(h),
+                            Err(err) => {
+                                tracing::warn!(err = %err, "failed to start host runner node");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(err = %err, "failed to provision host runner node");
+                    }
+                }
+            }
             // Ensure rootfs (potentially downloading with live `/api/v1/system/vm-image`
             // progress) and boot the microVM backend asynchronously so `vesper app`
             // prints `VESPER_READY_URL=` and serves HTTP immediately.
@@ -2996,6 +3026,9 @@ async fn run_app_with_db(
     bg_cancel.cancel();
     runner_cancel.cancel();
     if let Some(h) = loopback_node_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;
+    }
+    if let Some(h) = host_node_handle {
         let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;
     }
     workers.stop().await;

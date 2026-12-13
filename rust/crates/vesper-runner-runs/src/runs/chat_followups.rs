@@ -179,7 +179,8 @@ impl Service {
         .map_err(db)?;
         let Some(next) = next else { return Ok(()) };
         // Sent as if typed now: it keeps the chat's model and effort, so the
-        // catalog is never consulted.
+        // catalog is never consulted. Only the person queues follow-ups
+        // (add_chat_followup), so it is theirs and may run on host.
         self.post_chat_message_with_rollover(
             conn,
             &Catalog::default(),
@@ -187,7 +188,8 @@ impl Service {
             &ChatMessageInput {
                 body: next.body,
                 ..ChatMessageInput::default()
-            },
+            }
+            .from_person(),
             handoff_chars,
             0,
         )

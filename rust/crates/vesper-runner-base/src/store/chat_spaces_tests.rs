@@ -62,6 +62,10 @@ impl Env {
                 space_memory: true,
                 vm_deps: None,
                 pr_gates: None,
+                default_backend: None,
+                host_node_id: None,
+                host_locked: None,
+                host_approval_mode: None,
             },
         )
         .await
@@ -164,6 +168,10 @@ async fn spaces_crud_and_stats() {
             space_memory: Some(false),
             vm_deps: Some(json!({"apt": ["jq"]})),
             pr_gates: Some(json!({"preset": "standard"})),
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
             id: a.id,
             workspace_id: e.ws,
             user_id: e.me,

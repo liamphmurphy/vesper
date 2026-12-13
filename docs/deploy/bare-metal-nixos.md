@@ -5,7 +5,7 @@ Vesper separates state, compute, and user interfaces into three independent plan
 | Plane | Process | Responsibilities | Network & Credentials |
 | :--- | :--- | :--- | :--- |
 | **Plane 1 — Control Plane** | `vesper serve` | PostgreSQL 17 catalog, content-addressed `BLOB_DIR` (`.cas/`), `SECRETS_KEY` vault, `/api/v1/*`, `/events` SSE, `/mcp` | Listens on `127.0.0.1:8000` behind Tailscale HTTPS (`tailscale serve`) |
-| **Plane 2 — Compute Mesh** | `vesper runner` | Executes isolated agent runs via Linux KVM microVMs (`/dev/kvm`), rootless `bwrap`, or Apple Silicon `vm:mac` Virtualization.framework | **Zero-DB** outbound WebSocket Node Link (`node.key`, `vrn_…` bearer token); never holds `DATABASE_URL` or `SECRETS_KEY` |
+| **Plane 2 — Compute Mesh** | `vesper runner` | Executes agent runs in rootless `bwrap` sandboxes, or directly on the machine as an explicit `host` node (microVMs and Apple Silicon `vm:mac` Virtualization.framework run through `vesper app`) | **Zero-DB** outbound WebSocket Node Link (`node.key`, `vrn_…` bearer token); never holds `DATABASE_URL` or `SECRETS_KEY` |
 | **Plane 3 — Native Clients** | `Vesper.app`, `VesperCompanion`, `vesper-tui` | Native macOS/iOS shells and terminal client backed by local SQLite profile/snapshot stores | Revocable `vcd_…` device bearer tokens stored in OS Keychain |
 
 ---
@@ -99,11 +99,16 @@ Compute nodes connect **outbound** over HTTPS/WSS to Plane 1. They never require
 
 ### 3.1 Choose Sandbox Isolation Backend (Linux)
 
-- **Hardware KVM microVMs (`RUNNER_BACKEND=microvm` or `auto`, recommended):**
-  - Requires `/dev/kvm`, `cloud-hypervisor` (or `firecracker`), `virtiofsd`, and Vesper's staged guest kernel (`vmlinux`) + immutable rootfs (`agent-base.erofs`) in `/var/lib/vesper-runner/images/`.
-  - Add the runner service user to the `kvm` group (`usermod -aG kvm vesper-runner`).
-- **Rootless Bubblewrap (`RUNNER_BACKEND=bwrap` or `auto` fallback):**
-  - Works on VPSes or hosts without nested `/dev/kvm` as long as `bwrap` (`bubblewrap`) and unprivileged user namespaces are available.
+`RUNNER_BACKEND` must be set: a standalone `vesper runner` refuses to start when it is unset or `microvm`, because it cannot run microVMs yet (microVM turns run through `vesper app`).
+
+- **Rootless Bubblewrap (`RUNNER_BACKEND=bwrap`, or `auto` when `bwrap` is on `PATH`; recommended):**
+  - Works on VPSes or hosts without `/dev/kvm` as long as `bwrap` (`bubblewrap`) and unprivileged user namespaces are available. The node advertises `bwrap` and serves sandboxed (microVM-class) turns.
+- **Host node (`RUNNER_BACKEND=host`, explicit opt-in):**
+  - Runs turns directly on the machine, with no sandbox, as the runner's user. The node advertises `host` and only receives turns that a person started in a chat set to run on their own machine (see the guide's "Running chats on your own machine (host)").
+  - Install the harness CLIs (`claude`, `codex`, `agy`) on the runner's `PATH`.
+- **`fake` (tests only):** needs `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN` set to stand-in harnesses.
+
+Set the same `RUNNER_BACKEND` when you run `vesper runner enroll`, so the node registers the matching backend.
 
 ### 3.2 Enroll the Compute Node
 
@@ -116,10 +121,11 @@ sudo install -d -m 0700 -o vesper-runner -g vesper-runner /var/lib/vesper-runner
 # Pass RUNNER_ENROLL_TOKEN via environment (never on CLI argv!)
 sudo -u vesper-runner \
   RUNNER_ENROLL_TOKEN="vre_one_time_token_here" \
+  RUNNER_BACKEND=bwrap \
   /usr/local/bin/vesper runner enroll \
     --server-url https://vesper.tailnet-name.ts.net \
     --data-dir /var/lib/vesper-runner \
-    --name linux-kvm-01 \
+    --name linux-01 \
     --slots 8
 ```
 
@@ -140,7 +146,7 @@ Group=vesper-runner
 SupplementaryGroups=kvm
 Environment=RUNNER_SERVER_URL=https://vesper.tailnet-name.ts.net
 Environment=RUNNER_DATA_DIR=/var/lib/vesper-runner
-Environment=RUNNER_BACKEND=auto
+Environment=RUNNER_BACKEND=bwrap
 Environment=RUNNER_MAX_CONCURRENT=8
 WorkingDirectory=/var/lib/vesper-runner
 ExecStart=/usr/local/bin/vesper runner connect --server-url https://vesper.tailnet-name.ts.net --data-dir /var/lib/vesper-runner
@@ -260,7 +266,7 @@ in
     environment = {
       RUNNER_SERVER_URL = "https://${tailnetFqdn}";
       RUNNER_DATA_DIR = "/var/lib/vesper-runner";
-      RUNNER_BACKEND = "auto";
+      RUNNER_BACKEND = "bwrap";
       RUNNER_MAX_CONCURRENT = "8";
     };
     unitConfig.ConditionPathExists = "/var/lib/vesper-runner/node.key";
@@ -287,7 +293,7 @@ in
 
 ## 5. Attaching a macOS `vm:mac` Compute Node
 
-Linux KVM nodes handle standard Linux runs (`vm:linux` / `bwrap`), while Xcode, SwiftUI, and macOS UI verification runs (`vm:mac`) dispatch automatically to any enrolled Apple Silicon Mac node advertising `vm:mac` capabilities:
+Linux nodes handle standard Linux runs (`bwrap`), while Xcode, SwiftUI, and macOS UI verification runs (`vm:mac`) dispatch automatically to any enrolled Apple Silicon Mac node advertising `vm:mac` capabilities:
 
 1. **From `Vesper.app` (easiest):** connect `Vesper.app` to your remote server profile and enable **Contribute this Mac as a compute runner** (with **AC power only** enabled for laptops) in **Settings → Runners**.
 2. **Headless Mac mini / Mac Studio build node via CLI:**

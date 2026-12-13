@@ -14,6 +14,10 @@ use vesper_harness::agentdef::{self, Mode, Resolved};
 use vesper_realtime::broker;
 
 use super::shell::{parse_single_literal_call, shell_scopes};
+use crate::execution::{
+    APPROVAL_YOLO, BACKEND_HOST, HOST_APPROVAL_WAIT, OPTION_HOST_APPROVALS, OPTION_ISOLATION,
+    normalize_approval_mode, normalize_isolation,
+};
 
 pub const PURPOSE_CHAT: &str = "chat";
 pub const PURPOSE_LEARNING: &str = "learning";
@@ -107,6 +111,100 @@ pub fn tool_scopes(tool: &str, input: &Map<String, Value>) -> Option<Vec<String>
         return None;
     }
     Some(vec!["tests:run".into()])
+}
+
+/// Reports a harness's shell tool.
+pub fn is_shell_tool(tool: &str) -> bool {
+    matches!(tool, "Bash" | "shell" | "exec_command" | "shell_command")
+}
+
+/// A shell tool call's command line, as [`tool_scopes`] reads it.
+fn shell_command(input: &Map<String, Value>) -> &str {
+    input
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| input.get("cmd").and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+/// The program a host tool allowance names: the basename of a shell
+/// command's first word (after any `VAR=value` assignments), or `""` for
+/// every other tool.
+pub fn host_tool_program(tool: &str, input: &Map<String, Value>) -> String {
+    if !is_shell_tool(tool) {
+        return String::new();
+    }
+    let cmd = shell_command(input);
+    if let Some(call) = parse_single_literal_call(cmd)
+        && let Some(first) = call.args.first()
+    {
+        return program_basename(first);
+    }
+    cmd.split_whitespace()
+        .find(|w| !is_assignment(w))
+        .map(|w| program_basename(w.trim_matches(|c| c == '"' || c == '\'')))
+        .unwrap_or_default()
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(k, _)| {
+        !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn program_basename(word: &str) -> String {
+    word.rsplit('/').next().unwrap_or(word).to_owned()
+}
+
+/// Whether a chat's host tool allowances (`[{"tool", "program"}]`) cover this
+/// call. A shell command is covered only when it is one plain command (no
+/// pipes, lists, redirects, assignments or substitutions), so allowing `ls`
+/// never lets `ls && rm -rf ~` through.
+pub fn host_tool_allowed(allows: &Value, tool: &str, input: &Map<String, Value>) -> bool {
+    let program = if is_shell_tool(tool) {
+        match parse_single_literal_call(shell_command(input)) {
+            Some(call)
+                if !call.has_redirs && !call.background && !call.negated && !call.has_assigns =>
+            {
+                match call.args.first() {
+                    Some(first) => program_basename(first),
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    } else {
+        String::new()
+    };
+    allows.as_array().is_some_and(|list| {
+        list.iter().any(|a| {
+            a.get("tool").and_then(Value::as_str) == Some(tool)
+                && a.get("program").and_then(Value::as_str).unwrap_or("") == program
+        })
+    })
+}
+
+/// Whether a host tool call with these scopes waits for the person: anything
+/// but a pure read.
+pub fn host_needs_approval(scopes: &[String]) -> bool {
+    !scopes.is_empty() && !(scopes.len() == 1 && scopes[0] == "repo:read")
+}
+
+/// The approval card's summary for a host tool call.
+pub fn host_approval_summary(tool: &str, input: &Map<String, Value>) -> String {
+    let mut summary = if is_shell_tool(tool) {
+        format!("Run on your Mac: {}", shell_command(input))
+    } else if let Some(fp) = input.get("file_path").and_then(Value::as_str) {
+        format!("{tool} {fp}")
+    } else {
+        tool.to_owned()
+    };
+    if summary.chars().count() > 300 {
+        let prefix: String = summary.chars().take(297).collect();
+        summary = format!("{prefix}...");
+    }
+    summary
 }
 
 /// Reports a harness's built-in web search or page fetch tool.
@@ -659,8 +757,78 @@ impl ToolPolicyService {
         let raw_canonical = canonical_json_bytes(&detail);
         let mut approved_ids: Vec<Uuid> = Vec::new();
 
+        // On the person's own machine in prompt mode, anything but a pure
+        // read waits for the person (once per call), unless they allowed the
+        // same tool and program for the rest of the chat. microVM runs never
+        // get here.
+        let mut host_scope: Option<String> = None;
+        if normalize_isolation(spec.option(OPTION_ISOLATION)) == BACKEND_HOST
+            && normalize_approval_mode(spec.option(OPTION_HOST_APPROVALS)) != APPROVAL_YOLO
+            && host_needs_approval(&scopes)
+        {
+            let allows: Option<Value> = sqlx::query_scalar(
+                "SELECT host_tool_allows FROM chat_sessions WHERE current_run_id = $1",
+            )
+            .bind(run.id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let allowed = allows
+                .as_ref()
+                .is_some_and(|a| host_tool_allowed(a, &check.tool, &check.input));
+            if !allowed {
+                let scope = scopes
+                    .iter()
+                    .find(|s| s.as_str() != "repo:read")
+                    .cloned()
+                    .unwrap_or_else(|| scopes[0].clone());
+                let approvals = sqlx::query_as::<_, ApprovalRow>(
+                    "SELECT id, scope, state, action_detail, decision_note, executed_at \
+                     FROM approval_requests WHERE run_id = $1 AND scope = $2 ORDER BY created_at",
+                )
+                .bind(run.id)
+                .bind(&scope)
+                .fetch_all(&self.pool)
+                .await?;
+                let mut matched = None;
+                for ap in &approvals {
+                    if canonical_json_bytes(&ap.action_detail) != raw_canonical {
+                        continue;
+                    }
+                    if ap.state == "approved" && ap.executed_at.is_none() {
+                        matched = Some(ap.id);
+                        break;
+                    }
+                }
+                match matched {
+                    Some(id) => approved_ids.push(id),
+                    None => {
+                        let wait = if check.wait.is_zero() {
+                            HOST_APPROVAL_WAIT
+                        } else {
+                            check.wait
+                        };
+                        let summary = host_approval_summary(&check.tool, &check.input);
+                        match self
+                            .wait_live_tool_approval(caller, run, &scope, &summary, &detail, wait)
+                            .await?
+                        {
+                            LiveApprovalOutcome::Approved(ap_id) => approved_ids.push(ap_id),
+                            LiveApprovalOutcome::Denied(reason) => {
+                                return Ok(ToolDecision::deny(reason));
+                            }
+                        }
+                    }
+                }
+                host_scope = Some(scope);
+            }
+        }
+
         for scope in &scopes {
             if spec.mode(scope) != Mode::RequiresApproval {
+                continue;
+            }
+            if host_scope.as_deref() == Some(scope.as_str()) {
+                // The person just approved this exact call on host.
                 continue;
             }
             let approvals = sqlx::query_as::<_, ApprovalRow>(

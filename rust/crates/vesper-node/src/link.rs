@@ -28,11 +28,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_proto::runner_node::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NODE_FEATURE_TURN_COMPLETE_ACK,
-    NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest, NodeJobResult, NodePowerState,
-    PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, RunningLease, ServerFrame,
-    TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent, TurnJobKind,
-    TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM,
+    NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest,
+    NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
+    RUNNER_NODE_WS_PATH, RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen,
+    TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction,
+    WorkloadSpec, WorkloadState, normalize_isolation,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -431,6 +432,16 @@ pub fn build_node_ws_url(server_url: &str) -> Result<Url, NodeError> {
     Ok(parsed)
 }
 
+/// Why a node running `node_isolation` must refuse a turn that asks for
+/// `spec_isolation` (`None` when they match). Empty means microvm.
+#[must_use]
+pub fn isolation_mismatch(node_isolation: &str, spec_isolation: &str) -> Option<String> {
+    let have = normalize_isolation(node_isolation);
+    let want = normalize_isolation(spec_isolation);
+    (have != want)
+        .then(|| format!("isolation mismatch: this node runs {have} turns; the turn needs {want}"))
+}
+
 /// Configuration for [`NodeLinkClient`].
 #[derive(Debug, Clone)]
 pub struct NodeLinkConfig {
@@ -453,6 +464,10 @@ pub struct NodeLinkConfig {
     pub max_reconnect_delay: Duration,
     pub heartbeat_override: Option<Duration>,
     pub pinned_chat_id: Option<String>,
+    /// Isolation this node runs turns in: `ISOLATION_MICROVM` (sandboxed) or
+    /// `ISOLATION_HOST` (directly on the machine). Turns whose spec asks for
+    /// the other isolation are rejected.
+    pub isolation: String,
 }
 
 impl NodeLinkConfig {
@@ -484,6 +499,7 @@ impl NodeLinkConfig {
             max_reconnect_delay: Duration::from_secs(5),
             heartbeat_override: None,
             pinned_chat_id: None,
+            isolation: ISOLATION_MICROVM.to_string(),
         }
     }
 
@@ -1757,6 +1773,17 @@ impl NodeLinkClient {
                 run_id,
                 lease_id,
                 reason: "node at slot_limit capacity".to_string(),
+                retryable: true,
+            };
+            return send_client_frame(ws_write, &reject).await;
+        }
+
+        if let Some(reason) = isolation_mismatch(&self.config.isolation, &spec.isolation) {
+            let reject = ClientFrame::LeaseReject {
+                turn_id,
+                run_id,
+                lease_id,
+                reason,
                 retryable: true,
             };
             return send_client_frame(ws_write, &reject).await;

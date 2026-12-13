@@ -88,6 +88,7 @@ public enum ChatNav {
         public var personaAvatarUrl: String?
         public var participantNames: [String]
         public var scheduledTask: API.ChatScheduledTaskSummary?
+        public var runsOnHost: Bool
 
         public init(
             id: String,
@@ -106,8 +107,10 @@ public enum ChatNav {
             personaColor: String? = nil,
             personaAvatarUrl: String? = nil,
             participantNames: [String] = [],
-            scheduledTask: API.ChatScheduledTaskSummary? = nil
+            scheduledTask: API.ChatScheduledTaskSummary? = nil,
+            runsOnHost: Bool = false
         ) {
+            self.runsOnHost = runsOnHost
             self.id = id
             self.title = title
             self.state = state
@@ -145,7 +148,8 @@ public enum ChatNav {
                 personaColor: session.persona?.color,
                 personaAvatarUrl: session.persona?.avatarUrl,
                 participantNames: (session.participants ?? []).map(\.name),
-                scheduledTask: session.scheduledTask
+                scheduledTask: session.scheduledTask,
+                runsOnHost: session.executionBackend == .host
             )
         }
     }
@@ -451,7 +455,8 @@ public enum ChatNav {
             status: mark == .running ? .done : nil,
             trailing: mark == .unread ? nil : APIDate.shortAgo(chat.lastMessageAt ?? chat.createdAt, now: now, calendar: calendar),
             href: archived ? "/chat/\(chat.id)?view=archived" : "/chat/\(chat.id)",
-            contextMenu: chatMenu(archived: archived, pinned: chat.pinned)
+            contextMenu: chatMenu(archived: archived, pinned: chat.pinned),
+            hostExecution: chat.runsOnHost ? true : nil
         )
     }
 

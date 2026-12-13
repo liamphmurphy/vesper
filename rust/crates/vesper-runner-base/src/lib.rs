@@ -10,6 +10,7 @@ pub mod capprofile;
 pub mod chatmodels;
 pub mod codemode;
 pub mod doctor;
+pub mod execution;
 pub mod heartbeat;
 pub mod ingestguard;
 pub mod localmodel;
