@@ -600,10 +600,12 @@ impl Runner {
         run_id: Uuid,
         push_request_id: Uuid,
         pr_gate_cache: Option<std::sync::Arc<super::pr_gates::PrGateTier2Cache>>,
+        turn_env: Option<std::sync::Arc<super::services::TurnEnvironment>>,
     ) -> Result<NodePushStageOutcome, String> {
         let ctx = Ctx::new(cancel.clone());
         let mut c = self.load(run_id).await.map_err(|e| e.to_string())?;
         c.pr_gate_cache = pr_gate_cache;
+        c.turn_env = turn_env;
         let chat = cancellable(&ctx, async {
             qc::chat_session_for_run(&self.pool, Some(c.run.id))
                 .await

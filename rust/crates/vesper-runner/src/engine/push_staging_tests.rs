@@ -678,7 +678,7 @@ async fn stage_push_request_for_node_stages_and_settles_single_request() {
 
     let outcome = e
         .runner
-        .stage_push_request_for_node(&e.ctx.cancel, c.run.id, id, None)
+        .stage_push_request_for_node(&e.ctx.cancel, c.run.id, id, None, None)
         .await
         .expect("stage_push_request_for_node");
     assert!(outcome.already_settled);

@@ -743,10 +743,12 @@ impl Runner {
         op: &str,
         params: &Value,
         pr_gate_cache: Option<Arc<PrGateTier2Cache>>,
+        turn_env: Option<Arc<super::services::TurnEnvironment>>,
     ) -> Result<Value, String> {
         let ctx = Ctx::new(cancel.clone());
         let mut c = self.load(run_id).await.map_err(|e| e.to_string())?;
         c.pr_gate_cache = pr_gate_cache;
+        c.turn_env = turn_env;
         let default_dir = if !c.chat_id.is_nil() {
             let repos = crate::store::repositories::chat_repositories(&self.pool, c.chat_id)
                 .await
