@@ -1202,10 +1202,12 @@ impl NodeLinkClient {
             .turn_id
             .as_deref()
             .and_then(|tid| state.active_turns.get(tid));
-        let turn_tok = if req.kind == TurnJobKind::Subagent {
+        let turn_tok = if req.kind == TurnJobKind::Subagent && req.turn_id.is_some() {
             let Some(parent) = parent else {
-                // The parent turn already ended here: a subagent must not
-                // start without it (nothing would ever stop it).
+                // Its parent turn already ended here: a subagent must not
+                // start without it (nothing would ever stop it). A job
+                // naming no parent turn runs as before, until the session
+                // ends.
                 let _ = internal_tx.send(InternalMsg::JobResult(TurnJobResult {
                     job_id: req.job_id,
                     run_id: req.run_id,
