@@ -300,6 +300,9 @@ struct ChatLiveStreamCanvasView: View {
     var timingPhase: ChatTurnTimingPhase = .thinking
     /// Gap between the avatar and the text column, where work notes draw their rail.
     var railGutter: CGFloat = 10
+    /// The turn's work log carries the notes a tool call has already closed, so only the line still
+    /// streaming (a note or the reply) draws here.
+    var hoistsSettledNotes = false
     var suppressInlineMaps: Bool = false
     let onTextGrowth: @MainActor () -> Void
 
@@ -379,10 +382,12 @@ struct ChatLiveStreamCanvasView: View {
             return out
         }()
 
-        if !blocks.isEmpty {
+        // Ids keep counting settled blocks, so the live one keeps its view when a tool call settles it.
+        let shown = hoistsSettledNotes ? blocks.filter { $0.live || !$0.isNote } : blocks
+        if !shown.isEmpty {
             VStack(alignment: .leading, spacing: Self.blockSpacing) {
-                ForEach(blocks) { block in
-                    let joinsNoteAbove = block.id > 0 && blocks[block.id - 1].isNote
+                ForEach(Array(shown.enumerated()), id: \.element.id) { position, block in
+                    let joinsNoteAbove = position > 0 && shown[position - 1].isNote
                     HStack(alignment: .top, spacing: 6) {
                         if let tag = block.tag {
                             ChatWorkNoteTagPill(tag: tag)

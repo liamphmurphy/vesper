@@ -1566,18 +1566,22 @@ private struct ChatMessageRowView: View, Equatable {
                         }
                     }
 
-                    if !workNotes.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(workNotes.enumerated()), id: \.element.message.id) { offset, note in
-                                ChatWorkNoteView(
-                                    note: note.message,
-                                    gutter: resolvedAvatarSize.gutterSpacing,
-                                    joinsAbove: offset > 0 ? 10 : 0,
-                                    findRow: note.findRow
-                                )
-                                .id(note.message.id)
-                            }
-                        }
+                    // The turn's work log (reasoning, notes, steps) folds to one line above the reply.
+                    let logRunId = turnWindow != nil ? message.runId.flatMap { $0.isEmpty ? nil : $0 } : nil
+                    if logRunId != nil || !workNotes.isEmpty {
+                        ChatTurnStepsCardView(
+                            chatId: chatId,
+                            runId: logRunId,
+                            outcome: .done,
+                            since: turnWindow?.since,
+                            until: message.createdAt,
+                            end: APIDate.epoch(message.createdAt),
+                            personaId: personaId,
+                            morphId: turnWindow?.since.map { "turn-card-\($0)" },
+                            morphNamespace: morphNamespace,
+                            notes: workNotes,
+                            part: .log
+                        )
                         .padding(.bottom, 4)
                     }
 
@@ -1657,8 +1661,7 @@ private struct ChatMessageRowView: View, Equatable {
                             ChatVideoCardView(chatId: chatId, video: video)
                         }
 
-                        // 3B Text-First + Bottom Activity: settled turn strip sits directly beneath
-                        // the reply body, matching the live bottom diorama with 0 pt vertical shift.
+                        // Chips for what the turn recalled and remembered stay under the reply.
                         if let turnWindow, let runId = message.runId, !runId.isEmpty {
                             ChatTurnStepsCardView(
                                 chatId: chatId,
@@ -1668,8 +1671,7 @@ private struct ChatMessageRowView: View, Equatable {
                                 until: message.createdAt,
                                 end: APIDate.epoch(message.createdAt),
                                 personaId: personaId,
-                                morphId: turnWindow.since.map { "turn-card-\($0)" },
-                                morphNamespace: morphNamespace
+                                part: .footer
                             )
                         }
 
