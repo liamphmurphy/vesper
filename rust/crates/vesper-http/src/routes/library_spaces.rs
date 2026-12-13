@@ -520,13 +520,6 @@ async fn list_secrets(State(state): State<AppState>, ext: Extensions) -> Handled
     .await
     .map_err(|e| ApiError::internal("list secrets", e))?;
 
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM runners WHERE backend IN ('docker', 'microvm') AND heartbeat_at > now() - interval '45 seconds')",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(false);
-
     let key_configured = secret_box_from_env()?.is_some();
     let known = KNOWN_SECRETS
         .iter()
@@ -543,7 +536,14 @@ async fn list_secrets(State(state): State<AppState>, ext: Extensions) -> Handled
             secrets: rows,
             known,
             key_configured,
-            sign_in_available: live && key_configured,
+            sign_in_available: key_configured
+                && state
+                    .node_jobs
+                    .pick_capable_node(
+                        user.workspace_id,
+                        vesper_proto::runner_node::NodeJobKind::SignIn,
+                    )
+                    .is_some(),
             harness_keys_required: state.runs.require_harness_key,
         },
     ))

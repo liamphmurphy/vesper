@@ -3541,8 +3541,7 @@ UPDATE sign_ins SET status = 'failed', pasted_code = NULL, updated_at = now(),
                ELSE 'The runner stopped during sign-in. Start it again.' END
 WHERE status IN ('pending', 'running', 'verifying')
   AND (expires_at <= now()
-       OR (runner_id IS NOT NULL AND runner_id NOT IN (
-             SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds')))
+       OR (runner_id IS NOT NULL AND runner_id <> $1))
 "#;
 
 const SIGN_IN_COLUMNS: &str =
@@ -3573,12 +3572,13 @@ async fn handle_start_sign_in(
             "Secrets can't be stored until SECRETS_KEY is set.",
         ));
     }
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM runners WHERE backend IN ('docker', 'microvm') AND heartbeat_at > now() - interval '45 seconds')",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("check live isolating runner", e))?;
+    let live = state
+        .node_jobs
+        .pick_capable_node(
+            user.workspace_id,
+            vesper_proto::runner_node::NodeJobKind::SignIn,
+        )
+        .is_some();
     if !live {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -3593,6 +3593,7 @@ async fn handle_start_sign_in(
         .await
         .map_err(|e| ApiError::internal("begin sign_in tx", e))?;
     sqlx::query(EXPIRE_SIGN_INS_SQL)
+        .bind(vesper_runner::engine::signin::sign_in_driver_id())
         .execute(&mut *tx)
         .await
         .map_err(|e| ApiError::internal("expire sign_ins", e))?;
@@ -3631,6 +3632,7 @@ async fn handle_get_sign_in(
     let user = acting_user(&extensions)?;
     let sign_in_id = parse_uuid_param(&id, "id", "invalid sign-in id")?;
     sqlx::query(EXPIRE_SIGN_INS_SQL)
+        .bind(vesper_runner::engine::signin::sign_in_driver_id())
         .execute(&state.pool)
         .await
         .map_err(|e| ApiError::internal("expire sign_ins", e))?;

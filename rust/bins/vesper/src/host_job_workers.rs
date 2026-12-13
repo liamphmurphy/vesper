@@ -1,6 +1,6 @@
 //! Control-plane background workers that drive DB-only sweeps (held runs,
 //! nixpkgs pin refreshes) and dispatch host-side jobs (model listings,
-//! usage checks, VM deps, cache/storage jobs, workspace cleanup, and
+//! usage checks, sign-ins, VM deps, cache/storage jobs, workspace cleanup, and
 //! non-Gemini chat images) onto connected runner nodes via
 //! [`NodeJobDispatcher`].
 
@@ -22,6 +22,7 @@ use vesper_runner::chatmodels::store as qcm;
 use vesper_runner::engine::chat_image_worker::{NodeChatImageRunner, engine_unavailable_reason};
 use vesper_runner::engine::chat_images::{DirectChatImage, IMAGE_FAIL_ERROR};
 use vesper_runner::engine::hold::QUOTA_RESUME_MESSAGE;
+use vesper_runner::engine::signin::{SecretStorer, SignInJobs, tick_node_sign_ins};
 use vesper_runner::store::models::ChatImageJob;
 use vesper_runner::store::{runner as qr, runs as qs, vm_deps as qvd};
 use vesper_runner::usage::store as qu;
@@ -45,6 +46,19 @@ pub fn spawn_host_job_workers(deps: HostJobWorkerDeps) -> tokio::task::JoinHandl
         fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut slow = tokio::time::interval(Duration::from_secs(60));
         slow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Sign-ins have a person waiting on them, so they poll faster.
+        let mut sign_ins = tokio::time::interval(Duration::from_secs(1));
+        sign_ins.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let sign_in_deps: Option<(Arc<dyn SignInJobs>, Arc<dyn SecretStorer>)> =
+            deps.secret_box.as_ref().map(|sb| {
+                (
+                    Arc::clone(&deps.node_jobs) as Arc<dyn SignInJobs>,
+                    crate::harness_creds::WorkspaceSecrets::new(
+                        deps.pool.clone(),
+                        Some(Arc::clone(sb)),
+                    ) as Arc<dyn SecretStorer>,
+                )
+            });
 
         loop {
             tokio::select! {
@@ -66,6 +80,11 @@ pub fn spawn_host_job_workers(deps: HostJobWorkerDeps) -> tokio::task::JoinHandl
                         deps.usage.as_deref(),
                     )
                     .await;
+                }
+                _ = sign_ins.tick() => {
+                    if let Some((jobs, store)) = &sign_in_deps {
+                        tick_node_sign_ins(&deps.pool, jobs, store).await;
+                    }
                 }
                 _ = slow.tick() => {
                     tick_refresh_nixpkgs_pins(

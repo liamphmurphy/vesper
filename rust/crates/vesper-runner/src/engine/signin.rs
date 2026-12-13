@@ -12,12 +12,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::future::BoxFuture;
 use regex::{Captures, Regex};
+use serde_json::{Value, json};
+use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
+use vesper_proto::runner_node::{NodeJobEvent, NodeJobKind, NodeJobRequest, NodeJobResult};
+use vesper_realtime::node_jobs::{NodeJobDispatcher, NodeJobError};
 
 use super::backend::ProcessWriter;
 use super::execution::Ctx;
@@ -69,7 +74,7 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One provider's CLI and how to read its prompt and login.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Provider {
+pub enum Provider {
     Claude,
     Codex,
     Github,
@@ -77,7 +82,7 @@ enum Provider {
 }
 
 impl Provider {
-    fn parse(s: &str) -> Option<Provider> {
+    pub fn parse(s: &str) -> Option<Provider> {
         match s {
             "claude" => Some(Provider::Claude),
             "codex" => Some(Provider::Codex),
@@ -88,7 +93,7 @@ impl Provider {
     }
 
     /// The secret the login is stored as.
-    fn secret(self) -> &'static str {
+    pub fn secret(self) -> &'static str {
         match self {
             Provider::Claude => key_secret(HARNESS_CLAUDE_CODE),
             Provider::Codex => key_secret(HARNESS_CODEX),
@@ -97,7 +102,7 @@ impl Provider {
         }
     }
 
-    fn argv(self) -> Vec<String> {
+    pub fn argv(self) -> Vec<String> {
         let v: &[&str] = match self {
             // A wide terminal keeps the long sign-in URL on one line.
             // --claudeai requests user:profile alongside user:inference so
@@ -127,18 +132,18 @@ impl Provider {
 
     /// Gives the CLI a terminal the runner can type into (Claude's login
     /// reads the pasted code from one).
-    fn tty(self) -> bool {
+    pub fn tty(self) -> bool {
         matches!(self, Provider::Claude | Provider::Antigravity)
     }
 
     /// The provider's page shows a code the person pastes back.
-    fn pastes(self) -> bool {
+    pub fn pastes(self) -> bool {
         matches!(self, Provider::Claude | Provider::Antigravity)
     }
 
     /// The sign-in link (and the one-time code to enter there, if any) in
     /// the CLI's output so far.
-    fn prompt(self, out: &str) -> Option<(String, String)> {
+    pub fn prompt(self, out: &str) -> Option<(String, String)> {
         match self {
             Provider::Claude => {
                 let link = CLAUDE_URL.find(out)?;
@@ -168,7 +173,7 @@ impl Provider {
     }
 
     /// Whether `link` is where this provider's sign-in really lives.
-    fn url_allowed(self, link: &str) -> bool {
+    pub fn url_allowed(self, link: &str) -> bool {
         let Ok(u) = Url::parse(link) else {
             return false;
         };
@@ -182,6 +187,87 @@ impl Provider {
             Provider::Github => host == "github.com" && u.path().starts_with("/login/device"),
             Provider::Antigravity => {
                 host == "accounts.google.com" && u.path().starts_with("/o/oauth2/")
+            }
+        }
+    }
+
+    /// The payload of the node job that runs this provider's CLI.
+    #[must_use]
+    pub fn job_payload(self, label: &str) -> Value {
+        let mut p = json!({
+            "argv": self.argv(),
+            "tty": self.tty(),
+            "label": label,
+        });
+        match self {
+            Provider::Claude => {
+                p["cred_path"] = json!(format!("{HOME_PATH}/{CLAUDE_AUTH_PATH}"));
+            }
+            Provider::Codex => {
+                p["cred_path"] = json!(format!("{HOME_PATH}/{CODEX_AUTH_PATH}"));
+            }
+            Provider::Github => {}
+            Provider::Antigravity => {
+                p["antigravity_bundle"] = json!(true);
+            }
+        }
+        p
+    }
+
+    /// The value to store, from what a node's sign-in job reported: the CLI's
+    /// exit code, its output, and the login file (or Antigravity bundle) the
+    /// node read. Mirrors [`Provider::login`].
+    pub fn login_from_job(
+        self,
+        exit: i32,
+        out: &str,
+        credentials: Option<&str>,
+    ) -> Result<String, String> {
+        let creds = credentials.filter(|c| !c.is_empty());
+        match self {
+            Provider::Claude => {
+                if exit != 0 {
+                    return Err(format!("claude auth login exited with {exit}"));
+                }
+                let text =
+                    creds.ok_or_else(|| "read the Claude login: no login file".to_string())?;
+                if parse_claude_auth(text).is_none() {
+                    return Err("Claude didn't save a subscription login".into());
+                }
+                Ok(text.to_string())
+            }
+            Provider::Codex => {
+                if exit != 0 {
+                    return Err(format!("codex login exited with {exit}"));
+                }
+                let text =
+                    creds.ok_or_else(|| "read the Codex login: no login file".to_string())?;
+                if parse_codex_auth(text).is_none() {
+                    return Err("Codex didn't save a ChatGPT login".into());
+                }
+                Ok(text.to_string())
+            }
+            Provider::Github => {
+                if exit != 0 {
+                    return Err(format!("gh auth login exited with {exit}"));
+                }
+                GITHUB_TOKEN
+                    .captures(out)
+                    .map(|m| m[1].to_string())
+                    .ok_or_else(|| "gh didn't print a token".to_string())
+            }
+            Provider::Antigravity => {
+                if exit != 0 {
+                    return Err(format!("antigravity login exited with {exit}"));
+                }
+                let raw =
+                    creds.ok_or_else(|| "Antigravity didn't save any login files".to_string())?;
+                match crate::chatmodels::parse_antigravity_auth(raw) {
+                    Some(a) if !a.files.is_empty() || !a.files_b64.is_empty() => {
+                        Ok(raw.to_string())
+                    }
+                    _ => Err("Antigravity didn't save any login files".into()),
+                }
             }
         }
     }
@@ -422,6 +508,321 @@ impl SignInOutput {
         let buf = self.buf.lock().unwrap_or_else(|e| e.into_inner());
         terminal_text(&String::from_utf8_lossy(&buf))
     }
+}
+
+/// Process-unique id the control plane claims sign-ins under. The API's
+/// expiry sweep uses it to tell this process's live sign-ins from orphans
+/// of a previous process.
+#[must_use]
+pub fn sign_in_driver_id() -> &'static str {
+    static ID: LazyLock<String> = LazyLock::new(|| format!("control-plane:{}", Uuid::new_v4()));
+    ID.as_str()
+}
+
+/// What the control plane needs from the Node Link to run a sign-in job.
+pub trait SignInJobs: Send + Sync {
+    /// Whether a connected node in `ws` can run sign-ins.
+    fn has_capable_node(&self, ws: Uuid) -> bool;
+    fn dispatch(
+        &self,
+        ws: Uuid,
+        req: NodeJobRequest,
+        events: mpsc::UnboundedSender<NodeJobEvent>,
+        timeout: Duration,
+    ) -> BoxFuture<'_, Result<NodeJobResult, NodeJobError>>;
+    fn send_input(&self, job_id: &str, payload: Value) -> BoxFuture<'_, Result<(), NodeJobError>>;
+    fn cancel_job(&self, job_id: &str) -> BoxFuture<'_, Result<(), NodeJobError>>;
+}
+
+impl SignInJobs for NodeJobDispatcher {
+    fn has_capable_node(&self, ws: Uuid) -> bool {
+        self.pick_capable_node(ws, NodeJobKind::SignIn).is_some()
+    }
+
+    fn dispatch(
+        &self,
+        ws: Uuid,
+        req: NodeJobRequest,
+        events: mpsc::UnboundedSender<NodeJobEvent>,
+        timeout: Duration,
+    ) -> BoxFuture<'_, Result<NodeJobResult, NodeJobError>> {
+        Box::pin(
+            async move { NodeJobDispatcher::dispatch(self, ws, req, Some(events), timeout).await },
+        )
+    }
+
+    fn send_input(&self, job_id: &str, payload: Value) -> BoxFuture<'_, Result<(), NodeJobError>> {
+        let job_id = job_id.to_owned();
+        Box::pin(async move { NodeJobDispatcher::send_input(self, &job_id, payload).await })
+    }
+
+    fn cancel_job(&self, job_id: &str) -> BoxFuture<'_, Result<(), NodeJobError>> {
+        let job_id = job_id.to_owned();
+        Box::pin(async move { NodeJobDispatcher::cancel_job(self, &job_id, None).await })
+    }
+}
+
+/// Records a sign-in's outcome, with its own deadline.
+async fn finish_row(pool: &PgPool, id: Uuid, status: &str, msg: &str) {
+    match tokio::time::timeout(FINISH_TIMEOUT, qr::finish_sign_in(pool, id, status, msg)).await {
+        Ok(Err(err)) => tracing::warn!(%id, %err, "finish sign-in"),
+        Err(_) => tracing::warn!(%id, "finish sign-in timed out"),
+        Ok(Ok(())) => {}
+    }
+}
+
+/// Claims sign-ins waiting for a runner and drives each over the Node Link.
+/// Each runs in its own task: it is one small container waiting on a person.
+pub async fn tick_node_sign_ins(
+    pool: &PgPool,
+    jobs: &Arc<dyn SignInJobs>,
+    store: &Arc<dyn SecretStorer>,
+) {
+    for _ in 0..SIGN_INS_PER_TICK {
+        let s = match qr::claim_sign_in(pool, sign_in_driver_id()).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::error!(%err, "claim sign-in");
+                return;
+            }
+        };
+        let (pool, jobs, store) = (pool.clone(), Arc::clone(jobs), Arc::clone(store));
+        tokio::spawn(async move {
+            drive_node_sign_in(&pool, jobs.as_ref(), store.as_ref(), s).await;
+        });
+    }
+}
+
+const TIMED_OUT_MSG: &str = "The sign-in timed out. Start it again.";
+const RUNNER_STOPPED_MSG: &str = "The runner stopped during sign-in. Start it again.";
+
+/// Runs one claimed sign-in as a node job: relays its link, types the pasted
+/// code, then validates and stores the login the node reports.
+pub async fn drive_node_sign_in(
+    pool: &PgPool,
+    jobs: &dyn SignInJobs,
+    store: &dyn SecretStorer,
+    s: SignInRow,
+) {
+    let Some(prov) = Provider::parse(&s.provider) else {
+        finish_row(
+            pool,
+            s.id,
+            "failed",
+            &format!("Unknown provider {}.", s.provider),
+        )
+        .await;
+        return;
+    };
+    if !jobs.has_capable_node(s.workspace_id) {
+        finish_row(
+            pool,
+            s.id,
+            "failed",
+            "Signing in needs an active Vesper runner. Start Vesper or add the key by hand.",
+        )
+        .await;
+        return;
+    }
+    let job_id = format!("signin-{}", s.id);
+    let req = NodeJobRequest {
+        job_id: job_id.clone(),
+        workspace_id: s.workspace_id.to_string(),
+        kind: NodeJobKind::SignIn,
+        payload: prov.job_payload(&job_id),
+        secrets: std::collections::BTreeMap::new(),
+    };
+    let until_expiry = (s.expires_at - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let dispatch = jobs.dispatch(
+        s.workspace_id,
+        req,
+        events_tx,
+        until_expiry + Duration::from_secs(30),
+    );
+    tokio::pin!(dispatch);
+
+    let mut buf = String::new();
+    let mut prompted = false;
+    let mut tick = tokio::time::interval(SIGN_IN_POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let push = |buf: &mut String, ev: NodeJobEvent| {
+        if ev.event_type != "output" {
+            return;
+        }
+        let Some(text) = ev.payload.get("text").and_then(Value::as_str) else {
+            return;
+        };
+        let mut room = MAX_SIGN_IN_OUTPUT.saturating_sub(buf.len()).min(text.len());
+        while !text.is_char_boundary(room) {
+            room -= 1;
+        }
+        buf.push_str(&text[..room]);
+    };
+
+    // Stops the job and gives its result a moment to land so the dispatcher
+    // forgets it.
+    macro_rules! cancel {
+        () => {{
+            let _ = jobs.cancel_job(&job_id).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut dispatch).await;
+        }};
+    }
+
+    let result = loop {
+        tokio::select! {
+            res = &mut dispatch => break res,
+            Some(ev) = events.recv() => push(&mut buf, ev),
+            _ = tick.tick() => {
+                if let Ok(Some(status)) = qr::sign_in_status(pool, s.id).await
+                    && status != "running"
+                    && status != "verifying"
+                {
+                    cancel!(); // cancelled or expired from the API side
+                    return;
+                }
+                if chrono::Utc::now() >= s.expires_at {
+                    cancel!();
+                    finish_row(pool, s.id, "failed", TIMED_OUT_MSG).await;
+                    return;
+                }
+                while let Ok(ev) = events.try_recv() {
+                    push(&mut buf, ev);
+                }
+                let text = terminal_text(&buf);
+                if !prompted
+                    && let Some((link, code)) = prov.prompt(&text)
+                {
+                    if !prov.url_allowed(&link) {
+                        cancel!();
+                        finish_row(
+                            pool,
+                            s.id,
+                            "failed",
+                            "The CLI showed an unexpected sign-in link, so Vesper stopped.",
+                        )
+                        .await;
+                        return;
+                    }
+                    match qr::set_sign_in_prompt(pool, s.id, &link, &code).await {
+                        Ok(()) => prompted = true,
+                        Err(err) => {
+                            tracing::warn!(id = %s.id, %err, "sign-in prompt");
+                            continue;
+                        }
+                    }
+                }
+                if prompted && prov.pastes() {
+                    match qr::take_sign_in_code(pool, s.id).await {
+                        Ok(Some(code)) => {
+                            let sent = async {
+                                jobs.send_input(&job_id, json!({ "text": code })).await?;
+                                tokio::time::sleep(PASTE_SUBMIT_DELAY).await;
+                                jobs.send_input(&job_id, json!({ "text": "\r" })).await
+                            }
+                            .await;
+                            if let Err(err) = sent {
+                                cancel!();
+                                finish_row(
+                                    pool,
+                                    s.id,
+                                    "failed",
+                                    &format!("Couldn't hand the code to the CLI: {err}"),
+                                )
+                                .await;
+                                return;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => tracing::warn!(id = %s.id, %err, "sign-in code"),
+                    }
+                }
+            }
+        }
+    };
+    while let Ok(ev) = events.try_recv() {
+        push(&mut buf, ev);
+    }
+    let text = terminal_text(&buf);
+    let res = match result {
+        Ok(res) => res,
+        Err(_) => {
+            let msg = if chrono::Utc::now() >= s.expires_at {
+                TIMED_OUT_MSG
+            } else {
+                RUNNER_STOPPED_MSG
+            };
+            finish_row(pool, s.id, "failed", msg).await;
+            return;
+        }
+    };
+    if !res.ok {
+        let err = res.error.unwrap_or_default();
+        finish_row(
+            pool,
+            s.id,
+            "failed",
+            &format!("Sign-in didn't finish. {err}"),
+        )
+        .await;
+        return;
+    }
+    if !prompted {
+        finish_row(
+            pool,
+            s.id,
+            "failed",
+            &format!(
+                "The sign-in ended before showing a link: {}",
+                output_tail(&text)
+            ),
+        )
+        .await;
+        return;
+    }
+    let exit = res
+        .output
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .and_then(|c| i32::try_from(c).ok())
+        .unwrap_or(-1);
+    let creds = res.output.get("credentials").and_then(Value::as_str);
+    let value = match prov.login_from_job(exit, &text, creds) {
+        Ok(v) => v,
+        Err(err) => {
+            let tail = output_tail(&text);
+            let err = if tail.is_empty() {
+                err
+            } else {
+                format!("{err}: {tail}")
+            };
+            finish_row(
+                pool,
+                s.id,
+                "failed",
+                &format!("Sign-in didn't finish. {err}"),
+            )
+            .await;
+            return;
+        }
+    };
+    if let Err(err) = store
+        .store(s.workspace_id, s.requested_by, prov.secret(), &value)
+        .await
+    {
+        finish_row(
+            pool,
+            s.id,
+            "failed",
+            &format!("Couldn't save the login: {err}"),
+        )
+        .await;
+        return;
+    }
+    finish_row(pool, s.id, "done", "").await;
 }
 
 impl Runner {
