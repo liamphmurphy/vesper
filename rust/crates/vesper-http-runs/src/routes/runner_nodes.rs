@@ -2274,7 +2274,13 @@ mod tests {
             .with_urls("http://127.0.0.1:8000", "http://127.0.0.1:8000");
         state.anonymous_api = anonymous_api;
         state.companion_enabled = true;
-        let app = crate::router(state.clone());
+        // The playground proxy route the reverse-tunnel case drives lives in
+        // `vesper-http-dev`.
+        let app = vesper_http_base::assemble(
+            state.clone(),
+            crate::router().merge(vesper_http_dev::routes::dev_workbench::router()),
+            Vec::new(),
+        );
         Some(TestApp {
             db,
             state,

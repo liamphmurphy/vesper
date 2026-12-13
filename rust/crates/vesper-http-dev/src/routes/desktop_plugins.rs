@@ -19,10 +19,10 @@ use uuid::Uuid;
 use vesper_comms::connectors::{
     DesktopClientFrame, DesktopServerFrame, Service as ConnectorsService,
 };
+use vesper_http_comms::routes::comms::connectors_service;
 use vesper_realtime::hub::Hub;
 
 use crate::error::{ApiError, json_response};
-use crate::routes::comms::connectors_service;
 use crate::{AppState, acting_user};
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).

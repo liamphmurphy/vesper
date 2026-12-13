@@ -361,7 +361,7 @@ pub struct RequestInput {
 
 /// The sheets data-feed port onto the HTTP Client: runs a saved request with
 /// default options.
-pub(crate) struct SheetsFeedRunner(pub(crate) Service);
+pub struct SheetsFeedRunner(pub Service);
 
 impl vesper_knowledge::sheets::ports::SavedRequestRunner for SheetsFeedRunner {
     fn run_saved_request<'a>(

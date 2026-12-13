@@ -1506,7 +1506,7 @@ mod tests {
             "test-1.0",
         );
         state.companion_enabled = true;
-        let app = crate::router(state);
+        let app = vesper_http_base::assemble(state, crate::router(), Vec::new());
 
         Some(MigrateTestEnv {
             src_db,

@@ -746,7 +746,7 @@ mod tests {
         blobs.ensure_buckets().await.expect("ensure buckets");
 
         let state = AppState::new(db.pool.clone(), Hub::new(), blobs, "test-version");
-        let app = crate::router(state.clone());
+        let app = vesper_http_base::assemble(state.clone(), crate::router(), Vec::new());
         Some(TestEnv {
             db,
             state,

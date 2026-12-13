@@ -1,0 +1,39 @@
+[package]
+name = "vesper-http-comms"
+description = "Layer 3 comms, custom apps, media/voice and local-model routes of the axum HTTP surface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesper-http-base.workspace = true
+vesper-proto.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-realtime.workspace = true
+vesper-harness.workspace = true
+vesper-runner.workspace = true
+vesper-knowledge.workspace = true
+vesper-comms.workspace = true
+vesper-customapps.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tower.workspace = true
+tracing.workspace = true
+url.workspace = true
+zip.workspace = true
+uuid.workspace = true

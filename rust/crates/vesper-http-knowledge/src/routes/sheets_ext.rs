@@ -19,6 +19,7 @@ use axum::routing::{delete, get, patch, post};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
+use vesper_http_comms::routes::customapps::httpclient;
 use vesper_knowledge::artifacts::Service as ArtifactService;
 use vesper_knowledge::sheets::{
     BaseCellEdit, BindBaseInput, CreateChartInput, CreateFeedInput, ImportSmartFileInput,
@@ -105,8 +106,8 @@ fn sheets_service(state: &AppState) -> SheetsService {
     };
     let mut svc = SheetsService::new(state.pool.clone());
     svc.wiki = Some(WikiService::new(state.pool.clone(), artifacts));
-    svc.http_client = Some(Arc::new(super::customapps::httpclient::SheetsFeedRunner(
-        super::customapps::httpclient::Service::new(state.pool.clone()),
+    svc.http_client = Some(Arc::new(httpclient::SheetsFeedRunner(
+        httpclient::Service::new(state.pool.clone()),
     )));
     svc
 }

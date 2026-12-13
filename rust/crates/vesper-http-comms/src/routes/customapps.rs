@@ -41,7 +41,7 @@ use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHtt
 use crate::error::{ApiError, json_response};
 use crate::{AppState, acting_user};
 
-pub(crate) mod httpclient;
+pub mod httpclient;
 mod httpimport;
 
 use httpclient::{
@@ -253,7 +253,7 @@ pub fn router() -> Router<AppState> {
 // Service constructors & shared helpers
 // ---------------------------------------------------------------------------
 
-pub(crate) fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
+pub fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
     let needs_override = state.custom_app_nix_scratch_dir.is_some()
         || state
             .custom_app_vm
@@ -282,7 +282,7 @@ pub(crate) fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
     Arc::new(svc)
 }
 
-pub(crate) fn db_studio_service(state: &AppState) -> Arc<DbStudioService> {
+pub fn db_studio_service(state: &AppState) -> Arc<DbStudioService> {
     if state.secret_box.is_some() && state.services.secrets_key.is_none() {
         return Arc::new(DbStudioService::new(
             state.pool.clone(),
@@ -753,7 +753,14 @@ async fn dispatch_custom_app_api(
     })?;
     req.extensions_mut().insert(user.clone());
 
-    let app = crate::routes::router().with_state(state.clone());
+    let Some(routes) = state.api_routes() else {
+        return Err(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Internal,
+            "Vesper API routes are not mounted",
+        ));
+    };
+    let app = routes.with_state(state.clone());
     // `Router::oneshot` has error type `Infallible`, so unwrap irrefutably
     // instead of `.map_err(...)` (which triggers `-D unreachable-code` on newer rustc).
     let Ok(resp) = app.oneshot(req).await;

@@ -223,7 +223,7 @@ async fn require_github_token(state: &AppState, ws: Uuid) -> Result<String, ApiE
 
 /// One shared service (its feed caches live on it)
 /// per API base URL.
-pub(crate) fn github_service() -> Arc<GitHubPrService> {
+pub fn github_service() -> Arc<GitHubPrService> {
     static SERVICES: LazyLock<Mutex<HashMap<String, Arc<GitHubPrService>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     let base_url = std::env::var("GITHUB_API_URL").unwrap_or_default();

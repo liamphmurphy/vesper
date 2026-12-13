@@ -441,7 +441,7 @@ struct ChatScheduledTaskSummaryDto {
 }
 
 #[derive(Serialize)]
-pub(crate) struct ChatSessionDto {
+pub struct ChatSessionDto {
     id: Uuid,
     title: String,
     agent: AgentRefDto,
@@ -1296,11 +1296,7 @@ fn to_steer(st: &ChatSteer) -> ChatSteerDto {
     }
 }
 
-pub(crate) async fn own_chat(
-    pool: &PgPool,
-    user: &User,
-    id: Uuid,
-) -> Result<ChatSession, ApiError> {
+pub async fn own_chat(pool: &PgPool, user: &User, id: Uuid) -> Result<ChatSession, ApiError> {
     let c = q_chat::get_chat_session(pool, id, user.workspace_id)
         .await
         .map_err(|e| db_err("get chat session", e))?;
@@ -1310,7 +1306,7 @@ pub(crate) async fn own_chat(
     }
 }
 
-pub(crate) async fn to_chats(
+pub async fn to_chats(
     state: &AppState,
     user: &User,
     chats: &[ChatSession],

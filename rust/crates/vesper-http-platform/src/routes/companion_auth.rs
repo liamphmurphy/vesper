@@ -1,8 +1,6 @@
 //! Companion pairing/devices/APNs, CLI auth, profile, sign-ins, onboarding, and bootstrap routes.
 
-use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::Mutex;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -36,6 +34,7 @@ use vesper_runner::chatmodels::{
 use vesper_runner::runs::chat_compact::effective_workspace_auto_rollover;
 use vesper_runner::runs::inbox::inbox_needs_you;
 
+use crate::cli_auth::{CliAuthSession, CliAuthStatus};
 use crate::error::{ApiError, json_response, text_error};
 use crate::middleware::{CompanionAuth, cross_origin_refused, cross_origin_write};
 use crate::session::{session_token, valid_session};
@@ -82,67 +81,6 @@ const USER_COLUMNS: &str = "id, workspace_id, name, email, initials, role_title,
      claimed_at, onboarded_at";
 
 type Handled = Result<Response, ApiError>;
-
-// ---------------------------------------------------------------------------
-// CliAuthStore (in-memory browser-link CLI/TUI login state machine)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum CliAuthStatus {
-    Pending,
-    Approved,
-    Denied,
-    Expired,
-}
-
-#[derive(Debug, Clone)]
-struct CliAuthSession {
-    code: String,
-    poll_token: String,
-    csrf_token: String,
-    device_name: String,
-    platform: String,
-    status: CliAuthStatus,
-    expires_at: DateTime<Utc>,
-    device_id: Option<Uuid>,
-    device_token: Option<String>,
-    host_name: Option<String>,
-    consumed: bool,
-}
-
-#[derive(Default)]
-struct CliAuthInner {
-    by_id: HashMap<String, CliAuthSession>,
-    by_code: HashMap<String, String>,
-}
-
-impl CliAuthInner {
-    fn prune(&mut self, now: DateTime<Utc>) {
-        let expired_ids: Vec<(String, String)> = self
-            .by_id
-            .iter()
-            .filter(|(_, s)| now > s.expires_at || s.consumed)
-            .map(|(id, s)| (id.clone(), s.code.clone()))
-            .collect();
-        for (id, code) in expired_ids {
-            self.by_id.remove(&id);
-            self.by_code.remove(&code);
-        }
-    }
-}
-
-/// In-memory CLI/TUI browser-link login state.
-#[derive(Default)]
-pub struct CliAuthStore {
-    inner: Mutex<CliAuthInner>,
-}
-
-impl CliAuthStore {
-    fn lock_inner(&self) -> std::sync::MutexGuard<'_, CliAuthInner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Router

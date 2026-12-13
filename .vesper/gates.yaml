@@ -37,6 +37,12 @@ paths:
   rust-server-only:
     - "rust/crates/vesper-db/**"
     - "rust/crates/vesper-http/**"
+    - "rust/crates/vesper-http-base/**"
+    - "rust/crates/vesper-http-knowledge/**"
+    - "rust/crates/vesper-http-comms/**"
+    - "rust/crates/vesper-http-runs/**"
+    - "rust/crates/vesper-http-dev/**"
+    - "rust/crates/vesper-http-platform/**"
     - "rust/crates/vesper-mcp/**"
     - "rust/crates/vesper-runner/**"
     - "rust/crates/vesper-microvm/**"

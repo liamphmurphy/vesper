@@ -78,7 +78,7 @@ impl IntoResponse for ApiError {
 
 /// A JSON response with `Content-Type: application/json`, escaped and
 /// newline-terminated like [`go_encode`].
-pub(crate) fn json_response<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
+pub fn json_response<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
     match go_encode(value) {
         Ok(body) => (
             status,
@@ -114,7 +114,7 @@ pub(crate) fn go_encode<T: Serialize + ?Sized>(value: &T) -> Result<String, serd
 }
 
 /// Plain text with a trailing newline, sniffing off.
-pub(crate) fn text_error(status: StatusCode, message: &str) -> Response {
+pub fn text_error(status: StatusCode, message: &str) -> Response {
     (
         status,
         [

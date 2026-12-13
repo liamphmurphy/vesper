@@ -231,7 +231,7 @@ pub(crate) fn person_facing(path: &str) -> bool {
 /// playground is served from this host on another port, runs code an agent
 /// wrote, and the browser sends it the session cookie. Callers that don't
 /// send Sec-Fetch-Site (curl, the CLI, agents) aren't browsers driven by a page.
-pub(crate) fn cross_origin_write(method: &Method, headers: &HeaderMap) -> bool {
+pub fn cross_origin_write(method: &Method, headers: &HeaderMap) -> bool {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return false;
     }
@@ -242,7 +242,7 @@ pub(crate) fn cross_origin_write(method: &Method, headers: &HeaderMap) -> bool {
     !site.is_empty() && site != b"same-origin" && site != b"none"
 }
 
-pub(crate) fn cross_origin_refused() -> ApiError {
+pub fn cross_origin_refused() -> ApiError {
     forbidden("cross-origin writes are refused")
 }
 
@@ -251,7 +251,7 @@ fn forbidden(message: &str) -> ApiError {
 }
 
 /// A `Bearer vcd_…` device token from the Authorization header.
-pub(crate) fn companion_bearer_token(headers: &HeaderMap) -> Option<String> {
+pub fn companion_bearer_token(headers: &HeaderMap) -> Option<String> {
     let h = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
     let scheme = h.get(..7)?;
     if h.len() <= 7 || !scheme.eq_ignore_ascii_case("Bearer ") {

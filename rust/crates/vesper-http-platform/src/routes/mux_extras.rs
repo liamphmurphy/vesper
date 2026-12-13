@@ -41,6 +41,7 @@ use vesper_db::identity::User;
 use vesper_db::models::PushRequest;
 use vesper_db::secrets::Service as SecretsService;
 use vesper_dev::pushreq::{GitHub, discard as discard_push_request};
+use vesper_http_runs::routes::{chats_runs, personas_workflows};
 use vesper_knowledge::artifacts::{PageChange, Service as ArtifactService};
 use vesper_knowledge::wiki::Service as WikiService;
 use vesper_knowledge::wiki::reviews::ReviewDecision;
@@ -231,10 +232,10 @@ async fn list_dock_chats(
     .map_err(|e| ApiError::internal("list dock chats", e))?;
     let mut sessions = Vec::with_capacity(ids.len());
     for id in ids {
-        sessions.push(super::chats_runs::own_chat(&state.pool, user, id).await?);
+        sessions.push(chats_runs::own_chat(&state.pool, user, id).await?);
     }
     // The same shape as GET /chats.
-    let chats = super::chats_runs::to_chats(&state, user, &sessions).await?;
+    let chats = chats_runs::to_chats(&state, user, &sessions).await?;
     Ok(json_no_store(StatusCode::OK, &json!({ "chats": chats })))
 }
 
@@ -459,7 +460,7 @@ async fn install_template(
         .runs
         .install_automation_template(user.workspace_id, user.id, slug.trim(), b.space_id)
         .await?;
-    let workflow = super::personas_workflows::to_workflow(&state.pool, &wf).await?;
+    let workflow = personas_workflows::to_workflow(&state.pool, &wf).await?;
     Ok(json_response(
         StatusCode::CREATED,
         &json!({ "workflow": workflow, "trigger": trigger }),

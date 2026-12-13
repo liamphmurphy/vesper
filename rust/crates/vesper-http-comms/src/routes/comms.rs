@@ -511,7 +511,7 @@ fn mail_service(state: &AppState) -> Result<Arc<MailService>, ApiError> {
         .unwrap_or_else(|| Arc::clone(&state.services.mail)))
 }
 
-pub(crate) fn connectors_service(state: &AppState) -> Result<Arc<ConnectorsService>, ApiError> {
+pub fn connectors_service(state: &AppState) -> Result<Arc<ConnectorsService>, ApiError> {
     state.services.connectors.clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,

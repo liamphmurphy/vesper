@@ -13,7 +13,7 @@ pub const SIGN_IN_PATH: &str = "/api/v1/sign-in";
 /// The web page that explains how to sign in, and why a link failed.
 pub const SIGN_IN_PAGE: &str = "/sign-in";
 
-pub(crate) const SIGN_IN_MESSAGE: &str = "Sign in with the link from `make signin`.";
+pub const SIGN_IN_MESSAGE: &str = "Sign in with the link from `make signin`.";
 
 /// Embedded sign-in page HTML.
 static SIGN_IN_PAGE_HTML: &[u8] = include_bytes!("../assets/signin_page.html");
