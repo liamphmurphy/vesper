@@ -30,6 +30,7 @@ pub async fn serve(shutdown: Shutdown) -> anyhow::Result<()> {
     let cfg = Config::from_env()?;
     let pool = connect(&cfg, shutdown.clone()).await?;
     tracing::info!("migrations applied");
+    vesper_search::configure(&pool, cfg.search_index_dir.clone());
     let result = run(&cfg, pool.clone(), shutdown).await;
     pool.close().await;
     result

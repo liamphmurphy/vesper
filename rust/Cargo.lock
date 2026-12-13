@@ -7516,6 +7516,7 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
+ "vesper-search",
  "zip",
 ]
 
