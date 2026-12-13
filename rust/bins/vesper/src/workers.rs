@@ -1264,6 +1264,7 @@ async fn dispatch_node_work_once(
     renew_leased_turn_claims(pool, leases).await;
     let _ = qr::requeue_interrupted(pool, None).await;
     let _ = qr::requeue_starting(pool, None).await;
+    cancel_stopped_node_turns(pool, leases).await;
 
     let mesh_nodes: Vec<ConnectedNodeSnapshot> = connected
         .iter()
@@ -3257,6 +3258,53 @@ async fn renew_leased_turn_claims(pool: &PgPool, leases: &NodeLeaseCoordinator) 
     .await;
 }
 
+/// Sends `CancelTurn` for every leased turn whose run was stopped: failed,
+/// cancelled, or a chat run paused by a stop or an interrupting message (the
+/// legacy runner's supervisor killed the process on the same states). The
+/// node reports the turn complete as cancelled, and its settlement returns
+/// the chat to idle and answers any interrupting message. Sent on every tick
+/// until the lease ends, so a cancel that reaches the node before its
+/// `AssignTurn` took effect is repeated; the node ignores turns it isn't
+/// running.
+async fn cancel_stopped_node_turns(pool: &PgPool, leases: &NodeLeaseCoordinator) {
+    let uuids: Vec<Uuid> = leases
+        .leased_turn_ids()
+        .iter()
+        .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+        .collect();
+    if uuids.is_empty() {
+        return;
+    }
+    let stopped: Vec<(Uuid, String)> = match sqlx::query_as(
+        "SELECT t.id, r.state FROM run_turns t JOIN runs r ON r.id = t.run_id \
+         WHERE t.id = ANY($1::uuid[]) \
+           AND (r.state IN ('failed', 'cancelled') \
+                OR (r.state = 'paused' AND r.purpose = ANY($2::text[])))",
+    )
+    .bind(&uuids)
+    .bind([
+        vesper_runner::runs::PURPOSE_CHAT,
+        vesper_runner::runs::PURPOSE_SPACE_COORDINATOR,
+    ])
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%err, "look up stopped node turns");
+            return;
+        }
+    };
+    for (turn_id, state) in stopped {
+        if let Err(err) = leases
+            .cancel_turn(&turn_id.to_string(), Some(format!("run {state}")))
+            .await
+        {
+            tracing::debug!(turn = %turn_id, %err, "cancel stopped node turn");
+        }
+    }
+}
+
 async fn dispatch_turns_via_scheduler(
     pool: &PgPool,
     compiler: &TurnCompiler,
@@ -4223,6 +4271,133 @@ mod tests {
 
         bg_cancel.cancel();
         workers.stop().await;
+        db.close().await;
+    }
+
+    /// A message that interrupts a chat turn running on a node pauses its
+    /// run; the next dispatch tick must tell the node to stop the turn, or
+    /// the chat stays "Stopping" and the interrupting message waits until
+    /// the old reply finishes on its own.
+    #[tokio::test]
+    async fn dispatch_tick_cancels_interrupted_node_chat_turn() {
+        use vesper_core::auth::hash_password;
+        use vesper_core::config::BlobConfig;
+        use vesper_db::testdb;
+        use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats};
+        use vesper_realtime::node_lease::NodeRegistration;
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+            .await
+            .expect("seed database");
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact_bucket = "artifacts".to_owned();
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec![artifact_bucket.clone(), "run-logs".to_owned()],
+            artifact_bucket: artifact_bucket.clone(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+        let runs = Arc::new(vesper_http::runs_service(
+            pool.clone(),
+            Arc::clone(&blobs),
+            |_| {},
+        ));
+
+        let leases = NodeLeaseCoordinator::new();
+        let mut node_handle = leases
+            .register_node(NodeRegistration {
+                node_id: "node-interrupt-test".into(),
+                workspace_id: me.workspace_id,
+                name: "Interrupt Test Node".into(),
+                hostname: "interrupt.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: Vec::new(),
+                slot_limit: 4,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: "0.2.0".into(),
+                running_turn_ids: Vec::new(),
+                pinned_chat_id: None,
+            })
+            .expect("register node");
+
+        let compiler =
+            TurnCompiler::with_secret_box(pool.clone(), None, "http://localhost:8000".to_owned())
+                .with_blobs(Arc::clone(&blobs), artifact_bucket);
+        let cancel = CancellationToken::new();
+
+        let chat = runs
+            .start_chat(
+                me.workspace_id,
+                me.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "interrupt".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start chat");
+        let mut first = vesper_runner::runs::chat::ChatMessageInput::default();
+        first.body = "first".into();
+        runs.post_chat_message(me.workspace_id, me.id, chat.id, first)
+            .await
+            .expect("send first message");
+
+        // The turn is dispatched and leased to the node; while it runs, a
+        // tick sends nothing more.
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+        let turn_id = match node_handle.rx.try_recv().expect("AssignTurn") {
+            ServerFrame::AssignTurn { spec, .. } => spec.turn_id,
+            other => panic!("expected AssignTurn, got {other:?}"),
+        };
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+        assert!(node_handle.rx.try_recv().is_err());
+
+        // A second message interrupts it: the run pauses and the message
+        // waits on the chat for the stopped turn to exit.
+        let mut second = vesper_runner::runs::chat::ChatMessageInput::default();
+        second.body = "actually, something else".into();
+        runs.post_chat_message(me.workspace_id, me.id, chat.id, second)
+            .await
+            .expect("send interrupting message");
+        let (state, parked): (String, bool) = sqlx::query_as(
+            "SELECT r.state, c.interrupt_message_id IS NOT NULL \
+             FROM chat_sessions c JOIN runs r ON r.id = c.current_run_id WHERE c.id = $1",
+        )
+        .bind(chat.id)
+        .fetch_one(&pool)
+        .await
+        .expect("chat state");
+        assert_eq!((state.as_str(), parked), ("paused", true));
+
+        // The next tick stops the turn on the node, and keeps doing so until
+        // the lease ends.
+        for _ in 0..2 {
+            dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+            match node_handle.rx.try_recv().expect("CancelTurn") {
+                ServerFrame::CancelTurn { turn_id: t, .. } => assert_eq!(t, turn_id),
+                other => panic!("expected CancelTurn, got {other:?}"),
+            }
+            assert!(node_handle.rx.try_recv().is_err());
+        }
+
         db.close().await;
     }
 
