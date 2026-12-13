@@ -256,12 +256,12 @@ mod tests {
     #[test]
     fn file_contents_and_their_json_leaves_are_redacted() {
         let content =
-            r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-abcdefghijklmnop","scopes":"user"}}"#;
+            r#"{"claudeAiOauth":{"accessToken":"fake-oauth-token-abcdefghijklmnop","scopes":"user"}}"#;
         let mut r = Redactor::default();
         r.add_file_content(content);
         let r = r.finish();
         assert_eq!(r.redact(content), REDACTED);
-        let echoed = r.redact("token: sk-ant-oat01-abcdefghijklmnop");
+        let echoed = r.redact("token: fake-oauth-token-abcdefghijklmnop");
         assert_eq!(echoed, "token: [redacted]");
         // Short leaves are not treated as secrets.
         assert_eq!(r.redact("user"), "user");
