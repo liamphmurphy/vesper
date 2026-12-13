@@ -246,8 +246,13 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         cancel: bg_cancel.clone(),
     })
     .await
-    .with_local_leases(Arc::clone(&state.local_leases))
-    .with_node_leases(Arc::clone(&state.node_leases), node_public_url);
+    .with_node_leases(Arc::clone(&state.node_leases), node_public_url)
+    .with_node_jobs(
+        Arc::clone(&state.node_jobs),
+        Arc::clone(&state.node_leases),
+        state.usage.clone(),
+        state.nixpkgs_resolver.clone(),
+    );
     state.anonymous_api = cfg.no_sign_in;
     let exe_dir = std::env::current_exe()
         .ok()

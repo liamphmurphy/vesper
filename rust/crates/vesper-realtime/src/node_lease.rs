@@ -1306,8 +1306,7 @@ impl NodeLeaseCoordinator {
             .nodes
             .values()
             .find(|n| {
-                n.workspace_id == workspace_id
-                    && n.pinned_chat_id.as_deref() == Some(chat_id)
+                n.workspace_id == workspace_id && n.pinned_chat_id.as_deref() == Some(chat_id)
             })
             .map(ConnectedNodeEntry::snapshot)
     }

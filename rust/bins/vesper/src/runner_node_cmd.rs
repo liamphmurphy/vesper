@@ -531,6 +531,32 @@ pub async fn spawn_loopback_node_link_with_executor(
     slot_limit: u32,
     executor: Arc<dyn TurnExecutor>,
 ) -> anyhow::Result<LoopbackNodeLinkHandle> {
+    spawn_loopback_node_link_full(
+        server_url,
+        node_token,
+        node_id,
+        slot_limit,
+        executor,
+        vesper_node::NodeJobRegistry::new(),
+        None,
+        None,
+    )
+    .await
+}
+
+/// Same as [`spawn_loopback_node_link_with_executor`], attaching host job
+/// handlers, managed workload handlers, and runtime config callbacks.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_loopback_node_link_full(
+    server_url: &str,
+    node_token: &str,
+    node_id: &str,
+    slot_limit: u32,
+    executor: Arc<dyn TurnExecutor>,
+    job_registry: vesper_node::NodeJobRegistry,
+    workload_handler: Option<Arc<dyn vesper_node::WorkloadHandler>>,
+    config_handler: Option<vesper_node::NodeConfigHandler>,
+) -> anyhow::Result<LoopbackNodeLinkHandle> {
     let base_url = validate_loopback_server_url(server_url)?;
     let mut cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
         .with_slot_limit(slot_limit.max(1))
@@ -543,7 +569,15 @@ pub async fn spawn_loopback_node_link_with_executor(
         cfg.backends = backends;
         cfg.capabilities = capabilities;
     }
-    let client = NodeLinkClient::new(cfg, executor).context("build loopback NodeLinkClient")?;
+    let mut client = NodeLinkClient::new(cfg, executor)
+        .context("build loopback NodeLinkClient")?
+        .with_job_registry(job_registry);
+    if let Some(wh) = workload_handler {
+        client = client.with_workload_handler(wh);
+    }
+    if let Some(ch) = config_handler {
+        client = client.with_config_handler(ch);
+    }
     let ws_url = client.ws_url().clone();
     let active_slots_rx = client.subscribe_active_slots();
     let drained_rx = client.subscribe_drained();

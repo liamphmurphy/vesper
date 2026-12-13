@@ -14,8 +14,6 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::local_runner::TurnOfferPayload;
-
 /// Policy enforcement mode for a local runner turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -343,74 +341,6 @@ pub struct PreparedTurnSpec {
     /// Whether unfree packages may be installed and built.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_unfree: bool,
-}
-
-impl PreparedTurnSpec {
-    /// Upgrades a local-runner [`TurnOfferPayload`] into a [`PreparedTurnSpec`].
-    pub fn from_turn_offer(
-        offer: TurnOfferPayload,
-        workspace_id: impl Into<String>,
-        seq: i32,
-    ) -> Self {
-        Self {
-            turn_id: offer.turn_id,
-            run_id: offer.run_id,
-            workspace_id: workspace_id.into(),
-            seq,
-            backend: offer.backend,
-            model: offer.model,
-            prompt: offer.prompt,
-            system_append: offer.system_append,
-            resume_session_id: offer.resume_session_id,
-            mcp_url: offer.mcp_url,
-            mcp_token: offer.mcp_token,
-            scopes: offer.scopes,
-            policy_mode: offer.policy_mode,
-            ..Self::default()
-        }
-    }
-}
-
-impl From<TurnOfferPayload> for PreparedTurnSpec {
-    fn from(offer: TurnOfferPayload) -> Self {
-        Self::from_turn_offer(offer, String::new(), 1)
-    }
-}
-
-impl From<&PreparedTurnSpec> for TurnOfferPayload {
-    fn from(spec: &PreparedTurnSpec) -> Self {
-        Self {
-            turn_id: spec.turn_id.clone(),
-            run_id: spec.run_id.clone(),
-            backend: spec.backend.clone(),
-            model: spec.model.clone(),
-            prompt: spec.prompt.clone(),
-            system_append: spec.system_append.clone(),
-            mcp_url: spec.mcp_url.clone(),
-            mcp_token: spec.mcp_token.clone(),
-            scopes: spec.scopes.clone(),
-            resume_session_id: spec.resume_session_id.clone(),
-            policy_mode: spec.policy_mode,
-        }
-    }
-}
-
-impl From<PreparedTurnSpec> for TurnOfferPayload {
-    fn from(spec: PreparedTurnSpec) -> Self {
-        Self {
-            turn_id: spec.turn_id,
-            run_id: spec.run_id,
-            backend: spec.backend,
-            model: spec.model,
-            prompt: spec.prompt,
-            system_append: spec.system_append,
-            mcp_url: spec.mcp_url,
-            mcp_token: spec.mcp_token,
-            scopes: spec.scopes,
-            resume_session_id: spec.resume_session_id,
-            policy_mode: spec.policy_mode,
-        }
-    }
 }
 
 /// Sequence-numbered turn event item streamed in [`ClientFrame::TurnEvents`].
@@ -859,47 +789,6 @@ pub enum ServerFrame {
     },
 }
 
-impl ServerFrame {
-    /// Projects turn-oriented control-plane frames onto [`crate::local_runner::ServerFrame`].
-    pub fn to_local_runner(&self) -> Option<crate::local_runner::ServerFrame> {
-        match self {
-            Self::AssignTurn { spec, .. } => Some(crate::local_runner::ServerFrame::TurnOffer(
-                TurnOfferPayload::from(spec.as_ref()),
-            )),
-            Self::TurnEventsAck {
-                turn_id,
-                batch_seq,
-                accepted,
-            } => Some(crate::local_runner::ServerFrame::TurnEventsAck {
-                turn_id: turn_id.clone(),
-                seq: *batch_seq,
-                accepted: *accepted,
-            }),
-            Self::SteerTurn {
-                turn_id, message, ..
-            } => Some(crate::local_runner::ServerFrame::Steer {
-                turn_id: turn_id.clone(),
-                message: message.clone(),
-            }),
-            Self::CancelTurn { turn_id, .. } => Some(crate::local_runner::ServerFrame::Interrupt {
-                turn_id: turn_id.clone(),
-            }),
-            Self::Welcome { .. }
-            | Self::HeartbeatAck { .. }
-            | Self::ManageWorkload { .. }
-            | Self::DrainNode { .. }
-            | Self::TunnelOpen(_)
-            | Self::TunnelClose(_)
-            | Self::TurnJobRequest(_)
-            | Self::NodeJobRequest(_)
-            | Self::NodeJobInput(_)
-            | Self::NodeJobCancel(_)
-            | Self::UpdateConfig { .. }
-            | Self::PolicyDecision { .. } => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1270,41 +1159,6 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<TunnelDataHeader>(&hdr_raw).unwrap(),
             data_hdr
-        );
-    }
-
-    #[test]
-    fn local_runner_compatibility_conversions() {
-        let offer = TurnOfferPayload {
-            turn_id: "t-100".into(),
-            run_id: "r-100".into(),
-            backend: "local".into(),
-            model: Some("model-fast".into()),
-            prompt: "Run unit tests".into(),
-            system_append: Some("Be brief".into()),
-            mcp_url: Some("http://localhost:8000/mcp".into()),
-            mcp_token: Some("tok_123".into()),
-            scopes: vec!["chat".into()],
-            resume_session_id: Some("sess-100".into()),
-            policy_mode: RunnerPolicyMode::InteractivePrompt,
-        };
-
-        let prepared = PreparedTurnSpec::from_turn_offer(offer.clone(), "ws-42", 3);
-        assert_eq!(prepared.workspace_id, "ws-42");
-        assert_eq!(prepared.seq, 3);
-        assert!(!prepared.hydrate_from_checkpoint);
-
-        let round_trip_offer = TurnOfferPayload::from(&prepared);
-        assert_eq!(round_trip_offer, offer);
-
-        let assign = ServerFrame::AssignTurn {
-            lease_id: "l-100".into(),
-            lease_ttl_secs: 45,
-            spec: Box::new(prepared),
-        };
-        assert_eq!(
-            assign.to_local_runner(),
-            Some(crate::local_runner::ServerFrame::TurnOffer(offer))
         );
     }
 }

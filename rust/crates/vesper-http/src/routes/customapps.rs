@@ -1448,8 +1448,35 @@ fn resolve_remote_customapp_node(
         if !state.node_tunnels.has_node(&snap.node_id) {
             return None;
         }
+        if let Some(tracked) = state
+            .node_workloads
+            .list_for_workspace(workspace_id)
+            .into_iter()
+            .find(|w| {
+                w.node_id == snap.node_id
+                    && w.kind == vesper_proto::runner_node::WorkloadKind::CustomApp
+                    && w.state == vesper_proto::runner_node::WorkloadState::Running
+            })
+            && let Some(port) = header_port.or_else(|| tracked.primary_port())
+        {
+            return Some((snap.node_id.clone(), port));
+        }
         let port = select_advertised_customapp_port(&snap.capabilities, header_port)?;
         return Some((snap.node_id.clone(), port));
+    }
+
+    if let Some(tracked) = state
+        .node_workloads
+        .list_for_workspace(workspace_id)
+        .into_iter()
+        .find(|w| {
+            w.kind == vesper_proto::runner_node::WorkloadKind::CustomApp
+                && w.state == vesper_proto::runner_node::WorkloadState::Running
+                && state.node_tunnels.has_node(&w.node_id)
+        })
+        && let Some(port) = header_port.or_else(|| tracked.primary_port())
+    {
+        return Some((tracked.node_id, port));
     }
 
     connected.iter().find_map(|n| {

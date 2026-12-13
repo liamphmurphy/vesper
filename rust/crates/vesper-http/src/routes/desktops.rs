@@ -185,8 +185,35 @@ fn resolve_remote_desktop_node(
         if !state.node_tunnels.has_node(&snap.node_id) {
             return None;
         }
+        if let Some(tracked) = state
+            .node_workloads
+            .list_for_workspace(workspace_id)
+            .into_iter()
+            .find(|w| {
+                w.node_id == snap.node_id
+                    && w.kind == vesper_proto::runner_node::WorkloadKind::DesktopVm
+                    && w.state == vesper_proto::runner_node::WorkloadState::Running
+            })
+            && let Some(port) = header_port.or_else(|| tracked.primary_port())
+        {
+            return Some((snap.node_id.clone(), port));
+        }
         let port = select_advertised_desktop_port(&snap.capabilities, header_port)?;
         return Some((snap.node_id.clone(), port));
+    }
+
+    if let Some(tracked) = state
+        .node_workloads
+        .list_for_workspace(workspace_id)
+        .into_iter()
+        .find(|w| {
+            w.kind == vesper_proto::runner_node::WorkloadKind::DesktopVm
+                && w.state == vesper_proto::runner_node::WorkloadState::Running
+                && state.node_tunnels.has_node(&w.node_id)
+        })
+        && let Some(port) = header_port.or_else(|| tracked.primary_port())
+    {
+        return Some((tracked.node_id, port));
     }
 
     connected.iter().find_map(|n| {
@@ -631,6 +658,44 @@ async fn start_desktop(
     let Some((node_id, port)) =
         resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
     else {
+        if let Some(node) = state
+            .node_leases
+            .connected_nodes(user.workspace_id)
+            .into_iter()
+            .find(|n| {
+                n.pinned_chat_id.is_none()
+                    && n.admin_state == vesper_proto::runner_node::NodeAdminState::Active
+            })
+        {
+            let spec = vesper_proto::runner_node::WorkloadSpec {
+                workload_id: format!("desktop:{id}"),
+                workspace_id: user.workspace_id.to_string(),
+                kind: vesper_proto::runner_node::WorkloadKind::DesktopVm,
+                run_id: None,
+                config: serde_json::json!({ "desktop_id": id }),
+                env: std::collections::BTreeMap::new(),
+                exposed_ports: Vec::new(),
+            };
+            if let Ok(tracked) = state
+                .node_workloads
+                .manage_and_wait(
+                    &state.node_leases,
+                    &node.node_id,
+                    vesper_proto::runner_node::WorkloadAction::Start,
+                    spec,
+                    Duration::from_secs(30),
+                )
+                .await
+            {
+                return Ok(Json(serde_json::json!({
+                    "id": id,
+                    "state": format!("{:?}", tracked.state).to_lowercase(),
+                    "endpoints": tracked.endpoints,
+                    "message": tracked.message,
+                }))
+                .into_response());
+            }
+        }
         return Err(no_desktop_backend_err());
     };
     let pq = uri.path_and_query().map_or_else(
@@ -666,6 +731,36 @@ async fn stop_desktop(
     let Some((node_id, port)) =
         resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
     else {
+        if let Some(tracked_existing) = state.node_workloads.get(&format!("desktop:{id}")) {
+            let spec = vesper_proto::runner_node::WorkloadSpec {
+                workload_id: format!("desktop:{id}"),
+                workspace_id: user.workspace_id.to_string(),
+                kind: vesper_proto::runner_node::WorkloadKind::DesktopVm,
+                run_id: None,
+                config: serde_json::json!({ "desktop_id": id }),
+                env: std::collections::BTreeMap::new(),
+                exposed_ports: Vec::new(),
+            };
+            if let Ok(tracked) = state
+                .node_workloads
+                .manage_and_wait(
+                    &state.node_leases,
+                    &tracked_existing.node_id,
+                    vesper_proto::runner_node::WorkloadAction::Stop,
+                    spec,
+                    Duration::from_secs(30),
+                )
+                .await
+            {
+                return Ok(Json(serde_json::json!({
+                    "id": id,
+                    "state": format!("{:?}", tracked.state).to_lowercase(),
+                    "endpoints": tracked.endpoints,
+                    "message": tracked.message,
+                }))
+                .into_response());
+            }
+        }
         return Err(no_desktop_backend_err());
     };
     let pq = uri.path_and_query().map_or_else(

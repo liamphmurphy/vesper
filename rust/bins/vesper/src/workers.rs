@@ -24,11 +24,10 @@ use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::githubpr::{self, ApprovalSyncer, GitHubPrError, Revealer};
 use vesper_harness::agentdef::{HARNESS_LOCAL, HARNESSES, Mode, Resolved};
-use vesper_proto::local_runner::TurnOfferPayload;
 use vesper_proto::runner_node::{
     NodePowerState, RepoCheckoutSpec, RunnerPolicyMode, ServerFrame, TurnJobKind, TurnJobRequest,
 };
-use vesper_realtime::local_lease::{LeaseError, LocalLeaseCoordinator};
+use vesper_realtime::node_jobs::NodeJobDispatcher;
 use vesper_realtime::node_lease::{ConnectedNodeSnapshot, NodeLeaseCoordinator, NodeLeaseError};
 use vesper_runner::agents::store::{
     CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
@@ -114,7 +113,35 @@ impl Revealer for SecretsRevealer {
     }
 }
 
-type SharedLocalLeases = Arc<StdRwLock<Option<Arc<LocalLeaseCoordinator>>>>;
+type SharedNodeJobs = Arc<StdRwLock<Option<Arc<NodeJobDispatcher>>>>;
+
+struct SlotNodeChatImageRunner(SharedNodeJobs);
+
+impl vesper_runner::engine::chat_image_worker::NodeChatImageRunner for SlotNodeChatImageRunner {
+    fn generate_image<'a>(
+        &'a self,
+        engine: &'a str,
+        job: &'a vesper_runner::store::models::ChatImageJob,
+        timeout: Duration,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<vesper_runner::engine::chat_images::DirectChatImage, (String, String)>,
+    > {
+        Box::pin(async move {
+            let dispatcher = self.0.read().ok().and_then(|g| g.clone());
+            match dispatcher {
+                Some(d) => {
+                    let runner = crate::host_job_workers::NodeLinkChatImageRunner::new(d);
+                    runner.generate_image(engine, job, timeout).await
+                }
+                None => Err((
+                    vesper_runner::engine::chat_images::IMAGE_FAIL_ERROR.to_owned(),
+                    vesper_runner::engine::chat_image_worker::engine_unavailable_reason(engine),
+                )),
+            }
+        })
+    }
+}
 
 struct NodeDispatchContext {
     pool: PgPool,
@@ -138,8 +165,9 @@ pub struct AppWorkers {
     mail: Option<Arc<vesper_comms::mail::service::Service>>,
     push: Option<Arc<vesper_realtime::push::Service>>,
     node_dispatch: Option<NodeDispatchContext>,
-    local_leases_slot: SharedLocalLeases,
-    node_wake_tx: Option<watch::Sender<u64>>,
+    node_jobs_slot: SharedNodeJobs,
+    pool_for_jobs: PgPool,
+    secret_box_for_jobs: Option<Arc<SecretBox>>,
 }
 
 impl AppWorkers {
@@ -272,8 +300,9 @@ impl AppWorkers {
         }
 
         let (node_wake_tx, node_wake_rx) = watch::channel::<u64>(0);
-        let node_wake_tx_handle = node_wake_tx.clone();
-        let local_leases_slot: SharedLocalLeases = Arc::new(StdRwLock::new(None));
+        let node_jobs_slot: SharedNodeJobs = Arc::new(StdRwLock::new(None));
+        let pool_for_jobs = deps.pool.clone();
+        let secret_box_for_jobs = deps.secret_box.clone();
         let node_dispatch = NodeDispatchContext {
             pool: deps.pool.clone(),
             blobs: Arc::clone(&deps.blobs),
@@ -323,7 +352,10 @@ impl AppWorkers {
                     Some(media),
                     Arc::clone(&deps.blobs),
                     deps.artifact_bucket.clone(),
-                );
+                )
+                .with_node_image_runner(Arc::new(SlotNodeChatImageRunner(Arc::clone(
+                    &node_jobs_slot,
+                ))));
                 let cancel = cancel.clone();
                 tasks.push((
                     "chat-image-worker",
@@ -510,29 +542,46 @@ impl AppWorkers {
             mail: Some(mail_svc),
             push: Some(push_svc),
             node_dispatch: Some(node_dispatch),
-            local_leases_slot,
-            node_wake_tx: Some(node_wake_tx_handle),
+            node_jobs_slot,
+            pool_for_jobs,
+            secret_box_for_jobs,
         }
     }
 
-    /// Attaches a [`LocalLeaseCoordinator`] (`vesper-tui --local`) so `AppWorkers`
-    /// compiles and offers pending turns directly to attached local TUI sessions
-    /// and skips scheduling leased chats onto mesh compute nodes.
+    /// Attaches [`NodeJobDispatcher`] so `AppWorkers` runs control-plane host
+    /// job loops (held runs, nixpkgs pins, sign-ins, model listings, usage
+    /// checks, VM deps, cache/storage jobs, workspace cleanup) and dispatches
+    /// non-Gemini chat images to capable runner nodes.
     #[must_use]
-    pub fn with_local_leases(self, local_leases: Arc<LocalLeaseCoordinator>) -> Self {
-        if let Ok(mut guard) = self.local_leases_slot.write() {
-            *guard = Some(local_leases);
+    pub fn with_node_jobs(
+        mut self,
+        node_jobs: Arc<NodeJobDispatcher>,
+        node_leases: Arc<NodeLeaseCoordinator>,
+        usage: Option<Arc<vesper_runner::usage::Service>>,
+        nixpkgs_resolver: Option<Arc<dyn vesper_runner::vmdeps::ChannelResolver>>,
+    ) -> Self {
+        if let Ok(mut guard) = self.node_jobs_slot.write() {
+            *guard = Some(Arc::clone(&node_jobs));
         }
-        if let Some(tx) = &self.node_wake_tx {
-            tx.send_modify(|v| *v = v.wrapping_add(1));
-        }
+        let handle = crate::host_job_workers::spawn_host_job_workers(
+            crate::host_job_workers::HostJobWorkerDeps {
+                pool: self.pool_for_jobs.clone(),
+                node_leases,
+                node_jobs,
+                secret_box: self.secret_box_for_jobs.clone(),
+                usage,
+                nixpkgs_resolver,
+                cancel: self.cancel.clone(),
+            },
+        );
+        self.tasks.push(("host-job-workers", handle));
         self
     }
 
     /// Attaches a [`NodeLeaseCoordinator`] to `AppWorkers` (Wave 2 1.1b / Track 2b),
     /// spawning the background control-plane dispatcher that queue-ifies pending
     /// `mail_triage_queue`, multi-phase `war_room`, `chat_suggestions`, and
-    /// `skill_mining_jobs` items, dispatches `local_leases` and mid-turn
+    /// `skill_mining_jobs` items, dispatches chat-pinned TUI nodes and mid-turn
     /// `TurnJobRequest`s, and schedules turns onto connected runner nodes via
     /// [`vesper_runner::store::node_scheduler`] + [`TurnCompiler`].
     #[must_use]
@@ -545,7 +594,6 @@ impl AppWorkers {
             let compiler =
                 TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
                     .with_blobs(ctx.blobs, ctx.artifact_bucket);
-            let local_leases_slot = Arc::clone(&self.local_leases_slot);
             let cancel = self.cancel.clone();
             self.tasks.push((
                 "node-turn-dispatcher",
@@ -554,7 +602,6 @@ impl AppWorkers {
                         ctx.pool,
                         compiler,
                         leases,
-                        local_leases_slot,
                         NODE_DISPATCH_POLL_INTERVAL,
                         ctx.wake_rx,
                         cancel,
@@ -1165,12 +1212,11 @@ async fn run_node_dispatcher_worker(
     pool: PgPool,
     compiler: TurnCompiler,
     leases: Arc<NodeLeaseCoordinator>,
-    local_leases_slot: SharedLocalLeases,
     interval: Duration,
     mut wake_rx: watch::Receiver<u64>,
     cancel: CancellationToken,
 ) {
-    dispatch_node_work_once(&pool, &compiler, &leases, &local_leases_slot, &cancel).await;
+    dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
     let mut ticker = delayed_ticker(interval);
     loop {
         tokio::select! {
@@ -1182,7 +1228,7 @@ async fn run_node_dispatcher_worker(
                 }
             }
         }
-        dispatch_node_work_once(&pool, &compiler, &leases, &local_leases_slot, &cancel).await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
     }
 }
 
@@ -1190,19 +1236,13 @@ async fn dispatch_node_work_once(
     pool: &PgPool,
     compiler: &TurnCompiler,
     leases: &NodeLeaseCoordinator,
-    local_leases_slot: &SharedLocalLeases,
     cancel: &CancellationToken,
 ) {
     if cancel.is_cancelled() {
         return;
     }
 
-    let local_leases = local_leases_slot.read().ok().and_then(|g| g.clone());
-    let excluded_run_ids = if let Some(ll) = &local_leases {
-        dispatch_local_lease_turns(pool, compiler, ll, cancel).await
-    } else {
-        Vec::new()
-    };
+    let excluded_run_ids = dispatch_pinned_chat_turns(pool, compiler, leases, cancel).await;
 
     settle_control_plane_background_runs(pool).await;
 
@@ -1222,11 +1262,16 @@ async fn dispatch_node_work_once(
     let _ = qr::requeue_interrupted(pool, None).await;
     let _ = qr::requeue_starting(pool, None).await;
 
-    let connected_ids: Vec<String> = connected.iter().map(|s| s.node_id.clone()).collect();
+    let mesh_nodes: Vec<ConnectedNodeSnapshot> = connected
+        .iter()
+        .filter(|s| s.pinned_chat_id.is_none())
+        .cloned()
+        .collect();
+    let connected_ids: Vec<String> = mesh_nodes.iter().map(|s| s.node_id.clone()).collect();
     dispatch_mid_turn_jobs(pool, compiler, leases, &connected_ids, cancel).await;
 
     let mut active_workspaces = HashSet::new();
-    for snap in &connected {
+    for snap in &mesh_nodes {
         if snap.admin_state.is_schedulable_for_new_runs()
             && !(snap.ac_only && snap.power_state == NodePowerState::Battery)
             && snap.effective_active_slots() < snap.slot_limit
@@ -1253,9 +1298,9 @@ async fn dispatch_node_work_once(
         promote_queued_runs_via_scheduler(
             pool,
             ws_id,
-            &connected,
+            &mesh_nodes,
             &excluded_run_ids,
-            local_leases.as_deref(),
+            leases,
             cancel,
         )
         .await;
@@ -1272,20 +1317,15 @@ async fn dispatch_node_work_once(
     .await;
 }
 
-async fn dispatch_local_lease_turns(
+/// Dispatches pending turns for chats that have a connected `vesper-tui --local`
+/// node pinned to them over the unified Node Link, returning their `run_id`s so
+/// general mesh nodes never steal them.
+async fn dispatch_pinned_chat_turns(
     pool: &PgPool,
     compiler: &TurnCompiler,
-    local_leases: &LocalLeaseCoordinator,
+    leases: &NodeLeaseCoordinator,
     cancel: &CancellationToken,
 ) -> Vec<Uuid> {
-    for (_chat_id, orphaned_turns) in local_leases.reap_expired() {
-        for raw_tid in orphaned_turns {
-            if let Ok(tid) = Uuid::parse_str(raw_tid.trim()) {
-                requeue_claimed_turn(pool, tid).await;
-            }
-        }
-    }
-
     let active_chats: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT c.id, r.id, r.workspace_id \
          FROM chat_sessions c \
@@ -1304,38 +1344,17 @@ async fn dispatch_local_lease_turns(
         if cancel.is_cancelled() {
             break;
         }
-        let Some(snap) = local_leases.snapshot(chat_id) else {
+        let Some(snap) = leases.pinned_node_for_chat(workspace_id, &chat_id.to_string()) else {
             continue;
         };
         excluded_run_ids.push(run_id);
 
-        if !snap.active_turns.is_empty() {
-            let active_uuids: Vec<Uuid> = snap
-                .active_turns
-                .iter()
-                .filter_map(|t| Uuid::parse_str(t.trim()).ok())
-                .collect();
-            if !active_uuids.is_empty() {
-                // Renewed once past half its TTL, as `renew_leased_turn_claims`.
-                let _ = sqlx::query(
-                    "UPDATE run_turns SET execution_expires_at = $2 \
-                     WHERE id = ANY($1::uuid[]) AND status = 'running' \
-                       AND (execution_expires_at IS NULL OR execution_expires_at < $3)",
-                )
-                .bind(&active_uuids)
-                .bind(renew_expires)
-                .bind(renew_before(Utc::now()))
-                .execute(pool)
-                .await;
-            }
-        }
-
         let _ = sqlx::query(
-            "UPDATE runs SET state = 'running', runner_id = $2, updated_at = now() \
+            "UPDATE runs SET state = 'running', assigned_node_id = $2, runner_id = $2, updated_at = now() \
              WHERE id = $1 AND state = 'queued'",
         )
         .bind(run_id)
-        .bind(&snap.lease_id)
+        .bind(&snap.node_id)
         .execute(pool)
         .await;
 
@@ -1397,25 +1416,22 @@ async fn dispatch_local_lease_turns(
                     %run_id,
                     turn_id = %turn.id,
                     %err,
-                    "failed to compile turn for local_leases runner; requeuing"
+                    "failed to compile turn for pinned TUI node; requeuing"
                 );
                 requeue_claimed_turn(pool, turn.id).await;
                 continue;
             }
         };
 
-        match local_leases
-            .offer_turn(chat_id, TurnOfferPayload::from(&compiled))
-            .await
-        {
-            Ok(()) | Err(LeaseError::TurnAlreadyClaimed(_)) => {}
+        match leases.assign_turn(&snap.node_id, compiled, 0).await {
+            Ok(_) | Err(NodeLeaseError::TurnAlreadyAssigned(_)) => {}
             Err(err) => {
                 tracing::warn!(
                     %chat_id,
                     %run_id,
                     turn_id = %turn.id,
                     %err,
-                    "failed to offer compiled turn to local_leases runner; requeuing"
+                    "failed to assign compiled turn to pinned TUI node; requeuing"
                 );
                 requeue_claimed_turn(pool, turn.id).await;
             }
@@ -3022,7 +3038,7 @@ async fn promote_queued_runs_via_scheduler(
     workspace_id: Uuid,
     connected: &[ConnectedNodeSnapshot],
     excluded_run_ids: &[Uuid],
-    local_leases: Option<&LocalLeaseCoordinator>,
+    leases: &NodeLeaseCoordinator,
     cancel: &CancellationToken,
 ) {
     // The chat is read with the run: `excluded_run_ids` was built at the start
@@ -3059,8 +3075,10 @@ async fn promote_queued_runs_via_scheduler(
         if excluded_run_ids.contains(&run_id) {
             continue;
         }
-        if let (Some(ll), Some(chat_id)) = (local_leases, chat_id)
-            && ll.snapshot(chat_id).is_some()
+        if let Some(chat_id) = chat_id
+            && leases
+                .pinned_node_for_chat(workspace_id, &chat_id.to_string())
+                .is_some()
         {
             continue;
         }
@@ -3400,8 +3418,11 @@ mod tests {
             mail: None,
             push: None,
             node_dispatch: None,
-            local_leases_slot: Arc::new(StdRwLock::new(None)),
-            node_wake_tx: None,
+            node_jobs_slot: Arc::new(StdRwLock::new(None)),
+            pool_for_jobs: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+                .expect("lazy pool"),
+            secret_box_for_jobs: None,
         };
 
         let started = Instant::now();
@@ -3436,8 +3457,11 @@ mod tests {
             mail: None,
             push: None,
             node_dispatch: None,
-            local_leases_slot: Arc::new(StdRwLock::new(None)),
-            node_wake_tx: None,
+            node_jobs_slot: Arc::new(StdRwLock::new(None)),
+            pool_for_jobs: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+                .expect("lazy pool"),
+            secret_box_for_jobs: None,
         };
 
         let started = Instant::now();
@@ -3477,8 +3501,11 @@ mod tests {
             mail: None,
             push: Some(push_svc),
             node_dispatch: None,
-            local_leases_slot: Arc::new(StdRwLock::new(None)),
-            node_wake_tx: None,
+            node_jobs_slot: Arc::new(StdRwLock::new(None)),
+            pool_for_jobs: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+                .expect("lazy pool"),
+            secret_box_for_jobs: None,
         };
         assert!(workers.push().is_some());
 
@@ -4192,7 +4219,6 @@ mod tests {
         let compiler =
             TurnCompiler::with_secret_box(pool.clone(), None, "http://localhost:8000".to_owned())
                 .with_blobs(Arc::clone(&blobs), artifact_bucket);
-        let local_slot: SharedLocalLeases = Arc::new(StdRwLock::new(None));
         let cancel = CancellationToken::new();
 
         async fn post(
@@ -4230,7 +4256,7 @@ mod tests {
 
         // Turn A is dispatched and leased to the node.
         post(&runs, &me, "turn a").await;
-        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
         let a_id = match node_handle.rx.try_recv().expect("AssignTurn for A") {
             ServerFrame::AssignTurn { spec, .. } => spec.turn_id,
             other => panic!("expected AssignTurn, got {other:?}"),
@@ -4250,7 +4276,7 @@ mod tests {
         .execute(&pool)
         .await
         .expect("flip A to pending");
-        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
         assert_eq!(status(&pool, a).await.0, "running");
         let b_id = match node_handle.rx.try_recv().expect("AssignTurn for B") {
             ServerFrame::AssignTurn { spec, .. } => spec.turn_id,
@@ -4261,7 +4287,7 @@ mod tests {
         assert_eq!(status(&pool, b).await.0, "running");
 
         // A further tick leaves both alone and sends nothing.
-        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
         assert_eq!(status(&pool, a).await.0, "running");
         assert!(node_handle.rx.try_recv().is_err());
 
@@ -4283,7 +4309,7 @@ mod tests {
         .execute(&pool)
         .await
         .expect("expire A claim");
-        dispatch_node_work_once(&pool, &compiler, &leases, &local_slot, &cancel).await;
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
         assert_eq!(status(&pool, a).await, ("running".to_owned(), true));
         let after: (Option<Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
             "SELECT execution_token, process_started_at FROM run_turns WHERE id = $1",
@@ -4303,11 +4329,9 @@ mod tests {
         use vesper_core::auth::hash_password;
         use vesper_core::config::BlobConfig;
         use vesper_db::testdb;
-        use vesper_proto::local_runner::ServerFrame as LocalServerFrame;
         use vesper_proto::runner_node::{
             NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame, TurnJobKind,
         };
-        use vesper_realtime::local_lease::LocalRunnerInfo;
         use vesper_realtime::node_lease::NodeRegistration;
         use vesper_runner::store::subagent_jobs::{CreateSubagentJobParams, create_subagent_job};
 
@@ -4340,7 +4364,6 @@ mod tests {
             |_| {},
         ));
 
-        let local_leases = Arc::new(LocalLeaseCoordinator::default());
         let node_leases = Arc::new(NodeLeaseCoordinator::new());
         let mut node_handle = node_leases
             .register_node(NodeRegistration {
@@ -4379,11 +4402,10 @@ mod tests {
             cancel: bg_cancel.clone(),
         })
         .await
-        .with_local_leases(Arc::clone(&local_leases))
         .with_node_leases(Arc::clone(&node_leases), "http://127.0.0.1:8000".into());
 
-        // 1. Attach a `vesper-tui --local` lease to `tui_chat`: its turn MUST be offered over
-        // `local_leases` (and NOT scheduled onto `node-midturn-1`).
+        // 1. Attach a chat-pinned `vesper-tui --local` node to `tui_chat`: its turn MUST be
+        // assigned to the pinned node over Node Link (and NOT scheduled onto `node-midturn-1`).
         let tui_chat = runs
             .start_chat(
                 me.workspace_id,
@@ -4395,18 +4417,28 @@ mod tests {
             )
             .await
             .expect("start tui chat");
-        let mut tui_lease = local_leases
-            .register(
-                tui_chat.id,
-                LocalRunnerInfo {
-                    runner_id: "tui-local-1".into(),
-                    cwd: "/workspace".into(),
-                    git_root: None,
-                    hostname: "laptop".into(),
-                    backends: vec!["claude-code".into()],
-                },
-            )
-            .expect("register local lease");
+        let mut tui_node = node_leases
+            .register_node(NodeRegistration {
+                node_id: "tui-local-1".into(),
+                workspace_id: me.workspace_id,
+                name: "Local TUI".into(),
+                hostname: "laptop".into(),
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: vec!["local_tui".into()],
+                slot_limit: 1,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: "0.2.0".into(),
+                running_turn_ids: Vec::new(),
+                pinned_chat_id: Some(tui_chat.id.to_string()),
+            })
+            .expect("register pinned tui node");
 
         let mut tui_msg = vesper_runner::runs::chat::ChatMessageInput::default();
         tui_msg.body = "Hello local TUI!".into();
@@ -4414,22 +4446,21 @@ mod tests {
             .await
             .expect("post tui chat message");
 
-        let local_offer = tokio::time::timeout(Duration::from_secs(15), tui_lease.rx.recv())
+        let local_offer = tokio::time::timeout(Duration::from_secs(15), tui_node.rx.recv())
             .await
-            .expect("timed out waiting for local TurnOffer")
-            .expect("local lease rx closed");
+            .expect("timed out waiting for pinned AssignTurn")
+            .expect("pinned node rx closed");
         match local_offer {
-            LocalServerFrame::TurnOffer(offer) => {
-                assert!(offer.prompt.contains("Hello local TUI!"));
-                assert_eq!(offer.mcp_url.as_deref(), Some("http://127.0.0.1:8000/mcp"));
+            ServerFrame::AssignTurn { spec, .. } => {
+                assert!(spec.prompt.contains("Hello local TUI!"));
+                assert_eq!(spec.mcp_url.as_deref(), Some("http://127.0.0.1:8000/mcp"));
                 assert!(
-                    offer
-                        .mcp_token
+                    spec.mcp_token
                         .as_deref()
                         .is_some_and(|t| t.starts_with("vsp_"))
                 );
             }
-            other => panic!("expected LocalServerFrame::TurnOffer, got {other:?}"),
+            other => panic!("expected ServerFrame::AssignTurn, got {other:?}"),
         }
 
         // 2. Start a mesh chat assigned to `node-midturn-1`, then enqueue a mid-turn `subagent_jobs`

@@ -38,8 +38,7 @@ use vesper_http::{
 use vesper_realtime::hub::Hub;
 use vesper_runner::codegraph::NativeCodeGraphEngine;
 use vesper_runner::doctor;
-use vesper_runner::engine::backend::{Backend, Fake};
-use vesper_runner::engine::bwrap::BwrapBackend;
+use vesper_runner::engine::backend::Backend;
 use vesper_runner::engine::microvm_backend::{
     DEFAULT_CACHE_DROP_DELAY, DEFAULT_PAUSE_SETTLE_DELAY, MicroVm, MicroVmConfig,
 };
@@ -60,7 +59,7 @@ use crate::harness_creds::{
 };
 use crate::runner_node_cmd::{
     LOOPBACK_APP_NODE_ID, LoopbackNodeLinkHandle, provision_local_loopback_node,
-    spawn_local_loopback_node, spawn_loopback_node_link_with_executor,
+    spawn_local_loopback_node,
 };
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
@@ -342,30 +341,6 @@ impl AttachmentStore for BlobAdapter {
             Ok(buf)
         })
     }
-}
-
-fn build_fake_backend(data_dir: PathBuf) -> Arc<Fake> {
-    let mut bins = HashMap::new();
-    if let Ok(b) = std::env::var("RUNNER_CLAUDE_BIN")
-        && !b.trim().is_empty()
-    {
-        bins.insert("claude".to_string(), b);
-    }
-    if let Ok(b) = std::env::var("RUNNER_CODEX_BIN")
-        && !b.trim().is_empty()
-    {
-        bins.insert("codex".to_string(), b);
-    }
-    if let Ok(b) = std::env::var("RUNNER_ANTIGRAVITY_BIN")
-        && !b.trim().is_empty()
-    {
-        bins.insert("agy".to_string(), b);
-    }
-    Arc::new(Fake {
-        dir: data_dir,
-        bins,
-        env: None,
-    })
 }
 
 fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
@@ -2515,8 +2490,13 @@ async fn run_app_with_db(
         cancel: bg_cancel.clone(),
     })
     .await
-    .with_local_leases(Arc::clone(&state.local_leases))
-    .with_node_leases(Arc::clone(&state.node_leases), base_url.clone());
+    .with_node_leases(Arc::clone(&state.node_leases), base_url.clone())
+    .with_node_jobs(
+        Arc::clone(&state.node_jobs),
+        Arc::clone(&state.node_leases),
+        state.usage.clone(),
+        state.nixpkgs_resolver.clone(),
+    );
 
     if let Some(sb) = &secret_box {
         state = state.with_secret_box(Arc::clone(sb));
@@ -2540,7 +2520,6 @@ async fn run_app_with_db(
         state = state.with_push(push);
     }
 
-    let local_leases = Arc::clone(&state.local_leases);
     let runner_starting = Arc::clone(&state.runner_starting);
     let custom_app_vm = Arc::clone(&state.custom_app_vm);
     let desktop_vm = Arc::clone(&state.desktop_vm);
@@ -2662,41 +2641,6 @@ async fn run_app_with_db(
             if let Ok(mut g) = rootfs_status.write() {
                 *g = RootfsStatus::ready(&data_dir.join("images"));
             }
-            let fake = build_fake_backend(data_dir.join("runs"));
-            let caps = BackendCaps {
-                turn_gate: Some(Arc::clone(&fake) as _),
-                ..BackendCaps::default()
-            };
-            let mut runner = Runner::new(rcfg, pool.clone(), fake).with_local_leases(local_leases);
-            runner.caps = caps;
-            runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
-            let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
-            runner.blobs = Some(Arc::clone(&blob_adapter) as _);
-            runner.attachments = Some(blob_adapter as _);
-            runner.events = Some(Arc::new(hub.clone()));
-            runner.secret_box = secret_box;
-            crate::wiring::wire_runner_collaborators(
-                &mut runner,
-                &crate::wiring::github_api_url_from_env(),
-            );
-            configure_runner(&mut runner, &harness_secrets);
-            runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
-            runner.media = Some(media_adapter as _);
-            if let Some(recall) = recall_adapter {
-                runner.recall = Some(recall as _);
-            }
-            runner.design_drafts = Some(designs_adapter as _);
-            runner.playground_auth = Some(session_auth as _);
-            runner.on_heartbeat = Some(on_heartbeat);
-            let runner = Arc::new(runner);
-            let cancel = runner_cancel.clone();
-            let starting_done = Arc::clone(&runner_starting);
-            runner_task = Some(tokio::spawn(async move {
-                if let Err(err) = runner.run(cancel).await {
-                    tracing::warn!(err = %err, "embedded runner stopped with error");
-                }
-                starting_done.store(false, Ordering::SeqCst);
-            }));
             let handle_res = spawn_local_loopback_node(
                 &base_url,
                 &node_token,
@@ -2707,40 +2651,11 @@ async fn run_app_with_db(
             .await;
             vesper_node::zeroize_string(&mut node_token);
             loopback_node_handle = Some(handle_res?);
+            runner_starting.store(false, Ordering::SeqCst);
         } else if is_bwrap {
             if let Ok(mut g) = rootfs_status.write() {
                 *g = RootfsStatus::ready(&data_dir.join("images"));
             }
-            let bwrap = Arc::new(BwrapBackend::new(data_dir.join("runs")));
-            let mut runner = Runner::new(rcfg, pool.clone(), bwrap).with_local_leases(local_leases);
-            runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
-            let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
-            runner.blobs = Some(Arc::clone(&blob_adapter) as _);
-            runner.attachments = Some(blob_adapter as _);
-            runner.events = Some(Arc::new(hub.clone()));
-            runner.secret_box = secret_box;
-            crate::wiring::wire_runner_collaborators(
-                &mut runner,
-                &crate::wiring::github_api_url_from_env(),
-            );
-            configure_runner(&mut runner, &harness_secrets);
-            runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
-            runner.media = Some(media_adapter as _);
-            if let Some(recall) = recall_adapter {
-                runner.recall = Some(recall as _);
-            }
-            runner.design_drafts = Some(designs_adapter as _);
-            runner.playground_auth = Some(session_auth as _);
-            runner.on_heartbeat = Some(on_heartbeat);
-            let runner = Arc::new(runner);
-            let cancel = runner_cancel.clone();
-            let starting_done = Arc::clone(&runner_starting);
-            runner_task = Some(tokio::spawn(async move {
-                if let Err(err) = runner.run(cancel).await {
-                    tracing::warn!(err = %err, "embedded bwrap runner stopped with error");
-                }
-                starting_done.store(false, Ordering::SeqCst);
-            }));
             let handle_res = spawn_local_loopback_node(
                 &base_url,
                 &node_token,
@@ -2751,6 +2666,7 @@ async fn run_app_with_db(
             .await;
             vesper_node::zeroize_string(&mut node_token);
             loopback_node_handle = Some(handle_res?);
+            runner_starting.store(false, Ordering::SeqCst);
         } else {
             // Ensure rootfs (potentially downloading with live `/api/v1/system/vm-image`
             // progress) and boot the microVM backend asynchronously so `vesper app`
@@ -2836,8 +2752,7 @@ async fn run_app_with_db(
                 }
 
                 let caps = microvm_caps(&mv);
-                let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
-                    .with_local_leases(local_leases);
+                let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>);
                 runner.caps = caps;
                 runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
                 runner.host_git = Some(Arc::clone(&mv) as _);
@@ -2882,12 +2797,27 @@ async fn run_app_with_db(
                                     pr_gate_caches: Arc::new(std::sync::Mutex::new(HashMap::new())),
                                     turn_envs: Arc::new(std::sync::Mutex::new(HashMap::new())),
                                 });
-                            match spawn_loopback_node_link_with_executor(
+                            let job_registry =
+                                crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));
+                            let workload_handler: Arc<dyn vesper_node::WorkloadHandler> = Arc::new(
+                                crate::node_workloads::MicroVmWorkloadHandler::new(Arc::clone(&mv)),
+                            );
+                            let mv_for_cfg = Arc::clone(&mv);
+                            let config_handler: vesper_node::NodeConfigHandler =
+                                Arc::new(move |rev: Option<String>| {
+                                    if let Some(r) = rev {
+                                        mv_for_cfg.set_nixpkgs_rev(&r);
+                                    }
+                                });
+                            match crate::runner_node_cmd::spawn_loopback_node_link_full(
                                 &loopback_url,
                                 &node_token,
                                 LOOPBACK_APP_NODE_ID,
                                 loopback_slot_limit,
                                 executor,
+                                job_registry,
+                                Some(workload_handler),
+                                Some(config_handler),
                             )
                             .await
                             {
@@ -2910,9 +2840,8 @@ async fn run_app_with_db(
                     vesper_node::zeroize_string(&mut node_token);
                 }
 
-                if let Err(err) = runner.run(cancel).await {
-                    tracing::warn!(err = %err, "embedded microvm runner stopped with error");
-                }
+                starting_done.store(false, Ordering::SeqCst);
+                cancel.cancelled().await;
 
                 if let Some(h) = mv_loopback_handle {
                     let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;

@@ -1171,6 +1171,31 @@ fn append_inline_approval_card(
                 },
             });
         }
+        ApprovalModal::LocalTool {
+            tool_name, summary, ..
+        } => {
+            out.push(Line::from(vec![
+                Span::styled("▎ ", Style::default().bg(bg).fg(theme::ACCENT)),
+                Span::styled(
+                    " LOCAL TOOL ",
+                    Style::default()
+                        .bg(theme::AMBER_BG)
+                        .fg(theme::AMBER)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("  {tool_name} "),
+                    Style::default().bg(bg).fg(theme::SKY),
+                ),
+            ]));
+            out.push(Line::from(vec![
+                Span::styled("▎ ", Style::default().bg(bg).fg(theme::ACCENT)),
+                Span::styled(
+                    truncate_chars(summary, max_w.saturating_sub(4) as usize),
+                    Style::default().bg(bg).fg(theme::INK_PRIMARY),
+                ),
+            ]));
+        }
     }
 }
 
@@ -2107,6 +2132,38 @@ fn draw_approval_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 );
                 app.hit_map.push(c_rect, ClickTarget::ApprovalClose);
             }
+        }
+        ApprovalModal::LocalTool {
+            tool_name, summary, ..
+        } => {
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled("Tool: ", Style::default().fg(theme::INK_MUTED)),
+                    Span::styled(
+                        tool_name.clone(),
+                        Style::default().fg(theme::SKY).add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::default(),
+                Line::from(Span::styled(
+                    summary.clone(),
+                    Style::default().fg(theme::INK_BODY),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .style(Style::default().bg(theme::BG_MODAL))
+                    .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            let hint = " [y/Enter] Allow Once   [s] Allow Session   [n] Deny ";
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    hint,
+                    Style::default().bg(theme::BG_PILL).fg(theme::INK_PRIMARY),
+                ))),
+                rows[1],
+            );
         }
     }
 }

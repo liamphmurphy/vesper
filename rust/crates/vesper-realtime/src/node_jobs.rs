@@ -91,9 +91,7 @@ impl NodeJobDispatcher {
             .filter(|n| {
                 n.pinned_chat_id.is_none()
                     && n.admin_state != NodeAdminState::Draining
-                    && n.capabilities
-                        .iter()
-                        .any(|c| c == cap || c == "job:*")
+                    && n.capabilities.iter().any(|c| c == cap || c == "job:*")
             })
             .collect::<Vec<_>>();
         candidates.sort_by_key(|n| {
@@ -112,11 +110,11 @@ impl NodeJobDispatcher {
         event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
         timeout: Duration,
     ) -> Result<NodeJobResult, NodeJobError> {
-        let node_id = self
-            .pick_capable_node(workspace_id, req.kind)
-            .ok_or(NodeJobError::NoCapableNode {
-                capability: req.kind.capability(),
-            })?;
+        let node_id =
+            self.pick_capable_node(workspace_id, req.kind)
+                .ok_or(NodeJobError::NoCapableNode {
+                    capability: req.kind.capability(),
+                })?;
         self.dispatch_to_node(&node_id, req, event_tx, timeout)
             .await
     }

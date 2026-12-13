@@ -28,11 +28,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_proto::runner_node::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats,
-    NodeJobEvent, NodeJobRequest, NodeJobResult, NodePowerState, PreparedTurnSpec,
-    RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, ServerFrame, TunnelClose, TunnelDataHeader,
-    TunnelOpen, TurnEventItem, TurnJobEvent, TurnJobRequest, TurnJobResult, WorkloadAction,
-    WorkloadSpec, WorkloadState,
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats, NodeJobEvent,
+    NodeJobRequest, NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
+    RUNNER_NODE_WS_PATH, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem,
+    TurnJobEvent, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 

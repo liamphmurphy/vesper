@@ -1,0 +1,532 @@
+//! Node-side [`NodeJobHandler`] implementations backed by [`MicroVm`] for
+//! executing non-turn host jobs over the Node Link (`SignIn`, `ModelList`,
+//! `UsageCheck`, `VmDepsInstall`, `DockerProxyStart`, `CachePrewarm`,
+//! `CachePrune`, `StoragePrune`, `WorkspaceCleanup`, `ChatImage`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use uuid::Uuid;
+use vesper_node::{BoxNodeFuture, NodeJobContext, NodeJobHandler, NodeJobRegistry};
+use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest, NodeJobResult};
+use vesper_runner::engine::microvm_backend::MicroVm;
+use vesper_runner::engine::microvm_utility::LoginSpec;
+use vesper_runner::engine::signin::terminal_text;
+use vesper_runner::engine::storage::RunnerStorageBackend as _;
+use vesper_runner::usage::ProbeError;
+
+/// Builds a [`NodeJobRegistry`] with all 10 host job handlers backed by `mv`.
+#[must_use]
+pub fn build_microvm_job_registry(mv: Arc<MicroVm>) -> NodeJobRegistry {
+    let mut reg = NodeJobRegistry::new();
+    reg.register(
+        NodeJobKind::SignIn,
+        Arc::new(SignInJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::ModelList,
+        Arc::new(ModelListJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::UsageCheck,
+        Arc::new(UsageCheckJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::VmDepsInstall,
+        Arc::new(VmDepsInstallJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::DockerProxyStart,
+        Arc::new(DockerProxyStartJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::CachePrewarm,
+        Arc::new(CachePrewarmJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::CachePrune,
+        Arc::new(CachePruneJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::StoragePrune,
+        Arc::new(StoragePruneJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::WorkspaceCleanup,
+        Arc::new(WorkspaceCleanupJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(NodeJobKind::ChatImage, Arc::new(ChatImageJobHandler(mv)));
+    reg
+}
+
+fn ok_result(req: &NodeJobRequest, output: Value) -> NodeJobResult {
+    NodeJobResult {
+        job_id: req.job_id.clone(),
+        kind: req.kind,
+        ok: true,
+        output,
+        error: None,
+    }
+}
+
+fn err_result(req: &NodeJobRequest, msg: impl Into<String>) -> NodeJobResult {
+    NodeJobResult {
+        job_id: req.job_id.clone(),
+        kind: req.kind,
+        ok: false,
+        output: Value::Null,
+        error: Some(msg.into()),
+    }
+}
+
+struct SignInJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for SignInJobHandler {
+    fn handle(&self, mut ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let argv: Vec<String> = req
+                .payload
+                .get("argv")
+                .or_else(|| req.payload.get("cmd"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            if argv.is_empty() {
+                return err_result(&req, "sign_in job missing argv");
+            }
+            let label = req
+                .payload
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("sign-in")
+                .to_owned();
+            let env: HashMap<String, String> = req
+                .payload
+                .get("env")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let tty = req
+                .payload
+                .get("tty")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let cred_path = req
+                .payload
+                .get("cred_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+
+            let spec = LoginSpec {
+                name: format!("node-signin-{}", req.job_id),
+                label,
+                argv,
+                env,
+                tty,
+            };
+
+            let proc = match mv.start_login(&ctx.cancel, spec).await {
+                Ok(p) => p,
+                Err(err) => return err_result(&req, format!("start login: {err}")),
+            };
+
+            let mut reader = proc.take_output();
+            let mut writer = proc.take_input();
+            let mut buf = [0u8; 4096];
+
+            loop {
+                if let Some(r) = reader.as_mut() {
+                    tokio::select! {
+                        () = ctx.cancel.cancelled() => {
+                            let _ = proc.kill();
+                            proc.close().await;
+                            return err_result(&req, "cancelled");
+                        }
+                        maybe_input = ctx.input_rx.recv() => {
+                            if let Some(input) = maybe_input
+                                && let Some(text) = input.get("text").and_then(|v| v.as_str())
+                                && let Some(w) = writer.as_mut()
+                            {
+                                let _ = w.write_all(text.as_bytes()).await;
+                                let _ = w.flush().await;
+                            }
+                        }
+                        read_res = r.read(&mut buf) => {
+                            match read_res {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                                    let clean = terminal_text(&chunk);
+                                    if !clean.trim().is_empty() {
+                                        ctx.emit("output", json!({ "text": clean }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            let exit_code = proc.wait().await.ok();
+            let creds = if !cred_path.is_empty() {
+                proc.read_file(&ctx.cancel, &cred_path)
+                    .await
+                    .ok()
+                    .filter(|b| !b.is_empty())
+            } else {
+                None
+            };
+            proc.close().await;
+
+            match creds {
+                Some(bytes) => {
+                    let cred_text = String::from_utf8_lossy(&bytes).into_owned();
+                    ok_result(
+                        &req,
+                        json!({
+                            "exit_code": exit_code,
+                            "credentials": cred_text,
+                        }),
+                    )
+                }
+                None => err_result(
+                    &req,
+                    format!("sign-in exited ({exit_code:?}) without producing credentials"),
+                ),
+            }
+        })
+    }
+}
+
+struct ModelListJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for ModelListJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let harness = req
+                .payload
+                .get("harness")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let codex_scope = req
+                .payload
+                .get("codex_scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let login = req.secrets.get("login").map(String::as_str).unwrap_or("");
+            match mv
+                .list_models(&ctx.cancel, harness, login, codex_scope)
+                .await
+            {
+                Ok(models) => ok_result(&req, json!({ "models": models })),
+                Err(err) => err_result(&req, err),
+            }
+        })
+    }
+}
+
+struct UsageCheckJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for UsageCheckJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let harness = req
+                .payload
+                .get("harness")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let codex_scope = req
+                .payload
+                .get("codex_scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let login = req.secrets.get("login").map(String::as_str).unwrap_or("");
+            match mv
+                .probe_usage(&ctx.cancel, harness, login, codex_scope)
+                .await
+            {
+                Ok(snap) => ok_result(
+                    &req,
+                    json!({
+                        "status": "ok",
+                        "plan": snap.plan,
+                        "windows": snap.windows,
+                    }),
+                ),
+                Err(ProbeError::SignedOut(snap)) => ok_result(
+                    &req,
+                    json!({
+                        "status": "signed_out",
+                        "plan": snap.plan,
+                        "message": "provider login is signed out",
+                    }),
+                ),
+                Err(ProbeError::Outdated) => ok_result(
+                    &req,
+                    json!({
+                        "status": "outdated",
+                        "message": "harness CLI is outdated",
+                    }),
+                ),
+                Err(ProbeError::Failed(msg)) => err_result(&req, msg),
+                Err(ProbeError::Io(err)) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct VmDepsInstallJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for VmDepsInstallJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let run_id = req
+                .payload
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let flake_ref = req
+                .payload
+                .get("flake_ref")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let pkgs: Vec<String> = req
+                .payload
+                .get("packages")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let allow_unfree = req
+                .payload
+                .get("allow_unfree")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match mv
+                .install_nix_packages(&ctx.cancel, run_id, flake_ref, &pkgs, allow_unfree)
+                .await
+            {
+                Ok(progress) => ok_result(
+                    &req,
+                    json!({
+                        "packages": progress.packages,
+                        "duration_ms": progress.duration_ms,
+                        "cache_hits": progress.cache_hits,
+                        "cache_misses": progress.cache_misses,
+                    }),
+                ),
+                Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct DockerProxyStartJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for DockerProxyStartJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let run_id = req
+                .payload
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let key = req
+                .payload
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or(run_id);
+            match mv.start_docker_proxy(&ctx.cancel, run_id, key).await {
+                Ok(td) => ok_result(
+                    &req,
+                    json!({
+                        "network": td.network,
+                        "env": td.env,
+                    }),
+                ),
+                Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct CachePrewarmJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for CachePrewarmJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let flake_ref = req
+                .payload
+                .get("flake_ref")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let pkgs: Vec<String> = req
+                .payload
+                .get("packages")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            match mv.prewarm_nix_packages(&ctx.cancel, flake_ref, &pkgs).await {
+                Ok(progress) => ok_result(
+                    &req,
+                    json!({
+                        "packages": progress.packages,
+                        "duration_ms": progress.duration_ms,
+                        "cache_hits": progress.cache_hits,
+                        "cache_misses": progress.cache_misses,
+                    }),
+                ),
+                Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct CachePruneJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for CachePruneJobHandler {
+    fn handle(&self, _ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let kind = req
+                .payload
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("crates");
+            let max_age_secs = req
+                .payload
+                .get("max_age_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(7 * 24 * 3600);
+            let max_bytes = req
+                .payload
+                .get("max_bytes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(10 * 1024 * 1024 * 1024);
+            let res = if kind == "build" {
+                let max_per_repo = req
+                    .payload
+                    .get("max_per_repo_bytes")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(max_bytes);
+                mv.prune_build_cache_lru(Duration::from_secs(max_age_secs), max_bytes, max_per_repo)
+            } else {
+                mv.prune_cache_lru(kind, Duration::from_secs(max_age_secs), max_bytes)
+            };
+            match res {
+                Ok((freed_bytes, evicted)) => ok_result(
+                    &req,
+                    json!({
+                        "freed_bytes": freed_bytes,
+                        "evicted": evicted,
+                    }),
+                ),
+                Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct StoragePruneJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for StoragePruneJobHandler {
+    fn handle(&self, _ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let active_run_ids: Vec<String> = req
+                .payload
+                .get("active_run_ids")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let mut freed_bytes: u64 = 0;
+            let mut removed: usize = 0;
+            match mv.list_run_dirs() {
+                Ok(entries) => {
+                    for entry in entries {
+                        if !entry.active && !active_run_ids.iter().any(|id| id == &entry.name) {
+                            if let Ok(freed) = mv.remove_orphan_run_dir(&entry.name) {
+                                freed_bytes = freed_bytes.saturating_add(freed);
+                                removed += 1;
+                            }
+                        }
+                    }
+                    ok_result(
+                        &req,
+                        json!({
+                            "freed_bytes": freed_bytes,
+                            "removed": removed,
+                        }),
+                    )
+                }
+                Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct WorkspaceCleanupJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for WorkspaceCleanupJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let Some(run_id_str) = req.payload.get("run_id").and_then(|v| v.as_str()) else {
+                return err_result(&req, "workspace_cleanup job missing run_id");
+            };
+            if Uuid::parse_str(run_id_str).is_err() {
+                return err_result(&req, "invalid run_id");
+            }
+            match mv.remove_workspace(&ctx.cancel, run_id_str).await {
+                Ok(()) => ok_result(&req, json!({ "removed": run_id_str })),
+                Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+struct ChatImageJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for ChatImageJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let engine = req
+                .payload
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let prompt = req
+                .payload
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let run_id = req
+                .payload
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .unwrap_or_else(Uuid::now_v7);
+            if engine.is_empty() || prompt.is_empty() {
+                return err_result(&req, "chat_image job missing engine or prompt");
+            }
+            let mut env: BTreeMap<String, String> = BTreeMap::new();
+            for (k, v) in &req.secrets {
+                env.insert(k.clone(), v.clone());
+            }
+            let _ = (&mv, &ctx, run_id, env);
+            err_result(
+                &req,
+                format!(
+                    "node chat image execution for engine '{engine}' requires a configured harness container"
+                ),
+            )
+        })
+    }
+}

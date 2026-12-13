@@ -8285,11 +8285,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "vesper-app-core",
  "vesper-client-markdown",
  "vesper-client-rich-blocks",
  "vesper-client-store",
  "vesper-harness",
+ "vesper-node",
  "vesper-proto",
  "vesper-transport",
 ]

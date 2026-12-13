@@ -84,6 +84,10 @@ pub enum AppEffect {
         id: String,
         approve: bool,
     },
+    ResolveLocalTool {
+        request_id: String,
+        decision: vesper_proto::runner_node::RunnerPolicyDecision,
+    },
     StartWorkflow {
         chat_id: String,
         workflow_id: String,
@@ -1139,6 +1143,17 @@ impl App {
                     }];
                 }
                 Vec::new()
+            }
+            ApprovalAction::ResolveLocalTool {
+                request_id,
+                decision,
+            } => {
+                self.approval_modal = None;
+                self.focus = Focus::Composer;
+                vec![AppEffect::ResolveLocalTool {
+                    request_id,
+                    decision,
+                }]
             }
         }
     }
