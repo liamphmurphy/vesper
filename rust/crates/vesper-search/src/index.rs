@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::PgConnection;
 use tantivy::collector::{Count, TopDocs};
 use tantivy::query::{BooleanQuery, Occur, Query, TermQuery};
 use tantivy::schema::{IndexRecordOption, Value};
@@ -252,7 +252,7 @@ fn to_tantivy(f: &Fields, d: &Doc) -> Option<TantivyDocument> {
 }
 
 /// Builds every doc into `index` with a fresh writer and commits.
-async fn fill(pool: &PgPool, index: &Index, heap: usize) -> Result<usize> {
+async fn fill(conn: &mut PgConnection, index: &Index, heap: usize) -> Result<usize> {
     let (_, f) = schema::build();
     let mut writer: IndexWriter = index
         .writer_with_num_threads(1, heap)
@@ -261,7 +261,7 @@ async fn fill(pool: &PgPool, index: &Index, heap: usize) -> Result<usize> {
     for kind in Kind::ALL {
         let mut after = Uuid::nil();
         loop {
-            let docs = sources::load_page(pool, kind, after, REBUILD_PAGE).await?;
+            let docs = sources::load_page(&mut *conn, kind, after, REBUILD_PAGE).await?;
             let Some(last) = docs.last() else { break };
             after = last.id;
             let full = docs.len() as i64 == REBUILD_PAGE;
@@ -289,10 +289,10 @@ async fn fill(pool: &PgPool, index: &Index, heap: usize) -> Result<usize> {
     Ok(n)
 }
 
-async fn db_generation(pool: &PgPool) -> Result<Option<Meta>> {
+async fn db_generation(conn: &mut PgConnection) -> Result<Option<Meta>> {
     let row: Option<(Uuid, i32)> =
         sqlx::query_as("SELECT generation, schema_version FROM search_index_state")
-            .fetch_optional(pool)
+            .fetch_optional(conn)
             .await?;
     Ok(row.map(|(generation, schema_version)| Meta {
         generation,
@@ -334,22 +334,22 @@ impl SearchIndex {
 
     /// An in-memory index built from `pool` (tests, and servers without an
     /// index directory).
-    pub async fn open_in_ram(pool: &PgPool) -> Result<Self> {
+    pub async fn open_in_ram(conn: &mut PgConnection) -> Result<Self> {
         let index = new_index_in(None)?;
         let started = Instant::now();
-        let n = fill(pool, &index, RAM_HEAP).await?;
+        let n = fill(&mut *conn, &index, RAM_HEAP).await?;
         tracing::debug!(docs = n, ms = started.elapsed().as_millis() as u64, "search index built in memory");
         let me = Self::from_index(index, RAM_HEAP)?;
         me.reader.reload().map_err(tantivy_err)?;
-        me.catch_up(pool).await?;
+        me.catch_up(&mut *conn).await?;
         Ok(me)
     }
 
     /// The on-disk index in `dir`, rebuilt from `pool` first when it is
     /// missing, unreadable, from an older schema, or built from another
     /// database (its generation doesn't match `search_index_state`).
-    pub async fn open_on_disk(pool: &PgPool, dir: &Path) -> Result<Self> {
-        let want = db_generation(pool).await?;
+    pub async fn open_on_disk(conn: &mut PgConnection, dir: &Path) -> Result<Self> {
+        let want = db_generation(&mut *conn).await?;
         let have = read_meta(dir);
         let current = matches!((&want, &have), (Some(w), Some(h))
             if w == h && w.schema_version == SCHEMA_VERSION);
@@ -358,7 +358,7 @@ impl SearchIndex {
                 Ok(index) => match Self::from_index(index, DISK_HEAP) {
                     Ok(me) => {
                         me.reader.reload().map_err(tantivy_err)?;
-                        me.catch_up(pool).await?;
+                        me.catch_up(&mut *conn).await?;
                         return Ok(me);
                     }
                     Err(e) => tracing::warn!(err = %e, "search index unusable; rebuilding"),
@@ -371,17 +371,17 @@ impl SearchIndex {
                 "search index missing or stale; rebuilding from Postgres"
             );
         }
-        Self::rebuild_on_disk(pool, dir).await
+        Self::rebuild_on_disk(conn, dir).await
     }
 
     /// Builds a new index into a temporary sibling of `dir`, swaps it in, and
     /// records its generation in `search_index_state`. The writer lock means
     /// this fails while another process has the index open.
-    pub async fn rebuild_on_disk(pool: &PgPool, dir: &Path) -> Result<Self> {
+    pub async fn rebuild_on_disk(conn: &mut PgConnection, dir: &Path) -> Result<Self> {
         let started = Instant::now();
         let tmp = sibling(dir, &format!("building-{}", Uuid::new_v4().simple()));
         let index = new_index_in(Some(&tmp))?;
-        let n = match fill(pool, &index, DISK_HEAP).await {
+        let n = match fill(&mut *conn, &index, DISK_HEAP).await {
             Ok(n) => n,
             Err(e) => {
                 drop(index);
@@ -415,7 +415,7 @@ impl SearchIndex {
         )
         .bind(generation)
         .bind(SCHEMA_VERSION)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
         let size = dir_size(dir);
         tracing::info!(
@@ -427,7 +427,7 @@ impl SearchIndex {
         let index = Index::open_in_dir(dir).map_err(tantivy_err)?;
         let me = Self::from_index(index, DISK_HEAP)?;
         me.reader.reload().map_err(tantivy_err)?;
-        me.catch_up(pool).await?;
+        me.catch_up(&mut *conn).await?;
         Ok(me)
     }
 
@@ -444,18 +444,18 @@ impl SearchIndex {
     /// Applies everything waiting in the outbox. Cheap when it's empty (one
     /// indexed `EXISTS`); searches call it first, so a write is always found
     /// by the next search, not a second later.
-    pub async fn catch_up(&self, pool: &PgPool) -> Result<usize> {
+    pub async fn catch_up(&self, conn: &mut PgConnection) -> Result<usize> {
         let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM search_outbox)")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
         if !pending {
             return Ok(0);
         }
-        self.drain(pool).await
+        self.drain(conn).await
     }
 
     /// Applies the outbox in batches until it is empty.
-    pub async fn drain(&self, pool: &PgPool) -> Result<usize> {
+    pub async fn drain(&self, conn: &mut PgConnection) -> Result<usize> {
         let _guard = self.drain.lock().await;
         let mut applied = 0;
         loop {
@@ -463,7 +463,7 @@ impl SearchIndex {
                 "SELECT id, kind, source_id FROM search_outbox ORDER BY id LIMIT $1",
             )
             .bind(OUTBOX_BATCH)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
             if rows.is_empty() {
                 return Ok(applied);
@@ -480,7 +480,7 @@ impl SearchIndex {
             for (kind, ids) in &by_kind {
                 let ids: Vec<Uuid> = ids.iter().copied().collect();
                 touched.extend(ids.iter().map(|id| (*kind, *id)));
-                docs.extend(sources::load(pool, *kind, &ids).await?);
+                docs.extend(sources::load(&mut *conn, *kind, &ids).await?);
             }
             let changes: Vec<Change> = {
                 let ws: HashMap<(Kind, Uuid), Uuid> = docs
@@ -499,7 +499,7 @@ impl SearchIndex {
             self.apply(touched, docs).await?;
             sqlx::query("DELETE FROM search_outbox WHERE id = ANY($1)")
                 .bind(&row_ids)
-                .execute(pool)
+                .execute(&mut *conn)
                 .await?;
             applied += changes.len();
             let _ = self.changes.send(Arc::new(changes));

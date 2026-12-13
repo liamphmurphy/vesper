@@ -339,7 +339,7 @@ async fn on_disk_index_rebuilds_when_stale() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("search-index");
 
-    let idx = SearchIndex::open_on_disk(pool, &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
     let generation: Uuid = sqlx::query_scalar("SELECT generation FROM search_index_state")
         .fetch_one(pool)
         .await
@@ -353,7 +353,7 @@ async fn on_disk_index_rebuilds_when_stale() {
     // Reopening a current index keeps it, and catches up on writes made
     // while it was closed.
     let c2 = chat(pool, &f, f.alice, "Lighthouse lamp").await;
-    let idx = SearchIndex::open_on_disk(pool, &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
     let same: Uuid = sqlx::query_scalar("SELECT generation FROM search_index_state")
         .fetch_one(pool)
         .await
@@ -370,7 +370,7 @@ async fn on_disk_index_rebuilds_when_stale() {
         format!(r#"{{"generation":"{generation}","schema_version":0}}"#),
     )
     .unwrap();
-    let idx = SearchIndex::open_on_disk(pool, &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
     let rebuilt: Uuid = sqlx::query_scalar("SELECT generation FROM search_index_state")
         .fetch_one(pool)
         .await
@@ -383,7 +383,7 @@ async fn on_disk_index_rebuilds_when_stale() {
         .execute(pool)
         .await
         .unwrap();
-    let idx = SearchIndex::open_on_disk(pool, &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
     assert_eq!(idx.num_docs(), 3);
     // A corrupt index is rebuilt rather than failing.
     drop(idx);
@@ -394,7 +394,7 @@ async fn on_disk_index_rebuilds_when_stale() {
         }
     }
     std::fs::write(dir.join("meta.json"), b"{not json").unwrap();
-    let idx = SearchIndex::open_on_disk(pool, &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
     assert_eq!(idx.num_docs(), 3);
     db.close().await;
 }

@@ -47,7 +47,11 @@ pub async fn run_worker(pool: PgPool, cancel: CancellationToken) {
         let idx = idx.clone();
         let pool = pool.clone();
         async move {
-            if let Err(err) = idx.catch_up(&pool).await {
+            let res = match pool.acquire().await {
+                Ok(mut conn) => idx.catch_up(&mut conn).await.map(|_| ()),
+                Err(e) => Err(e.into()),
+            };
+            if let Err(err) = res {
                 tracing::warn!(err = %err, why, "search outbox drain failed");
             }
         }

@@ -9,7 +9,7 @@
 //! caller returns.
 
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 /// Bodies are capped like the old `tsvector` indexes: a very long reply or
@@ -259,7 +259,7 @@ pub struct Doc {
 
 /// The current docs for `ids` of one kind; ids with no doc (deleted, or no
 /// longer indexed) are simply missing.
-pub async fn load(pool: &PgPool, kind: Kind, ids: &[Uuid]) -> sqlx::Result<Vec<Doc>> {
+pub async fn load(conn: &mut PgConnection, kind: Kind, ids: &[Uuid]) -> sqlx::Result<Vec<Doc>> {
     let mut out = Vec::with_capacity(ids.len());
     // Page through large id lists so one statement never carries 10k ids.
     for chunk in ids.chunks(1000) {
@@ -267,7 +267,7 @@ pub async fn load(pool: &PgPool, kind: Kind, ids: &[Uuid]) -> sqlx::Result<Vec<D
             .bind(chunk)
             .bind(Uuid::nil())
             .bind(i64::try_from(chunk.len()).unwrap_or(i64::MAX))
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
         for d in &mut docs {
             d.kind = Some(kind);
@@ -279,7 +279,7 @@ pub async fn load(pool: &PgPool, kind: Kind, ids: &[Uuid]) -> sqlx::Result<Vec<D
 
 /// One page of every doc of `kind` after `after`, for a rebuild.
 pub async fn load_page(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     kind: Kind,
     after: Uuid,
     page: i64,
@@ -288,7 +288,7 @@ pub async fn load_page(
         .bind(None::<Vec<Uuid>>)
         .bind(after)
         .bind(page)
-        .fetch_all(pool)
+        .fetch_all(conn)
         .await?;
     for d in &mut docs {
         d.kind = Some(kind);

@@ -2566,7 +2566,9 @@ async fn run_app_with_db(
     cfg.search_index_dir = data_dir.join("search-index");
 
     let pool = connect(&cfg, shutdown.clone()).await?;
-    vesper_search::configure(&pool, cfg.search_index_dir.clone());
+    if let Err(err) = vesper_search::configure(&pool, cfg.search_index_dir.clone()).await {
+        tracing::warn!(err = %err, "search index directory not configured; using memory");
+    }
     let blobs = Arc::new(blob::Store::new(&cfg.blob));
     tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
         .await
