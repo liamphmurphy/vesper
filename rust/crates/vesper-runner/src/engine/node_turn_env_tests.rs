@@ -49,10 +49,7 @@ impl ServiceBackend for SvcBackend {
 async fn chat(e: &Env, with_repo: bool) -> Uuid {
     let input = ChatInput {
         title: "Code".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

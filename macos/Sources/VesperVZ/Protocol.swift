@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Constants matching `vesper-guest-proto` and `rust/crates/vesper-runner/src/microvm/vz_client.rs`.
+/// Constants matching `vesper-guest-proto` and `rust/crates/vesper-microvm/src/microvm/vz_client.rs`.
 enum VesperVZConstants {
     static let defaultKernelCmdLine = "console=hvc0 root=/dev/vda ro init=/sbin/init loglevel=4 panic=-1"
     static let portReady: UInt32 = 1027
@@ -12,7 +12,7 @@ enum VesperVZConstants {
     static let eventVsockAccept = "vsock_accept"
 }
 
-// MARK: - Wire JSON-RPC types (matching `rust/crates/vesper-runner/src/microvm/vz_client.rs`)
+// MARK: - Wire JSON-RPC types (matching `rust/crates/vesper-microvm/src/microvm/vz_client.rs`)
 
 /// Arbitrary JSON value wrapper for RPC `params` and `result` fields.
 enum JSONValue: Equatable, Sendable, Codable {

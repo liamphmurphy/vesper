@@ -408,10 +408,7 @@ async fn gated_repo_with(e: &Env, gates_yaml: &str) -> (RunCtx, PathBuf, String,
 async fn repo_with_files(e: &Env, files: &[(&str, &str)]) -> (RunCtx, PathBuf, String, String) {
     let input = ChatInput {
         title: "Code".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

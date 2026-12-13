@@ -3,7 +3,7 @@ import VesperClient
 
 // MARK: - Code Mode scripts (`run_script`)
 
-/// How a `run_script` call ended (`codemode` in `rust/crates/vesper-runner/src/codemode.rs`), or
+/// How a `run_script` call ended (`codemode` in `rust/crates/vesper-runner-base/src/codemode.rs`), or
 /// `running` until its finished event arrives.
 public typealias ChatScriptStatus = TaScriptStatus
 

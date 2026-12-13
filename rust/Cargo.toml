@@ -25,11 +25,20 @@ members = [
     "crates/vesper-db",
     "crates/vesper-realtime",
     "crates/vesper-http",
+    "crates/vesper-http-base",
+    "crates/vesper-http-knowledge",
+    "crates/vesper-http-comms",
+    "crates/vesper-http-runs",
+    "crates/vesper-http-dev",
+    "crates/vesper-http-platform",
     "crates/vesper-mcp",
     "crates/vesper-guest-proto",
     "crates/vesper-harness",
     "crates/vesper-node",
     "crates/vesper-runner",
+    "crates/vesper-microvm",
+    "crates/vesper-runner-base",
+    "crates/vesper-runner-runs",
     "crates/vesper-customapps",
     "crates/vesper-dev",
     "crates/vesper-comms",
@@ -100,11 +109,20 @@ vesper-core = { path = "crates/vesper-core" }
 vesper-db = { path = "crates/vesper-db" }
 vesper-realtime = { path = "crates/vesper-realtime" }
 vesper-http = { path = "crates/vesper-http" }
+vesper-http-base = { path = "crates/vesper-http-base" }
+vesper-http-knowledge = { path = "crates/vesper-http-knowledge" }
+vesper-http-comms = { path = "crates/vesper-http-comms" }
+vesper-http-runs = { path = "crates/vesper-http-runs" }
+vesper-http-dev = { path = "crates/vesper-http-dev" }
+vesper-http-platform = { path = "crates/vesper-http-platform" }
 vesper-mcp = { path = "crates/vesper-mcp" }
 vesper-guest-proto = { path = "crates/vesper-guest-proto" }
 vesper-harness = { path = "crates/vesper-harness" }
 vesper-node = { path = "crates/vesper-node" }
 vesper-runner = { path = "crates/vesper-runner" }
+vesper-microvm = { path = "crates/vesper-microvm" }
+vesper-runner-base = { path = "crates/vesper-runner-base" }
+vesper-runner-runs = { path = "crates/vesper-runner-runs" }
 vesper-customapps = { path = "crates/vesper-customapps" }
 vesper-dev = { path = "crates/vesper-dev" }
 vesper-comms = { path = "crates/vesper-comms" }

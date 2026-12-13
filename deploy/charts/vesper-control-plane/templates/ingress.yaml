@@ -14,7 +14,7 @@ metadata:
 spec:
   headers:
     customRequestHeaders:
-      # Ensures rust/crates/vesper-http/src/session.rs:135 marks vesper_session Secure.
+      # Ensures rust/crates/vesper-http-base/src/session.rs:135 marks vesper_session Secure.
       X-Forwarded-Proto: "https"
 ---
 apiVersion: traefik.io/v1alpha1

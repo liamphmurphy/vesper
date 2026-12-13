@@ -51,10 +51,7 @@ async fn start_chat(e: &Env, body: &str) -> Uuid {
             e.ws,
             e.me,
             ChatInput {
-                message: Some(ChatMessageInput {
-                    body: body.to_string(),
-                    ..ChatMessageInput::default()
-                }),
+                message: Some(ChatMessageInput::with_body(body.to_string())),
                 ..ChatInput::default()
             },
         )
@@ -367,10 +364,7 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
                 ChatInput {
                     title: "Temp manual".into(),
                     temporary: true,
-                    message: Some(ChatMessageInput {
-                        body: "Ephemeral 1".into(),
-                        ..ChatMessageInput::default()
-                    }),
+                    message: Some(ChatMessageInput::with_body("Ephemeral 1".into())),
                     ..ChatInput::default()
                 },
             )
@@ -385,10 +379,7 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
                 ChatInput {
                     title: "Temp expired".into(),
                     temporary: true,
-                    message: Some(ChatMessageInput {
-                        body: "Ephemeral 2".into(),
-                        ..ChatMessageInput::default()
-                    }),
+                    message: Some(ChatMessageInput::with_body("Ephemeral 2".into())),
                     ..ChatInput::default()
                 },
             )
@@ -403,10 +394,7 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
                 ChatInput {
                     title: "Hidden chat".into(),
                     hidden: true,
-                    message: Some(ChatMessageInput {
-                        body: "Internal".into(),
-                        ..ChatMessageInput::default()
-                    }),
+                    message: Some(ChatMessageInput::with_body("Internal".into())),
                     ..ChatInput::default()
                 },
             )

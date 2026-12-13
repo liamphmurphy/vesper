@@ -1,5 +1,5 @@
 //! Regenerates `rust/crates/vesper-db/src/models.rs` and
-//! `rust/crates/vesper-runner/src/store/models.rs` from a migrated Postgres catalog.
+//! `rust/crates/vesper-runner-base/src/store/models.rs` from a migrated Postgres catalog.
 //!
 //! Replaces `scripts/gen-db-models.py` and `scripts/gen-runner-store-models.py`.
 
@@ -295,7 +295,7 @@ pub fn gen_db_models(repo_root: &Path, database_url: &str) -> Result<()> {
 }
 
 pub fn gen_runner_store_models(repo_root: &Path, database_url: &str) -> Result<()> {
-    let out_path = repo_root.join("rust/crates/vesper-runner/src/store/models.rs");
+    let out_path = repo_root.join("rust/crates/vesper-runner-base/src/store/models.rs");
     let existing = parse_existing_models(&out_path)?;
     let mut structs = Vec::new();
     let mut schema = Vec::new();

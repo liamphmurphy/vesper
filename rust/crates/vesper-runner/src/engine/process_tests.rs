@@ -23,10 +23,7 @@ use crate::runs::chat::{ChatInput, ChatMessageInput};
 async fn chat_run(e: &Env) -> RunCtx {
     let input = ChatInput {
         title: "Hangs".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

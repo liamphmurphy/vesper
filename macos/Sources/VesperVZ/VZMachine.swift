@@ -47,7 +47,7 @@ private final class SocketListenerDelegate: NSObject, VZVirtioSocketListenerDele
 }
 
 /// Real Apple `Virtualization.framework` VM factory backing
-/// `rust/crates/vesper-runner/src/microvm/vz_client.rs`.
+/// `rust/crates/vesper-microvm/src/microvm/vz_client.rs`.
 @available(macOS 13.0, *)
 struct AppleVZFactory: VMFactory {
     func startVM(params: StartParams, onAccept: @escaping AcceptedVsockHandler) async throws -> any ManagedVM {

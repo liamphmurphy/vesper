@@ -14,7 +14,6 @@ axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
-chrono-tz = "0.10"
 futures-util.workspace = true
 hex.workspace = true
 http.workspace = true
@@ -28,12 +27,10 @@ rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 quick-xml = "0.42"
-ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
 sha2.workspace = true
-socket2 = "0.6"
 sqlx.workspace = true
 tar.workspace = true
 thiserror.workspace = true
@@ -48,12 +45,14 @@ vesper-core.workspace = true
 vesper-db.workspace = true
 vesper-guest-proto.workspace = true
 vesper-harness.workspace = true
+vesper-microvm.workspace = true
 vesper-proto.workspace = true
 vesper-realtime.workspace = true
-zip.workspace = true
-vesper-search.workspace = true
+vesper-runner-base.workspace = true
+vesper-runner-runs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 vesper-db = { path = "../vesper-db", features = ["testdb"] }
+vesper-runner-runs = { path = "../vesper-runner-runs", features = ["test-support"] }

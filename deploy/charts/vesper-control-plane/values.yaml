@@ -18,7 +18,7 @@ imagePullSecrets: []
 
 # External canonical origin reached by browsers, CLI/TUI clients, and remote
 # runner nodes. Must be HTTPS in production so `vesper_session` cookies carry
-# `; Secure` (rust/crates/vesper-http/src/session.rs:135).
+# `; Secure` (rust/crates/vesper-http-base/src/session.rs:135).
 publicUrl: "https://vesper.example.com"
 # Optional separate browser URL for sign-in links (defaults to publicUrl).
 webUrl: ""
