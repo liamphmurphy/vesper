@@ -2567,7 +2567,6 @@ async fn run_app_with_db(
     .with_node_jobs(
         Arc::clone(&state.node_jobs),
         Arc::clone(&state.node_leases),
-        state.usage.clone(),
         state.nixpkgs_resolver.clone(),
     );
 

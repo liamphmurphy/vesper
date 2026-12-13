@@ -563,7 +563,6 @@ impl AppWorkers {
         mut self,
         node_jobs: Arc<NodeJobDispatcher>,
         node_leases: Arc<NodeLeaseCoordinator>,
-        usage: Option<Arc<vesper_runner::usage::Service>>,
         nixpkgs_resolver: Option<Arc<dyn vesper_runner::vmdeps::ChannelResolver>>,
     ) -> Self {
         if let Ok(mut guard) = self.node_jobs_slot.write() {
@@ -575,7 +574,6 @@ impl AppWorkers {
                 node_leases,
                 node_jobs,
                 secret_box: self.secret_box_for_jobs.clone(),
-                usage,
                 nixpkgs_resolver,
                 cancel: self.cancel.clone(),
             },
