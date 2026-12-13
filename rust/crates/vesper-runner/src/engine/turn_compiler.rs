@@ -1007,6 +1007,20 @@ impl TurnCompiler {
                 .attachment_source(&att.blob_key, &att.content_type, fallback_size)
                 .await?;
 
+            if download_url.is_none() || sha256.is_empty() {
+                // Never emit an empty digest: the node would fail the whole
+                // turn trying to fetch it.
+                tracing::warn!(
+                    attachment_id = %att.id,
+                    blob_key = %att.blob_key,
+                    "skipping chat attachment whose blob is unavailable"
+                );
+                note.push_str(&format!(
+                    "- {:?}: attachment unavailable (the stored file is missing)\n",
+                    att.filename
+                ));
+                continue;
+            }
             note.push_str(&format!(
                 "- `{disk_path}`: {:?} ({content_type})\n",
                 att.filename
@@ -1055,16 +1069,12 @@ impl TurnCompiler {
             };
         }
         let maybe_sha = blob::Store::normalize_sha256_hex(blob_key).unwrap_or_default();
-        let dl = if !maybe_sha.is_empty() {
-            format!("{base_url}/api/v1/runner-nodes/blobs/{maybe_sha}")
-        } else {
-            let encoded_key: String =
-                url::form_urlencoded::byte_serialize(blob_key.as_bytes()).collect();
-            format!(
-                "{base_url}/api/v1/runner-nodes/blobs/{}/resolve?key={encoded_key}",
-                self.artifact_bucket
-            )
-        };
+        // Without a store the server can't serve a non-digest key (the
+        // `/resolve` route only serves run transcripts), so there is no URL.
+        if maybe_sha.is_empty() {
+            return Ok((String::new(), fallback_size, content_type.to_owned(), None));
+        }
+        let dl = format!("{base_url}/api/v1/runner-nodes/blobs/{maybe_sha}");
         Ok((maybe_sha, fallback_size, content_type.to_owned(), Some(dl)))
     }
 
