@@ -153,6 +153,7 @@ struct ChatComposerView: View {
         VStack(alignment: .leading, spacing: 6) {
             if isRunning, let livePlan {
                 ChatLivePlanBar(source: livePlan)
+                ChatLiveDiffDockHost(source: livePlan)
             }
 
             if let chatId, session?.archived != true, !followups.isEmpty {
