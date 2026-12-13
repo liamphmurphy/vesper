@@ -63,6 +63,14 @@ async fn ping_and_file_ops() {
     assert!(!f1.exists());
 }
 
+/// The trim never fails the call: disks that are missing, unsupported or
+/// not ours to trim (no CAP_SYS_ADMIN here) are skipped.
+#[tokio::test]
+async fn trim_filesystems_skips_disks_it_cannot_trim() {
+    let c = new_client();
+    c.trim_filesystems().await.unwrap();
+}
+
 #[tokio::test]
 async fn exec_pipes() {
     let c = new_client();

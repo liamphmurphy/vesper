@@ -25,6 +25,11 @@ pub fn sync_and_drop_caches() -> Result<(), OsError> {
     Ok(())
 }
 
+/// Nothing to trim off a Linux guest.
+pub fn trim_filesystems() -> u64 {
+    0
+}
+
 pub fn power_off_guest() {
     // SAFETY: sync(2) takes no arguments and flushes kernel buffers.
     unsafe {
