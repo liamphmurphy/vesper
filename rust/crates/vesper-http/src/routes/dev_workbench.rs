@@ -714,6 +714,59 @@ async fn chat_playground_action(
     Ok(json_response(StatusCode::OK, &playground_row_to_json(&row)))
 }
 
+/// Cookie names that identify a person to Vesper itself: the browser session and the
+/// playground agent token. They must never reach (or be set by) agent-written workloads.
+const VESPER_COOKIE_NAMES: [&str; 2] = [vesper_core::auth::SESSION_COOKIE, "vesper_playground"];
+
+/// Returns the value of a request header that is safe to forward to a proxied workload, or
+/// `None` if the header carries only Vesper credentials.
+///
+/// * `Cookie`: Vesper's own session / playground cookies are removed; the workload's own
+///   cookies still pass.
+/// * `Authorization`: `Bearer` credentials are Vesper's (session and API tokens) and are
+///   dropped; other schemes (`Basic`, custom) are the workload's own and pass.
+pub(crate) fn forward_header_value(name: &str, value: &str) -> Option<String> {
+    if name.eq_ignore_ascii_case("cookie") {
+        let kept: Vec<&str> = value
+            .split(';')
+            .map(str::trim)
+            .filter(|pair| !pair.is_empty())
+            .filter(|pair| {
+                let cname = pair.split('=').next().unwrap_or("").trim();
+                !VESPER_COOKIE_NAMES
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case(cname))
+            })
+            .collect();
+        return (!kept.is_empty()).then(|| kept.join("; "));
+    }
+    if name.eq_ignore_ascii_case("authorization") {
+        let scheme = value.split_whitespace().next().unwrap_or("");
+        return (!scheme.eq_ignore_ascii_case("bearer")).then(|| value.to_owned());
+    }
+    Some(value.to_owned())
+}
+
+/// Whether a workload response header would set one of Vesper's own cookies on the API origin.
+pub(crate) fn is_vesper_set_cookie(name: &str, value: &str) -> bool {
+    name.eq_ignore_ascii_case("set-cookie") && {
+        let cname = value.split('=').next().unwrap_or("").trim();
+        VESPER_COOKIE_NAMES
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(cname))
+    }
+}
+
+/// Whether `runner_id` names a registered Node Link node (as opposed to this host's own
+/// in-process playground engine, whose id is not a `runner_nodes` row).
+async fn runner_id_is_node(state: &AppState, runner_id: &str) -> Result<bool, ApiError> {
+    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM runner_nodes WHERE id = $1::text)")
+        .bind(runner_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("check playground runner node", e))
+}
+
 const MAX_PLAYGROUND_PROXY_BODY: usize = 16 << 20;
 const PLAYGROUND_TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
 const PLAYGROUND_WS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -758,7 +811,7 @@ fn tunnel_http_response_to_axum(resp: TunnelHttpResponse) -> Response {
     let mut out = Response::new(Body::from(resp.body));
     *out.status_mut() = status;
     for (name, val) in resp.headers {
-        if is_hop_by_hop_proxy_header(&name) {
+        if is_hop_by_hop_proxy_header(&name) || is_vesper_set_cookie(&name, &val) {
             continue;
         }
         if let (Ok(hn), Ok(hv)) = (
@@ -925,14 +978,25 @@ async fn proxy_chat_playground_inner(
         None => base_path,
     };
 
-    let tracked_pg = state
+    let tracked_any = state
         .node_workloads
         .get(&format!("playground:{chat_id}"))
-        .filter(|w| w.workspace_id == user.workspace_id && state.node_tunnels.has_node(&w.node_id));
+        .filter(|w| w.workspace_id == user.workspace_id);
+    let tracked_node_offline = tracked_any
+        .as_ref()
+        .is_some_and(|w| !state.node_tunnels.has_node(&w.node_id));
+    let tracked_pg = tracked_any.filter(|w| state.node_tunnels.has_node(&w.node_id));
     let port = tracked_pg
         .as_ref()
         .and_then(|w| w.primary_port())
         .unwrap_or(port);
+    // Name the registry key when the node tracks this playground, so the node can also check
+    // the port against the workload's advertised endpoints.
+    let tunnel_workload_id = if tracked_pg.is_some() {
+        format!("playground:{chat_id}")
+    } else {
+        pg_id.to_string()
+    };
     let remote_node_id = tracked_pg.map(|w| w.node_id).or_else(|| {
         runner_id
             .as_deref()
@@ -947,6 +1011,28 @@ async fn proxy_chat_playground_inner(
             })
             .map(ToOwned::to_owned)
     });
+
+    // A playground placed on a Node Link node (its `runner_id` is a registered node) is only
+    // reachable through that node's tunnel. Never fall back to dialing the node-reported port on
+    // this server's own loopback (API, database, ...) when the node is offline.
+    if remote_node_id.is_none() {
+        let tracked_remote = tracked_node_offline;
+        let on_node = match runner_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            Some(rid) => runner_id_is_node(&state, rid).await?,
+            None => false,
+        };
+        if tracked_remote || on_node {
+            return Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::Conflict,
+                "playground runner is offline",
+            ));
+        }
+    }
 
     if let Ok(ws_upgrade) = ws {
         let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");
@@ -966,7 +1052,7 @@ async fn proxy_chat_playground_inner(
         if let Some(node_id) = remote_node_id {
             let open = TunnelOpen {
                 tunnel_id: format!("pg-ws-{}", Uuid::now_v7()),
-                workload_id: Some(pg_id.to_string()),
+                workload_id: Some(tunnel_workload_id.clone()),
                 run_id: run_id.map(|r| r.to_string()),
                 protocol: TunnelProtocol::WebSocket,
                 target_host: "127.0.0.1".to_owned(),
@@ -1075,8 +1161,10 @@ async fn proxy_chat_playground_inner(
             if is_hop_by_hop_proxy_header(n) {
                 continue;
             }
-            if let Ok(v) = val.to_str() {
-                fwd_headers.push((n.to_owned(), v.to_owned()));
+            if let Ok(v) = val.to_str()
+                && let Some(v) = forward_header_value(n, v)
+            {
+                fwd_headers.push((n.to_owned(), v));
             }
         }
         let tunnel_req = TunnelHttpRequest {
@@ -1087,7 +1175,7 @@ async fn proxy_chat_playground_inner(
         };
         let open = TunnelOpen {
             tunnel_id: format!("pg-http-{}", Uuid::now_v7()),
-            workload_id: Some(pg_id.to_string()),
+            workload_id: Some(tunnel_workload_id.clone()),
             run_id: run_id.map(|r| r.to_string()),
             protocol: TunnelProtocol::Http,
             target_host: "127.0.0.1".to_owned(),
@@ -1122,7 +1210,14 @@ async fn proxy_chat_playground_inner(
         if is_hop_by_hop_proxy_header(name.as_str()) {
             continue;
         }
-        builder = builder.header(name, val);
+        let Some(v) = val
+            .to_str()
+            .ok()
+            .and_then(|v| forward_header_value(name.as_str(), v))
+        else {
+            continue;
+        };
+        builder = builder.header(name, v);
     }
     if !req_bytes.is_empty() {
         builder = builder.body(req_bytes.to_vec());
@@ -1148,7 +1243,11 @@ async fn proxy_chat_playground_inner(
     let mut out = Response::new(Body::from(resp_bytes));
     *out.status_mut() = resp_status;
     for (name, val) in &resp_headers {
-        if is_hop_by_hop_proxy_header(name.as_str()) {
+        if is_hop_by_hop_proxy_header(name.as_str())
+            || val
+                .to_str()
+                .is_ok_and(|v| is_vesper_set_cookie(name.as_str(), v))
+        {
             continue;
         }
         out.headers_mut().append(name.clone(), val.clone());
@@ -3169,5 +3268,45 @@ mod tests {
             );
         }
         assert_eq!(OPENAPI_ROUTES.len(), 3);
+    }
+
+    #[test]
+    fn workbench_forward_header_strips_vesper_credentials() {
+        assert_eq!(
+            forward_header_value(
+                "Cookie",
+                "a=1; vesper_session=tok; vesper_playground=x; b=2"
+            )
+            .as_deref(),
+            Some("a=1; b=2")
+        );
+        assert_eq!(forward_header_value("cookie", "vesper_session=tok"), None);
+        assert_eq!(
+            forward_header_value("Authorization", "Bearer vsp_abc"),
+            None
+        );
+        assert_eq!(
+            forward_header_value("authorization", "bEaReR  vsp_abc"),
+            None
+        );
+        assert_eq!(
+            forward_header_value("Authorization", "Basic dTpw").as_deref(),
+            Some("Basic dTpw")
+        );
+        assert_eq!(
+            forward_header_value("Accept", "*/*").as_deref(),
+            Some("*/*")
+        );
+    }
+
+    #[test]
+    fn workbench_workload_set_cookie_cannot_set_vesper_session() {
+        assert!(is_vesper_set_cookie(
+            "Set-Cookie",
+            "vesper_session=evil; Path=/"
+        ));
+        assert!(is_vesper_set_cookie("set-cookie", " vesper_playground=x"));
+        assert!(!is_vesper_set_cookie("Set-Cookie", "app_pref=1; Path=/"));
+        assert!(!is_vesper_set_cookie("X-Other", "vesper_session=evil"));
     }
 }

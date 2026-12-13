@@ -58,6 +58,39 @@ impl TrackedWorkload {
     }
 }
 
+impl TrackedWorkload {
+    /// Every loopback port this workload advertised in `endpoints`.
+    #[must_use]
+    pub fn advertised_ports(&self) -> Vec<u16> {
+        let mut ports: Vec<u16> = self
+            .endpoints
+            .values()
+            .filter_map(|ep| parse_endpoint_port(ep))
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
+    /// Resolves the loopback port to tunnel to: a client-`requested` port is honoured only if
+    /// this workload advertised it, otherwise `None`; with no request, the primary port.
+    #[must_use]
+    pub fn select_port(&self, requested: Option<u16>) -> Option<u16> {
+        match requested {
+            Some(port) => self.advertises_port(port).then_some(port),
+            None => self.primary_port(),
+        }
+    }
+
+    /// Whether `port` is one of the workload's advertised endpoint ports.
+    #[must_use]
+    pub fn advertises_port(&self, port: u16) -> bool {
+        self.endpoints
+            .values()
+            .any(|ep| parse_endpoint_port(ep) == Some(port))
+    }
+}
+
 fn parse_endpoint_port(endpoint: &str) -> Option<u16> {
     let trimmed = endpoint.trim();
     let without_scheme = trimmed
@@ -75,6 +108,9 @@ fn parse_endpoint_port(endpoint: &str) -> Option<u16> {
 struct TrackerState {
     workloads: HashMap<String, TrackedWorkload>,
     waiters: HashMap<String, Vec<oneshot::Sender<TrackedWorkload>>>,
+    /// Node a `ManageWorkload` for each workload id was dispatched to; only that node may
+    /// report status for it.
+    expected_nodes: HashMap<String, String>,
 }
 
 /// Tracks workloads across all connected runner nodes.
@@ -92,6 +128,11 @@ impl NodeWorkloadTracker {
 
     /// Records a [`ClientFrame::WorkloadStatus`] update from `node_id` and
     /// notifies any callers awaiting a status transition for `workload_id`.
+    ///
+    /// Returns `None` (and changes nothing) when the update is not acceptable: the workload was
+    /// requested from, or is already tracked on, a different node, or it is tracked for a
+    /// different workspace. A node can therefore never overwrite, remove or wake waiters for
+    /// another node's workloads.
     #[allow(clippy::too_many_arguments)]
     pub fn record_status(
         &self,
@@ -102,7 +143,7 @@ impl NodeWorkloadTracker {
         state: WorkloadState,
         endpoints: BTreeMap<String, String>,
         message: Option<String>,
-    ) -> TrackedWorkload {
+    ) -> Option<TrackedWorkload> {
         let entry = TrackedWorkload {
             workload_id: workload_id.clone(),
             node_id: node_id.to_owned(),
@@ -115,9 +156,28 @@ impl NodeWorkloadTracker {
         };
         let waiters = {
             let mut guard = self.lock();
+            if guard
+                .expected_nodes
+                .get(&workload_id)
+                .is_some_and(|expected| expected != node_id)
+            {
+                return None;
+            }
+            if guard
+                .workloads
+                .get(&workload_id)
+                .is_some_and(|cur| cur.node_id != node_id || cur.workspace_id != workspace_id)
+            {
+                return None;
+            }
             if matches!(state, WorkloadState::Stopped) {
                 guard.workloads.remove(&workload_id);
+                guard.expected_nodes.remove(&workload_id);
             } else {
+                // Unsolicited first report: this node now owns the id.
+                guard
+                    .expected_nodes
+                    .insert(workload_id.clone(), node_id.to_owned());
                 guard.workloads.insert(workload_id.clone(), entry.clone());
             }
             guard.waiters.remove(&workload_id).unwrap_or_default()
@@ -125,7 +185,7 @@ impl NodeWorkloadTracker {
         for tx in waiters {
             let _ = tx.send(entry.clone());
         }
-        entry
+        Some(entry)
     }
 
     #[must_use]
@@ -158,6 +218,17 @@ impl NodeWorkloadTracker {
         {
             let mut guard = self.lock();
             guard
+                .expected_nodes
+                .insert(workload_id.clone(), node_id.to_owned());
+            // A stale entry another node squatted on or left behind must not satisfy this request.
+            if guard
+                .workloads
+                .get(&workload_id)
+                .is_some_and(|cur| cur.node_id != node_id)
+            {
+                guard.workloads.remove(&workload_id);
+            }
+            guard
                 .waiters
                 .entry(workload_id.clone())
                 .or_default()
@@ -185,6 +256,7 @@ impl NodeWorkloadTracker {
         let mut wakeups = Vec::new();
         {
             let mut guard = self.lock();
+            guard.expected_nodes.retain(|_, n| n != node_id);
             let keys: Vec<String> = guard
                 .workloads
                 .iter()
@@ -229,5 +301,80 @@ mod tests {
             updated_at: Utc::now(),
         };
         assert_eq!(wl.primary_port(), Some(4321));
+    }
+
+    fn wl(ports: &[(&str, &str)]) -> BTreeMap<String, String> {
+        ports
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn workload_status_only_accepted_from_owning_node() {
+        let t = NodeWorkloadTracker::default();
+        let ws = Uuid::now_v7();
+        let rec = |node: &str, ws, state| {
+            t.record_status(
+                node,
+                ws,
+                "pg-1".into(),
+                WorkloadKind::Playground,
+                state,
+                wl(&[("http", "127.0.0.1:4000")]),
+                None,
+            )
+        };
+        assert!(rec("node-a", ws, WorkloadState::Running).is_some());
+        // Another node can neither overwrite nor stop it.
+        assert!(rec("node-b", ws, WorkloadState::Running).is_none());
+        assert!(rec("node-b", ws, WorkloadState::Stopped).is_none());
+        assert_eq!(t.get("pg-1").unwrap().node_id, "node-a");
+        // A different workspace claim from the same node is refused too.
+        assert!(rec("node-a", Uuid::now_v7(), WorkloadState::Running).is_none());
+        assert!(rec("node-a", ws, WorkloadState::Stopped).is_some());
+        assert!(t.get("pg-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn workload_requested_from_node_ignores_other_nodes_status() {
+        let t = NodeWorkloadTracker::default();
+        let ws = Uuid::now_v7();
+        {
+            let mut g = t.lock();
+            g.expected_nodes.insert("pg-2".into(), "node-a".into());
+        }
+        assert!(
+            t.record_status(
+                "node-evil",
+                ws,
+                "pg-2".into(),
+                WorkloadKind::Playground,
+                WorkloadState::Running,
+                wl(&[("http", "127.0.0.1:1")]),
+                None,
+            )
+            .is_none()
+        );
+        assert!(t.get("pg-2").is_none());
+        assert!(
+            t.record_status(
+                "node-a",
+                ws,
+                "pg-2".into(),
+                WorkloadKind::Playground,
+                WorkloadState::Running,
+                wl(&[("http", "127.0.0.1:2"), ("vnc", "127.0.0.1:3")]),
+                None,
+            )
+            .is_some()
+        );
+        let tracked = t.get("pg-2").unwrap();
+        assert!(tracked.advertises_port(3));
+        assert!(!tracked.advertises_port(22));
+        assert_eq!(tracked.select_port(Some(3)), Some(3));
+        assert_eq!(tracked.select_port(Some(22)), None);
+        assert_eq!(tracked.select_port(None), Some(2));
+        assert_eq!(tracked.advertised_ports(), vec![2, 3]);
     }
 }

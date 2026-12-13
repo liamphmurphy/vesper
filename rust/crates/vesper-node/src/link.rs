@@ -583,8 +583,13 @@ impl TurnBatchBuffer {
     }
 }
 
+/// Frames buffered per tunnel between the link loop and the tunnel's TCP writer.
+const TUNNEL_INBOUND_CAPACITY: usize = 256;
+/// Unsent `TunnelBinary` chunks a single tunnel's TCP reader may have queued towards the link.
+const TUNNEL_OUTBOUND_CHUNKS: usize = 64;
+
 struct ActiveTunnelHandle {
-    inbound_tx: mpsc::UnboundedSender<(TunnelDataHeader, Bytes)>,
+    inbound_tx: mpsc::Sender<(TunnelDataHeader, Bytes)>,
     cancel: CancellationToken,
 }
 
@@ -611,7 +616,9 @@ enum InternalMsg {
     NodeJobResult(NodeJobResult),
     WorkloadStatus(ClientFrame),
     TunnelText(ClientFrame),
-    TunnelBinary(Vec<u8>),
+    /// A tunnel data frame; the permit (if any) is released once the frame is written to the
+    /// WebSocket, bounding how much a single tunnel can queue.
+    TunnelBinary(Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>),
     TunnelClosed {
         tunnel_id: String,
     },
@@ -1088,8 +1095,24 @@ impl NodeLinkClient {
                             Some(Ok(Message::Binary(bin))) => {
                                 match decode_tunnel_binary_frame(&bin) {
                                     Ok((hdr, payload)) => {
-                                        if let Some(tun) = tunnels.get(&hdr.tunnel_id) {
-                                            let _ = tun.inbound_tx.send((hdr, payload));
+                                        // Never await a per-tunnel send here: a stalled local
+                                        // TCP peer must not block heartbeats or other tunnels.
+                                        // On overflow the tunnel is closed instead.
+                                        let tunnel_id = hdr.tunnel_id.clone();
+                                        if dispatch_tunnel_inbound(&tunnels, hdr, payload)
+                                            == TunnelDispatch::Overflow
+                                        {
+                                            if let Some(tun) = tunnels.remove(&tunnel_id) {
+                                                tun.cancel.cancel();
+                                            }
+                                            send_client_frame(
+                                                &mut ws_write,
+                                                &ClientFrame::TunnelClose(TunnelClose {
+                                                    tunnel_id,
+                                                    reason: Some("inbound_overflow".into()),
+                                                }),
+                                            )
+                                            .await?;
                                         }
                                     }
                                     Err(err) => {
@@ -1245,7 +1268,8 @@ impl NodeLinkClient {
                 Ok(())
             }
             ServerFrame::TunnelOpen(open) => {
-                spawn_reverse_loopback_tunnel(open, tunnels, internal_tx, ws_write).await
+                spawn_reverse_loopback_tunnel(open, &self.workloads, tunnels, internal_tx, ws_write)
+                    .await
             }
             ServerFrame::TunnelClose(close) => {
                 if let Some(tun) = tunnels.remove(&close.tunnel_id) {
@@ -1590,7 +1614,7 @@ fn drain_offline_internal_msgs(
                 state.pending_settlements.push_back(frame);
             }
             InternalMsg::TunnelText(_)
-            | InternalMsg::TunnelBinary(_)
+            | InternalMsg::TunnelBinary(..)
             | InternalMsg::TunnelClosed { .. } => {}
         }
     }
@@ -1646,7 +1670,7 @@ where
         }
         InternalMsg::WorkloadStatus(frame) => send_client_frame(ws_write, &frame).await,
         InternalMsg::TunnelText(frame) => send_client_frame(ws_write, &frame).await,
-        InternalMsg::TunnelBinary(bytes) => {
+        InternalMsg::TunnelBinary(bytes, _permit) => {
             ws_write.send(Message::Binary(Bytes::from(bytes))).await?;
             Ok(())
         }
@@ -1680,8 +1704,78 @@ where
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TunnelDispatch {
+    Delivered,
+    Unknown,
+    Overflow,
+}
+
+/// Hands an inbound frame to its tunnel's bounded queue without waiting.
+fn dispatch_tunnel_inbound(
+    tunnels: &BTreeMap<String, ActiveTunnelHandle>,
+    hdr: TunnelDataHeader,
+    payload: Bytes,
+) -> TunnelDispatch {
+    let Some(tun) = tunnels.get(&hdr.tunnel_id) else {
+        return TunnelDispatch::Unknown;
+    };
+    match tun.inbound_tx.try_send((hdr, payload)) {
+        Ok(()) => TunnelDispatch::Delivered,
+        Err(mpsc::error::TrySendError::Full(_)) => TunnelDispatch::Overflow,
+        Err(mpsc::error::TrySendError::Closed(_)) => TunnelDispatch::Unknown,
+    }
+}
+
+fn endpoint_port(endpoint: &str) -> Option<u16> {
+    let trimmed = endpoint.trim();
+    let no_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let host_port = no_scheme.split('/').next().unwrap_or(no_scheme);
+    host_port.rsplit(':').next()?.parse().ok()
+}
+
+/// Defence in depth for `TunnelOpen`: when the target workload is one this node manages, the
+/// port must be one of its registered endpoints and the workload must be running. Workloads the
+/// registry does not know (started outside `ManageWorkload`) fall back to the loopback check.
+fn tunnel_target_allowed(registry: &WorkloadRegistry, open: &TunnelOpen) -> Result<(), String> {
+    let Some(wid) = open.workload_id.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+    let entry = [
+        wid.to_owned(),
+        format!("playground:{wid}"),
+        format!("desktop:{wid}"),
+        format!("customapp:{wid}"),
+    ]
+    .iter()
+    .find_map(|id| registry.get(id));
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    if !matches!(
+        entry.state,
+        WorkloadState::Starting | WorkloadState::Running
+    ) {
+        return Err(format!("workload {wid} is not running"));
+    }
+    let allowed = entry
+        .endpoints
+        .values()
+        .any(|ep| endpoint_port(ep) == Some(open.target_port))
+        || entry.endpoints.contains_key(&open.target_port.to_string());
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!(
+            "port {} is not an endpoint of workload {wid}",
+            open.target_port
+        ))
+    }
+}
+
 async fn spawn_reverse_loopback_tunnel<S>(
     open: TunnelOpen,
+    registry: &WorkloadRegistry,
     tunnels: &mut BTreeMap<String, ActiveTunnelHandle>,
     internal_tx: &mpsc::UnboundedSender<InternalMsg>,
     ws_write: &mut S,
@@ -1690,14 +1784,21 @@ where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
     let tunnel_id = open.tunnel_id.clone();
-    if !is_loopback_target_host(&open.target_host) || open.target_port == 0 {
+    let refusal = if !is_loopback_target_host(&open.target_host) || open.target_port == 0 {
+        Some(format!(
+            "refused non-loopback or invalid tunnel target {}:{}",
+            open.target_host, open.target_port
+        ))
+    } else if tunnels.contains_key(&tunnel_id) {
+        Some(format!("tunnel id {tunnel_id:?} is already open"))
+    } else {
+        tunnel_target_allowed(registry, &open).err()
+    };
+    if let Some(error) = refusal {
         let reject = ClientFrame::TunnelOpenAck {
             tunnel_id,
             accepted: false,
-            error: Some(format!(
-                "refused non-loopback or invalid tunnel target {}:{}",
-                open.target_host, open.target_port
-            )),
+            error: Some(error),
         };
         return send_client_frame(ws_write, &reject).await;
     }
@@ -1708,90 +1809,121 @@ where
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
-    let connect_res = tokio::time::timeout(
-        Duration::from_secs(5),
-        TcpStream::connect((clean_host.as_str(), open.target_port)),
-    )
-    .await;
+    let target_port = open.target_port;
 
-    let stream = match connect_res {
-        Ok(Ok(s)) => s,
-        Ok(Err(err)) => {
-            let ack = ClientFrame::TunnelOpenAck {
-                tunnel_id,
-                accepted: false,
-                error: Some(err.to_string()),
-            };
-            return send_client_frame(ws_write, &ack).await;
-        }
-        Err(_) => {
-            let ack = ClientFrame::TunnelOpenAck {
-                tunnel_id,
-                accepted: false,
-                error: Some("loopback TCP connect timed out".to_string()),
-            };
-            return send_client_frame(ws_write, &ack).await;
-        }
-    };
-
-    let ack = ClientFrame::TunnelOpenAck {
-        tunnel_id: tunnel_id.clone(),
-        accepted: true,
-        error: None,
-    };
-    send_client_frame(ws_write, &ack).await?;
-
-    let (mut tcp_read, mut tcp_write) = stream.into_split();
-    let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel::<(TunnelDataHeader, Bytes)>();
+    let (inbound_tx, mut inbound_rx) =
+        mpsc::channel::<(TunnelDataHeader, Bytes)>(TUNNEL_INBOUND_CAPACITY);
     let cancel = CancellationToken::new();
-
-    if let Some(prev) = tunnels.insert(
+    tunnels.insert(
         tunnel_id.clone(),
         ActiveTunnelHandle {
             inbound_tx,
             cancel: cancel.clone(),
         },
-    ) {
-        prev.cancel.cancel();
-    }
+    );
 
-    let cancel_writer = cancel.clone();
+    // The connect (up to 5s) runs in the tunnel's own task so it never stalls the link loop.
+    let tx_reader = internal_tx.clone();
     tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                () = cancel_writer.cancelled() => {
-                    let _ = tcp_write.shutdown().await;
-                    break;
-                }
-                maybe_chunk = inbound_rx.recv() => {
-                    match maybe_chunk {
-                        Some((hdr, bytes)) => {
+        let connect_res = tokio::select! {
+            () = cancel.cancelled() => None,
+            res = tokio::time::timeout(
+                Duration::from_secs(5),
+                TcpStream::connect((clean_host.as_str(), target_port)),
+            ) => Some(res),
+        };
+        let stream = match connect_res {
+            None => {
+                let _ = tx_reader.send(InternalMsg::TunnelClosed { tunnel_id });
+                return;
+            }
+            Some(Ok(Ok(s))) => s,
+            Some(Ok(Err(err))) => {
+                let _ = tx_reader.send(InternalMsg::TunnelText(ClientFrame::TunnelOpenAck {
+                    tunnel_id: tunnel_id.clone(),
+                    accepted: false,
+                    error: Some(err.to_string()),
+                }));
+                let _ = tx_reader.send(InternalMsg::TunnelClosed { tunnel_id });
+                return;
+            }
+            Some(Err(_)) => {
+                let _ = tx_reader.send(InternalMsg::TunnelText(ClientFrame::TunnelOpenAck {
+                    tunnel_id: tunnel_id.clone(),
+                    accepted: false,
+                    error: Some("loopback TCP connect timed out".to_string()),
+                }));
+                let _ = tx_reader.send(InternalMsg::TunnelClosed { tunnel_id });
+                return;
+            }
+        };
+
+        // Same channel as the data frames below, so the ack always precedes them.
+        let _ = tx_reader.send(InternalMsg::TunnelText(ClientFrame::TunnelOpenAck {
+            tunnel_id: tunnel_id.clone(),
+            accepted: true,
+            error: None,
+        }));
+
+        let (mut tcp_read, mut tcp_write) = stream.into_split();
+
+        let cancel_writer = cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = cancel_writer.cancelled() => {
+                        // Flush what the control plane already sent before shutting down.
+                        while let Ok((hdr, bytes)) = inbound_rx.try_recv() {
                             if !bytes.is_empty() && tcp_write.write_all(&bytes).await.is_err() {
                                 break;
                             }
-                            let _ = tcp_write.flush().await;
                             if hdr.eof {
+                                break;
+                            }
+                        }
+                        let _ = tcp_write.shutdown().await;
+                        break;
+                    }
+                    maybe_chunk = inbound_rx.recv() => {
+                        match maybe_chunk {
+                            Some((hdr, bytes)) => {
+                                if !bytes.is_empty() && tcp_write.write_all(&bytes).await.is_err() {
+                                    break;
+                                }
+                                let _ = tcp_write.flush().await;
+                                if hdr.eof {
+                                    let _ = tcp_write.shutdown().await;
+                                    break;
+                                }
+                            }
+                            None => {
                                 let _ = tcp_write.shutdown().await;
                                 break;
                             }
                         }
-                        None => {
-                            let _ = tcp_write.shutdown().await;
-                            break;
-                        }
                     }
                 }
             }
-        }
-    });
+        });
 
-    let tx_reader = internal_tx.clone();
-    tokio::spawn(async move {
-        let mut seq: u64 = 1;
+        let budget = Arc::new(tokio::sync::Semaphore::new(TUNNEL_OUTBOUND_CHUNKS));
+        // Control-plane frames for this tunnel start at 0 and node frames likewise.
+        let mut seq: u64 = 0;
         let mut buf = vec![0u8; 32 * 1024];
         let mut close_reason = "eof".to_string();
 
         loop {
+            // Backpressure: wait for a free slot before reading more from the TCP peer.
+            let permit = tokio::select! {
+                () = cancel.cancelled() => {
+                    close_reason = "cancelled".to_string();
+                    break;
+                }
+                p = Arc::clone(&budget).acquire_owned() => match p {
+                    Ok(p) => p,
+                    Err(_) => break,
+                },
+            };
             tokio::select! {
                 () = cancel.cancelled() => {
                     close_reason = "cancelled".to_string();
@@ -1807,7 +1939,7 @@ where
                                 eof: true,
                             };
                             if let Ok(bin) = encode_tunnel_binary_frame(&hdr, &[]) {
-                                let _ = tx_reader.send(InternalMsg::TunnelBinary(bin));
+                                let _ = tx_reader.send(InternalMsg::TunnelBinary(bin, Some(permit)));
                             }
                             break;
                         }
@@ -1821,7 +1953,7 @@ where
                             };
                             seq = seq.saturating_add(1);
                             if let Ok(bin) = encode_tunnel_binary_frame(&hdr, &buf[..n]) {
-                                let _ = tx_reader.send(InternalMsg::TunnelBinary(bin));
+                                let _ = tx_reader.send(InternalMsg::TunnelBinary(bin, Some(permit)));
                             }
                         }
                         Err(err) => {
@@ -1843,4 +1975,83 @@ where
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
+
+    fn open(workload_id: Option<&str>, port: u16) -> TunnelOpen {
+        TunnelOpen {
+            tunnel_id: "t1".into(),
+            workload_id: workload_id.map(ToOwned::to_owned),
+            run_id: None,
+            protocol: vesper_proto::runner_node::TunnelProtocol::Tcp,
+            target_host: "127.0.0.1".into(),
+            target_port: port,
+            path: None,
+        }
+    }
+
+    fn spec(id: &str, ports: Vec<u16>) -> WorkloadSpec {
+        WorkloadSpec {
+            workload_id: id.into(),
+            workspace_id: "ws".into(),
+            kind: vesper_proto::runner_node::WorkloadKind::DesktopVm,
+            run_id: None,
+            config: serde_json::json!({}),
+            env: BTreeMap::new(),
+            exposed_ports: ports,
+        }
+    }
+
+    #[test]
+    fn tunnel_target_limited_to_registered_workload_ports() {
+        let reg = WorkloadRegistry::new();
+        reg.handle_manage_workload(WorkloadAction::Start, spec("desktop:d1", vec![5900]));
+
+        assert!(tunnel_target_allowed(&reg, &open(Some("desktop:d1"), 5900)).is_ok());
+        // Bare id resolves through the `desktop:` prefix too.
+        assert!(tunnel_target_allowed(&reg, &open(Some("d1"), 5900)).is_ok());
+        assert!(tunnel_target_allowed(&reg, &open(Some("desktop:d1"), 22)).is_err());
+        // Workloads the registry doesn't manage keep the plain loopback rule.
+        assert!(tunnel_target_allowed(&reg, &open(Some("unmanaged"), 22)).is_ok());
+        assert!(tunnel_target_allowed(&reg, &open(None, 22)).is_ok());
+
+        reg.handle_manage_workload(WorkloadAction::Stop, spec("desktop:d1", vec![]));
+        assert!(tunnel_target_allowed(&reg, &open(Some("desktop:d1"), 5900)).is_err());
+    }
+
+    #[tokio::test]
+    async fn tunnel_inbound_overflow_is_reported_not_awaited() {
+        let (tx, _rx) = mpsc::channel(2);
+        let mut tunnels = BTreeMap::new();
+        tunnels.insert(
+            "t1".to_string(),
+            ActiveTunnelHandle {
+                inbound_tx: tx,
+                cancel: CancellationToken::new(),
+            },
+        );
+        let hdr = |seq| TunnelDataHeader {
+            tunnel_id: "t1".into(),
+            seq,
+            byte_len: 1,
+            eof: false,
+        };
+        let d = |seq| dispatch_tunnel_inbound(&tunnels, hdr(seq), Bytes::from_static(b"x"));
+        assert_eq!(d(0), TunnelDispatch::Delivered);
+        assert_eq!(d(1), TunnelDispatch::Delivered);
+        assert_eq!(d(2), TunnelDispatch::Overflow);
+        let other = TunnelDataHeader {
+            tunnel_id: "nope".into(),
+            seq: 0,
+            byte_len: 0,
+            eof: false,
+        };
+        assert_eq!(
+            dispatch_tunnel_inbound(&tunnels, other, Bytes::new()),
+            TunnelDispatch::Unknown
+        );
+    }
 }

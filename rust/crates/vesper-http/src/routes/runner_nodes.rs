@@ -776,7 +776,10 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
                     }
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Binary(bytes))) => {
-                        if let Err(err) = state.node_tunnels.handle_inbound_data_async(&bytes).await {
+                        // Never await a per-tunnel send here: a slow tunnel consumer must not stall
+                        // heartbeats, turn events or other tunnels on this node link. A full
+                        // queue closes just that tunnel.
+                        if let Err(err) = state.node_tunnels.handle_inbound_data(&node_id, &bytes) {
                             tracing::debug!(
                                 node_id = %node_id,
                                 len = bytes.len(),
@@ -1188,11 +1191,18 @@ async fn handle_node_text_frame(
             endpoints,
             message,
         } => {
-            let workspace_id = state
+            let Some(workspace_id) = state
                 .node_leases
                 .connected_node(authed_node_id)
                 .map(|n| n.workspace_id)
-                .unwrap_or_else(Uuid::nil);
+            else {
+                tracing::warn!(
+                    node_id = %authed_node_id,
+                    %workload_id,
+                    "dropping workload status from node with unresolved workspace"
+                );
+                return true;
+            };
             tracing::debug!(
                 node_id = %authed_node_id,
                 %workload_id,
@@ -1200,15 +1210,25 @@ async fn handle_node_text_frame(
                 ?wl_state,
                 "runner node workload status"
             );
-            state.node_workloads.record_status(
-                authed_node_id,
-                workspace_id,
-                workload_id,
-                kind,
-                wl_state,
-                endpoints,
-                message,
-            );
+            if state
+                .node_workloads
+                .record_status(
+                    authed_node_id,
+                    workspace_id,
+                    workload_id.clone(),
+                    kind,
+                    wl_state,
+                    endpoints,
+                    message,
+                )
+                .is_none()
+            {
+                tracing::warn!(
+                    node_id = %authed_node_id,
+                    %workload_id,
+                    "ignored workload status for a workload owned by another node/workspace"
+                );
+            }
             true
         }
         ClientFrame::TunnelOpenAck {
@@ -1218,11 +1238,11 @@ async fn handle_node_text_frame(
         } => {
             let _ = state
                 .node_tunnels
-                .handle_open_ack(&tunnel_id, accepted, error);
+                .handle_open_ack(authed_node_id, &tunnel_id, accepted, error);
             true
         }
         ClientFrame::TunnelClose(close) => {
-            let _ = state.node_tunnels.handle_close(close);
+            let _ = state.node_tunnels.handle_close(authed_node_id, close);
             true
         }
         ClientFrame::TurnJobEvent(ev) => {
