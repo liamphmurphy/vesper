@@ -367,44 +367,100 @@ fn run_blob_quota_bytes() -> u64 {
         .unwrap_or(DEFAULT_RUN_BLOB_QUOTA_BYTES)
 }
 
-/// Bytes each run has stored under `runs/{run}/` through this process,
-/// with in-flight uploads reserved up front so parallel PUTs can't overshoot
-/// the quota together. Kept in memory (a restart starts every run at zero):
-/// it is a guard against filling the disk, and listing the bucket on every
+/// Bytes each run has stored under `runs/{run}/` through this process, plus
+/// the keys being written right now. Uploads reserve quota up front so
+/// parallel PUTs can't overshoot it together, and one key is written by one
+/// request at a time so concurrent overwrites can't each subtract the same
+/// replaced object. Kept in memory (a restart starts every run at zero): it
+/// is a guard against filling the disk, and listing the bucket on every
 /// upload would cost as much as the whole install's history.
-fn run_quota_ledger() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
-    static LEDGER: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+#[derive(Default)]
+struct RunQuotaLedger {
+    used: std::collections::HashMap<String, u64>,
+    writing: std::collections::HashSet<String>,
+}
+
+fn run_quota_ledger() -> std::sync::MutexGuard<'static, RunQuotaLedger> {
+    static LEDGER: std::sync::OnceLock<std::sync::Mutex<RunQuotaLedger>> =
         std::sync::OnceLock::new();
-    LEDGER.get_or_init(Default::default)
+    LEDGER
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Reserves up to `MAX_PUT_BLOB_BYTES` of `run`'s remaining quota for an
-/// upload replacing an object of `replaced` bytes. Returns the reservation
-/// (0 when the quota is used up).
-fn reserve_run_quota(run: &str, replaced: u64) -> u64 {
-    let mut ledger = run_quota_ledger()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let used = ledger.entry(run.to_owned()).or_insert(0);
-    let remaining = run_blob_quota_bytes()
-        .saturating_add(replaced)
-        .saturating_sub(*used);
-    let reserve = MAX_PUT_BLOB_BYTES.min(remaining);
-    *used = used.saturating_add(reserve);
-    reserve
+/// Exclusive write access to one key, holding its run's quota reservation.
+/// Dropped without [`KeyWrite::settle`] (an error, or the client going away
+/// mid-upload and axum dropping the handler) it releases the reservation and
+/// leaves the run's usage as it was.
+struct KeyWrite {
+    run: String,
+    key: String,
+    reserved: u64,
+    stored: u64,
+    replaced: u64,
 }
 
-/// Settles a reservation: `stored` bytes now replace `replaced` ones (both
-/// 0 when the upload failed).
-fn settle_run_quota(run: &str, reserved: u64, stored: u64, replaced: u64) {
-    let mut ledger = run_quota_ledger()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let used = ledger.entry(run.to_owned()).or_insert(0);
-    *used = used
-        .saturating_sub(reserved)
-        .saturating_add(stored)
-        .saturating_sub(replaced);
+impl KeyWrite {
+    /// `None` while another request is writing or deleting `bucket/key`.
+    fn acquire(run: &str, bucket: &str, key: &str) -> Option<Self> {
+        let key = format!("{bucket}/{}", key.trim_start_matches('/'));
+        run_quota_ledger()
+            .writing
+            .insert(key.clone())
+            .then(|| Self {
+                run: run.to_owned(),
+                key,
+                reserved: 0,
+                stored: 0,
+                replaced: 0,
+            })
+    }
+
+    /// Reserves up to `MAX_PUT_BLOB_BYTES` of the run's remaining quota for
+    /// an upload replacing an object of `replaced` bytes. Returns the
+    /// reservation (0 when the quota is used up).
+    fn reserve(&mut self, replaced: u64) -> u64 {
+        let mut ledger = run_quota_ledger();
+        let used = ledger.used.entry(self.run.clone()).or_insert(0);
+        let remaining = run_blob_quota_bytes()
+            .saturating_add(replaced)
+            .saturating_sub(*used);
+        let reserve = MAX_PUT_BLOB_BYTES.min(remaining);
+        *used = used.saturating_add(reserve);
+        self.reserved = reserve;
+        reserve
+    }
+
+    /// Records that `stored` bytes now replace `replaced` ones; applied when
+    /// the guard drops.
+    fn settle(&mut self, stored: u64, replaced: u64) {
+        self.stored = stored;
+        self.replaced = replaced;
+    }
+}
+
+impl Drop for KeyWrite {
+    fn drop(&mut self) {
+        let mut ledger = run_quota_ledger();
+        ledger.writing.remove(&self.key);
+        if self.run.is_empty() {
+            return;
+        }
+        let used = ledger.used.entry(self.run.clone()).or_insert(0);
+        *used = used
+            .saturating_sub(self.reserved)
+            .saturating_add(self.stored)
+            .saturating_sub(self.replaced);
+    }
+}
+
+fn key_busy() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        ErrorCode::Conflict,
+        "another request is writing this key",
+    )
 }
 
 /// Size of the object at `key`, or 0 when there is none.
@@ -799,9 +855,9 @@ async fn handle_put_blob(
     let run = run_hint_from_key(q.key.trim_start_matches('/'))
         .unwrap_or_default()
         .to_owned();
+    let mut write = KeyWrite::acquire(&run, &target, &q.key).ok_or_else(key_busy)?;
     let replaced = existing_object_size(&state, &target, &q.key).await;
-    let max_bytes = reserve_run_quota(&run, replaced);
-    let remaining = max_bytes;
+    let max_bytes = write.reserve(replaced);
     let quota_err = || {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -809,29 +865,21 @@ async fn handle_put_blob(
             "run blob quota exceeded",
         )
     };
-    if remaining == 0 {
-        settle_run_quota(&run, max_bytes, 0, 0);
+    if max_bytes == 0 {
         return Err(quota_err());
     }
 
     let reader = BodyStreamReader::new(body);
-    let put = state
+    let info = state
         .blobs
         .put_verified(&target, &q.key, &sha, reader, max_bytes, &content_type)
-        .await;
-    let info = match put {
-        Ok(info) => {
-            settle_run_quota(&run, max_bytes, info.size, replaced);
-            info
-        }
-        Err(e) => {
-            settle_run_quota(&run, max_bytes, 0, 0);
-            return Err(match e {
-                BlobError::Invalid(ref m) if m.contains("body exceeds max") => quota_err(),
-                e => map_blob_error("put verified blob", e),
-            });
-        }
-    };
+        .await
+        .map_err(|e| match e {
+            BlobError::Invalid(ref m) if m.contains("body exceeds max") => quota_err(),
+            e => map_blob_error("put verified blob", e),
+        })?;
+    write.settle(info.size, replaced);
+    drop(write);
     record_upload_grant(&state, &caller, &q.key, &info.sha256).await?;
     Ok(json_response(StatusCode::CREATED, &CasBlobDto::from(info)))
 }
@@ -851,15 +899,16 @@ async fn handle_delete_blob(
         ));
     }
     ensure_key_writable(&state, &caller, &target, &q.key).await?;
+    let run = run_hint_from_key(q.key.trim_start_matches('/')).unwrap_or_default();
+    let mut write = KeyWrite::acquire(run, &target, &q.key).ok_or_else(key_busy)?;
     let removed = existing_object_size(&state, &target, &q.key).await;
     state
         .blobs
         .delete(&target, &q.key)
         .await
         .map_err(|e| map_blob_error("delete blob", e))?;
-    if let Some(run) = run_hint_from_key(q.key.trim_start_matches('/')) {
-        settle_run_quota(run, 0, 0, removed);
-    }
+    write.settle(0, removed);
+    drop(write);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -2097,6 +2146,30 @@ mod tests {
         assert_eq!(transcript_seq("/runs/r/turn-12.jsonl"), Some(12));
         assert_eq!(transcript_seq("runs/r/notes.txt"), None);
         assert_eq!(transcript_seq("runs/r/turn-x.jsonl"), None);
+    }
+
+    #[test]
+    fn key_write_is_exclusive_and_releases_its_reservation_on_drop() {
+        let run = "run-keywrite-test";
+        let used = || run_quota_ledger().used.get(run).copied().unwrap_or(0);
+        let mut w = KeyWrite::acquire(run, "run-logs", "runs/r/a.jsonl").expect("free key");
+        assert!(KeyWrite::acquire(run, "run-logs", "/runs/r/a.jsonl").is_none());
+        assert!(w.reserve(0) > 0);
+        assert!(used() > 0);
+        // Dropped unsettled (an error or an aborted upload): nothing stays.
+        drop(w);
+        assert_eq!(used(), 0);
+        let mut w = KeyWrite::acquire(run, "run-logs", "runs/r/a.jsonl").expect("released");
+        w.reserve(0);
+        w.settle(10, 0);
+        drop(w);
+        assert_eq!(used(), 10);
+        // An overwrite replaces the old size once.
+        let mut w = KeyWrite::acquire(run, "run-logs", "runs/r/a.jsonl").expect("released");
+        w.reserve(10);
+        w.settle(4, 10);
+        drop(w);
+        assert_eq!(used(), 4);
     }
 
     #[test]

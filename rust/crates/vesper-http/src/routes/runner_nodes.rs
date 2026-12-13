@@ -2725,6 +2725,27 @@ async fn persist_turn_completion(
             return Ok(());
         }
     }
+    // Claim the settlement atomically: the check above is a plain read, and
+    // the expiry sweep (`requeue_interrupted`) could flip the turn back to
+    // pending before `finish_turn` marks it done, so it would both settle
+    // and run again. Pushing the execution deadline out under the same
+    // conditions keeps the sweep off the turn while it settles; no row means
+    // it changed in between.
+    let claimed = sqlx::query(
+        "UPDATE run_turns \
+         SET execution_expires_at = greatest(coalesce(execution_expires_at, now()), now() + interval '10 minutes') \
+         WHERE id = $1 AND status = 'running' \
+           AND (leased_node_id IS NULL OR leased_node_id = $2)",
+    )
+    .bind(tid)
+    .bind(&settled.node_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if claimed == 0 {
+        tracing::info!(turn = %tid, node = %settled.node_id, "node turn changed before it settled; ignoring the completion");
+        return Ok(());
+    }
     let turn_uuid = Some(tid);
 
     let usage_json = serde_json::to_value(&settled.usage).unwrap_or_else(|_| json!({}));
