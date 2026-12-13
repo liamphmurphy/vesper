@@ -28,11 +28,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_proto::runner_node::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats, NodeJobEvent,
-    NodeJobRequest, NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
-    RUNNER_NODE_WS_PATH, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem,
-    TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec,
-    WorkloadState,
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NODE_FEATURE_TURN_COMPLETE_ACK,
+    NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest, NodeJobResult, NodePowerState,
+    PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, RunningLease, ServerFrame,
+    TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent, TurnJobKind,
+    TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -523,11 +523,23 @@ struct ActiveTurnHandle {
     steer_tx: mpsc::UnboundedSender<String>,
 }
 
+/// Most unacknowledged `TurnEvents` batches kept per turn; past it the
+/// oldest are dropped so a server that never acks cannot grow memory forever.
+const MAX_UNACKED_BATCHES_PER_TURN: usize = 2048;
+/// A batch the server keeps rejecting is retired after this many rejections.
+const MAX_BATCH_REJECTIONS: u32 = 5;
+/// Most turns whose completion may wait for a `TurnCompleteAck` at once.
+const MAX_UNACKED_COMPLETIONS: usize = 256;
+
 struct TurnBatchBuffer {
     next_batch_seq: u64,
     next_item_seq: u64,
     completed: bool,
     unacked_batches: BTreeMap<u64, ClientFrame>,
+    /// Rejections seen per unacked batch.
+    rejections: BTreeMap<u64, u32>,
+    /// Rejected batches to resend on the next heartbeat tick.
+    resend: std::collections::BTreeSet<u64>,
 }
 
 impl TurnBatchBuffer {
@@ -537,6 +549,24 @@ impl TurnBatchBuffer {
             next_item_seq: 1,
             completed: false,
             unacked_batches: BTreeMap::new(),
+            rejections: BTreeMap::new(),
+            resend: std::collections::BTreeSet::new(),
+        }
+    }
+
+    fn retire(&mut self, batch_seq: u64) {
+        self.unacked_batches.remove(&batch_seq);
+        self.rejections.remove(&batch_seq);
+        self.resend.remove(&batch_seq);
+    }
+
+    /// Points every buffered batch at `lease_id` (the server re-assigned the
+    /// turn under a new lease).
+    fn relabel(&mut self, lease_id: &str) {
+        for frame in self.unacked_batches.values_mut() {
+            if let ClientFrame::TurnEvents { lease_id: l, .. } = frame {
+                lease_id.clone_into(l);
+            }
         }
     }
 
@@ -569,13 +599,54 @@ impl TurnBatchBuffer {
             items,
         };
         self.unacked_batches.insert(batch_seq, frame.clone());
+        while self.unacked_batches.len() > MAX_UNACKED_BATCHES_PER_TURN {
+            if let Some((&oldest, _)) = self.unacked_batches.first_key_value() {
+                tracing::warn!(
+                    turn_id,
+                    batch_seq = oldest,
+                    "dropping unacked turn event batch"
+                );
+                self.retire(oldest);
+            }
+        }
         Some(frame)
     }
 
-    fn ack(&mut self, batch_seq: u64, accepted: bool) {
+    /// Applies a `TurnEventsAck`. A rejected batch is retired when its lease
+    /// is no longer the turn's (`lease_live` false), or after
+    /// [`MAX_BATCH_REJECTIONS`]; otherwise it is resent on the next heartbeat
+    /// (the server could not store it, or has not re-adopted the lease yet).
+    fn ack(&mut self, batch_seq: u64, accepted: bool, lease_live: impl Fn(&str) -> bool) {
         if accepted {
-            self.unacked_batches.remove(&batch_seq);
+            self.retire(batch_seq);
+            return;
         }
+        let Some(ClientFrame::TurnEvents { lease_id, .. }) = self.unacked_batches.get(&batch_seq)
+        else {
+            return;
+        };
+        if !lease_live(lease_id) {
+            self.retire(batch_seq);
+            return;
+        }
+        let count = self.rejections.entry(batch_seq).or_insert(0);
+        *count += 1;
+        if *count >= MAX_BATCH_REJECTIONS {
+            tracing::warn!(
+                batch_seq,
+                "server keeps rejecting a turn event batch; dropping it"
+            );
+            self.retire(batch_seq);
+        } else {
+            self.resend.insert(batch_seq);
+        }
+    }
+
+    fn take_resends(&mut self) -> Vec<ClientFrame> {
+        let seqs = std::mem::take(&mut self.resend);
+        seqs.iter()
+            .filter_map(|seq| self.unacked_batches.get(seq).cloned())
+            .collect()
     }
 
     fn can_retire(&self) -> bool {
@@ -624,11 +695,21 @@ enum InternalMsg {
     },
 }
 
+/// A turn's settlement frames (`TurnCheckpoint` + `TurnComplete`) kept until
+/// the server acknowledges them with `TurnCompleteAck`.
+struct UnackedCompletion {
+    lease_id: String,
+    frames: Vec<ClientFrame>,
+}
+
 struct SessionState {
     active_turns: BTreeMap<String, ActiveTurnHandle>,
     active_node_jobs: BTreeMap<String, ActiveNodeJobHandle>,
     turn_buffers: BTreeMap<String, TurnBatchBuffer>,
     pending_settlements: VecDeque<ClientFrame>,
+    /// Whether the current server advertised [`NODE_FEATURE_TURN_COMPLETE_ACK`].
+    server_acks_completions: bool,
+    unacked_completions: BTreeMap<String, UnackedCompletion>,
     admin_state: NodeAdminState,
     draining: bool,
     drained_tx: watch::Sender<bool>,
@@ -642,6 +723,8 @@ impl SessionState {
             active_node_jobs: BTreeMap::new(),
             turn_buffers: BTreeMap::new(),
             pending_settlements: VecDeque::new(),
+            server_acks_completions: false,
+            unacked_completions: BTreeMap::new(),
             admin_state: NodeAdminState::Active,
             draining: false,
             drained_tx,
@@ -657,17 +740,116 @@ impl SessionState {
         }
     }
 
+    /// The lease id the server currently knows `turn_id` by (it changes when
+    /// the server re-assigns a running turn), falling back to `fallback`.
+    fn current_lease_id(&self, turn_id: &str, fallback: &str) -> String {
+        self.active_turns
+            .get(turn_id)
+            .map_or_else(|| fallback.to_string(), |t| t.lease_id.clone())
+    }
+
+    /// Leases this node still holds: running turns plus settled turns whose
+    /// completion the server has not acknowledged yet.
+    fn running_leases(&self) -> Vec<RunningLease> {
+        let mut out: Vec<RunningLease> = self
+            .active_turns
+            .iter()
+            .map(|(turn_id, h)| RunningLease {
+                turn_id: turn_id.clone(),
+                lease_id: h.lease_id.clone(),
+            })
+            .collect();
+        out.extend(
+            self.unacked_completions
+                .iter()
+                .filter(|(turn_id, _)| !self.active_turns.contains_key(*turn_id))
+                .map(|(turn_id, c)| RunningLease {
+                    turn_id: turn_id.clone(),
+                    lease_id: c.lease_id.clone(),
+                }),
+        );
+        out
+    }
+
     fn enqueue_turn_event(
         &mut self,
         turn_id: &str,
         lease_id: &str,
         event: RunnerTurnEvent,
     ) -> Option<ClientFrame> {
+        let lease_id = self.current_lease_id(turn_id, lease_id);
         let buf = self
             .turn_buffers
             .entry(turn_id.to_string())
             .or_insert_with(TurnBatchBuffer::new);
-        buf.record_events(turn_id, lease_id, vec![event])
+        buf.record_events(turn_id, &lease_id, vec![event])
+    }
+
+    fn handle_turn_events_ack(&mut self, turn_id: &str, batch_seq: u64, accepted: bool) {
+        let live: Vec<String> = [
+            self.active_turns.get(turn_id).map(|t| t.lease_id.clone()),
+            self.unacked_completions
+                .get(turn_id)
+                .map(|c| c.lease_id.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(buf) = self.turn_buffers.get_mut(turn_id) {
+            buf.ack(batch_seq, accepted, |l| live.iter().any(|x| x == l));
+            if buf.can_retire() {
+                self.turn_buffers.remove(turn_id);
+            }
+        }
+    }
+
+    /// Batches the server rejected since the last tick, to resend.
+    fn take_batch_resends(&mut self) -> Vec<ClientFrame> {
+        self.turn_buffers
+            .values_mut()
+            .flat_map(TurnBatchBuffer::take_resends)
+            .collect()
+    }
+
+    /// Settlement frames still waiting for a `TurnCompleteAck`, in turn order.
+    fn unacked_completion_frames(&self) -> Vec<ClientFrame> {
+        self.unacked_completions
+            .values()
+            .flat_map(|c| c.frames.iter().cloned())
+            .collect()
+    }
+
+    /// Holds a sent settlement frame for re-delivery until acknowledged.
+    fn hold_for_ack(&mut self, frame: &ClientFrame) {
+        let (turn_id, lease_id) = match frame {
+            ClientFrame::TurnCheckpoint {
+                turn_id, lease_id, ..
+            }
+            | ClientFrame::TurnComplete {
+                turn_id, lease_id, ..
+            } => (turn_id, lease_id),
+            _ => return,
+        };
+        let entry = self
+            .unacked_completions
+            .entry(turn_id.clone())
+            .or_insert_with(|| UnackedCompletion {
+                lease_id: lease_id.clone(),
+                frames: Vec::new(),
+            });
+        if entry.lease_id != *lease_id {
+            entry.lease_id.clone_from(lease_id);
+            entry.frames.clear();
+        }
+        if !entry.frames.contains(frame) {
+            entry.frames.push(frame.clone());
+        }
+        while self.unacked_completions.len() > MAX_UNACKED_COMPLETIONS {
+            if let Some(oldest) = self.unacked_completions.keys().next().cloned() {
+                tracing::warn!(turn_id = %oldest, "dropping unacknowledged turn completion");
+                self.unacked_completions.remove(&oldest);
+            }
+        }
     }
 
     fn enqueue_turn_settlement(
@@ -677,6 +859,7 @@ impl SessionState {
         lease_id: String,
         result: Result<TurnSettlement, NodeError>,
     ) {
+        let lease_id = self.current_lease_id(&turn_id, &lease_id);
         if let Some(turn) = self.active_turns.remove(&turn_id) {
             turn.subagents_cancel.cancel();
         }
@@ -857,6 +1040,16 @@ impl NodeLinkClient {
         &self.ws_url
     }
 
+    /// Capabilities sent in `NodeHello`/`Heartbeat`: the configured ones plus
+    /// the protocol features this node implements.
+    fn advertised_capabilities(&self) -> Vec<String> {
+        let mut caps = self.config.capabilities.clone();
+        if !caps.iter().any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK) {
+            caps.push(NODE_FEATURE_TURN_COMPLETE_ACK.to_string());
+        }
+        caps
+    }
+
     fn effective_power_state(&self) -> NodePowerState {
         let has_env_override = std::env::var("RUNNER_POWER_STATE")
             .ok()
@@ -964,7 +1157,7 @@ impl NodeLinkClient {
             os: self.config.os.clone(),
             arch: self.config.arch.clone(),
             backends: self.config.backends.clone(),
-            capabilities: self.config.capabilities.clone(),
+            capabilities: self.advertised_capabilities(),
             slot_limit: self.config.slot_limit,
             active_slots,
             power_state: self.effective_power_state(),
@@ -973,6 +1166,7 @@ impl NodeLinkClient {
             disk_stats: self.config.disk_stats.clone(),
             version: self.config.version.clone(),
             pinned_chat_id: self.config.pinned_chat_id.clone(),
+            running_leases: state.running_leases(),
         };
         send_client_frame(&mut ws_write, &hello).await?;
 
@@ -1010,7 +1204,10 @@ impl NodeLinkClient {
                 heartbeat_interval_secs,
                 lease_ttl_secs: _,
                 server_time: _,
+                features,
             } => {
+                state.server_acks_completions =
+                    features.iter().any(|f| f == NODE_FEATURE_TURN_COMPLETE_ACK);
                 state.admin_state = admin_state;
                 if admin_state == NodeAdminState::Draining {
                     state.draining = true;
@@ -1023,8 +1220,11 @@ impl NodeLinkClient {
                 }
             }
             other => {
+                // Only the variant name: frames like `AssignTurn` or
+                // `NodeJobRequest` carry credentials.
                 return Err(NodeError::Protocol(format!(
-                    "expected ServerFrame::Welcome after NodeHello, got {other:?}"
+                    "expected ServerFrame::Welcome after NodeHello, got {}",
+                    other.kind_name()
                 )));
             }
         };
@@ -1047,6 +1247,20 @@ impl NodeLinkClient {
         }
         for frame in replay_frames {
             send_client_frame(&mut ws_write, &frame).await?;
+        }
+        for buf in state.turn_buffers.values_mut() {
+            buf.resend.clear();
+        }
+
+        // Re-deliver settlements the previous server session never
+        // acknowledged (their leases were reported in NodeHello, so the
+        // server can re-adopt and settle them). An older server that does not
+        // ack completions gets them once more and they are dropped.
+        for frame in state.unacked_completion_frames() {
+            send_client_frame(&mut ws_write, &frame).await?;
+        }
+        if !state.server_acks_completions {
+            state.unacked_completions.clear();
         }
 
         // Flush any TurnCheckpoint / TurnComplete / TurnJobResult settlements buffered while disconnected.
@@ -1072,6 +1286,9 @@ impl NodeLinkClient {
                     _ = heartbeat.tick() => {
                         let hb = self.build_heartbeat(state);
                         send_client_frame(&mut ws_write, &hb).await?;
+                        for frame in state.take_batch_resends() {
+                            send_client_frame(&mut ws_write, &frame).await?;
+                        }
                     }
                     maybe_internal = internal_rx.recv() => {
                         if let Some(msg) = maybe_internal {
@@ -1081,7 +1298,11 @@ impl NodeLinkClient {
                     maybe_ws = ws_read.next() => {
                         match maybe_ws {
                             Some(Ok(Message::Text(txt))) => {
-                                let frame: ServerFrame = serde_json::from_str(&txt)?;
+                                // A frame this node does not understand (a newer
+                                // server) is skipped, never fatal to the link.
+                                let Some(frame) = parse_server_frame(&txt) else {
+                                    continue;
+                                };
                                 self.handle_server_frame(
                                     frame,
                                     state,
@@ -1157,7 +1378,8 @@ impl NodeLinkClient {
             disk_stats: self.config.disk_stats.clone(),
             running_turn_ids,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
-            capabilities: self.config.capabilities.clone(),
+            capabilities: self.advertised_capabilities(),
+            running_leases: state.running_leases(),
         }
     }
 
@@ -1196,11 +1418,16 @@ impl NodeLinkClient {
                 batch_seq,
                 accepted,
             } => {
-                if let Some(buf) = state.turn_buffers.get_mut(&turn_id) {
-                    buf.ack(batch_seq, accepted);
-                    if buf.can_retire() {
-                        state.turn_buffers.remove(&turn_id);
-                    }
+                state.handle_turn_events_ack(&turn_id, batch_seq, accepted);
+                Ok(())
+            }
+            ServerFrame::TurnCompleteAck { turn_id, lease_id } => {
+                if state
+                    .unacked_completions
+                    .get(&turn_id)
+                    .is_some_and(|c| c.lease_id == lease_id)
+                {
+                    state.unacked_completions.remove(&turn_id);
                 }
                 Ok(())
             }
@@ -1456,6 +1683,24 @@ impl NodeLinkClient {
         let turn_id = spec.turn_id.clone();
         let run_id = spec.run_id.clone();
 
+        if let Some(active) = state.active_turns.get_mut(&turn_id) {
+            // Idempotent re-assignment of a turn already running here (the
+            // server lost its lease and assigned it again): it takes no new
+            // slot, and from now on the turn reports under the new lease.
+            if active.lease_id != lease_id {
+                active.lease_id.clone_from(&lease_id);
+                if let Some(buf) = state.turn_buffers.get_mut(&turn_id) {
+                    buf.relabel(&lease_id);
+                }
+            }
+            let accept = ClientFrame::LeaseAccept {
+                turn_id,
+                run_id,
+                lease_id,
+            };
+            return send_client_frame(ws_write, &accept).await;
+        }
+
         if state.draining || state.admin_state == NodeAdminState::Draining {
             let reject = ClientFrame::LeaseReject {
                 turn_id,
@@ -1488,16 +1733,6 @@ impl NodeLinkClient {
                 retryable: true,
             };
             return send_client_frame(ws_write, &reject).await;
-        }
-
-        if state.active_turns.contains_key(&turn_id) {
-            // Idempotent re-assignment for an already active turn on this node.
-            let accept = ClientFrame::LeaseAccept {
-                turn_id,
-                run_id,
-                lease_id,
-            };
-            return send_client_frame(ws_write, &accept).await;
         }
 
         let accept = ClientFrame::LeaseAccept {
@@ -1690,9 +1925,30 @@ where
 {
     while let Some(frame) = state.pending_settlements.front() {
         send_client_frame(ws_write, frame).await?;
-        state.pending_settlements.pop_front();
+        if let Some(sent) = state.pending_settlements.pop_front()
+            && state.server_acks_completions
+        {
+            // Kept until the server acknowledges it; resent after a reconnect.
+            state.hold_for_ack(&sent);
+        }
     }
     Ok(())
+}
+
+/// Parses a server frame, logging (by its `type` only) and skipping frames
+/// this node does not understand.
+fn parse_server_frame(txt: &str) -> Option<ServerFrame> {
+    match serde_json::from_str::<ServerFrame>(txt) {
+        Ok(frame) => Some(frame),
+        Err(err) => {
+            let kind = serde_json::from_str::<serde_json::Value>(txt)
+                .ok()
+                .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| "<unparseable>".to_owned());
+            tracing::warn!(frame_type = %kind, %err, "ignoring unsupported server frame");
+            None
+        }
+    }
 }
 
 async fn send_client_frame<S>(ws_write: &mut S, frame: &ClientFrame) -> Result<(), NodeError>
@@ -2053,5 +2309,162 @@ mod tunnel_tests {
             dispatch_tunnel_inbound(&tunnels, other, Bytes::new()),
             TunnelDispatch::Unknown
         );
+    }
+}
+
+#[cfg(test)]
+mod lease_state_tests {
+    use super::*;
+
+    fn session() -> SessionState {
+        let (drained_tx, _) = watch::channel(false);
+        let (slots_tx, _) = watch::channel(0);
+        SessionState::new(drained_tx, slots_tx)
+    }
+
+    fn running(state: &mut SessionState, turn_id: &str, lease_id: &str) {
+        let (steer_tx, _) = mpsc::unbounded_channel();
+        state.active_turns.insert(
+            turn_id.to_string(),
+            ActiveTurnHandle {
+                lease_id: lease_id.to_string(),
+                cancel: CancellationToken::new(),
+                subagents_cancel: CancellationToken::new(),
+                steer_tx,
+            },
+        );
+    }
+
+    fn text(delta: &str) -> RunnerTurnEvent {
+        RunnerTurnEvent::TextDelta {
+            delta: delta.to_string(),
+        }
+    }
+
+    fn lease_of(frame: &ClientFrame) -> &str {
+        match frame {
+            ClientFrame::TurnEvents { lease_id, .. }
+            | ClientFrame::TurnComplete { lease_id, .. } => lease_id,
+            _ => "",
+        }
+    }
+
+    #[test]
+    fn the_batch_buffer_is_bounded() {
+        let mut buf = TurnBatchBuffer::new();
+        for i in 0..(MAX_UNACKED_BATCHES_PER_TURN + 10) {
+            buf.record_events("t1", "l1", vec![text(&i.to_string())]);
+        }
+        assert_eq!(buf.unacked_batches.len(), MAX_UNACKED_BATCHES_PER_TURN);
+        // The oldest batches went first.
+        assert_eq!(buf.unacked_batches.keys().next().copied(), Some(11));
+    }
+
+    #[test]
+    fn rejected_batches_are_resent_then_retired() {
+        let mut state = session();
+        running(&mut state, "t1", "l1");
+        state.enqueue_turn_event("t1", "l1", text("a"));
+
+        // Rejected while the lease is live: resent on the next tick, until
+        // the server has rejected it MAX_BATCH_REJECTIONS times.
+        for _ in 1..MAX_BATCH_REJECTIONS {
+            state.handle_turn_events_ack("t1", 1, false);
+            assert_eq!(state.take_batch_resends().len(), 1);
+            assert!(
+                state.take_batch_resends().is_empty(),
+                "resent once per tick"
+            );
+        }
+        state.handle_turn_events_ack("t1", 1, false);
+        assert!(state.take_batch_resends().is_empty());
+        assert!(state.turn_buffers["t1"].unacked_batches.is_empty());
+
+        // A batch of a lease this node no longer holds is retired at once.
+        state.enqueue_turn_event("t1", "l1", text("b"));
+        state.active_turns.remove("t1");
+        state.handle_turn_events_ack("t1", 2, false);
+        assert!(state.take_batch_resends().is_empty());
+        assert!(state.turn_buffers["t1"].unacked_batches.is_empty());
+    }
+
+    #[test]
+    fn a_reassigned_turn_reports_under_its_new_lease() {
+        let mut state = session();
+        running(&mut state, "t1", "old");
+        state.enqueue_turn_event("t1", "old", text("a"));
+        // What handle_assign_turn does on an idempotent re-assignment.
+        if let Some(active) = state.active_turns.get_mut("t1") {
+            active.lease_id = "new".into();
+        }
+        if let Some(buf) = state.turn_buffers.get_mut("t1") {
+            buf.relabel("new");
+        }
+        // Executor messages still carry the lease the turn started under.
+        let frame = state.enqueue_turn_event("t1", "old", text("b"));
+        assert_eq!(frame.as_ref().map(lease_of), Some("new"));
+        assert!(
+            state.turn_buffers["t1"]
+                .unacked_batches
+                .values()
+                .all(|f| lease_of(f) == "new")
+        );
+        assert_eq!(
+            state.running_leases(),
+            vec![RunningLease {
+                turn_id: "t1".into(),
+                lease_id: "new".into()
+            }]
+        );
+        state.enqueue_turn_settlement(
+            "t1".into(),
+            "r1".into(),
+            "old".into(),
+            Err(NodeError::Cancelled),
+        );
+        assert_eq!(
+            state.pending_settlements.back().map(lease_of),
+            Some("new"),
+            "the settlement names the current lease"
+        );
+    }
+
+    #[test]
+    fn completions_are_held_and_reported_until_acked() {
+        let mut state = session();
+        state.server_acks_completions = true;
+        running(&mut state, "t1", "l1");
+        state.enqueue_turn_settlement(
+            "t1".into(),
+            "r1".into(),
+            "l1".into(),
+            Err(NodeError::Cancelled),
+        );
+        let frame = state.pending_settlements.pop_front();
+        assert!(matches!(frame, Some(ClientFrame::TurnComplete { .. })));
+        if let Some(frame) = &frame {
+            state.hold_for_ack(frame);
+            state.hold_for_ack(frame);
+        }
+        assert_eq!(state.unacked_completion_frames().len(), 1, "held once");
+        // The node still reports the lease so a new server session can
+        // re-adopt and settle it.
+        assert_eq!(
+            state.running_leases(),
+            vec![RunningLease {
+                turn_id: "t1".into(),
+                lease_id: "l1".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn unknown_server_frames_are_skipped() {
+        assert!(parse_server_frame(r#"{"type":"from_the_future","x":1}"#).is_none());
+        assert!(parse_server_frame("not json").is_none());
+        assert!(matches!(
+            parse_server_frame(r#"{"type":"turn_complete_ack","turn_id":"t","lease_id":"l"}"#),
+            Some(ServerFrame::TurnCompleteAck { .. })
+        ));
     }
 }

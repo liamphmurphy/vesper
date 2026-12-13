@@ -35,6 +35,10 @@ pub enum RunnerNodeError {
     InvalidEnrollmentToken,
     #[error("runner_nodes: invalid node id: {0}")]
     InvalidNodeId(String),
+    #[error(
+        "runner_nodes: node id {0:?} was revoked and cannot be re-enrolled; enroll under a new node id"
+    )]
+    NodeRevoked(String),
     #[error("runner_nodes: invalid field {field}: {reason}")]
     InvalidField { field: &'static str, reason: String },
     #[error(transparent)]
@@ -165,6 +169,10 @@ pub struct RedeemedRunnerNode {
     pub node: RunnerNode,
     pub node_token: String,
     pub enrollment_token_id: Uuid,
+    /// `true` when the enrollment re-keyed an already enrolled (live) node id:
+    /// its previous `vrn_…` credential stopped working and any session it
+    /// holds should be closed.
+    pub rotated_existing: bool,
 }
 
 /// Atomically consumes an unexpired, unspent `vre_…` enrollment code and issues a SHA-256
@@ -233,6 +241,22 @@ pub async fn redeem_enrollment_token(
         return Err(RunnerNodeError::InvalidEnrollmentToken);
     };
 
+    // A revoked node stays revoked: re-enrolling its id must not resurrect it
+    // (the transaction rolls back, leaving the enrollment code unspent).
+    let existing: Option<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT workspace_id, revoked_at FROM runner_nodes WHERE id = $1 FOR UPDATE",
+    )
+    .bind(node_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((existing_ws, revoked_at)) = existing
+        && existing_ws == spent.workspace_id
+        && revoked_at.is_some()
+    {
+        return Err(RunnerNodeError::NodeRevoked(node_id.to_owned()));
+    }
+    let rotated_existing = existing.is_some_and(|(ws, _)| ws == spent.workspace_id);
+
     let node_token = generate_node_token()?;
     let node_token_hash = hash_runner_token(&node_token);
     let disk_stats = if params.disk_stats.is_object() {
@@ -267,9 +291,9 @@ pub async fn redeem_enrollment_token(
             version = EXCLUDED.version, \
             token_hash = EXCLUDED.token_hash, \
             enrolled_at = now(), \
-            last_heartbeat_at = now(), \
-            revoked_at = NULL \
+            last_heartbeat_at = now() \
          WHERE runner_nodes.workspace_id = EXCLUDED.workspace_id \
+           AND runner_nodes.revoked_at IS NULL \
          RETURNING {RUNNER_NODE_COLUMNS}"
     )))
     .bind(node_id)
@@ -302,6 +326,7 @@ pub async fn redeem_enrollment_token(
         node,
         node_token,
         enrollment_token_id: spent.id,
+        rotated_existing,
     })
 }
 
@@ -344,6 +369,27 @@ pub async fn record_node_heartbeat<'e>(
     node_id: &str,
     update: &NodeHeartbeatUpdate,
 ) -> Result<Option<RunnerNode>, RunnerNodeError> {
+    record_heartbeat(db, node_id, None, update).await
+}
+
+/// [`record_node_heartbeat`] for a live WebSocket session authenticated with the
+/// credential whose SHA-256 is `token_hash`: returns `None` (the session must
+/// close) once the node is revoked **or** re-enrolled with a new credential.
+pub async fn record_node_session_heartbeat<'e>(
+    db: impl PgExecutor<'e>,
+    node_id: &str,
+    token_hash: &[u8],
+    update: &NodeHeartbeatUpdate,
+) -> Result<Option<RunnerNode>, RunnerNodeError> {
+    record_heartbeat(db, node_id, Some(token_hash), update).await
+}
+
+async fn record_heartbeat<'e>(
+    db: impl PgExecutor<'e>,
+    node_id: &str,
+    token_hash: Option<&[u8]>,
+    update: &NodeHeartbeatUpdate,
+) -> Result<Option<RunnerNode>, RunnerNodeError> {
     if update.active_slots < 0 {
         return Err(RunnerNodeError::InvalidField {
             field: "active_slots",
@@ -376,6 +422,7 @@ pub async fn record_node_heartbeat<'e>(
             disk_stats = COALESCE($9, disk_stats), \
             version = COALESCE($10, version) \
          WHERE id = $1 AND revoked_at IS NULL \
+           AND ($11::bytea IS NULL OR token_hash = $11) \
          RETURNING {RUNNER_NODE_COLUMNS}"
     )))
     .bind(node_id)
@@ -388,6 +435,7 @@ pub async fn record_node_heartbeat<'e>(
     .bind(update.tailscale_addrs.as_ref())
     .bind(update.disk_stats.as_ref())
     .bind(update.version.as_deref())
+    .bind(token_hash)
     .fetch_optional(db)
     .await?;
 
@@ -703,6 +751,120 @@ mod tests {
                 .is_empty()
         );
 
+        // 9. A revoked node id cannot be re-enrolled (and the code stays unspent).
+        let again = mint_enrollment_token(
+            pool,
+            &MintEnrollmentTokenParams {
+                workspace_id: ws_a,
+                created_by_user_id: None,
+                label: "Again".into(),
+                ttl: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            redeem_enrollment_token(pool, &again.plaintext_token, &sample_redeem_params("node-a"))
+                .await,
+            Err(RunnerNodeError::NodeRevoked(ref id)) if id == "node-a"
+        ));
+        assert!(
+            authenticate_node_token(pool, &redeemed.node_token)
+                .await
+                .unwrap()
+                .is_none(),
+            "a failed re-enrollment must not un-revoke the node"
+        );
+        let fresh = redeem_enrollment_token(
+            pool,
+            &again.plaintext_token,
+            &sample_redeem_params("node-a2"),
+        )
+        .await
+        .expect("the unspent code still enrolls another id");
+        assert!(!fresh.rotated_existing);
+
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn re_enrolling_a_live_node_rotates_its_credential_and_ends_old_sessions() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+        let ws: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug) VALUES ('R', 'ws-r') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mint = || async {
+            mint_enrollment_token(
+                pool,
+                &MintEnrollmentTokenParams {
+                    workspace_id: ws,
+                    created_by_user_id: None,
+                    label: "R".into(),
+                    ttl: None,
+                },
+            )
+            .await
+            .unwrap()
+            .plaintext_token
+        };
+        let first = redeem_enrollment_token(pool, &mint().await, &sample_redeem_params("node-r"))
+            .await
+            .unwrap();
+        assert!(!first.rotated_existing);
+        let first_hash = first.node.token_hash.clone();
+        assert!(
+            record_node_session_heartbeat(
+                pool,
+                "node-r",
+                &first_hash,
+                &NodeHeartbeatUpdate::default()
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+
+        let second = redeem_enrollment_token(pool, &mint().await, &sample_redeem_params("node-r"))
+            .await
+            .unwrap();
+        assert!(second.rotated_existing);
+        assert!(
+            authenticate_node_token(pool, &first.node_token)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // The first session's token-bound check now fails, the new one passes.
+        assert!(
+            record_node_session_heartbeat(
+                pool,
+                "node-r",
+                &first_hash,
+                &NodeHeartbeatUpdate::default()
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            record_node_session_heartbeat(
+                pool,
+                "node-r",
+                &second.node.token_hash,
+                &NodeHeartbeatUpdate::default()
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
         db.close().await;
     }
 }

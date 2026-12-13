@@ -1209,7 +1209,7 @@ mod tests {
         let (node, _h) = enroll_and_connect(&env, "node-reconciled").await;
         assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::NOT_FOUND);
 
-        // A heartbeat reporting the running turn reconciles a spec-less lease.
+        // A node merely claiming the turn in a heartbeat gains nothing.
         env.state
             .node_leases
             .handle_heartbeat(vesper_realtime::node_lease::NodeHeartbeatInput {
@@ -1224,6 +1224,21 @@ mod tests {
                 capabilities: vec![],
             })
             .expect("heartbeat");
+        assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::NOT_FOUND);
+
+        // A lease re-adopted after the server verified it against the turn
+        // row (as the WS session does on reconnect) grants the turn's blobs.
+        let rejected = env.state.node_leases.adopt_leases(
+            "node-reconciled",
+            vec![vesper_realtime::node_lease::AdoptableLease {
+                turn_id: turn_id.to_string(),
+                lease_id: "lease-reconciled".into(),
+                run_id: run.id.to_string(),
+                chat_id: None,
+                workspace_id: env.workspace_id,
+            }],
+        );
+        assert!(rejected.is_empty());
         assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::OK);
     }
 

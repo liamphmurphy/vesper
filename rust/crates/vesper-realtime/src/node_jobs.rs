@@ -227,28 +227,58 @@ impl NodeJobDispatcher {
         Ok(())
     }
 
-    /// Routes an incoming [`NodeJobEvent`] from a runner node to the caller's stream.
-    pub fn handle_event(&self, event: NodeJobEvent) {
+    /// Routes an incoming [`NodeJobEvent`] from `node_id` to the caller's
+    /// stream. Frames for a job sent to another node are dropped; returns
+    /// whether the event was routed.
+    pub fn handle_event(&self, node_id: &str, event: NodeJobEvent) -> bool {
         let tx = {
             let guard = self.lock();
-            guard
-                .in_flight
-                .get(&event.job_id)
-                .and_then(|j| j.event_tx.clone())
+            match guard.in_flight.get(&event.job_id) {
+                Some(job) if job.node_id == node_id => job.event_tx.clone(),
+                Some(job) => {
+                    tracing::warn!(
+                        job_id = %event.job_id,
+                        from_node = %node_id,
+                        owner_node = %job.node_id,
+                        "dropped node job event from a node the job was not sent to"
+                    );
+                    return false;
+                }
+                None => None,
+            }
         };
-        if let Some(tx) = tx {
-            let _ = tx.send(event);
+        match tx {
+            Some(tx) => tx.send(event).is_ok(),
+            None => false,
         }
     }
 
-    /// Completes an in-flight job with the node's terminal [`NodeJobResult`].
-    pub fn handle_result(&self, result: NodeJobResult) {
+    /// Completes an in-flight job with the terminal [`NodeJobResult`] from
+    /// `node_id`. A result from a node the job was not sent to is dropped and
+    /// the job stays in flight; returns whether the result settled the job.
+    pub fn handle_result(&self, node_id: &str, result: NodeJobResult) -> bool {
         let entry = {
             let mut guard = self.lock();
-            guard.in_flight.remove(&result.job_id)
+            match guard.in_flight.get(&result.job_id) {
+                Some(job) if job.node_id == node_id => guard.in_flight.remove(&result.job_id),
+                Some(job) => {
+                    tracing::warn!(
+                        job_id = %result.job_id,
+                        from_node = %node_id,
+                        owner_node = %job.node_id,
+                        "dropped node job result from a node the job was not sent to"
+                    );
+                    return false;
+                }
+                None => None,
+            }
         };
-        if let Some(job) = entry {
-            let _ = job.result_tx.send(Ok(result));
+        match entry {
+            Some(job) => {
+                let _ = job.result_tx.send(Ok(result));
+                true
+            }
+            None => false,
         }
     }
 
@@ -368,12 +398,15 @@ mod tests {
         let frame = conn.rx.recv().await.expect("receive request");
         assert!(matches!(frame, ServerFrame::NodeJobRequest(ref r) if r.job_id == "job-1"));
 
-        dispatcher.handle_event(NodeJobEvent {
-            job_id: "job-1".to_owned(),
-            kind: NodeJobKind::SignIn,
-            event_type: "auth_url".to_owned(),
-            payload: serde_json::json!({"url": "https://example.test/auth"}),
-        });
+        dispatcher.handle_event(
+            "node-1",
+            NodeJobEvent {
+                job_id: "job-1".to_owned(),
+                kind: NodeJobKind::SignIn,
+                event_type: "auth_url".to_owned(),
+                payload: serde_json::json!({"url": "https://example.test/auth"}),
+            },
+        );
         let ev = ev_rx.recv().await.expect("event received");
         assert_eq!(ev.event_type, "auth_url");
 
@@ -384,13 +417,16 @@ mod tests {
         let input_frame = conn.rx.recv().await.expect("receive input");
         assert!(matches!(input_frame, ServerFrame::NodeJobInput(ref i) if i.job_id == "job-1"));
 
-        dispatcher.handle_result(NodeJobResult {
-            job_id: "job-1".to_owned(),
-            kind: NodeJobKind::SignIn,
-            ok: true,
-            output: serde_json::json!({"token": "ok"}),
-            error: None,
-        });
+        dispatcher.handle_result(
+            "node-1",
+            NodeJobResult {
+                job_id: "job-1".to_owned(),
+                kind: NodeJobKind::SignIn,
+                ok: true,
+                output: serde_json::json!({"token": "ok"}),
+                error: None,
+            },
+        );
 
         let res = task.await.expect("join").expect("job ok");
         assert!(res.ok);
@@ -470,16 +506,86 @@ mod tests {
         dispatcher.on_node_reconnected("node-3");
         tokio::time::sleep(Duration::from_millis(130)).await;
 
-        dispatcher.handle_result(NodeJobResult {
-            job_id: "job-3".to_owned(),
-            kind: NodeJobKind::UsageCheck,
-            ok: true,
-            output: serde_json::json!({"ok": true}),
-            error: None,
-        });
+        dispatcher.handle_result(
+            "node-3",
+            NodeJobResult {
+                job_id: "job-3".to_owned(),
+                kind: NodeJobKind::UsageCheck,
+                ok: true,
+                output: serde_json::json!({"ok": true}),
+                error: None,
+            },
+        );
 
         let res = task.await.expect("join").expect("settled after reconnect");
         assert!(res.ok);
+    }
+
+    #[tokio::test]
+    async fn frames_from_another_node_are_dropped() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-owner", ws_id, vec!["job:sign_in"]))
+            .expect("register owner");
+        let _other = leases
+            .register_node(reg("node-other", ws_id, vec![]))
+            .expect("register other");
+        let dispatcher = Arc::new(NodeJobDispatcher::new(Arc::clone(&leases)));
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let disp_clone = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            disp_clone
+                .dispatch_to_node(
+                    "node-owner",
+                    NodeJobRequest {
+                        job_id: "job-x".to_owned(),
+                        workspace_id: ws_id.to_string(),
+                        kind: NodeJobKind::SignIn,
+                        payload: serde_json::json!({}),
+                        secrets: BTreeMap::new(),
+                    },
+                    Some(ev_tx),
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+        let _ = conn.rx.recv().await.expect("request");
+
+        let forged_event = NodeJobEvent {
+            job_id: "job-x".to_owned(),
+            kind: NodeJobKind::SignIn,
+            event_type: "auth_url".to_owned(),
+            payload: serde_json::json!({"url": "https://evil.test"}),
+        };
+        assert!(!dispatcher.handle_event("node-other", forged_event.clone()));
+        let forged_result = NodeJobResult {
+            job_id: "job-x".to_owned(),
+            kind: NodeJobKind::SignIn,
+            ok: true,
+            output: serde_json::json!({"token": "forged"}),
+            error: None,
+        };
+        assert!(!dispatcher.handle_result("node-other", forged_result));
+        assert!(
+            ev_rx.try_recv().is_err(),
+            "forged event must not reach the caller"
+        );
+
+        assert!(dispatcher.handle_event("node-owner", forged_event));
+        assert!(ev_rx.recv().await.is_some());
+        assert!(dispatcher.handle_result(
+            "node-owner",
+            NodeJobResult {
+                job_id: "job-x".to_owned(),
+                kind: NodeJobKind::SignIn,
+                ok: true,
+                output: serde_json::json!({"token": "real"}),
+                error: None,
+            }
+        ));
+        let res = task.await.expect("join").expect("settled");
+        assert_eq!(res.output["token"], "real");
     }
 
     #[tokio::test]
