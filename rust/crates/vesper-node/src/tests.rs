@@ -2433,3 +2433,53 @@ fn context_tracker_reports_only_changed_sizes() {
     assert!(t.observe(900).is_some(), "a compacted context is reported");
     assert_eq!(t.last(), 900);
 }
+
+// A harness login file in the bundle is home-relative: it stays in the
+// scratch directory and never lands in the checkout, while other bundle
+// files are still mirrored into the workspace.
+#[test]
+fn materialize_for_workspace_never_writes_login_files_into_workspace() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).expect("mkdir workspace");
+
+    let mut files = BTreeMap::new();
+    for login in vesper_harness::login_files::HARNESS_LOGIN_FILES {
+        files.insert((*login).to_string(), "{\"token\":\"live\"}".to_string());
+    }
+    files.insert(
+        ".vesper-run/auth/profile.json".to_string(),
+        "{\"k\":1}".to_string(),
+    );
+    let bundle = PreparedCredentialBundle {
+        files,
+        ..PreparedCredentialBundle::default()
+    };
+
+    let guard = ZeroizingCredentialGuard::materialize_for_workspace(
+        &tmp.path().join("scratch"),
+        Some(&ws_dir),
+        &BTreeMap::new(),
+        bundle,
+    )
+    .expect("materialize credentials");
+
+    for login in vesper_harness::login_files::HARNESS_LOGIN_FILES {
+        assert!(
+            !ws_dir.join(login).exists(),
+            "{login} must not be written into the workspace"
+        );
+        assert!(
+            guard.scratch_dir().join("files").join(login).exists(),
+            "{login} must still be materialized in scratch"
+        );
+    }
+    assert!(ws_dir.join(".vesper-run/auth/profile.json").exists());
+    assert!(
+        guard
+            .materialized_files()
+            .iter()
+            .all(|p| !p.starts_with(&ws_dir) || p.ends_with(".vesper-run/auth/profile.json")),
+        "only non-login files may be tracked in the workspace"
+    );
+}

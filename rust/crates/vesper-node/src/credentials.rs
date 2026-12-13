@@ -12,6 +12,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use uuid::Uuid;
+use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_proto::runner_node::PreparedCredentialBundle;
 
 use crate::error::NodeError;
@@ -152,7 +153,8 @@ impl ZeroizingCredentialGuard {
     }
 
     /// Materializes `bundle` into a fresh `0700` scratch directory inside `parent_dir`,
-    /// mirroring relative `bundle.files` into `workspace_dir` (when provided) and
+    /// mirroring relative `bundle.files` into `workspace_dir` (when provided; never a
+    /// harness login file) and
     /// merging `turn_env` with `bundle.env`, git author variables, and `GIT_SSH_COMMAND`.
     pub fn materialize_for_workspace(
         parent_dir: &Path,
@@ -231,7 +233,10 @@ impl ZeroizingCredentialGuard {
                 .push((scratch_target.clone(), content.len()));
             guard.materialized_paths.push(scratch_target);
 
-            if let Some(ws_dir) = workspace_dir {
+            // Harness login files are home-relative: mirrored into the
+            // workspace they would sit in the checkout as stray live tokens.
+            let is_login_file = HARNESS_LOGIN_FILES.iter().any(|f| rel == Path::new(f));
+            if let Some(ws_dir) = workspace_dir.filter(|_| !is_login_file) {
                 let ws_target = ws_dir.join(&rel);
                 if let Some(ws_parent) = ws_target.parent() {
                     fs::create_dir_all(ws_parent)?;
