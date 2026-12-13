@@ -438,3 +438,38 @@ fn repository_dedupe_key_treats_github_spellings_as_one() {
         repo_dedupe_key("https://gitlab.com/org/repo")
     );
 }
+
+#[tokio::test]
+async fn missing_attachment_blob_has_no_digest_or_url() {
+    let pool = PgPool::connect_lazy("postgres://u:p@127.0.0.1:1/none").expect("lazy pool");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(blob::Store::with_dir(
+        dir.path(),
+        vec!["artifacts".to_owned()],
+    ));
+    store.ensure_buckets().await.expect("buckets");
+
+    let with_store =
+        TurnCompiler::new(pool.clone(), None, "https://x.test").with_blobs(store, "artifacts");
+    let (sha, size, ct, url) = with_store
+        .attachment_source("chat/gone.png", "image/png", 42)
+        .await
+        .expect("source");
+    assert!((sha.is_empty() && url.is_none()), "{sha:?} {url:?}");
+    assert_eq!((size, ct.as_str()), (42, "image/png"));
+
+    // No store and a non-digest key: no bogus `/resolve` URL.
+    let no_store = TurnCompiler::new(pool, None, "https://x.test");
+    let (sha, _, _, url) = no_store
+        .attachment_source("chat/gone.png", "image/png", 42)
+        .await
+        .expect("source");
+    assert!(sha.is_empty() && url.is_none());
+    let digest = "a".repeat(64);
+    let (sha, _, _, url) = no_store
+        .attachment_source(&digest, "image/png", 42)
+        .await
+        .expect("source");
+    assert_eq!(sha, digest);
+    assert!(url.expect("url").ends_with(&digest));
+}
