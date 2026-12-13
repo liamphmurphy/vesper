@@ -112,7 +112,7 @@ pub async fn chat_image_jobs_for_turn<'e>(
     turn_id: Uuid,
 ) -> sqlx::Result<Vec<ChatImageJob>> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, run_id, turn_id, chat_id, prompt, model, state, codex_session_id, error, created_at, finished_at, failure_kind, outbox_files, attachment_id, followup_turn_id, reference_roles, harness FROM chat_image_jobs WHERE run_id = $1 AND turn_id = $2 ORDER BY id"#,
+        r#"SELECT id, workspace_id, run_id, turn_id, chat_id, prompt, model, state, codex_session_id, error, created_at, finished_at, failure_kind, outbox_files, attachment_id, followup_turn_id, reference_roles, harness FROM chat_image_jobs WHERE run_id = $1 AND turn_id = $2 ORDER BY created_at, id"#,
     )
     .bind(run_id)
     .bind(turn_id)
@@ -260,7 +260,7 @@ FROM chat_image_jobs j
 JOIN run_turns t ON t.id = j.turn_id
 LEFT JOIN chat_attachments a ON a.id = j.attachment_id
 WHERE j.followup_turn_id = $1
-ORDER BY j.id"#,
+ORDER BY j.created_at, j.id"#,
     )
     .bind(followup_turn_id)
     .fetch_all(db)
