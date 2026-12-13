@@ -33,28 +33,26 @@ use crate::credentials::{
 };
 use crate::error::NodeError;
 use crate::git::{
-    DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, capture_and_push_shadow_checkpoint,
-    check_git_clean_worktree, cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns,
+    capture_and_push_shadow_checkpoint, check_git_clean_worktree,
+    cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns,
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
     resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
 };
-use crate::redact::{Redactor, redactor_for_env, redactor_for_tokens};
+use crate::redact::{redactor_for_env, redactor_for_tokens};
 use crate::safe_fs;
 use crate::sandbox::{
     BoundedLine, BoundedLineReader, DEFAULT_MAX_RUNTIME, PIPE_DRAIN_TIMEOUT, SandboxBinds,
-    TranscriptBuffer, build_bwrap_argv, capture_head_tail, collect_stderr_summary,
-    configure_agent_command, host_path, join_bounded, kill_group_remnants, terminate_process_group,
+    build_bwrap_argv, capture_head_tail, collect_stderr_summary, configure_agent_command,
+    host_path, join_bounded, kill_group_remnants, terminate_process_group,
 };
 use crate::timing::TurnTimer;
-
-/// Default bucket used for best-effort turn transcript CAS uploads.
-const DEFAULT_TRANSCRIPT_BUCKET: &str = "run-logs";
+use crate::turn_common::{
+    GitAuthor, HarnessOutputPump, TurnRedactor, harness_usage, settled_session_id, steered_event,
+    upload_transcript,
+};
 
 /// Maximum combined stdout/stderr bytes retained per PR gate check receipt.
 const MAX_GATE_CHECK_OUTPUT_BYTES: usize = 64 * 1024;
-
-/// Most transcript bytes kept (and uploaded) per turn.
-const MAX_TRANSCRIPT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Longest single harness stdout line parsed; longer ones are dropped.
 const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -388,18 +386,12 @@ impl ProcessTurnExecutor {
         // file contents, each also in its JSON-escaped form. Applied once to
         // each stdout line, so streamed events, stored events, the final
         // text and the uploaded transcript all carry the redacted form.
-        let mut redactor = Redactor::default();
-        for (k, v) in launch_env_base {
-            redactor.add_env(k, v);
-        }
-        for t in spec.mcp_token.iter() {
-            redactor.add_token(t);
-        }
-        if let Some(t) = subagent.as_ref().and_then(|s| s.policy_token) {
-            redactor.add_token(t);
-        }
+        let mut redactor = TurnRedactor::builder()
+            .env(launch_env_base)
+            .token(spec.mcp_token.as_deref())
+            .token(subagent.as_ref().and_then(|s| s.policy_token));
         for c in secret_files {
-            redactor.add_file_content(c);
+            redactor = redactor.file_content(c);
         }
 
         // Node-level extras (e.g. a host node's login-shell PATH) sit under
@@ -552,7 +544,7 @@ impl ProcessTurnExecutor {
 
         // Finished only now: the harness invocation adds env of its own
         // (e.g. a local model API key).
-        let redactor = redactor.finish();
+        let redactor = redactor.build();
 
         let mut rw = vec![workspace_dir.to_path_buf()];
         rw.extend(extra_rw_dirs.iter().cloned());
@@ -600,8 +592,7 @@ impl ProcessTurnExecutor {
         let mut custom_usage = RunnerTurnUsage::default();
         // Only a main turn's context is the chat's; a subagent's is its own.
         let record_context = subagent.is_none();
-        let mut context = ContextTracker::default();
-        let mut transcript = TranscriptBuffer::new(MAX_TRANSCRIPT_BYTES);
+        let mut pump = HarnessOutputPump::new(redactor, record_context);
         let mut timed_out = false;
         let mut cancelled = false;
         let mut exit_status: Option<std::process::ExitStatus> = None;
@@ -649,10 +640,7 @@ impl ProcessTurnExecutor {
                 }
                 maybe_steer = steer_rx.recv() => {
                     if let Some(msg) = maybe_steer {
-                        let _ = event_tx.send(RunnerTurnEvent::Lifecycle {
-                            state: "steered".to_string(),
-                            detail: Some(msg.clone()),
-                        });
+                        let _ = event_tx.send(steered_event(&msg));
                         if let Some(stdin) = &mut child_stdin {
                             let mut line = msg.into_bytes();
                             line.push(b'\n');
@@ -663,16 +651,14 @@ impl ProcessTurnExecutor {
                 }
                 line_res = stdout_lines.next_line() => {
                     let line = match line_res {
-                        Ok(Some(BoundedLine::Line(line))) => redactor.redact(&line),
+                        Ok(Some(BoundedLine::Line(line))) => pump.ingest(&line),
                         Ok(Some(BoundedLine::Overlong(n))) => {
                             tracing::warn!(
                                 run_id = %spec.run_id,
                                 bytes = n,
                                 "dropped overlong harness output line"
                             );
-                            transcript.push_line(&format!(
-                                "{{\"vesper_node\":\"dropped {n}-byte output line\"}}"
-                            ));
+                            pump.dropped_line(n);
                             continue;
                         }
                         Ok(None) => break,
@@ -681,25 +667,11 @@ impl ProcessTurnExecutor {
                             return Err(NodeError::Io(err));
                         }
                     };
-                    transcript.push_line(&line);
                     if let Some(parser) = &mut parser_opt {
-                        for ev in parser.line(line.as_bytes()) {
-                            if let Some(stored) = stored_run_event(&ev, &[]) {
-                                let _ = event_tx.send(stored);
-                            }
-                            if let Some(mapped) = map_harness_event(&ev) {
-                                if matches!(mapped, RunnerTurnEvent::TextDelta { .. })
-                                    && let Some(t) = timer.as_deref_mut()
-                                {
-                                    t.first_text();
-                                }
-                                let _ = event_tx.send(mapped);
-                            }
-                        }
-                        if record_context
-                            && let Some(ev) = context.observe(parser.context_tokens())
+                        if pump.parse(parser.as_mut(), &line, event_tx)
+                            && let Some(t) = timer.as_deref_mut()
                         {
-                            let _ = event_tx.send(ev);
+                            t.first_text();
                         }
                     } else if let Ok(ev) = serde_json::from_str::<RunnerTurnEvent>(&line) {
                         match &ev {
@@ -754,8 +726,7 @@ impl ProcessTurnExecutor {
         if exit_status.is_none() {
             exit_status = child.try_wait().ok().flatten();
         }
-        let stderr_summary = redactor.redact(&join_bounded(stderr_task).await);
-        let transcript_bytes = transcript.into_bytes();
+        let stderr_summary = pump.redact(&join_bounded(stderr_task).await);
 
         if cancelled {
             return Err(NodeError::Cancelled);
@@ -781,7 +752,7 @@ impl ProcessTurnExecutor {
                     session_id: spec.resume_session_id.clone(),
                     exit_code: exit_code.or(Some(124)),
                     usage: RunnerTurnUsage {
-                        context_tokens: context.last(),
+                        context_tokens: pump.context_tokens(),
                         ..custom_usage
                     },
                     final_text,
@@ -790,26 +761,15 @@ impl ProcessTurnExecutor {
                     checkpoint_error: None,
                     error: Some("turn execution timed out".to_string()),
                 },
-                transcript_bytes,
+                pump.into_transcript(),
             ));
         }
 
         let settlement = if let Some(parser) = parser_opt {
             let res = parser.result();
-            let usage = RunnerTurnUsage {
-                input_tokens: res.usage.input_tokens,
-                output_tokens: res.usage.output_tokens,
-                cache_read_tokens: res.usage.cached_tokens,
-                cache_write_tokens: 0,
-                cost_usd: res.usage.cost_usd,
-                context_tokens: if record_context {
-                    res.usage.context_tokens
-                } else {
-                    0
-                },
-            };
+            let usage = harness_usage(&res, record_context);
             let error = if res.is_error && !res.error.is_empty() {
-                Some(redactor.redact(&res.error))
+                Some(pump.redact(&res.error))
             } else if !exited_ok {
                 let detail = if stderr_summary.trim().is_empty() {
                     format!("harness exited with status {status_text}")
@@ -820,13 +780,8 @@ impl ProcessTurnExecutor {
             } else {
                 None
             };
-            let session_id = if res.session_id.is_empty() {
-                spec.resume_session_id.clone()
-            } else {
-                Some(res.session_id)
-            };
             TurnSettlement {
-                session_id,
+                session_id: settled_session_id(&res, spec.resume_session_id.as_ref()),
                 exit_code,
                 usage,
                 final_text: res.final_text,
@@ -857,7 +812,7 @@ impl ProcessTurnExecutor {
             }
         };
 
-        Ok((settlement, transcript_bytes))
+        Ok((settlement, pump.into_transcript()))
     }
 
     async fn execute_subagent_job(
@@ -1879,81 +1834,6 @@ pub fn stored_run_event(ev: &Event, sensitive: &[String]) -> Option<RunnerTurnEv
     })
 }
 
-fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {
-    match ev.as_body()? {
-        EventBody::AssistantMessage {
-            text,
-            delta,
-            streaming: _,
-        } => {
-            let chunk = delta.unwrap_or(text);
-            if chunk.is_empty() {
-                None
-            } else {
-                Some(RunnerTurnEvent::TextDelta { delta: chunk })
-            }
-        }
-        EventBody::Thinking { text } => {
-            if text.is_empty() {
-                None
-            } else {
-                Some(RunnerTurnEvent::ThinkingDelta { delta: text })
-            }
-        }
-        EventBody::ToolCall(tc) => Some(RunnerTurnEvent::ToolCall {
-            call_id: tc.id,
-            tool: tc.tool,
-            input: tc.input,
-        }),
-        EventBody::ToolResult(tr) => Some(RunnerTurnEvent::ToolResult {
-            call_id: tr.id,
-            tool: tr.tool,
-            output: serde_json::Value::String(tr.output),
-            is_error: tr.is_error,
-        }),
-        EventBody::Usage(u) => Some(RunnerTurnEvent::Usage {
-            usage: RunnerTurnUsage {
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cache_read_tokens: u.cached_tokens.unwrap_or(0),
-                cache_write_tokens: 0,
-                cost_usd: u.cost_usd.unwrap_or(0.0),
-                context_tokens: 0,
-            },
-        }),
-        EventBody::Error { message } => Some(RunnerTurnEvent::Error { message }),
-        EventBody::HarnessStarted {
-            harness,
-            model,
-            session_id,
-        } => Some(RunnerTurnEvent::Lifecycle {
-            state: "harness_started".to_string(),
-            detail: Some(format!(
-                "harness={harness} model={model} session_id={session_id}"
-            )),
-        }),
-        EventBody::HarnessNotice { code, message } => Some(RunnerTurnEvent::Lifecycle {
-            state: format!("notice:{code}"),
-            detail: Some(message),
-        }),
-        EventBody::Activity { phase, detail } => Some(RunnerTurnEvent::Lifecycle {
-            state: format!("activity:{}", phase.as_str()),
-            detail,
-        }),
-        EventBody::ReplyBlock { kind } => Some(RunnerTurnEvent::Lifecycle {
-            state: format!("reply_block:{kind}"),
-            detail: None,
-        }),
-        EventBody::Plan { steps, .. } => {
-            let vals = steps
-                .into_iter()
-                .filter_map(|s| serde_json::to_value(s).ok())
-                .collect();
-            Some(RunnerTurnEvent::PlanUpdate { steps: vals })
-        }
-    }
-}
-
 async fn materialize_rules_files(
     workspace_dir: &Path,
     rules_files: &[RulesFileSpec],
@@ -1991,20 +1871,10 @@ impl TurnExecutor for ProcessTurnExecutor {
 
             let scratch_root = self.scratch_root();
             let cred_bundle = std::mem::take(&mut ctx.spec.credentials);
-            let git_author_name = cred_bundle
-                .git_author_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_GIT_AUTHOR_NAME)
-                .to_string();
-            let git_author_email = cred_bundle
-                .git_author_email
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_GIT_AUTHOR_EMAIL)
-                .to_string();
+            let GitAuthor {
+                name: git_author_name,
+                email: git_author_email,
+            } = GitAuthor::from_bundle(&cred_bundle);
 
             let cred_guard = ZeroizingCredentialGuard::materialize_for_workspace(
                 &scratch_root,
@@ -2139,29 +2009,14 @@ impl TurnExecutor for ProcessTurnExecutor {
                 if transcript_bytes.is_empty() && !settlement.final_text.is_empty() {
                     transcript_bytes.extend_from_slice(settlement.final_text.as_bytes());
                 }
-                if !transcript_bytes.is_empty() {
-                    let key = if ctx.spec.seq > 0 {
-                        format!("runs/{}/turn-{:03}.jsonl", ctx.spec.run_id, ctx.spec.seq)
-                    } else {
-                        format!("runs/{}/turns/{}.jsonl", ctx.spec.run_id, ctx.spec.turn_id)
-                    };
-                    if let Err(err) = blobs
-                        .upload_verified(
-                            DEFAULT_TRANSCRIPT_BUCKET,
-                            &key,
-                            transcript_bytes,
-                            "application/x-ndjson",
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            run_id = %ctx.spec.run_id,
-                            turn_id = %ctx.spec.turn_id,
-                            %err,
-                            "best-effort turn transcript upload failed"
-                        );
-                    }
-                }
+                upload_transcript(
+                    blobs,
+                    &ctx.spec.run_id,
+                    &ctx.spec.turn_id,
+                    ctx.spec.seq,
+                    transcript_bytes,
+                )
+                .await;
             }
 
             Ok(settlement)

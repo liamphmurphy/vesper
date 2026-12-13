@@ -352,6 +352,8 @@ enum Step {
     Cargo(Vec<String>),
     /// In-process `check-node-deps`.
     NodeDeps,
+    /// In-process `check-run-transitions`.
+    RunTransitions,
     /// In-process `check-sql`.
     CheckSql,
 }
@@ -361,6 +363,7 @@ impl Step {
         match self {
             Step::Cargo(a) => format!("cargo {}", a.join(" ")),
             Step::NodeDeps => "xtask check-node-deps".to_string(),
+            Step::RunTransitions => "xtask check-run-transitions".to_string(),
             Step::CheckSql => "xtask check-sql".to_string(),
         }
     }
@@ -433,6 +436,8 @@ fn plan_mode(
             if all || pkgs.contains("vesper-node") {
                 plan.steps.push(Step::NodeDeps);
             }
+            // A source scan, quick enough to run on every lint.
+            plan.steps.push(Step::RunTransitions);
             plan.steps.push(if all {
                 cargo_all(
                     &["clippy"],
@@ -683,6 +688,7 @@ fn execute(root: &Path, plan: &Plan) -> Result<bool> {
         let ok = match step {
             Step::Cargo(args) => run_cargo(root, args)?,
             Step::NodeDeps => crate::check_node_deps::run(root)?,
+            Step::RunTransitions => crate::check_run_transitions::run(root)?,
             Step::CheckSql => crate::check_sql::run(root, None)?,
         };
         if !ok {

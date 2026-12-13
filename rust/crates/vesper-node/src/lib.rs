@@ -12,6 +12,7 @@ mod redact;
 mod safe_fs;
 mod sandbox;
 pub mod timing;
+pub mod turn_common;
 
 #[cfg(test)]
 mod tests;
@@ -45,3 +46,7 @@ pub use link::{
     encode_tunnel_binary_frame, is_loopback_target_host,
 };
 pub use timing::TurnTimer;
+pub use turn_common::{
+    GitAuthor, HarnessOutputPump, TurnRedactor, harness_usage, map_harness_event,
+    settled_session_id, steered_event, transcript_key, upload_transcript,
+};

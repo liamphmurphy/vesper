@@ -260,6 +260,10 @@ impl AgentServer {
                 Ok(()) => Reply::Empty,
                 Err(e) => Reply::Err(e.to_string()),
             },
+            gp::OP_TRIM_FILESYSTEMS => match blocking(|| Ok(init::trim_filesystems())).await {
+                Ok(trimmed_bytes) => Reply::ok(&gp::TrimFilesystemsResp { trimmed_bytes }),
+                Err(e) => Reply::Err(e.to_string()),
+            },
             gp::OP_START_DOCKERD => {
                 // A malformed payload is ignored here and dockerd starts
                 // without a mirror.

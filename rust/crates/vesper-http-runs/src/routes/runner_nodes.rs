@@ -42,8 +42,8 @@ use vesper_realtime::node_lease::{
 use vesper_runner::engine::chat_images::{IMAGE_FAIL_ERROR, image_failure_message};
 use vesper_runner::engine::runner_session::session_gone;
 use vesper_runner::store::{
-    chat as qchat, chat_image_jobs as qimages, code_review as qcr, runner as qrunner,
-    runs as qruns, subagent_jobs as qsub,
+    chat as qchat, chat_image_jobs as qimages, code_review as qcr, node_scheduler as qsched,
+    runner as qrunner, runs as qruns, subagent_jobs as qsub,
 };
 
 use crate::error::{ApiError, json_response};
@@ -2345,41 +2345,18 @@ async fn persist_lease_accept(pool: &PgPool, accepted: &AcceptedNodeLease) -> sq
         return Ok(false);
     };
     let expires_at = Utc::now() + chrono::Duration::seconds(TURN_EXECUTION_LEASE_SECS);
-    let mut tx = pool.begin().await?;
-    let updated = sqlx::query(
-        "UPDATE run_turns t \
-         SET leased_node_id = $3, node_lease_id = $4, execution_expires_at = $5 \
-         FROM runs r \
-         WHERE t.id = $1 AND t.run_id = $2 AND t.status = 'running' \
-           AND r.id = t.run_id AND r.workspace_id = $6",
+    qsched::accept_node_lease(
+        pool,
+        &qsched::AcceptedLease {
+            turn_id: turn_uuid,
+            run_id: run_uuid,
+            workspace_id: accepted.workspace_id,
+            node_id: &accepted.node_id,
+            lease_id: &accepted.lease_id,
+            execution_expires_at: expires_at,
+        },
     )
-    .bind(turn_uuid)
-    .bind(run_uuid)
-    .bind(&accepted.node_id)
-    .bind(&accepted.lease_id)
-    .bind(expires_at)
-    .bind(accepted.workspace_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Ok(false);
-    }
-    sqlx::query(
-        "UPDATE runs \
-         SET assigned_node_id = $2, \
-             runner_id = CASE WHEN state IN ('queued', 'starting') THEN $2 ELSE runner_id END, \
-             state = CASE WHEN state IN ('queued', 'starting') THEN 'running' ELSE state END, \
-             updated_at = now() \
-         WHERE id = $1 AND workspace_id = $3",
-    )
-    .bind(run_uuid)
-    .bind(&accepted.node_id)
-    .bind(accepted.workspace_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(true)
+    .await
 }
 
 /// Requeues turns of leases a node no longer holds (it reconnected without
@@ -2388,17 +2365,13 @@ async fn persist_lease_accept(pool: &PgPool, accepted: &AcceptedNodeLease) -> sq
 async fn requeue_orphaned_turns(pool: &PgPool, orphaned: &[OrphanedNodeTurn]) {
     for item in orphaned {
         if let Ok(turn_uuid) = Uuid::parse_str(&item.turn_id)
-            && let Err(err) = sqlx::query(
-                "UPDATE run_turns \
-                 SET status = 'pending', process_started_at = NULL, \
-                     execution_token = NULL, execution_expires_at = NULL, \
-                     leased_node_id = NULL, node_lease_id = NULL \
-                 WHERE id = $1 AND status = 'running' \
-                   AND (leased_node_id IS NULL OR leased_node_id = $2)",
+            && let Err(err) = qsched::requeue_node_turn(
+                pool,
+                turn_uuid,
+                qsched::NodeTurnRequeue::Orphaned {
+                    node_id: &item.node_id,
+                },
             )
-            .bind(turn_uuid)
-            .bind(&item.node_id)
-            .execute(pool)
             .await
         {
             tracing::error!(turn = %turn_uuid, %err, "requeue orphaned node turn");
@@ -2411,19 +2384,14 @@ async fn requeue_orphaned_turns(pool: &PgPool, orphaned: &[OrphanedNodeTurn]) {
 async fn requeue_unaccepted_turns(pool: &PgPool, orphaned: &[OrphanedNodeTurn]) {
     for item in orphaned.iter().filter(|o| !o.accepted) {
         if let Ok(turn_uuid) = Uuid::parse_str(&item.turn_id)
-            && let Err(err) = sqlx::query(
-                "UPDATE run_turns \
-                 SET status = 'pending', process_started_at = NULL, \
-                     execution_token = NULL, execution_expires_at = NULL, \
-                     leased_node_id = NULL, node_lease_id = NULL \
-                 WHERE id = $1 AND status = 'running' \
-                   AND node_lease_id IS DISTINCT FROM $2 \
-                   AND (leased_node_id IS NULL OR leased_node_id = $3)",
+            && let Err(err) = qsched::requeue_node_turn(
+                pool,
+                turn_uuid,
+                qsched::NodeTurnRequeue::Unaccepted {
+                    node_id: &item.node_id,
+                    lease_id: &item.lease_id,
+                },
             )
-            .bind(turn_uuid)
-            .bind(&item.lease_id)
-            .bind(&item.node_id)
-            .execute(pool)
             .await
         {
             tracing::error!(turn = %turn_uuid, %err, "requeue unaccepted node turn");
@@ -2439,25 +2407,12 @@ async fn requeue_unreported_node_turns(pool: &PgPool, session: &NodeSession, kee
         .iter()
         .filter_map(|t| Uuid::parse_str(t).ok())
         .collect();
-    match sqlx::query(
-        "UPDATE run_turns t \
-         SET status = 'pending', process_started_at = NULL, \
-             execution_token = NULL, execution_expires_at = NULL, \
-             leased_node_id = NULL, node_lease_id = NULL \
-         FROM runs r \
-         WHERE t.leased_node_id = $1 AND t.status = 'running' \
-           AND t.id <> ALL($2::uuid[]) \
-           AND r.id = t.run_id AND r.workspace_id = $3 AND r.state <> 'paused'",
-    )
-    .bind(&session.node_id)
-    .bind(&keep)
-    .bind(session.workspace_id)
-    .execute(pool)
-    .await
+    match qsched::requeue_unreported_node_turns(pool, &session.node_id, session.workspace_id, &keep)
+        .await
     {
-        Ok(done) if done.rows_affected() > 0 => tracing::warn!(
+        Ok(requeued) if requeued > 0 => tracing::warn!(
             node_id = %session.node_id,
-            requeued = done.rows_affected(),
+            requeued,
             "runner node reconnected without turns it had accepted; requeued them"
         ),
         Ok(_) => {}
@@ -2476,16 +2431,8 @@ async fn persist_lease_rejection(
 
     if rejected.retryable {
         if let Some(tid) = turn_uuid
-            && let Err(err) = sqlx::query(
-                "UPDATE run_turns \
-                 SET status = 'pending', process_started_at = NULL, \
-                     execution_token = NULL, execution_expires_at = NULL, \
-                     leased_node_id = NULL, node_lease_id = NULL \
-                 WHERE id = $1 AND status = 'running'",
-            )
-            .bind(tid)
-            .execute(pool)
-            .await
+            && let Err(err) =
+                qsched::requeue_node_turn(pool, tid, qsched::NodeTurnRequeue::Rejected).await
         {
             tracing::error!(turn = %tid, %err, "requeue rejected node turn");
         }

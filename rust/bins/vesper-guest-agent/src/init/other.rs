@@ -19,6 +19,11 @@ pub fn sync_and_drop_caches() -> Result<(), OsError> {
     Ok(())
 }
 
+/// Nothing to trim off a Linux guest.
+pub fn trim_filesystems() -> u64 {
+    0
+}
+
 pub fn power_off_guest() {}
 
 pub fn apply_cgroup_limits(_name: &str, _memory: i64, _pids: i64) -> Result<String, OsError> {

@@ -6,9 +6,10 @@ mod agents_md;
 
 pub use agents_md::*;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::agentdef::HARNESS_ANTIGRAVITY;
+use crate::skills::SKILLS_EXCLUDE_FILE;
 
 /// Where a turn's generated instructions are written; the turn wrapper puts
 /// them at the top of AGENTS.md, above the repository's own.
@@ -27,16 +28,46 @@ const AGY_RULE_HEADER: &str = "---\ntrigger: always_on\n---\n\n";
 const AGY_RULES_POINTER: &str =
     "<!-- Vesper's instructions for this turn are in .agents/rules/vesper-*.md -->\n";
 
-/// Places a turn's generated instructions for its harness. The second value
-/// lists workspace paths the turn wrapper keeps out of git.
-pub fn instruction_files(
-    harness: &str,
-    section: &[u8],
-) -> (BTreeMap<String, Vec<u8>>, Vec<String>) {
+/// A turn's generated instruction files and the workspace paths that must be
+/// kept out of git.
+///
+/// A named struct rather than a tuple: dropping `git_exclude` made agy's
+/// `.agents/rules/vesper-*.md` show up as untracked files, which failed the
+/// `clean_worktree` PR gate and disabled gate caching on every Node Link turn.
+/// Use [`InstructionFiles::merge_into`] to place both halves at once.
+#[must_use = "place the files and keep `git_exclude` out of git (see `merge_into`)"]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstructionFiles {
+    /// Workspace-relative path to file contents.
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// Workspace paths (`/`-anchored git exclude patterns) the turn wrapper
+    /// adds to `.git/info/exclude` through [`SKILLS_EXCLUDE_FILE`].
+    pub git_exclude: Vec<String>,
+}
+
+impl InstructionFiles {
+    /// Adds the files to `files` and appends `git_exclude` to
+    /// [`SKILLS_EXCLUDE_FILE`], keeping whatever the skills already listed there.
+    pub fn merge_into(self, files: &mut HashMap<String, Vec<u8>>) {
+        files.extend(self.files);
+        if !self.git_exclude.is_empty() {
+            files
+                .entry(SKILLS_EXCLUDE_FILE.to_string())
+                .or_default()
+                .extend(format!("{}\n", self.git_exclude.join("\n")).into_bytes());
+        }
+    }
+}
+
+/// Places a turn's generated instructions for its harness.
+pub fn instruction_files(harness: &str, section: &[u8]) -> InstructionFiles {
     let mut files = BTreeMap::new();
     if harness != HARNESS_ANTIGRAVITY {
         files.insert(AGENTS_SECTION_PATH.to_string(), section.to_vec());
-        return (files, Vec::new());
+        return InstructionFiles {
+            files,
+            git_exclude: Vec::new(),
+        };
     }
     // Never empty: the turn wrapper cats it into AGENTS.md, and a backend
     // needn't create a zero-length file.
@@ -62,7 +93,10 @@ pub fn instruction_files(
         );
         exclude.push(format!("/{path}"));
     }
-    (files, exclude)
+    InstructionFiles {
+        files,
+        git_exclude: exclude,
+    }
 }
 
 /// Cuts text into pieces of at most `max` bytes, at "## " headings where it

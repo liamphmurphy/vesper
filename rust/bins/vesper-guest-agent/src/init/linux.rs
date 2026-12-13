@@ -766,6 +766,61 @@ pub fn sync_and_drop_caches() -> Result<(), OsError> {
     write_file("/proc/sys/vm/drop_caches", b"3\n")
 }
 
+/// The writable disks an idle VM trims: the ones that outlive turns. A path
+/// on the read-only root (no separate disk) fails with `ENOTTY` or
+/// `EOPNOTSUPP` and is skipped.
+const TRIM_MOUNTS: [&str; 3] = ["/workspace", "/home/node", "/nix"];
+
+/// `struct fstrim_range` from `<linux/fs.h>`.
+#[repr(C)]
+struct FstrimRange {
+    start: u64,
+    len: u64,
+    minlen: u64,
+}
+
+/// `FITRIM` = `_IOWR('X', 121, struct fstrim_range)`; the same number on
+/// x86_64 and aarch64.
+const FITRIM: u64 = 0xC018_5879;
+
+/// Discards every free block of the writable disks (what `fstrim` does) so
+/// the host's sparse disk image can give the space back, and returns the
+/// bytes the kernel reported trimmed. A disk whose device doesn't support
+/// discard is skipped; nothing here fails the caller.
+pub fn trim_filesystems() -> u64 {
+    let mut total = 0u64;
+    for mount in TRIM_MOUNTS {
+        match trim_mount(mount) {
+            Ok(n) => total = total.saturating_add(n),
+            Err(e) => tracing::debug!(mount, err = %e, "fstrim skipped"),
+        }
+    }
+    total
+}
+
+fn trim_mount(mount: &str) -> std::io::Result<u64> {
+    let dir = std::fs::File::open(mount)?;
+    let mut range = FstrimRange {
+        start: 0,
+        len: u64::MAX,
+        minlen: 0,
+    };
+    // SAFETY: FITRIM reads and writes one `fstrim_range` through the pointer,
+    // which stays valid for the call; the fd is open for its duration.
+    let rc = unsafe {
+        libc::ioctl(
+            std::os::fd::AsRawFd::as_raw_fd(&dir),
+            FITRIM as _,
+            &mut range as *mut FstrimRange,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // The kernel writes the trimmed byte count back into `len`.
+    Ok(range.len)
+}
+
 /// `powerOffGuest`. As a non-root process the reboot call fails (EPERM),
 /// which is ignored.
 pub fn power_off_guest() {

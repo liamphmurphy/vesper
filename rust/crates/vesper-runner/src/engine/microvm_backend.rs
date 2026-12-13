@@ -234,6 +234,22 @@ pub(crate) struct RunVmState {
     pub(crate) paused_at: Option<PausedAt>,
 }
 
+/// How long an idle VM may spend discarding free disk blocks. ext4 skips
+/// block groups it already trimmed since mount, so later trims are quick.
+const TRIM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Trims the guest's writable disks (`FITRIM`, what `fstrim` does) so blocks
+/// the agent freed (deleted `target/`, `node_modules`, caches) are discarded
+/// and a sparse host image can shrink. Best effort: an older guest agent, a
+/// disk without discard support or a timeout only skips it.
+pub(crate) async fn trim_guest_disks(client: GuestClient) {
+    match tokio::time::timeout(TRIM_TIMEOUT, client.trim_filesystems()).await {
+        Ok(Ok(bytes)) => tracing::debug!(bytes, "microvm: trimmed idle guest disks"),
+        Ok(Err(e)) => tracing::debug!(err = %e, "microvm: guest disk trim skipped"),
+        Err(_) => tracing::debug!("microvm: guest disk trim timed out"),
+    }
+}
+
 pub(crate) fn stop_timer(t: &mut Option<JoinHandle<()>>) {
     if let Some(h) = t.take() {
         h.abort();
@@ -1179,8 +1195,9 @@ impl MicroVm {
         self.deflate_vm(rvm, generation).await;
     }
 
-    /// Frees guest page cache and deflates guest memory toward
-    /// `idle_memory_mb` via the balloon once the VM has stayed idle.
+    /// Frees guest page cache, trims the guest's writable disks and deflates
+    /// guest memory toward `idle_memory_mb` via the balloon once the VM has
+    /// stayed idle.
     async fn deflate_vm(&self, rvm: &Arc<RunVm>, generation: u64) {
         let vm = {
             let st = rvm.st.lock().await;
@@ -1194,6 +1211,7 @@ impl MicroVm {
         };
         let _ =
             tokio::time::timeout(Duration::from_secs(2), vm.client().sync_and_drop_caches()).await;
+        trim_guest_disks(vm.client()).await;
 
         let idle_mb = self.idle_memory_mb();
         let mem_mb = self.mem_mb();

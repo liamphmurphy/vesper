@@ -5,7 +5,7 @@
 //! Codes and tokens arrive already hashed (SHA-256, by the caller in
 //! vesper-core); this crate stores and compares bytes and does no crypto.
 //! Each query takes any Postgres executor (`&PgPool`, `&mut PgConnection`,
-//! `&mut *tx`). sqlc's `:one` "no rows" is `Ok(None)` here.
+//! `&mut *tx`). A single-row query that finds no row returns `Ok(None)`.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;

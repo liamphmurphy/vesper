@@ -313,8 +313,9 @@ pub struct AssembleTurnParams {
 pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<RulesFileSpec> {
     let canonical = normalize_backend(backend);
     // The harness's own exclude list only covers agy's split rule files; the
-    // excludes are derived from what is actually written below instead.
-    let (mapped, _) = instruction_files(&canonical, instructions_markdown.as_bytes());
+    // excludes are derived from what is actually written below instead, so
+    // `git_exclude` is deliberately not used here.
+    let mapped = instruction_files(&canonical, instructions_markdown.as_bytes()).files;
     let mut out = Vec::with_capacity(mapped.len() + 1);
     let mut has_primary_rule = false;
 

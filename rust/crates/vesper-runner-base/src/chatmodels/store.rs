@@ -1,6 +1,6 @@
 //! The queries chatmodels uses: secret metadata and the plan-login model
 //! listing queue. Each takes any Postgres executor;
-//! sqlc's `:one` "no rows" is `Ok(None)` here.
+//! a single-row query that finds no row returns `Ok(None)`.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;

@@ -1120,78 +1120,6 @@ impl MicroVmNodeTurnExecutor {
         });
     }
 
-    fn map_mv_harness_event(
-        ev: &vesper_harness::core::Event,
-    ) -> Option<vesper_proto::runner_node::RunnerTurnEvent> {
-        use vesper_harness::core::EventBody;
-        use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
-
-        match ev.as_body()? {
-            EventBody::AssistantMessage {
-                text,
-                delta,
-                streaming: _,
-            } => {
-                let chunk = delta.unwrap_or(text);
-                (!chunk.is_empty()).then_some(RunnerTurnEvent::TextDelta { delta: chunk })
-            }
-            EventBody::Thinking { text } => {
-                (!text.is_empty()).then_some(RunnerTurnEvent::ThinkingDelta { delta: text })
-            }
-            EventBody::ToolCall(tc) => Some(RunnerTurnEvent::ToolCall {
-                call_id: tc.id,
-                tool: tc.tool,
-                input: tc.input,
-            }),
-            EventBody::ToolResult(tr) => Some(RunnerTurnEvent::ToolResult {
-                call_id: tr.id,
-                tool: tr.tool,
-                output: serde_json::Value::String(tr.output),
-                is_error: tr.is_error,
-            }),
-            EventBody::Usage(u) => Some(RunnerTurnEvent::Usage {
-                usage: RunnerTurnUsage {
-                    input_tokens: u.input_tokens,
-                    output_tokens: u.output_tokens,
-                    cache_read_tokens: u.cached_tokens.unwrap_or(0),
-                    cache_write_tokens: 0,
-                    cost_usd: u.cost_usd.unwrap_or(0.0),
-                    context_tokens: 0,
-                },
-            }),
-            EventBody::Error { message } => Some(RunnerTurnEvent::Error { message }),
-            EventBody::HarnessStarted {
-                harness,
-                model,
-                session_id,
-            } => Some(RunnerTurnEvent::Lifecycle {
-                state: "harness_started".to_string(),
-                detail: Some(format!(
-                    "harness={harness} model={model} session_id={session_id}"
-                )),
-            }),
-            EventBody::HarnessNotice { code, message } => Some(RunnerTurnEvent::Lifecycle {
-                state: format!("notice:{code}"),
-                detail: Some(message),
-            }),
-            EventBody::Activity { phase, detail } => Some(RunnerTurnEvent::Lifecycle {
-                state: format!("activity:{}", phase.as_str()),
-                detail,
-            }),
-            EventBody::ReplyBlock { kind } => Some(RunnerTurnEvent::Lifecycle {
-                state: format!("reply_block:{kind}"),
-                detail: None,
-            }),
-            EventBody::Plan { steps, .. } => {
-                let vals = steps
-                    .into_iter()
-                    .filter_map(|s| serde_json::to_value(s).ok())
-                    .collect();
-                Some(RunnerTurnEvent::PlanUpdate { steps: vals })
-            }
-        }
-    }
-
     async fn run_exec_capture(
         &self,
         cancel: &CancellationToken,
@@ -1274,7 +1202,7 @@ impl MicroVmNodeTurnExecutor {
             use vesper_harness::core::{
                 ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
             };
-            use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
+            use vesper_proto::runner_node::RunnerTurnEvent;
             use vesper_runner::engine::backend::ExecSpec;
             use vesper_runner::engine::prepare::{
                 SSH_KEY_ENV, chat_repo_setup_script, turn_wrapper,
@@ -1304,8 +1232,14 @@ impl MicroVmNodeTurnExecutor {
             }
 
             let mut cred_bundle = std::mem::take(&mut ctx.spec.credentials);
-            // Secret values scrubbed from every stored event, as the legacy
-            // runner redacted its session's events.
+            // Everything read back from the harness is redacted once, by the
+            // same pump the process executor uses (`vesper_node::turn_common`).
+            let mut redactor = vesper_node::TurnRedactor::builder()
+                .credentials(&cred_bundle)
+                .env(&ctx.spec.env)
+                .token(ctx.spec.mcp_token.as_deref())
+                .token(sub.as_ref().and_then(|s| s.policy_token.as_deref()));
+            // Secret values handed to sidecars and the code review watch.
             let mut sensitive: Vec<String> = cred_bundle.env.values().cloned().collect();
             sensitive.extend(cred_bundle.ssh_private_key.iter().cloned());
             sensitive.extend(ctx.spec.mcp_token.iter().cloned());
@@ -1322,32 +1256,12 @@ impl MicroVmNodeTurnExecutor {
             {
                 launch_env.insert(SSH_KEY_ENV.to_string(), ssh_key.clone());
             }
-            let author_name = cred_bundle
-                .git_author_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(vesper_node::DEFAULT_GIT_AUTHOR_NAME)
-                .to_string();
-            let author_email = cred_bundle
-                .git_author_email
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(vesper_node::DEFAULT_GIT_AUTHOR_EMAIL)
-                .to_string();
-            launch_env
-                .entry("GIT_AUTHOR_NAME".to_string())
-                .or_insert_with(|| author_name.clone());
-            launch_env
-                .entry("GIT_COMMITTER_NAME".to_string())
-                .or_insert_with(|| author_name.clone());
-            launch_env
-                .entry("GIT_AUTHOR_EMAIL".to_string())
-                .or_insert_with(|| author_email.clone());
-            launch_env
-                .entry("GIT_COMMITTER_EMAIL".to_string())
-                .or_insert_with(|| author_email.clone());
+            let author = vesper_node::GitAuthor::from_bundle(&cred_bundle);
+            author.apply_env(&mut launch_env);
+            let vesper_node::GitAuthor {
+                name: author_name,
+                email: author_email,
+            } = author;
             if ctx.spec.allow_unfree {
                 launch_env.insert("NIXPKGS_ALLOW_UNFREE".to_string(), "1".to_string());
             }
@@ -1637,6 +1551,7 @@ impl MicroVmNodeTurnExecutor {
                 // The playground's token is a secret of the turn too.
                 for v in redact.into_values() {
                     if v.len() >= 6 && !sensitive.contains(&v) {
+                        redactor.add_token(&v);
                         sensitive.push(v);
                     }
                 }
@@ -1668,7 +1583,8 @@ impl MicroVmNodeTurnExecutor {
             let mut argv = turn_wrapper();
             argv.extend(inv.argv);
             let mut parser = adapter.new_parser(&model_str);
-            let mut context = vesper_node::ContextTracker::default();
+            // Only a main turn's context is the chat's.
+            let mut pump = vesper_node::HarnessOutputPump::new(redactor.build(), !is_subagent);
 
             timer.spawn_started();
             let proc = Backend::start(
@@ -1714,7 +1630,6 @@ impl MicroVmNodeTurnExecutor {
             });
 
             let mut stdout_lines = BufReader::new(stdout).lines();
-            let mut transcript_bytes = Vec::new();
             let mut timed_out = false;
             let mut cancelled = false;
             let timeout_dur = ctx
@@ -1743,10 +1658,7 @@ impl MicroVmNodeTurnExecutor {
                     }
                     maybe_steer = ctx.steer_rx.recv() => {
                         if let Some(msg) = maybe_steer {
-                            let _ = ctx.event_tx.send(RunnerTurnEvent::Lifecycle {
-                                state: "steered".to_string(),
-                                detail: Some(msg.clone()),
-                            });
+                            let _ = ctx.event_tx.send(vesper_node::steered_event(&msg));
                             if let Some(stdin) = &mut proc_stdin {
                                 let mut line = msg.into_bytes();
                                 line.push(b'\n');
@@ -1758,27 +1670,8 @@ impl MicroVmNodeTurnExecutor {
                     line_res = stdout_lines.next_line() => {
                         match line_res {
                             Ok(Some(line)) => {
-                                transcript_bytes.extend_from_slice(line.as_bytes());
-                                transcript_bytes.push(b'\n');
-                                for ev in parser.line(line.as_bytes()) {
-                                    if let Some(stored) = vesper_node::stored_run_event(&ev, &sensitive) {
-                                        let _ = ctx.event_tx.send(stored);
-                                    }
-                                    if let Some(mapped) = Self::map_mv_harness_event(&ev) {
-                                        if matches!(
-                                            mapped,
-                                            vesper_proto::runner_node::RunnerTurnEvent::TextDelta { .. }
-                                        ) {
-                                            timer.first_text();
-                                        }
-                                        let _ = ctx.event_tx.send(mapped);
-                                    }
-                                }
-                                // Only a main turn's context is the chat's.
-                                if !is_subagent
-                                    && let Some(ev) = context.observe(parser.context_tokens())
-                                {
-                                    let _ = ctx.event_tx.send(ev);
+                                if pump.harness_line(parser.as_mut(), &line, &ctx.event_tx) {
+                                    timer.first_text();
                                 }
                             }
                             Ok(None) => break,
@@ -1795,7 +1688,7 @@ impl MicroVmNodeTurnExecutor {
             drop(proc_stdin);
             let exit_code = proc.wait().await.unwrap_or(1);
             proc.close();
-            let stderr_summary = stderr_task.await.unwrap_or_default();
+            let stderr_summary = pump.redact(&stderr_task.await.unwrap_or_default());
 
             if cancelled {
                 return Err(vesper_node::NodeError::Cancelled);
@@ -1811,22 +1704,13 @@ impl MicroVmNodeTurnExecutor {
             if let (Some(runner), Some(sc)) = (&self.runner, sidecars.take()) {
                 runner.finish_node_turn_sidecars(sc, &parsed).await;
             }
-            let usage = RunnerTurnUsage {
-                input_tokens: parsed.usage.input_tokens,
-                output_tokens: parsed.usage.output_tokens,
-                cache_read_tokens: parsed.usage.cached_tokens,
-                cache_write_tokens: 0,
-                cost_usd: parsed.usage.cost_usd,
-                context_tokens: if is_subagent {
-                    0
-                } else {
-                    parsed.usage.context_tokens
-                },
-            };
+            let usage = vesper_node::harness_usage(&parsed, pump.record_context());
+            let session_id =
+                vesper_node::settled_session_id(&parsed, ctx.spec.resume_session_id.as_ref());
             let error = if timed_out {
                 Some("turn execution timed out".to_string())
             } else if parsed.is_error && !parsed.error.trim().is_empty() {
-                Some(parsed.error)
+                Some(pump.redact(&parsed.error))
             } else if exit_code != 0 {
                 let detail = stderr_summary.trim();
                 if detail.is_empty() {
@@ -1840,17 +1724,14 @@ impl MicroVmNodeTurnExecutor {
                 None
             };
 
-            if !transcript_bytes.is_empty() {
-                let key = if ctx.spec.seq > 0 {
-                    format!("runs/{}/turn-{:03}.jsonl", ctx.spec.run_id, ctx.spec.seq)
-                } else {
-                    format!("runs/{}/turns/{}.jsonl", ctx.spec.run_id, ctx.spec.turn_id)
-                };
-                let _ = self
-                    .blobs
-                    .upload_verified("run-logs", &key, transcript_bytes, "application/x-ndjson")
-                    .await;
-            }
+            vesper_node::upload_transcript(
+                &self.blobs,
+                &ctx.spec.run_id,
+                &ctx.spec.turn_id,
+                ctx.spec.seq,
+                pump.into_transcript(),
+            )
+            .await;
 
             let mut checkpoint_branch = ctx.spec.checkpoint_branch;
             let mut commit_sha = None;
@@ -1893,7 +1774,7 @@ impl MicroVmNodeTurnExecutor {
             }
 
             Ok(vesper_node::TurnSettlement {
-                session_id: (!parsed.session_id.trim().is_empty()).then_some(parsed.session_id),
+                session_id,
                 exit_code: Some(if timed_out { 124 } else { exit_code }),
                 usage,
                 final_text: parsed.final_text,

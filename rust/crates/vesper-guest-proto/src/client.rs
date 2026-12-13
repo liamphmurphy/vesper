@@ -143,6 +143,13 @@ impl<D: Dial> Client<D> {
         self.call_unit(OP_SYNC_AND_DROP_CACHES, NO_PAYLOAD).await
     }
 
+    /// Discards free blocks on the guest's writable disks and returns the
+    /// bytes trimmed. Fails with "unknown op" on an older guest agent.
+    pub async fn trim_filesystems(&self) -> Result<u64> {
+        let out: TrimFilesystemsResp = self.call(OP_TRIM_FILESYSTEMS, NO_PAYLOAD).await?;
+        Ok(out.trimmed_bytes)
+    }
+
     /// Starts the in-guest nix-daemon (idempotent).
     pub async fn start_nix_daemon(&self) -> Result<()> {
         self.call_unit(OP_START_NIX_DAEMON, Some(&Empty {})).await

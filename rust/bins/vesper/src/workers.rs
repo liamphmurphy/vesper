@@ -54,8 +54,8 @@ use vesper_runner::runs::workflow::WorkflowEngine;
 use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::models::RunTurn;
 use vesper_runner::store::node_scheduler::{
-    NodeScheduleRequirements, claim_turn_for_eligible_node, release_node_turn_slot,
-    select_runner_node_for_turn,
+    NodeScheduleRequirements, claim_next_pinned_turn, claim_turn_for_eligible_node,
+    promote_queued_run_to_node, release_node_turn_slot, select_runner_node_for_turn,
 };
 use vesper_runner::store::pr_gates::claim_next_pr_gate_job;
 use vesper_runner::store::skill_mining::{
@@ -1392,48 +1392,18 @@ async fn dispatch_pinned_chat_turns(
 
         log_db_err(
             "promote pinned chat run",
-            sqlx::query(
-                "UPDATE runs SET state = 'running', assigned_node_id = $2, runner_id = $2, updated_at = now() \
-                 WHERE id = $1 AND state = 'queued'",
-            )
-            .bind(run_id)
-            .bind(&snap.node_id)
-            .execute(pool)
-            .await,
+            promote_queued_run_to_node(pool, run_id, &snap.node_id).await,
         );
 
         let exec_token = Uuid::now_v7();
-        let claimed_turn: Option<RunTurn> = sqlx::query_as(
-            "UPDATE run_turns \
-             SET status = 'running', \
-                 process_started_at = now(), \
-                 execution_token = $2, \
-                 execution_expires_at = $3, \
-                 leased_node_id = NULL, node_lease_id = NULL \
-             WHERE id = ( \
-                 SELECT t.id FROM run_turns t \
-                 WHERE t.run_id = $1 \
-                   AND t.status = 'pending' \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM run_turns b \
-                       WHERE b.run_id = t.run_id AND b.status = 'running' \
-                   ) \
-                 ORDER BY t.seq ASC \
-                 FOR UPDATE SKIP LOCKED \
-                 LIMIT 1 \
-             ) \
-             RETURNING id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, \
-                       status, process_started_at, log_key, usage, effort, effort_level, \
-                       effort_reasons, execution_token, execution_expires_at, spoken",
-        )
-        .bind(run_id)
-        .bind(exec_token)
-        .bind(renew_expires)
-        .fetch_optional(pool)
-        .await
-        .inspect_err(|err| tracing::warn!(%err, %run_id, "node dispatch: pinned turn claim failed"))
-        .ok()
-        .flatten();
+        let claimed_turn: Option<RunTurn> =
+            claim_next_pinned_turn(pool, run_id, exec_token, renew_expires)
+                .await
+                .inspect_err(
+                    |err| tracing::warn!(%err, %run_id, "node dispatch: pinned turn claim failed"),
+                )
+                .ok()
+                .flatten();
 
         let Some(turn) = claimed_turn else {
             continue;
@@ -3284,19 +3254,10 @@ async fn promote_queued_runs_via_scheduler(
             continue;
         };
 
-        let promoted: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE runs \
-             SET state = 'running', runner_id = $2, assigned_node_id = $2, updated_at = now() \
-             WHERE id = $1 AND state = 'queued' \
-             RETURNING id",
-        )
-        .bind(run_id)
-        .bind(&decision.node.id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        if promoted.is_none() {
+        let promoted = promote_queued_run_to_node(pool, run_id, &decision.node.id)
+            .await
+            .unwrap_or(false);
+        if !promoted {
             continue;
         }
 
@@ -3708,15 +3669,7 @@ async fn fail_non_retryable_turn(
 async fn requeue_claimed_turn(pool: &PgPool, turn_id: Uuid) {
     log_db_err(
         "requeue claimed turn",
-        sqlx::query(
-            "UPDATE run_turns \
-             SET status = 'pending', process_started_at = NULL, \
-                 execution_token = NULL, execution_expires_at = NULL \
-             WHERE id = $1 AND status = 'running'",
-        )
-        .bind(turn_id)
-        .execute(pool)
-        .await,
+        vesper_runner::store::node_scheduler::requeue_claimed_turn(pool, turn_id).await,
     );
 }
 

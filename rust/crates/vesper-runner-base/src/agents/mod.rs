@@ -2,7 +2,7 @@
 //! and agent bearer tokens.
 //!
 //! - [`service`]: definitions and versions, with [`store`]
-//!   holding the sqlc queries the package runs.
+//!   holding the queries the module runs.
 //! - [`assistant`] and [`assistant_skills`]: the Personal Assistant's brief,
 //!   per-turn prompt sections and chat skills.
 //! - [`persona`]: the agent palette and a work record's persona.
