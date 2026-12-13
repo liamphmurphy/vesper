@@ -33,11 +33,12 @@ struct SettingsPersonaVoiceCard: View {
                 SettingsBanner(tone: .done, title: statusMessage)
             }
             if let list, !list.available {
-                HStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     Text(list.reason ?? "No speech provider is configured.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Spacer()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
                     Button("Media providers…") {
                         navigation.navigate("/settings?section=workspace#media")
                     }
@@ -45,12 +46,21 @@ struct SettingsPersonaVoiceCard: View {
                     .font(.callout)
                 }
             }
-            Picker("Speak", selection: $mode) {
-                Text("Off").tag("off")
-                Text("In Live Voice only").tag("popout")
-                Text("Always (Live Voice and chat)").tag("always")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Speak")
+                    .font(.subheadline.weight(.medium))
+                Picker("Speak", selection: $mode) {
+                    Text("Off").tag("off")
+                    Text("Live Voice").tag("popout")
+                    Text("Always").tag("always")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                Text(speakModeFootnote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .pickerStyle(.segmented)
             Picker("Voice", selection: $voice) {
                 Text("Default\(list?.defaultVoice.map { " (\($0))" } ?? "")").tag("")
                 ForEach(list?.voices ?? [], id: \.name) { v in
@@ -60,17 +70,21 @@ struct SettingsPersonaVoiceCard: View {
             .disabled(list?.available != true)
             TextField("Delivery, e.g. warm, unhurried, a little playful", text: $style)
                 .textFieldStyle(.roundedBorder)
-            HStack {
-                Button(previewing ? "Speaking…" : "Preview") { preview() }
-                    .disabled(previewing || list?.available != true)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("The mute switch in Live Voice silences every persona.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
                 Button("Voice model…") {
                     navigation.navigate("/settings?section=workspace#media")
                 }
                 .buttonStyle(.link)
                 .font(.caption)
+            }
+            HStack {
+                Button(previewing ? "Speaking…" : "Preview") { preview() }
+                    .disabled(previewing || list?.available != true)
                 Spacer()
                 Button(busy ? "Saving…" : "Save Voice") { save() }
                     .buttonStyle(.borderedProminent)
@@ -80,6 +94,17 @@ struct SettingsPersonaVoiceCard: View {
         .task { store?.load(Self.voicesRequest) }
         .onAppear { sync() }
         .onChange(of: persona.revision) { _, _ in sync() }
+    }
+
+    private var speakModeFootnote: String {
+        switch mode {
+        case "popout":
+            return "Reads new replies aloud only in Live Voice."
+        case "always":
+            return "Reads new replies aloud in both Live Voice and chat."
+        default:
+            return "Replies stay text-only."
+        }
     }
 
     private func sync() {

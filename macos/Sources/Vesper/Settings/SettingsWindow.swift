@@ -33,8 +33,15 @@ final class SettingsWindowController {
         guard let aux else { return }
         if window == nil {
             let host = NSHostingController(rootView: SettingsView(aux: aux, navigation: navigation).vesperTrackHostVisibility())
-            let window = NSWindow(contentViewController: host)
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            host.sizingOptions = []
+            host.preferredContentSize = NSSize(width: 980, height: 680)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.contentViewController = host
             window.setContentSize(NSSize(width: 980, height: 680))
             window.minSize = NSSize(width: 780, height: 520)
             window.isReleasedWhenClosed = false
