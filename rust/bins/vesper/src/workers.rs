@@ -1248,6 +1248,7 @@ async fn dispatch_node_work_once(
     }
 
     let excluded_run_ids = dispatch_pinned_chat_turns(pool, compiler, leases, cancel).await;
+    let pinned_chat_ids = pinned_chat_ids(&leases.all_connected_nodes());
 
     settle_control_plane_background_runs(pool).await;
 
@@ -1264,8 +1265,13 @@ async fn dispatch_node_work_once(
     // host sleeps. Renew every turn the coordinator still holds so
     // `requeue_interrupted` does not flip a live turn back to pending.
     renew_leased_turn_claims(pool, leases).await;
-    let _ = qr::requeue_interrupted(pool, None).await;
-    let _ = qr::requeue_starting(pool, None).await;
+    deliver_stops_to_leased_turns(pool, leases).await;
+    deliver_steers_to_leased_turns(pool, leases).await;
+    log_db_err(
+        "requeue_interrupted",
+        qr::requeue_interrupted(pool, None).await,
+    );
+    log_db_err("requeue_starting", qr::requeue_starting(pool, None).await);
 
     let mesh_nodes: Vec<ConnectedNodeSnapshot> = connected
         .iter()
@@ -1317,9 +1323,26 @@ async fn dispatch_node_work_once(
         leases,
         &connected_ids,
         &excluded_run_ids,
+        &pinned_chat_ids,
         cancel,
     )
     .await;
+}
+
+/// Logs a failed best-effort DB write on the Node Link dispatch path.
+fn log_db_err<T, E: std::fmt::Display>(what: &str, res: Result<T, E>) {
+    if let Err(err) = res {
+        tracing::warn!(%err, "node dispatch: {what} failed");
+    }
+}
+
+/// Chat ids pinned to a connected `vesper-tui --local` node.
+fn pinned_chat_ids(nodes: &[ConnectedNodeSnapshot]) -> Vec<Uuid> {
+    nodes
+        .iter()
+        .filter_map(|n| n.pinned_chat_id.as_deref())
+        .filter_map(|c| Uuid::parse_str(c.trim()).ok())
+        .collect()
 }
 
 /// Dispatches pending turns for chats that have a connected `vesper-tui --local`
@@ -1331,16 +1354,31 @@ async fn dispatch_pinned_chat_turns(
     leases: &NodeLeaseCoordinator,
     cancel: &CancellationToken,
 ) -> Vec<Uuid> {
-    let active_chats: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+    // Only chats pinned to a connected node matter, so ask for exactly those:
+    // a window over all active chats could miss a pinned one and leak it to the
+    // general mesh.
+    let pinned = pinned_chat_ids(&leases.all_connected_nodes());
+    if pinned.is_empty() {
+        return Vec::new();
+    }
+    let active_chats: Vec<(Uuid, Uuid, Uuid)> = match sqlx::query_as(
         "SELECT c.id, r.id, r.workspace_id \
          FROM chat_sessions c \
          JOIN runs r ON r.id = c.current_run_id \
-         WHERE r.mode = 'managed' AND r.state IN ('queued', 'starting', 'running') \
-         LIMIT 128",
+         WHERE c.id = ANY($1) \
+           AND r.mode = 'managed' AND r.state IN ('queued', 'starting', 'running') \
+         ORDER BY r.started_at, c.id",
     )
+    .bind(&pinned)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%err, "node dispatch: pinned chat scan failed");
+            Vec::new()
+        }
+    };
 
     let mut excluded_run_ids = Vec::new();
     let renew_expires = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
@@ -1354,14 +1392,17 @@ async fn dispatch_pinned_chat_turns(
         };
         excluded_run_ids.push(run_id);
 
-        let _ = sqlx::query(
-            "UPDATE runs SET state = 'running', assigned_node_id = $2, runner_id = $2, updated_at = now() \
-             WHERE id = $1 AND state = 'queued'",
-        )
-        .bind(run_id)
-        .bind(&snap.node_id)
-        .execute(pool)
-        .await;
+        log_db_err(
+            "promote pinned chat run",
+            sqlx::query(
+                "UPDATE runs SET state = 'running', assigned_node_id = $2, runner_id = $2, updated_at = now() \
+                 WHERE id = $1 AND state = 'queued'",
+            )
+            .bind(run_id)
+            .bind(&snap.node_id)
+            .execute(pool)
+            .await,
+        );
 
         let exec_token = Uuid::now_v7();
         let claimed_turn: Option<RunTurn> = sqlx::query_as(
@@ -1391,6 +1432,7 @@ async fn dispatch_pinned_chat_turns(
         .bind(renew_expires)
         .fetch_optional(pool)
         .await
+        .inspect_err(|err| tracing::warn!(%err, %run_id, "node dispatch: pinned turn claim failed"))
         .ok()
         .flatten();
 
@@ -1569,7 +1611,20 @@ async fn dispatch_mid_turn_jobs(
         // Jobs only run beside a live parent turn. Once it has ended, what
         // it queued is cancelled, as the legacy runner's worker stop did.
         let Some(turn_id) = active_turn_id else {
-            let _ = end_subagent_jobs_for_finished_turn(pool, run_id, "parent turn ended").await;
+            log_db_err(
+                "end subagent jobs of finished turn",
+                end_subagent_jobs_for_finished_turn(pool, run_id, "parent turn ended").await,
+            );
+            continue;
+        };
+        // Results are verified against the lease holder, so a job goes only to
+        // the node that currently holds the parent turn's lease.
+        if !leases
+            .node_leased_turn_ids(&node_id)
+            .iter()
+            .any(|t| t == &turn_id.to_string())
+        {
+            tracing::debug!(%run_id, %turn_id, %node_id, "parent turn not leased to node; holding subagent jobs");
             continue;
         };
         let parent_spec =
@@ -1643,24 +1698,30 @@ async fn dispatch_mid_turn_jobs(
                     "credentials": credentials,
                 }),
             };
-            if leases
+            if let Err(err) = leases
                 .send_server_frame(&node_id, ServerFrame::TurnJobRequest(req))
                 .await
-                .is_err()
             {
-                let _ = sqlx::query(
-                    "UPDATE subagent_jobs SET status = 'queued', started_at = NULL \
-                     WHERE id = $1 AND status = 'running'",
-                )
-                .bind(job.id)
-                .execute(pool)
-                .await;
-                let _ = revoke_subagent_policy_token(
-                    pool,
-                    run_id,
-                    &subagent_policy_token_label(job.id),
-                )
-                .await;
+                tracing::warn!(job_id = %job.id, %node_id, %err, "failed to send subagent job to node");
+                log_db_err(
+                    "requeue subagent job",
+                    sqlx::query(
+                        "UPDATE subagent_jobs SET status = 'queued', started_at = NULL \
+                         WHERE id = $1 AND status = 'running'",
+                    )
+                    .bind(job.id)
+                    .execute(pool)
+                    .await,
+                );
+                log_db_err(
+                    "revoke subagent policy token",
+                    revoke_subagent_policy_token(
+                        pool,
+                        run_id,
+                        &subagent_policy_token_label(job.id),
+                    )
+                    .await,
+                );
                 break;
             }
             let started_at = job.started_at.unwrap_or_else(Utc::now);
@@ -1676,7 +1737,10 @@ async fn dispatch_mid_turn_jobs(
             } else {
                 pl.remove("isolated");
             }
-            let _ = qruns::add_run_event(pool, run_id, "lifecycle", &Value::Object(pl)).await;
+            log_db_err(
+                "subagent_started event",
+                qruns::add_run_event(pool, run_id, "lifecycle", &Value::Object(pl)).await,
+            );
         }
     }
 
@@ -1708,26 +1772,48 @@ async fn dispatch_mid_turn_jobs(
         .ok()
         .flatten();
 
-        while let Ok(Some(job)) = claim_next_pr_gate_job(pool, run_id).await {
+        // Gate results are verified against the parent turn's lease: without a
+        // running turn leased to this node there is nowhere safe to send them.
+        let Some(gate_turn_id) = active_turn_id.filter(|t| {
+            leases
+                .node_leased_turn_ids(&node_id)
+                .iter()
+                .any(|l| l == &t.to_string())
+        }) else {
+            continue;
+        };
+
+        loop {
+            let job = match claim_next_pr_gate_job(pool, run_id).await {
+                Ok(Some(job)) => job,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::warn!(%run_id, %err, "node dispatch: claiming PR gate job failed");
+                    break;
+                }
+            };
             let payload = build_pr_gate_job_payload(pool, &job.op, &job.params).await;
             let req = TurnJobRequest {
                 job_id: job.id.to_string(),
                 run_id: run_id.to_string(),
-                turn_id: active_turn_id.map(|t| t.to_string()),
+                turn_id: Some(gate_turn_id.to_string()),
                 kind: TurnJobKind::PrGate,
                 payload,
             };
-            if leases
+            if let Err(err) = leases
                 .send_server_frame(&node_id, ServerFrame::TurnJobRequest(req))
                 .await
-                .is_err()
             {
-                let _ = sqlx::query(
-                    "UPDATE pr_gate_jobs SET status = 'queued' WHERE id = $1 AND status = 'running'",
-                )
-                .bind(job.id)
-                .execute(pool)
-                .await;
+                tracing::warn!(job_id = %job.id, %node_id, %err, "failed to send PR gate job to node");
+                log_db_err(
+                    "requeue PR gate job",
+                    sqlx::query(
+                        "UPDATE pr_gate_jobs SET status = 'queued' WHERE id = $1 AND status = 'running'",
+                    )
+                    .bind(job.id)
+                    .execute(pool)
+                    .await,
+                );
                 break;
             }
         }
@@ -1775,6 +1861,18 @@ async fn dispatch_mid_turn_jobs(
     } in staging_candidates
     {
         if cancel.is_cancelled() || !leases.is_node_connected(&node_id) {
+            continue;
+        }
+        // Only the node holding the parent turn (or, when the request names no
+        // turn, a turn of the run) may stage the push.
+        let holds_parent = match turn_id {
+            Some(t) => leases
+                .node_leased_turn_ids(&node_id)
+                .iter()
+                .any(|l| l == &t.to_string()),
+            None => leases.node_holds_run(&node_id, &run_id.to_string()),
+        };
+        if !holds_parent {
             continue;
         }
         let staging_ref = vesper_dev::pushreq::staging_branch(pr_id);
@@ -1829,17 +1927,20 @@ async fn dispatch_mid_turn_jobs(
                 "credentials": credentials,
             }),
         };
-        if leases
+        if let Err(err) = leases
             .send_server_frame(&node_id, ServerFrame::TurnJobRequest(req))
             .await
-            .is_err()
         {
-            let _ = sqlx::query(
-                "UPDATE push_requests SET staging_ref = NULL WHERE id = $1 AND state = 'staging'",
-            )
-            .bind(pr_id)
-            .execute(pool)
-            .await;
+            tracing::warn!(%pr_id, %node_id, %err, "failed to send push staging job to node");
+            log_db_err(
+                "release push staging claim",
+                sqlx::query(
+                    "UPDATE push_requests SET staging_ref = NULL WHERE id = $1 AND state = 'staging'",
+                )
+                .bind(pr_id)
+                .execute(pool)
+                .await,
+            );
         }
     }
 }
@@ -3221,42 +3322,176 @@ async fn promote_queued_runs_via_scheduler(
 }
 
 async fn renew_leased_turn_claims(pool: &PgPool, leases: &NodeLeaseCoordinator) {
-    let uuids: Vec<Uuid> = leases
-        .leased_turn_ids()
-        .iter()
-        .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
-        .collect();
-    if uuids.is_empty() {
-        return;
-    }
     let now = Utc::now();
     let expires_at = now + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
-    // A leased turn already flipped back to pending is still running on the
-    // node: restore it. It needs a token, or `requeue_interrupted` treats it
-    // as an unowned row and requeues it again.
+    // Only a turn that is still `running` is renewed, and only for the node
+    // that holds its lease, within that node's workspace. A turn that went
+    // back to `pending` (or was ended) is never resurrected: the node's lease
+    // is stale then and `deliver_stops_to_leased_turns` tells it to stop.
+    // `leased_node_id IS NULL` covers a lease handed out but not yet accepted.
     //
     // A healthy claim is only renewed once past half its TTL. Every write to
     // `run_turns` notifies `run.updated`, which wakes this dispatcher, so
     // renewing on every tick kept it spinning while any node held a turn.
-    let _ = sqlx::query(
-        "UPDATE run_turns \
-         SET status = 'running', \
-             process_started_at = coalesce(process_started_at, now()), \
-             execution_token = coalesce(execution_token, uuid_v7()), \
-             execution_expires_at = $2 \
-         WHERE id = ANY($1::uuid[]) \
-           AND (status = 'pending' \
-                OR (status = 'running' \
-                    AND (execution_token IS NULL \
-                         OR process_started_at IS NULL \
-                         OR execution_expires_at IS NULL \
-                         OR execution_expires_at < $3)))",
+    for snap in leases.all_connected_nodes() {
+        let uuids: Vec<Uuid> = leases
+            .node_leased_turn_ids(&snap.node_id)
+            .iter()
+            .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+            .collect();
+        if uuids.is_empty() {
+            continue;
+        }
+        log_db_err(
+            "renew leased turn claims",
+            sqlx::query(
+                "UPDATE run_turns t \
+                 SET process_started_at = coalesce(t.process_started_at, now()), \
+                     execution_token = coalesce(t.execution_token, uuid_v7()), \
+                     execution_expires_at = $2 \
+                 FROM runs r \
+                 WHERE r.id = t.run_id \
+                   AND t.id = ANY($1::uuid[]) \
+                   AND r.workspace_id = $5 \
+                   AND t.status = 'running' \
+                   AND (t.leased_node_id = $4 OR t.leased_node_id IS NULL) \
+                   AND (t.execution_token IS NULL \
+                        OR t.process_started_at IS NULL \
+                        OR t.execution_expires_at IS NULL \
+                        OR t.execution_expires_at < $3)",
+            )
+            .bind(&uuids)
+            .bind(expires_at)
+            .bind(renew_before(now))
+            .bind(&snap.node_id)
+            .bind(snap.workspace_id)
+            .execute(pool)
+            .await,
+        );
+    }
+}
+
+/// How long to wait before re-sending a stop for the same turn.
+const STOP_RESEND_INTERVAL: Duration = Duration::from_secs(10);
+
+fn stop_throttle()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static T: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+/// The run states in which a leased turn must not keep running on its node:
+/// `paused` is what a chat stop (and a run pause) leaves, the rest are ended.
+const STOPPED_RUN_STATES: [&str; 4] = ["paused", "cancelled", "failed", "completed"];
+
+/// Sends `CancelTurn` to the node holding the lease of every turn the user (or
+/// anything else) has stopped: its run is paused or ended, the run is gone, or
+/// the turn is no longer `running` in the database. The database is the
+/// signal, so a stop issued on any control-plane process reaches the node.
+async fn deliver_stops_to_leased_turns(pool: &PgPool, leases: &NodeLeaseCoordinator) {
+    let leased: Vec<Uuid> = leases
+        .leased_turn_ids()
+        .iter()
+        .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+        .collect();
+    if leased.is_empty() {
+        return;
+    }
+    let states: Vec<String> = STOPPED_RUN_STATES.iter().map(|s| (*s).to_owned()).collect();
+    let stopped: Vec<(Uuid, Option<String>)> = match sqlx::query_as(
+        "SELECT u.id, r.state \
+         FROM unnest($1::uuid[]) AS u(id) \
+         LEFT JOIN run_turns t ON t.id = u.id \
+         LEFT JOIN runs r ON r.id = t.run_id \
+         WHERE t.id IS NULL OR r.id IS NULL OR t.status <> 'running' OR r.state = ANY($2)",
     )
-    .bind(&uuids)
-    .bind(expires_at)
-    .bind(renew_before(now))
-    .execute(pool)
-    .await;
+    .bind(&leased)
+    .bind(&states)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%err, "node dispatch: stopped-turn scan failed");
+            return;
+        }
+    };
+    let now = std::time::Instant::now();
+    for (turn_id, state) in stopped {
+        let key = turn_id.to_string();
+        {
+            let mut seen = stop_throttle()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen.retain(|_, at| now.duration_since(*at) < STOP_RESEND_INTERVAL * 6);
+            if seen
+                .get(&key)
+                .is_some_and(|at| now.duration_since(*at) < STOP_RESEND_INTERVAL)
+            {
+                continue;
+            }
+            seen.insert(key.clone(), now);
+        }
+        let reason = format!("run_{}", state.as_deref().unwrap_or("gone"));
+        match leases.cancel_turn(&key, Some(reason)).await {
+            Ok(()) | Err(NodeLeaseError::UnknownTurn(_)) => {}
+            Err(err) => tracing::warn!(%turn_id, %err, "failed to deliver stop to node"),
+        }
+    }
+}
+
+/// Forwards pending mid-turn chat steers of leased runs to the node running
+/// them. A steer the node can't be reached for goes back to `pending`.
+async fn deliver_steers_to_leased_turns(pool: &PgPool, leases: &NodeLeaseCoordinator) {
+    let leased: Vec<Uuid> = leases
+        .leased_turn_ids()
+        .iter()
+        .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+        .collect();
+    if leased.is_empty() {
+        return;
+    }
+    let targets: Vec<(Uuid, Uuid)> = match sqlx::query_as(
+        "SELECT DISTINCT ON (t.run_id) t.id, t.run_id \
+         FROM run_turns t \
+         JOIN runs r ON r.id = t.run_id AND r.state = 'running' \
+         WHERE t.id = ANY($1::uuid[]) AND t.status = 'running' \
+           AND EXISTS (SELECT 1 FROM chat_steers cs WHERE cs.run_id = t.run_id AND cs.state = 'pending') \
+         ORDER BY t.run_id, t.seq DESC",
+    )
+    .bind(&leased)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%err, "node dispatch: pending steer scan failed");
+            return;
+        }
+    };
+    for (turn_id, run_id) in targets {
+        loop {
+            let steer = match qc::claim_next_chat_steer(pool, run_id).await {
+                Ok(Some(steer)) => steer,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::warn!(%run_id, %err, "node dispatch: steer claim failed");
+                    break;
+                }
+            };
+            let body = vesper_runner::runs::chat_steer::format_steer_delivery(&steer);
+            if let Err(err) = leases.steer_turn(&turn_id.to_string(), body).await {
+                tracing::warn!(%turn_id, %err, "failed to deliver steer to node; keeping it pending");
+                log_db_err(
+                    "re-pend chat steer",
+                    qc::mark_chat_steer_state(pool, steer.id, "pending").await,
+                );
+                break;
+            }
+        }
+    }
 }
 
 async fn dispatch_turns_via_scheduler(
@@ -3265,6 +3500,7 @@ async fn dispatch_turns_via_scheduler(
     leases: &NodeLeaseCoordinator,
     connected_ids: &[String],
     excluded_run_ids: &[Uuid],
+    pinned_chat_ids: &[Uuid],
     cancel: &CancellationToken,
 ) {
     let mut local_exclusions = excluded_run_ids.to_vec();
@@ -3276,12 +3512,22 @@ async fn dispatch_turns_via_scheduler(
             .filter_map(|raw| Uuid::parse_str(raw.trim()).ok()),
     );
 
+    // Nodes that refused a turn this tick (draining, full, on battery,
+    // disconnected): later claims go to other nodes instead of ending the tick.
+    let mut skipped_nodes: HashSet<String> = HashSet::new();
+
     while !cancel.is_cancelled() {
         let exec_token = Uuid::now_v7();
         let exec_expires_at = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
         let reqs = NodeScheduleRequirements::new()
-            .with_allowed_node_ids(connected_ids.iter().cloned())
-            .with_excluded_run_ids(local_exclusions.iter().copied());
+            .with_allowed_node_ids(
+                connected_ids
+                    .iter()
+                    .filter(|id| !skipped_nodes.contains(*id))
+                    .cloned(),
+            )
+            .with_excluded_run_ids(local_exclusions.iter().copied())
+            .with_excluded_chat_ids(pinned_chat_ids.iter().copied());
 
         let claimed = match claim_turn_for_eligible_node(
             pool,
@@ -3292,29 +3538,50 @@ async fn dispatch_turns_via_scheduler(
         .await
         {
             Ok(Some(c)) => c,
-            _ => return,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(%err, "node dispatch: claiming a pending turn failed");
+                return;
+            }
         };
 
         let node_id = claimed.decision.node.id.clone();
         let Some(live) = leases.connected_node(&node_id) else {
             requeue_claimed_turn(pool, claimed.turn.id).await;
-            let _ = release_node_turn_slot(pool, &node_id).await;
-            return;
+            log_db_err(
+                "release node turn slot",
+                release_node_turn_slot(pool, &node_id).await,
+            );
+            skipped_nodes.insert(node_id);
+            continue;
         };
 
         let run = match qruns::get_run(pool, claimed.turn.run_id, claimed.workspace_id).await {
             Ok(Some(r)) => r,
-            _ => {
+            other => {
+                if let Err(err) = other {
+                    tracing::warn!(%err, run_id = %claimed.turn.run_id, "node dispatch: loading run failed");
+                }
                 requeue_claimed_turn(pool, claimed.turn.id).await;
-                let _ = release_node_turn_slot(pool, &node_id).await;
-                return;
+                log_db_err(
+                    "release node turn slot",
+                    release_node_turn_slot(pool, &node_id).await,
+                );
+                local_exclusions.push(claimed.turn.run_id);
+                continue;
             }
         };
 
         if !live.supports_backend(&run.harness) {
             requeue_claimed_turn(pool, claimed.turn.id).await;
-            let _ = release_node_turn_slot(pool, &node_id).await;
-            let _ = qr::set_run_assigned_node(pool, run.id, None).await;
+            log_db_err(
+                "release node turn slot",
+                release_node_turn_slot(pool, &node_id).await,
+            );
+            log_db_err(
+                "clear run assigned node",
+                qr::set_run_assigned_node(pool, run.id, None).await,
+            );
             local_exclusions.push(run.id);
             continue;
         }
@@ -3327,7 +3594,10 @@ async fn dispatch_turns_via_scheduler(
             Ok(spec) => spec,
             Err(AppError::Conflict { message, .. }) => {
                 fail_non_retryable_turn(pool, &run, claimed.turn.id, &message).await;
-                let _ = release_node_turn_slot(pool, &node_id).await;
+                log_db_err(
+                    "release node turn slot",
+                    release_node_turn_slot(pool, &node_id).await,
+                );
                 continue;
             }
             Err(err) => {
@@ -3339,7 +3609,10 @@ async fn dispatch_turns_via_scheduler(
                     "failed to compile turn for runner node; requeuing"
                 );
                 requeue_claimed_turn(pool, claimed.turn.id).await;
-                let _ = release_node_turn_slot(pool, &node_id).await;
+                log_db_err(
+                    "release node turn slot",
+                    release_node_turn_slot(pool, &node_id).await,
+                );
                 local_exclusions.push(run.id);
                 continue;
             }
@@ -3359,7 +3632,10 @@ async fn dispatch_turns_via_scheduler(
                         turn_id = %claimed.turn.id,
                         "turn already leased to runner node; skipping"
                     );
-                    let _ = release_node_turn_slot(pool, &node_id).await;
+                    log_db_err(
+                        "release node turn slot",
+                        release_node_turn_slot(pool, &node_id).await,
+                    );
                     local_exclusions.push(run.id);
                     continue;
                 }
@@ -3376,8 +3652,12 @@ async fn dispatch_turns_via_scheduler(
                         "failed to assign compiled turn to runner node; requeuing"
                     );
                     requeue_claimed_turn(pool, claimed.turn.id).await;
-                    let _ = release_node_turn_slot(pool, &node_id).await;
-                    return;
+                    log_db_err(
+                        "release node turn slot",
+                        release_node_turn_slot(pool, &node_id).await,
+                    );
+                    skipped_nodes.insert(node_id.clone());
+                    continue;
                 }
                 _ => {
                     tracing::warn!(
@@ -3388,7 +3668,10 @@ async fn dispatch_turns_via_scheduler(
                         "failed to assign compiled turn to runner node; requeuing"
                     );
                     requeue_claimed_turn(pool, claimed.turn.id).await;
-                    let _ = release_node_turn_slot(pool, &node_id).await;
+                    log_db_err(
+                        "release node turn slot",
+                        release_node_turn_slot(pool, &node_id).await,
+                    );
                     local_exclusions.push(run.id);
                     continue;
                 }
@@ -3424,15 +3707,18 @@ async fn fail_non_retryable_turn(
 }
 
 async fn requeue_claimed_turn(pool: &PgPool, turn_id: Uuid) {
-    let _ = sqlx::query(
-        "UPDATE run_turns \
-         SET status = 'pending', process_started_at = NULL, \
-             execution_token = NULL, execution_expires_at = NULL \
-         WHERE id = $1 AND status = 'running'",
-    )
-    .bind(turn_id)
-    .execute(pool)
-    .await;
+    log_db_err(
+        "requeue claimed turn",
+        sqlx::query(
+            "UPDATE run_turns \
+             SET status = 'pending', process_started_at = NULL, \
+                 execution_token = NULL, execution_expires_at = NULL \
+             WHERE id = $1 AND status = 'running'",
+        )
+        .bind(turn_id)
+        .execute(pool)
+        .await,
+    );
 }
 
 #[cfg(test)]
@@ -3441,6 +3727,19 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    /// The lease columns come from `00271_node_turn_leases.sql`; tolerate a
+    /// database built before that migration reaches this branch.
+    async fn ensure_node_lease_columns(pool: &PgPool) {
+        for col in ["leased_node_id", "node_lease_id"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE run_turns ADD COLUMN IF NOT EXISTS {col} text"
+            )))
+            .execute(pool)
+            .await
+            .expect("add node lease column");
+        }
+    }
 
     #[tokio::test]
     async fn stop_cancels_and_joins_all_workers_promptly() {
@@ -4121,6 +4420,7 @@ mod tests {
         vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
             .await
             .expect("seed database");
+        ensure_node_lease_columns(&pool).await;
         let me = vesper_db::identity::get_local_user(&pool)
             .await
             .expect("query local user")
@@ -4247,6 +4547,7 @@ mod tests {
         vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
             .await
             .expect("seed database");
+        ensure_node_lease_columns(&pool).await;
         let me = vesper_db::identity::get_local_user(&pool)
             .await
             .expect("query local user")
@@ -4342,6 +4643,8 @@ mod tests {
         post(&runs, &me, "turn b").await;
 
         // Case 1: post-sleep state, requeued to pending while still leased.
+        // A pending turn is never resurrected: the stale lease is told to stop
+        // and the turn stays queued for a fresh claim.
         sqlx::query(
             "UPDATE run_turns SET status = 'pending', execution_token = NULL, \
              execution_expires_at = NULL WHERE id = $1",
@@ -4351,7 +4654,11 @@ mod tests {
         .await
         .expect("flip A to pending");
         dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
-        assert_eq!(status(&pool, a).await.0, "running");
+        assert_eq!(status(&pool, a).await.0, "pending");
+        match node_handle.rx.try_recv().expect("CancelTurn for stale A") {
+            ServerFrame::CancelTurn { turn_id, .. } => assert_eq!(turn_id, a_id),
+            other => panic!("expected CancelTurn, got {other:?}"),
+        }
         let b_id = match node_handle.rx.try_recv().expect("AssignTurn for B") {
             ServerFrame::AssignTurn { spec, .. } => spec.turn_id,
             other => panic!("expected AssignTurn, got {other:?}"),
@@ -4360,9 +4667,9 @@ mod tests {
         let b: Uuid = b_id.parse().expect("turn uuid");
         assert_eq!(status(&pool, b).await.0, "running");
 
-        // A further tick leaves both alone and sends nothing.
+        // A further tick leaves both alone and sends nothing (the stop is throttled).
         dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
-        assert_eq!(status(&pool, a).await.0, "running");
+        assert_eq!(status(&pool, a).await.0, "pending");
         assert!(node_handle.rx.try_recv().is_err());
 
         // Case 2: claim expired but not yet requeued; a tick renews it in place
@@ -4370,30 +4677,47 @@ mod tests {
         let before: (Option<Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
             "SELECT execution_token, process_started_at FROM run_turns WHERE id = $1",
         )
-        .bind(a)
+        .bind(b)
         .fetch_one(&pool)
         .await
-        .expect("A claim before");
-        assert!(before.0.is_some(), "restored turn must carry a token");
+        .expect("B claim before");
+        assert!(before.0.is_some(), "claimed turn must carry a token");
         sqlx::query(
             "UPDATE run_turns SET execution_expires_at = now() - interval '5 minutes' \
              WHERE id = $1",
         )
-        .bind(a)
+        .bind(b)
         .execute(&pool)
         .await
-        .expect("expire A claim");
+        .expect("expire B claim");
         dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
-        assert_eq!(status(&pool, a).await, ("running".to_owned(), true));
+        assert_eq!(status(&pool, b).await, ("running".to_owned(), true));
         let after: (Option<Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
             "SELECT execution_token, process_started_at FROM run_turns WHERE id = $1",
         )
-        .bind(a)
+        .bind(b)
         .fetch_one(&pool)
         .await
-        .expect("A claim after");
+        .expect("B claim after");
         assert_eq!(after, before, "renewal must not re-claim the turn");
         assert!(node_handle.rx.try_recv().is_err());
+
+        // Case 3: the user stops B's chat (run paused): the node gets CancelTurn.
+        sqlx::query("UPDATE runs SET state = 'paused' WHERE id = (SELECT run_id FROM run_turns WHERE id = $1)")
+            .bind(b)
+            .execute(&pool)
+            .await
+            .expect("pause B's run");
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+        match node_handle.rx.try_recv().expect("CancelTurn for stopped B") {
+            ServerFrame::CancelTurn {
+                turn_id, reason, ..
+            } => {
+                assert_eq!(turn_id, b_id);
+                assert_eq!(reason.as_deref(), Some("run_paused"));
+            }
+            other => panic!("expected CancelTurn, got {other:?}"),
+        }
 
         db.close().await;
     }
@@ -4418,6 +4742,7 @@ mod tests {
         vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
             .await
             .expect("seed database");
+        ensure_node_lease_columns(&pool).await;
         let me = vesper_db::identity::get_local_user(&pool)
             .await
             .expect("query local user")
