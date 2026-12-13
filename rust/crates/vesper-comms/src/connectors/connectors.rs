@@ -2157,6 +2157,63 @@ fn extract_sse_json_rpc(body: &[u8]) -> Option<serde_json::Value> {
     last_value
 }
 
+/// True when `s` is a non-empty RFC 9110 `token` (the legal header-name chars).
+/// Schema-supplied names must pass this so a hostile server schema can't make
+/// header insertion fail or smuggle `:`/CR/LF into a name.
+fn is_valid_header_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// Encodes a string argument for use as an `Mcp-Param-*` header value.
+///
+/// A non-empty string made only of visible ASCII (0x21-0x7E) with optional
+/// interior spaces, and no leading/trailing space, is sent as-is. Anything else
+/// (CR/LF/controls, non-ASCII, edge whitespace, empty) is percent-encoded over
+/// its UTF-8 bytes, keeping only RFC 3986 unreserved characters (`A-Za-z0-9-._~`),
+/// so the output never contains control characters.
+///
+/// Trade-off: a raw safe string containing `%` (e.g. `100%25`) is sent as-is, so
+/// a receiver can't tell it from an encoded value. An unambiguous alternative
+/// would be a marker prefix on encoded values only.
+fn encode_param_header_value(s: &str) -> String {
+    let safe = !s.is_empty()
+        && !s.starts_with(' ')
+        && !s.ends_with(' ')
+        && s.bytes().all(|b| b == b' ' || (0x21..=0x7e).contains(&b));
+    if safe {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Extracts `Mcp-Param-<header>` headers for any parameter marked with `x-mcp-header`
 /// in the stored schema of `tool` (SEP-2243).
 pub(crate) fn extract_param_headers(
@@ -2181,13 +2238,15 @@ pub(crate) fn extract_param_headers(
     };
     for (prop_name, schema) in props {
         if let Some(header_name) = schema.get("x-mcp-header").and_then(|v| v.as_str())
-            && !header_name.is_empty()
+            && is_valid_header_token(header_name)
             && let Some(val) = arg_obj.get(prop_name)
         {
             let str_val = match val {
-                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::String(s) => encode_param_header_value(s),
+                // JSON text of the scalar: always visible ASCII.
                 serde_json::Value::Number(n) => n.to_string(),
                 serde_json::Value::Bool(b) => b.to_string(),
+                // null, objects and arrays have no header form: skipped.
                 _ => continue,
             };
             headers.push((format!("Mcp-Param-{header_name}"), str_val));
@@ -2591,6 +2650,91 @@ mod tests {
             hdrs.iter()
                 .any(|(k, v)| k == "Mcp-Param-repo" && v == "Vesper")
         );
+    }
+
+    fn param_connector(props: serde_json::Value) -> Connector {
+        Connector {
+            id: Uuid::now_v7(),
+            workspace_id: Uuid::now_v7(),
+            user_id: Uuid::now_v7(),
+            name: "P".to_string(),
+            slug: "p".to_string(),
+            url: "http://localhost:9999/mcp".to_string(),
+            auth_kind: AUTH_NONE.to_string(),
+            status: STATUS_CONNECTED.to_string(),
+            last_error: String::new(),
+            last_checked_at: None,
+            tools: serde_json::json!([{
+                "name": "t",
+                "description": "",
+                "input_schema": {"type": "object", "properties": props},
+                "write": false,
+                "policy": "allow"
+            }]),
+            cred_nonce: None,
+            cred_ciphertext: None,
+            oauth: serde_json::json!({}),
+            oauth_state: None,
+            revision: 1,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            kind: "remote_http".to_string(),
+            source_type: String::new(),
+            launch_spec: serde_json::json!({}),
+            space_ids: None,
+            custom_app_id: None,
+            bundle_version: 0,
+            bundle_sha256: String::new(),
+            host_device_id: String::new(),
+            host_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn param_value_encoding() {
+        let e = encode_param_header_value;
+        assert_eq!(e("octocat"), "octocat");
+        assert_eq!(e("a b"), "a b");
+        assert_eq!(e(" a"), "%20a");
+        assert_eq!(e("a "), "a%20");
+        assert_eq!(e(""), "");
+        assert_eq!(e("café"), "caf%C3%A9");
+        assert_eq!(e("a\r\nX-Evil: 1"), "a%0D%0AX-Evil%3A%201");
+        assert_eq!(e("100% é"), "100%25%20%C3%A9");
+        assert_eq!(e("tab\t"), "tab%09");
+        // Documented trade-off: a safe string containing '%' is not re-encoded.
+        assert_eq!(e("100%25"), "100%25");
+        assert!(!e("a\r\nb\0\x7f").bytes().any(|b| b < 0x20 || b == 0x7f));
+    }
+
+    #[test]
+    fn header_token_validation() {
+        assert!(is_valid_header_token("owner"));
+        assert!(is_valid_header_token("Repo-Name_1"));
+        for bad in ["", "a b", "a:b", "a\r\nb", "é", "a/b", "a(b"] {
+            assert!(!is_valid_header_token(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn extract_param_headers_values_and_skips() {
+        let c = param_connector(serde_json::json!({
+            "a": {"x-mcp-header": "A"}, "n": {"x-mcp-header": "N"},
+            "b": {"x-mcp-header": "B"}, "z": {"x-mcp-header": "Z"},
+            "o": {"x-mcp-header": "O"}, "l": {"x-mcp-header": "L"},
+            "bad": {"x-mcp-header": "Bad: Name\r\n"}, "s": {"x-mcp-header": "S"},
+        }));
+        let args = serde_json::json!({
+            "a": "x\r\nEvil: 1", "n": 42, "b": true, "z": null,
+            "o": {"k": 1}, "l": [1], "bad": "v", "s": "plain"
+        });
+        let h = extract_param_headers(&c, "t", &args);
+        let get = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("Mcp-Param-A"), Some("x%0D%0AEvil%3A%201"));
+        assert_eq!(get("Mcp-Param-N"), Some("42"));
+        assert_eq!(get("Mcp-Param-B"), Some("true"));
+        assert_eq!(get("Mcp-Param-S"), Some("plain"));
+        assert_eq!(h.len(), 4, "{h:?}");
     }
 
     #[tokio::test]
