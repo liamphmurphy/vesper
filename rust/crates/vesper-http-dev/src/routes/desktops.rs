@@ -267,7 +267,7 @@ fn desktop_tunnel_resp_to_axum(resp: TunnelHttpResponse) -> Response {
     *out.status_mut() = status;
     for (name, val) in resp.headers {
         if is_hop_by_hop_desktop_header(&name)
-            || super::dev_workbench::is_vesper_set_cookie(&name, &val)
+            || vesper_http_base::proxy_headers::is_vesper_set_cookie(&name, &val)
         {
             continue;
         }
@@ -300,7 +300,7 @@ async fn proxy_desktop_http(
             continue;
         }
         if let Ok(v) = val.to_str()
-            && let Some(v) = super::dev_workbench::forward_header_value(n, v)
+            && let Some(v) = vesper_http_base::proxy_headers::forward_header_value(n, v)
         {
             fwd_headers.push((n.to_owned(), v));
         }
