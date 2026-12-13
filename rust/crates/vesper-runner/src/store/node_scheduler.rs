@@ -783,6 +783,10 @@ pub async fn claim_turn_for_eligible_node(
         }));
     }
 
+    // Roll back now rather than on drop: a dropped transaction's rollback is
+    // only queued, and until it runs its `FOR UPDATE` locks make the next
+    // claim (on another connection) skip these turns.
+    tx.rollback().await?;
     Ok(None)
 }
 
