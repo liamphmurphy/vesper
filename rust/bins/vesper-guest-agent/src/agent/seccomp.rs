@@ -66,13 +66,22 @@ fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
 }
 
+/// `kexec_file_load`'s number. The `libc` crate omits `SYS_kexec_file_load`
+/// for aarch64 musl (the guest's real target) while defining it for aarch64
+/// glibc, so a glibc-only build hides the gap. The values are the kernel's
+/// (`arch/x86/entry/syscalls/syscall_64.tbl`, `include/uapi/asm-generic/unistd.h`).
+#[cfg(target_arch = "x86_64")]
+const SYS_KEXEC_FILE_LOAD: libc::c_long = 320;
+#[cfg(target_arch = "aarch64")]
+const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
+
 /// Syscalls refused with `EPERM`, for the arch this binary is built for.
 pub fn denied_syscalls() -> Vec<u32> {
     // The SYS_* values are non-negative `c_long`s; they fit in u32.
     #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut nrs: Vec<libc::c_long> = vec![
         libc::SYS_kexec_load,
-        libc::SYS_kexec_file_load,
+        SYS_KEXEC_FILE_LOAD,
         libc::SYS_init_module,
         libc::SYS_finit_module,
         libc::SYS_delete_module,
@@ -248,6 +257,14 @@ mod tests {
         ] {
             assert!(denied.contains(&(nr as u32)));
         }
+    }
+
+    /// glibc's `libc` defines the constant musl's lacks; they must agree.
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn kexec_file_load_matches_libc() {
+        assert_eq!(SYS_KEXEC_FILE_LOAD, libc::SYS_kexec_file_load);
+        assert!(denied_syscalls().contains(&(SYS_KEXEC_FILE_LOAD as u32)));
     }
 
     #[test]

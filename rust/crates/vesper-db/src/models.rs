@@ -973,6 +973,21 @@ pub struct ConnectorApproval {
     pub decided_at: Option<DateTime<Utc>>,
 }
 
+/// A `connector_bundles` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ConnectorBundle {
+    pub id: Uuid,
+    pub connector_id: Uuid,
+    pub version: i32,
+    pub sha256: String,
+    pub source_type: String,
+    pub launch_spec: serde_json::Value,
+    pub files: serde_json::Value,
+    pub requested_capabilities: serde_json::Value,
+    pub approved_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
 /// A `connector_personas` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ConnectorPersona {
@@ -1037,21 +1052,6 @@ pub struct Connector {
     pub bundle_sha256: String,
     pub host_device_id: String,
     pub host_name: String,
-}
-
-/// A `connector_bundles` row storing a versioned, content-hash-pinned source bundle.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct ConnectorBundle {
-    pub id: Uuid,
-    pub connector_id: Uuid,
-    pub version: i32,
-    pub sha256: String,
-    pub source_type: String,
-    pub launch_spec: serde_json::Value,
-    pub files: serde_json::Value,
-    pub requested_capabilities: serde_json::Value,
-    pub approved_by: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
 }
 
 /// A `custom_app_databases` row.
@@ -3025,6 +3025,24 @@ pub struct ScheduledTask {
     pub fresh_context_per_run: bool,
 }
 
+/// A `search_index_state` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct SearchIndexState {
+    pub singleton: bool,
+    pub generation: Uuid,
+    pub schema_version: i32,
+    pub built_at: DateTime<Utc>,
+}
+
+/// A `search_outbox` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct SearchOutbox {
+    pub id: i64,
+    pub kind: String,
+    pub source_id: Uuid,
+    pub enqueued_at: DateTime<Utc>,
+}
+
 /// A `secrets` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Secret {
@@ -3848,6 +3866,8 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("saved_places", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("label", "text", false), ("kind", "text", false), ("location_title", "text", false), ("address", "text", false), ("lat", "float8", false), ("lng", "float8", false), ("active_from", "date", true), ("active_to", "date", true), ("notes", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("scheduled_task_runs", &[("id", "uuid", false), ("task_id", "uuid", false), ("chat_id", "uuid", true), ("workflow_run_id", "uuid", true), ("trigger", "text", false), ("state", "text", false), ("summary", "text", false), ("error", "text", false), ("cost_micros", "int8", false), ("started_at", "timestamptz", false), ("finished_at", "timestamptz", true), ("trigger_message_id", "uuid", true), ("fresh_context", "bool", false)]),
     ("scheduled_tasks", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("kind", "text", false), ("instructions", "text", false), ("workflow_id", "uuid", true), ("persona_id", "uuid", true), ("connector_ids", "_uuid", false), ("frequency", "text", false), ("weekdays", "_int4", false), ("month_day", "int4", false), ("at_time", "text", false), ("timezone", "text", false), ("cron", "text", false), ("enabled", "bool", false), ("max_minutes", "int4", true), ("max_cost_micros", "int8", true), ("next_run_at", "timestamptz", true), ("revision", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("custom_app_id", "uuid", true), ("custom_app_tool", "text", false), ("custom_app_args", "jsonb", false), ("space_id", "uuid", true), ("chat_id", "uuid", true), ("fresh_chat_per_run", "bool", false), ("fresh_context_per_run", "bool", false)]),
+    ("search_index_state", &[("singleton", "bool", false), ("generation", "uuid", false), ("schema_version", "int4", false), ("built_at", "timestamptz", false)]),
+    ("search_outbox", &[("id", "int8", false), ("kind", "text", false), ("source_id", "uuid", false), ("enqueued_at", "timestamptz", false)]),
     ("secrets", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("grants_scope", "text", true), ("nonce", "bytea", false), ("ciphertext", "bytea", false), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("last_used_at", "timestamptz", true)]),
     ("semantic_embeddings", &[("workspace_id", "uuid", false), ("source_kind", "text", false), ("source_id", "uuid", false), ("chunk_index", "int4", false), ("owner_user_id", "uuid", true), ("audience", "text", false), ("persona_id", "uuid", true), ("space_id", "uuid", true), ("memory_type", "text", false), ("title", "text", false), ("path", "text", false), ("snippet", "text", false), ("content_hash", "text", false), ("model", "text", false), ("dim", "int4", false), ("vector_f16", "bytea", false), ("source_updated", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("semantic_source_settings", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("source_kind", "text", false), ("enabled", "bool", false), ("local_only", "bool", false), ("excluded_folders", "_text", false), ("updated_at", "timestamptz", false)]),

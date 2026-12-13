@@ -1809,7 +1809,7 @@ commands:
     let cache = Arc::new(PrGateTier2Cache::default());
     let val = e
         .runner
-        .execute_pr_gate_job_for_node(&e.ctx.cancel, c.run.id, "run", &params, Some(cache))
+        .execute_pr_gate_job_for_node(&e.ctx.cancel, c.run.id, "run", &params, Some(cache), None)
         .await
         .expect("execute_pr_gate_job_for_node");
     let rep: Report = serde_json::from_value(val).expect("Report JSON");
@@ -1821,5 +1821,50 @@ commands:
         .find(|g| g.id == GATE_LINT)
         .expect("lint gate check");
     assert_eq!(lint.status, STATUS_PASSED);
+    e.finish().await;
+}
+
+// The Node Link gate job's commands see the test services' env when the
+// executor hands it the turn's environment, and don't without one.
+#[tokio::test]
+async fn execute_pr_gate_job_for_node_passes_the_turn_environment_to_gate_commands() {
+    let Some(e) = setup().await else { return };
+    let yaml = "version: 1
+commands:
+  lint:
+    - name: Sees Database
+      run: test \"$TEST_DATABASE_URL\" = postgres://x
+";
+    let (c, _ws, _base, _head) = gated_repo_with(&e, yaml).await;
+    let params = json!({
+        "branch": BRANCH,
+        "policy": {"preset": "custom", "lint": true},
+    });
+    let lint_status = |val: Value| {
+        let rep: Report = serde_json::from_value(val).expect("Report JSON");
+        rep.checks
+            .iter()
+            .find(|g| g.id == GATE_LINT)
+            .expect("lint gate check")
+            .status
+            .clone()
+    };
+    // Without the environment first: a passing command is cached per head.
+    let without = e
+        .runner
+        .execute_pr_gate_job_for_node(&e.ctx.cancel, c.run.id, "run", &params, None, None)
+        .await
+        .expect("without env");
+    assert_ne!(lint_status(without), STATUS_PASSED);
+    let te = crate::engine::services::TurnEnvironment::ready_for_test(HashMap::from([(
+        "TEST_DATABASE_URL".to_string(),
+        "postgres://x".to_string(),
+    )]));
+    let with = e
+        .runner
+        .execute_pr_gate_job_for_node(&e.ctx.cancel, c.run.id, "run", &params, None, Some(te))
+        .await
+        .expect("with env");
+    assert_eq!(lint_status(with), STATUS_PASSED);
     e.finish().await;
 }

@@ -219,7 +219,7 @@ struct ChatScreen: View {
             return "\(chatId ?? "")|\(session?.currentRunId ?? "")|\(liveSince ?? "")"
         }()
 
-        VStack(spacing: 0) {
+        let content = VStack(spacing: 0) {
             if let activeWizardMode {
                 WelcomeWizardView(
                     mode: activeWizardMode,
@@ -416,9 +416,102 @@ struct ChatScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: liveVoiceOpen)
+        let observed = companionObservers(
+            content,
+            session: session,
+            personas: personas,
+            spaces: spaces,
+            harnessModels: harnessModels,
+            messages: messages,
+            messagesReady: messagesReady,
+            activePersona: activePersona,
+            activeWizardMode: activeWizardMode
+        )
+        let switched = chatSwitchObservers(observed, session: session, activeWizardMode: activeWizardMode)
+        let tasked = backgroundTasks(
+            switched,
+            session: session,
+            liveSince: liveSince,
+            longTurnUsageRefreshKey: longTurnUsageRefreshKey
+        )
+        let lifecycle = lifecycleHandlers(tasked, session: session)
+        let presented = sheets(lifecycle, session: session, personas: personas, spaces: spaces, activePersona: activePersona)
+        deleteAlert(presented)
+    }
+
+    // MARK: - Body pieces
+
+    private var dockPollingActive: Bool {
+        windowVisible && AppPowerState.shared.isActive
+    }
+
+    private func companionObserveKey(messages: [API.ChatMessage], personas: [API.Persona], messagesReady: Bool) -> String {
+        let lastMessageId: String = messages.last?.id ?? ""
+        return "\(chatId ?? "")|\(lastMessageId)|\(personas.count)|\(messagesReady)"
+    }
+
+    private func markReadKey(session: API.ChatSession?) -> String {
+        let unread: Int = session?.unread ?? 0
+        let messageCount: Int = session?.messageCount ?? 0
+        return "\(chatId ?? "")|\(unread)|\(messageCount)|\(context.isActiveTab)|\(windowVisible)"
+    }
+
+    private func coordinatorKey(session: API.ChatSession?) -> String {
+        let coordinator: String = session?.isCoordinator == true ? "1" : "0"
+        let spaceId: String = session?.space?.id ?? ""
+        return "\(chatId ?? "")|\(coordinator)|\(spaceId)"
+    }
+
+    private var renameSheetPresented: Binding<Bool> {
+        Binding<Bool>(
+            get: { model.renameTargetId != nil },
+            set: { if !$0 { model.renameTargetId = nil } }
+        )
+    }
+
+    private var forkSheetTarget: Binding<MessageSheetTarget?> {
+        Binding<MessageSheetTarget?>(
+            get: { model.forkTarget.map { MessageSheetTarget(message: $0) } },
+            set: { if $0 == nil { model.forkTarget = nil } }
+        )
+    }
+
+    private var saveWikiSheetTarget: Binding<MessageSheetTarget?> {
+        Binding<MessageSheetTarget?>(
+            get: { model.saveWikiTarget.map { MessageSheetTarget(message: $0) } },
+            set: { if $0 == nil { model.saveWikiTarget = nil } }
+        )
+    }
+
+    private var saveTemplateSheetPresented: Binding<Bool> {
+        Binding<Bool>(
+            get: { model.saveTemplateBody != nil },
+            set: { if !$0 { model.saveTemplateBody = nil } }
+        )
+    }
+
+    private var deleteAlertPresented: Binding<Bool> {
+        Binding<Bool>(
+            get: { model.deleteTargetId != nil },
+            set: { if !$0 { model.deleteTargetId = nil } }
+        )
+    }
+
+    private func companionObservers<Content: View>(
+        _ content: Content,
+        session: API.ChatSession?,
+        personas: [API.Persona],
+        spaces: [API.ChatSpace],
+        harnessModels: [API.ChatHarnessModels],
+        messages: [API.ChatMessage],
+        messagesReady: Bool,
+        activePersona: API.Persona?,
+        activeWizardMode: OnboardingLogic.WizardMode?
+    ) -> some View {
+        content
         // Replies that arrive while the chat is open reveal at the persona's pace unless they
         // already streamed live into the transcript.
-        .onChange(of: "\(chatId ?? "")|\(messages.last?.id ?? "")|\(personas.count)|\(messagesReady)", initial: true) { _, _ in
+        .onChange(of: companionObserveKey(messages: messages, personas: personas, messagesReady: messagesReady), initial: true) { _, _ in
             let alreadyStreamed = chatId.flatMap { id in
                 messages.last(where: { $0.role == .assistant }).map {
                     context.chatStreams.wasStreamed(chatId: id, message: $0)
@@ -460,6 +553,14 @@ struct ChatScreen: View {
                 }
             )
         }
+    }
+
+    private func chatSwitchObservers<Content: View>(
+        _ content: Content,
+        session: API.ChatSession?,
+        activeWizardMode: OnboardingLogic.WizardMode?
+    ) -> some View {
+        content
         .onChange(of: activeWizardMode, initial: true) { oldMode, newMode in
             if let newMode, (oldMode != newMode || (newMode == .harnessOnly && model.wizardStep != .connectHarness)) {
                 model.wizardStep = OnboardingLogic.initialStep(for: newMode)
@@ -489,8 +590,17 @@ struct ChatScreen: View {
             }
             applyInspectorQuery(query, canvases: currentCanvases())
         }
+    }
+
+    private func backgroundTasks<Content: View>(
+        _ content: Content,
+        session: API.ChatSession?,
+        liveSince: String?,
+        longTurnUsageRefreshKey: String
+    ) -> some View {
+        content
         .task(id: watchKey(session: session, liveSince: liveSince)) { watch(session: session, liveSince: liveSince) }
-        .task(id: windowVisible && AppPowerState.shared.isActive) {
+        .task(id: dockPollingActive) {
             // Usage readings land in the background with no SSE event, so keep the composer's
             // harness usage popover fresh only while Chat is visible and Vesper is active.
             guard windowVisible && AppPowerState.shared.isActive else { return }
@@ -531,9 +641,16 @@ struct ChatScreen: View {
                 try? await Task.sleep(for: .milliseconds(Self.longTurnUsageRefreshIntervalMs))
             }
         }
-        .task(id: "\(chatId ?? "")|\(session?.unread ?? 0)|\(session?.messageCount ?? 0)|\(context.isActiveTab)|\(windowVisible)") {
+        .task(id: markReadKey(session: session)) {
             await markReadIfNeeded(session: session)
         }
+    }
+
+    private func lifecycleHandlers<Content: View>(
+        _ content: Content,
+        session: API.ChatSession?
+    ) -> some View {
+        content
         .onAppear {
             model.theme = theme
             model.colorScheme = colorScheme
@@ -550,7 +667,7 @@ struct ChatScreen: View {
         }
         .onChange(of: theme) { _, next in model.theme = next }
         .onChange(of: colorScheme) { _, next in model.colorScheme = next }
-        .onChange(of: "\(chatId ?? "")|\(session?.isCoordinator == true ? "1" : "0")|\(session?.space?.id ?? "")") { _, _ in
+        .onChange(of: coordinatorKey(session: session)) { _, _ in
             guard session?.isCoordinator == true, let spaceId = session?.space?.id, !spaceId.isEmpty else { return }
             context.store.load(API.listChatSpaceCoordinatorThreads(spaceId: spaceId))
             context.store.load(API.listChatSpaceMemoryProposals(spaceId: spaceId, state: .pending))
@@ -570,28 +687,26 @@ struct ChatScreen: View {
             for key in watched { context.store.stopObserving(key) }
             watched = []
         }
-        .sheet(isPresented: Binding(
-            get: { model.renameTargetId != nil },
-            set: { if !$0 { model.renameTargetId = nil } }
-        )) {
+    }
+
+    private func sheets<Content: View>(
+        _ content: Content,
+        session: API.ChatSession?,
+        personas: [API.Persona],
+        spaces: [API.ChatSpace],
+        activePersona: API.Persona?
+    ) -> some View {
+        content
+        .sheet(isPresented: renameSheetPresented) {
             renameSheet()
         }
-        .sheet(item: Binding(
-            get: { model.forkTarget.map { MessageSheetTarget(message: $0) } },
-            set: { if $0 == nil { model.forkTarget = nil } }
-        )) { item in
+        .sheet(item: forkSheetTarget) { item in
             forkSheet(session: session, message: item.message)
         }
-        .sheet(item: Binding(
-            get: { model.saveWikiTarget.map { MessageSheetTarget(message: $0) } },
-            set: { if $0 == nil { model.saveWikiTarget = nil } }
-        )) { item in
+        .sheet(item: saveWikiSheetTarget) { item in
             saveWikiSheet(session: session, message: item.message)
         }
-        .sheet(isPresented: Binding(
-            get: { model.saveTemplateBody != nil },
-            set: { if !$0 { model.saveTemplateBody = nil } }
-        )) {
+        .sheet(isPresented: saveTemplateSheetPresented) {
             if let templateBody = model.saveTemplateBody {
                 ChatSaveTemplateSheetView(
                     initialBody: templateBody,
@@ -605,7 +720,7 @@ struct ChatScreen: View {
         }
         .modifier(ChatRollbackPresenter(chatId: chatId, target: $rollbackSheetTarget))
         .sheet(item: $model.scheduleSheet) { item in
-            let tasks = store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
+            let tasks = context.store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
             ChatScheduleSheet(
                 mode: item.mode,
                 personas: personas,
@@ -634,12 +749,15 @@ struct ChatScreen: View {
             .environment(\.vesperTheme, theme)
             .environment(\.colorScheme, colorScheme)
         }
+    }
+
+    private func deleteAlert<Content: View>(
+        _ content: Content
+    ) -> some View {
+        content
         .alert(
             "Delete conversation?",
-            isPresented: Binding(
-                get: { model.deleteTargetId != nil },
-                set: { if !$0 { model.deleteTargetId = nil } }
-            )
+            isPresented: deleteAlertPresented
         ) {
             Button("Delete", role: .destructive) {
                 if let id = model.deleteTargetId {

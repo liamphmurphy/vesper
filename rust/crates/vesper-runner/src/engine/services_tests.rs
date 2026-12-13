@@ -131,7 +131,9 @@ async fn lifecycle(e: &Env, c: &RunCtx) -> Vec<serde_json::Value> {
 async fn services_are_skipped_without_a_service_backend() {
     let Some(e) = setup().await else { return };
     let (c, turn) = coding_chat(&e).await;
-    let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
+    let te = e
+        .runner
+        .start_turn_environment(&e.ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
     let mut env = HashMap::new();
     assert_eq!(te.wait(&mut env).await, (Vec::new(), String::new()));
     assert!(env.is_empty(), "unexpected env: {env:?}");
@@ -161,7 +163,9 @@ async fn services_start_for_the_turn() {
         None,
     );
     let (c, turn) = coding_chat(&e).await;
-    let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
+    let te = e
+        .runner
+        .start_turn_environment(&e.ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
     let key = format!("{}-{}", c.run.id, turn.seq);
     let mut env = HashMap::new();
     let (nets, failure) = te.wait(&mut env).await;
@@ -207,7 +211,9 @@ async fn failed_services_are_the_turns_failure() {
         None,
     );
     let (c, turn) = coding_chat(&e).await;
-    let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
+    let te = e
+        .runner
+        .start_turn_environment(&e.ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
     let mut env = HashMap::new();
     let (nets, failure) = te.wait(&mut env).await;
     assert!(nets.is_empty() && env.is_empty());
@@ -232,7 +238,9 @@ async fn stopping_abandons_a_start_in_progress() {
         None,
     );
     let (c, turn) = coding_chat(&e).await;
-    let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
+    let te = e
+        .runner
+        .start_turn_environment(&e.ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
     tokio::time::timeout(Duration::from_secs(10), te.stop())
         .await
         .expect("stop waits only for the abandoned start");
@@ -259,7 +267,9 @@ async fn gated_chat_turn_survives_failed_services() {
         }),
     );
     let (c, turn) = coding_chat(&e).await;
-    let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
+    let te = e
+        .runner
+        .start_turn_environment(&e.ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
     let (env, close) = e
         .runner
         .gate_turn(&e.ctx, &c, &turn, &te)
@@ -303,7 +313,9 @@ async fn no_gate_without_an_environment_to_wait_for() {
         }));
     }
     let (c, turn) = coding_chat(&e).await;
-    let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
+    let te = e
+        .runner
+        .start_turn_environment(&e.ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
     assert!(e.runner.gate_turn(&e.ctx, &c, &turn, &te).await.is_none());
     te.stop().await;
     e.finish().await;
