@@ -403,12 +403,7 @@ async fn tick_model_listings_via_node(
         let mut secrets = BTreeMap::new();
         if let Some(sb) = secret_box {
             let secret_svc = vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(sb)));
-            let secret_name = match harness.as_str() {
-                "claude-code" => "CLAUDE_CODE_OAUTH_TOKEN",
-                "codex" => "CODEX_AUTH_JSON",
-                "antigravity" => "ANTIGRAVITY_AUTH_BUNDLE",
-                _ => "",
-            };
+            let secret_name = vesper_runner::chatmodels::key_secret(&harness);
             if !secret_name.is_empty()
                 && let Ok(val) = secret_svc.reveal(ws_id, secret_name).await
                 && !val.is_empty()
@@ -515,12 +510,7 @@ async fn tick_usage_checks_via_node(
         let mut secrets = BTreeMap::new();
         if let Some(sb) = secret_box {
             let secret_svc = vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(sb)));
-            let secret_name = match harness.as_str() {
-                "claude-code" => "CLAUDE_CODE_OAUTH_TOKEN",
-                "codex" => "CODEX_AUTH_JSON",
-                "antigravity" => "ANTIGRAVITY_AUTH_BUNDLE",
-                _ => "",
-            };
+            let secret_name = vesper_runner::chatmodels::key_secret(&harness);
             if !secret_name.is_empty()
                 && let Ok(val) = secret_svc.reveal(ws_id, secret_name).await
                 && !val.is_empty()
