@@ -1,11 +1,44 @@
 //! Isolated harness specs for in-turn Vesper MCP subagents.
 //! Port of `server/internal/runs/subagents.go`.
 
+use uuid::Uuid;
 use vesper_harness::agentdef::{
-    self, DEFAULT_EXPLORER_MODEL, EXPLORER_AGENT, HARNESS_ANTIGRAVITY, HARNESS_CODEX, HELPER_AGENT,
-    Mode, OPTION_EXPLORER_MODEL, OPTION_NO_MCP, OPTION_SUBAGENTS, OPTION_WEB_SEARCH, Resolved,
-    ResolvedScope, Source,
+    self, DEFAULT_EXPLORER_MODEL, EXPLORER_AGENT, EXPLORER_PROMPT, HARNESS_ANTIGRAVITY,
+    HARNESS_CODEX, HELPER_AGENT, HELPER_PROMPT, Mode, OPTION_EXPLORER_MODEL, OPTION_NO_MCP,
+    OPTION_SUBAGENTS, OPTION_WEB_SEARCH, Resolved, ResolvedScope, Source,
 };
+
+/// The instructions appended to every in-turn subagent's system prompt: it
+/// runs isolated with no Vesper MCP tools, so it must ignore the parent's
+/// chat workflow rules, then its role and the explorer or helper prompt.
+pub fn subagent_system_append(agent_type: &str, role: &str) -> String {
+    let scope_note = format!(
+        "You are running as an isolated Vesper {agent_type} subagent with no Vesper MCP tools. \
+Ignore parent Vesper chat or ticket workflow rules in AGENTS.md and .agents/rules/vesper-*.md \
+(such as claim_ticket, post_plan, complete_run, run_subagent, run_subagents, memory, or opening-line rules); \
+follow only the role instructions and task below plus the repository's own coding conventions."
+    );
+    let mut sys_append = if agent_type == EXPLORER_AGENT {
+        EXPLORER_PROMPT.to_string()
+    } else {
+        HELPER_PROMPT.to_string()
+    };
+    if !role.is_empty() {
+        sys_append = format!("Role: {role}\n\n{sys_append}");
+    }
+    format!("{scope_note}\n\n{sys_append}")
+}
+
+/// The label of a subagent job's policy-only token, so the job's settlement
+/// can revoke it without keeping the token id around.
+pub fn subagent_policy_token_label(job_id: Uuid) -> String {
+    format!("subagent {job_id}")
+}
+
+/// Whether a job may run in its own git worktree: only helpers write.
+pub fn subagent_runs_isolated(agent_type: &str, isolated: bool) -> bool {
+    isolated && agent_type == HELPER_AGENT
+}
 
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: i64 = 3;
 pub const MIN_CONCURRENT_SUBAGENTS: i64 = 1;
@@ -217,6 +250,25 @@ mod tests {
         assert_eq!(ex.option("effort"), "low");
         assert_eq!(ex.option("readonly"), "true");
         assert_eq!(ex.option("sandbox"), "read-only");
+    }
+
+    #[test]
+    fn system_append_isolates_and_names_the_role() {
+        let s = subagent_system_append(HELPER_AGENT, "Backend Builder");
+        assert!(s.starts_with("You are running as an isolated Vesper helper subagent"));
+        assert!(s.contains("run_subagents"));
+        assert!(s.contains("Role: Backend Builder\n\n"));
+        assert!(s.ends_with(HELPER_PROMPT));
+        let e = subagent_system_append(EXPLORER_AGENT, "");
+        assert!(e.ends_with(EXPLORER_PROMPT));
+        assert!(!e.contains("Role:"));
+    }
+
+    #[test]
+    fn only_helpers_run_isolated() {
+        assert!(subagent_runs_isolated(HELPER_AGENT, true));
+        assert!(!subagent_runs_isolated(HELPER_AGENT, false));
+        assert!(!subagent_runs_isolated(EXPLORER_AGENT, true));
     }
 
     #[test]

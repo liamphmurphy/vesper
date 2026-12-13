@@ -68,6 +68,52 @@ pub fn subagent_lifecycle_payload(
     pl
 }
 
+/// How many of the run's jobs are running now, for the concurrency limit.
+pub async fn count_running_subagent_jobs<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM subagent_jobs WHERE run_id = $1 AND status = 'running'",
+    )
+    .bind(run_id)
+    .fetch_one(db)
+    .await
+}
+
+/// Revokes the policy-only token minted for one job (see
+/// `runs::subagents::subagent_policy_token_label`).
+pub async fn revoke_subagent_policy_token<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+    label: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE agent_tokens SET revoked_at = now() \
+         WHERE run_id = $1 AND kind = 'policy' AND label = $2 AND revoked_at IS NULL",
+    )
+    .bind(run_id)
+    .bind(label)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// Revokes every policy-only subagent token of a run (its turn ended).
+pub async fn revoke_run_subagent_policy_tokens<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE agent_tokens SET revoked_at = now() \
+         WHERE run_id = $1 AND kind = 'policy' AND revoked_at IS NULL",
+    )
+    .bind(run_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
 /// CancelPendingSubagentJobsForRun: cancels the run's queued and running jobs.
 pub async fn cancel_pending_subagent_jobs_for_run<'e>(
     db: impl PgExecutor<'e>,

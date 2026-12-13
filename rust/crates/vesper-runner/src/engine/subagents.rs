@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc};
 use uuid::Uuid;
 use vesper_harness::agentdef::{
-    EXPLORER_AGENT, EXPLORER_PROMPT, HARNESS_CLAUDE_CODE, HELPER_AGENT, HELPER_PROMPT, Resolved,
+    HARNESS_CLAUDE_CODE, HELPER_AGENT, Resolved,
     caps_of,
 };
 use vesper_harness::core::{Event, TurnResult, Usage, Workspace};
@@ -35,6 +35,7 @@ use super::subagent_worktree::{SubagentSynthResult, SubagentWorktree, last_lines
 use crate::agents::tokens::{TOKEN_KIND_POLICY, issue_token, revoke_token};
 use crate::runs::subagents::{
     DEFAULT_MAX_CONCURRENT_SUBAGENTS, clamp_concurrent_subagents, subagent_spec_for_job,
+    subagent_system_append,
 };
 use crate::store::models::SubagentJob;
 use crate::store::subagent_jobs as qj;
@@ -399,22 +400,7 @@ impl Runner {
                     .await;
             }
         };
-        let scope_note = format!(
-            "You are running as an isolated Vesper {} subagent with no Vesper MCP tools. \
-Ignore parent Vesper chat or ticket workflow rules in AGENTS.md and .agents/rules/vesper-*.md \
-(such as claim_ticket, post_plan, complete_run, run_subagent, run_subagents, memory, or opening-line rules); \
-follow only the role instructions and task below plus the repository's own coding conventions.",
-            job.agent_type
-        );
-        let mut sys_append = if job.agent_type == EXPLORER_AGENT {
-            EXPLORER_PROMPT.to_string()
-        } else {
-            HELPER_PROMPT.to_string()
-        };
-        if !job.role.is_empty() {
-            sys_append = format!("Role: {}\n\n{sys_append}", job.role);
-        }
-        sys_append = format!("{scope_note}\n\n{sys_append}");
+        let sys_append = subagent_system_append(&job.agent_type, &job.role);
 
         let h = match for_configured(&sub_spec.harness, &self.cfg.model_prices, &Usage::default()) {
             Ok(h) => h,
