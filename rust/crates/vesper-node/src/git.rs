@@ -2777,8 +2777,17 @@ mod hardening_tests {
         std::fs::create_dir_all(checkout.join("docs")).unwrap();
         std::os::unix::fs::symlink("docs", checkout.join(".claude")).unwrap();
         std::fs::write(checkout.join("docs/.credentials.json"), "live\n").unwrap();
-        std::fs::create_dir_all(checkout.join("a/.codex")).unwrap();
-        std::fs::write(checkout.join("a/.codex/AUTH.json.orig"), "live\n").unwrap();
+        // A case-changed backup of a harness login file, one directory down.
+        let login = vesper_harness::login_files::HARNESS_LOGIN_FILES
+            .iter()
+            .find(|f| f.ends_with("/auth.json"))
+            .expect("an auth.json login file");
+        let backup = checkout.join(format!(
+            "a/{}.orig",
+            login.replace("auth.json", "AUTH.json")
+        ));
+        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        std::fs::write(&backup, "live\n").unwrap();
         std::os::unix::fs::symlink("/etc/hostname", checkout.join("abs-link")).unwrap();
         std::os::unix::fs::symlink("../../outside", checkout.join("up-link")).unwrap();
         std::os::unix::fs::symlink("docs/.credentials.json", checkout.join("cred-link")).unwrap();
@@ -2802,9 +2811,14 @@ mod hardening_tests {
             names.contains(&"work.txt") && names.contains(&"ok-link"),
             "{tree}"
         );
+        let backup_rel = backup
+            .strip_prefix(&checkout)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         for bad in [
             "docs/.credentials.json",
-            "a/.codex/AUTH.json.orig",
+            backup_rel.as_str(),
             "abs-link",
             "up-link",
             "cred-link",
@@ -2820,8 +2834,15 @@ mod hardening_tests {
     async fn checkpoint_history_check_ignores_forged_remote_refs() {
         let tmp = tempfile::tempdir().unwrap();
         let (bare, checkout) = remote_and_clone(tmp.path());
-        std::fs::create_dir_all(checkout.join("x/.codex")).unwrap();
-        std::fs::write(checkout.join("x/.codex/auth.json"), "live\n").unwrap();
+        let login = format!(
+            "x/{}",
+            vesper_harness::login_files::HARNESS_LOGIN_FILES
+                .iter()
+                .find(|f| f.ends_with("/auth.json"))
+                .expect("an auth.json login file")
+        );
+        std::fs::create_dir_all(checkout.join(&login).parent().unwrap()).unwrap();
+        std::fs::write(checkout.join(&login), "live\n").unwrap();
         git(&checkout, &["add", "-f", "-A"]);
         git(&checkout, &["commit", "-qm", "agent adds login"]);
         git(&checkout, &["rm", "-q", "-r", "--cached", "x"]);
@@ -2843,7 +2864,7 @@ mod hardening_tests {
         .await;
         let err = out.checkpoint_error.expect("refused");
         assert!(
-            err.contains("harness login file") && err.contains("x/.codex/auth.json"),
+            err.contains("harness login file") && err.contains(&login),
             "{err}"
         );
         assert!(git(&bare, &["for-each-ref", "refs/vesper"]).is_empty());

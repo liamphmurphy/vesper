@@ -255,8 +255,7 @@ mod tests {
 
     #[test]
     fn file_contents_and_their_json_leaves_are_redacted() {
-        let content =
-            r#"{"claudeAiOauth":{"accessToken":"fake-oauth-token-abcdefghijklmnop","scopes":"user"}}"#;
+        let content = r#"{"claudeAiOauth":{"accessToken":"fake-oauth-token-abcdefghijklmnop","scopes":"user"}}"#;
         let mut r = Redactor::default();
         r.add_file_content(content);
         let r = r.finish();

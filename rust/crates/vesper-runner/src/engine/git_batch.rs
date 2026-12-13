@@ -635,14 +635,20 @@ mod tests {
         let ws = std::path::PathBuf::from(fake.workspace_dir("r"));
         git(&ws, &["init", "-q"]);
         std::fs::write(ws.join("a.txt"), "one\n").expect("write");
-        std::fs::create_dir_all(ws.join(".codex")).expect("mkdir");
-        std::fs::write(ws.join(".codex/auth.json"), "old\n").expect("write");
+        let login = ws.join(
+            vesper_harness::login_files::HARNESS_LOGIN_FILES
+                .iter()
+                .find(|f| f.ends_with("/auth.json"))
+                .expect("an auth.json login file"),
+        );
+        std::fs::create_dir_all(login.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&login, "old\n").expect("write");
         std::fs::write(ws.join(".gitignore"), "!.claude/**\n!docs/**\n").expect("write");
         git(&ws, &["add", "-A", "-f"]);
         git(&ws, &["commit", "-q", "-m", "init"]);
         let head = git(&ws, &["rev-parse", "HEAD"]);
         std::fs::write(ws.join("a.txt"), "one\ntwo\n").expect("write");
-        std::fs::write(ws.join(".codex/auth.json"), "live-token-1\n").expect("write");
+        std::fs::write(&login, "live-token-1\n").expect("write");
         std::fs::create_dir_all(ws.join("docs")).expect("mkdir");
         std::fs::write(ws.join("docs/.credentials.json"), "live-token-2\n").expect("write");
         std::fs::create_dir_all(ws.join(".claude")).expect("mkdir");
