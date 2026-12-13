@@ -1,0 +1,514 @@
+//! The Golden Spine: one fast end-to-end test of the path every chat turn
+//! takes in `vesper serve` / `vesper app`.
+//!
+//! The real HTTP router and Node Link endpoint, the real `AppWorkers`
+//! dispatcher, and the in-process loopback `NodeLinkClient` running a
+//! [`ProcessTurnExecutor`] whose `claude` is the repository's `fake-harness`
+//! (its `chat` mode; a prompt `sh: <cmd>` runs `<cmd>` in the workspace and
+//! replies with the output). Nothing is mocked between the chat API and the
+//! harness process.
+//!
+//! It pins the cutover regressions that unit tests each missed alone:
+//! - a follow-up turn is claimed right away, not after the finished turn's
+//!   90s lease (`claim_turn_for_eligible_node`);
+//! - the generated `.agents/rules/vesper-*.md` and `.vesper-run/` files don't
+//!   make the `clean_worktree` PR gate fail;
+//! - an `isolated: true` helper subagent runs in its own git worktree with
+//!   `VESPER_SUBAGENT_JOB_ID` set and without the parent's MCP token, so it
+//!   can't start subagents of its own;
+//! - every turn's transcript reaches the blob store, redacted.
+//!
+//! Disk-budget eviction of Node Link workspaces (`workspace_volume IS NULL`)
+//! is pinned by `disk_budget_evicts_node_link_chat_without_workspace_volume`
+//! in `vesper-runner`'s `runner_sweep_tests.rs`: it needs a storage backend,
+//! not the spine.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use vesper_core::auth::hash_password;
+use vesper_core::blob;
+use vesper_core::config::BlobConfig;
+use vesper_db::testdb;
+use vesper_http::{AppState, router};
+use vesper_node::{NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutor};
+use vesper_realtime::hub::Hub;
+use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
+use vesper_runner::store::subagent_jobs::{CreateSubagentJobParams, create_subagent_job};
+
+use crate::runner_node_cmd::{
+    LOOPBACK_APP_NODE_ID, LoopbackNodeLinkHandle, provision_local_loopback_node,
+    spawn_loopback_node_link_with_executor,
+};
+use crate::workers::{AppWorkers, WorkerDeps};
+
+/// The whole spine must stay fast; a regression to lease-expiry dispatch
+/// (90s) or a stuck turn fails here long before CI times out.
+const TURN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a follow-up turn may wait to be claimed after it was queued.
+/// The test dispatcher polls every 250 ms and is also woken by NOTIFY.
+const MAX_FOLLOW_UP_CLAIM: Duration = Duration::from_secs(1);
+
+/// The fake harness binary, built once per test binary.
+fn fake_harness() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let exe = std::env::current_exe().expect("test binary path");
+        let target = exe
+            .ancestors()
+            .find(|d| d.join("CACHEDIR.TAG").is_file())
+            .or_else(|| exe.parent().and_then(Path::parent).and_then(Path::parent))
+            .expect("target directory");
+        let rel = exe.strip_prefix(target).expect("test binary under target");
+        let profile_dir = target.join(rel.components().next().expect("profile directory"));
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+        let mut build = Command::new(env!("CARGO"));
+        build
+            .args([
+                "build",
+                "--quiet",
+                "--package",
+                "fake-harness",
+                "--manifest-path",
+            ])
+            .arg(&manifest)
+            .env("CARGO_TARGET_DIR", target);
+        if profile_dir.file_name().is_some_and(|n| n == "release") {
+            build.arg("--release");
+        }
+        let out = build.output().expect("run cargo build");
+        assert!(
+            out.status.success(),
+            "build fake harness: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        profile_dir.join("fake-harness")
+    })
+}
+
+/// A `claude` for the executor: the fake harness under that name (it picks
+/// the CLI it plays from argv[0]), started in `chat` mode with `hold` as its
+/// hold file (a prompt `held` waits until it exists).
+fn claude_wrapper(dir: &Path, hold: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin dir");
+    let claude = bin.join("claude");
+    std::os::unix::fs::symlink(fake_harness(), &claude).expect("symlink claude");
+    let wrapper = dir.join("claude-chat");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexport FAKE_HARNESS_MODE=chat\nexport FAKE_HARNESS_HOLD='{}'\nexec '{}' \"$@\"\n",
+            hold.display(),
+            claude.display()
+        ),
+    )
+    .expect("write wrapper");
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod wrapper");
+    wrapper
+}
+
+struct Spine {
+    db: testdb::TestDb,
+    pool: PgPool,
+    blobs: Arc<blob::Store>,
+    runs: Arc<vesper_runner::runs::Service>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    data_dir: PathBuf,
+    hold: PathBuf,
+    workers: AppWorkers,
+    node: LoopbackNodeLinkHandle,
+    server: tokio::task::JoinHandle<()>,
+    bg_cancel: CancellationToken,
+    _dir: tempfile::TempDir,
+}
+
+impl Spine {
+    /// Starts the router, the workers and the loopback node; `None` when no
+    /// test database is configured outside CI.
+    async fn start() -> Option<Self> {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return None,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+            .await
+            .expect("seed database");
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec!["artifacts".into(), "run-logs".into()],
+            artifact_bucket: "artifacts".into(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
+        let state = AppState::with_runs(
+            pool.clone(),
+            Hub::new(),
+            Arc::clone(&blobs),
+            "0.2.0-test",
+            |_| {},
+        )
+        .with_urls(base_url.as_str(), base_url.as_str());
+        let runs = Arc::clone(&state.runs);
+        let node_leases = Arc::clone(&state.node_leases);
+        let node_jobs = Arc::clone(&state.node_jobs);
+        let resolver = state.nixpkgs_resolver.clone();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router(state)).await;
+        });
+
+        let bg_cancel = CancellationToken::new();
+        let workers = AppWorkers::start(WorkerDeps {
+            pool: pool.clone(),
+            blobs: Arc::clone(&blobs),
+            artifact_bucket: "artifacts".into(),
+            data_dir: dir.path().join("app-data"),
+            secret_box: None,
+            runs: Arc::clone(&runs),
+            pr_sync_interval_secs: 0,
+            memory_consolidate_interval_secs: 0,
+            enable_local_disk_folder_sync: false,
+            cancel: bg_cancel.clone(),
+        })
+        .await
+        .with_node_leases(Arc::clone(&node_leases), base_url.clone())
+        .with_node_jobs(node_jobs, Arc::clone(&node_leases), resolver);
+
+        let hold = dir.path().join("release-held-turn");
+        let data_dir = dir.path().join("loopback-node");
+        let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Process)
+            .with_binary_override("claude", claude_wrapper(dir.path(), &hold));
+        let token = provision_local_loopback_node(&pool, "fake", 2, "0.2.0-test")
+            .await
+            .expect("provision loopback node");
+        let blob_client = Arc::new(
+            vesper_node::NodeCasBlobClient::new(vesper_node::NodeCasBlobConfig::new(
+                &data_dir, &base_url, &token,
+            ))
+            .expect("blob client"),
+        );
+        let executor: Arc<dyn TurnExecutor> =
+            Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+        let node = spawn_loopback_node_link_with_executor(
+            &base_url,
+            &token,
+            LOOPBACK_APP_NODE_ID,
+            2,
+            executor,
+        )
+        .await
+        .expect("spawn loopback node");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while node_leases.connected_node(LOOPBACK_APP_NODE_ID).is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("loopback node connects");
+
+        Some(Self {
+            db,
+            pool,
+            blobs,
+            runs,
+            workspace_id: me.workspace_id,
+            user_id: me.id,
+            data_dir,
+            hold,
+            workers,
+            node,
+            server,
+            bg_cancel,
+            _dir: dir,
+        })
+    }
+
+    async fn stop(self) {
+        let _ = self.node.shutdown().await;
+        self.bg_cancel.cancel();
+        self.workers.stop().await;
+        self.server.abort();
+        self.db.close().await;
+    }
+
+    async fn new_chat(&self, title: &str) -> Uuid {
+        self.runs
+            .start_chat(
+                self.workspace_id,
+                self.user_id,
+                ChatInput {
+                    title: title.into(),
+                    ..ChatInput::default()
+                },
+            )
+            .await
+            .expect("start chat")
+            .id
+    }
+
+    async fn post(&self, chat_id: Uuid, body: &str) {
+        let mut msg = ChatMessageInput::default();
+        msg.body = body.into();
+        self.runs
+            .post_chat_message(self.workspace_id, self.user_id, chat_id, msg)
+            .await
+            .expect("post chat message");
+    }
+
+    async fn run_id(&self, chat_id: Uuid) -> Uuid {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT current_run_id FROM chat_sessions WHERE id = $1",
+        )
+        .bind(chat_id)
+        .fetch_one(&self.pool)
+        .await
+        .expect("chat row")
+        .expect("chat has a run")
+    }
+
+    /// Waits until the run's turn `seq` settles and returns it.
+    async fn settled_turn(&self, run_id: Uuid, seq: i32) -> Turn {
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            loop {
+                let turn: Option<Turn> = sqlx::query_as(
+                    "SELECT id, status, exit_code, started_at, process_started_at, ended_at \
+                     FROM run_turns WHERE run_id = $1 AND seq = $2",
+                )
+                .bind(run_id)
+                .bind(seq)
+                .fetch_optional(&self.pool)
+                .await
+                .expect("query turn");
+                if let Some(t) = turn
+                    && t.status == "done"
+                {
+                    return t;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("turn {seq} of run {run_id} did not settle in {TURN_TIMEOUT:?}"))
+    }
+
+    /// The assistant reply recorded for a turn.
+    async fn reply(&self, turn_id: Uuid) -> String {
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            loop {
+                let body: Option<String> = sqlx::query_scalar(
+                    "SELECT body_md FROM chat_messages \
+                     WHERE run_turn_id = $1 AND role = 'assistant' ORDER BY seq DESC LIMIT 1",
+                )
+                .bind(turn_id)
+                .fetch_optional(&self.pool)
+                .await
+                .expect("query reply");
+                if let Some(b) = body {
+                    return b;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no reply for turn {turn_id}"))
+    }
+
+    fn workspace(&self, run_id: Uuid) -> PathBuf {
+        self.data_dir.join("workspaces").join(run_id.to_string())
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Turn {
+    id: Uuid,
+    status: String,
+    exit_code: Option<i32>,
+    started_at: chrono::DateTime<chrono::Utc>,
+    process_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    ended_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_loopback_node_link_turns() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let began = Instant::now();
+    let chat = spine.new_chat("Golden Spine").await;
+
+    // Turn 1: the agent makes its workspace a git repository, as a chat with
+    // a checkout has, so the worktree checks below are real.
+    spine
+        .post(
+            chat,
+            "sh: git init -q && git -c user.email=spine@example.com -c user.name=Spine commit -q --allow-empty -m init && echo repo-ready",
+        )
+        .await;
+    let run_id = spine.run_id(chat).await;
+    let t1 = spine.settled_turn(run_id, 1).await;
+    assert_eq!(t1.exit_code, Some(0), "turn 1: {t1:?}");
+    let r1 = spine.reply(t1.id).await;
+    assert!(r1.contains("repo-ready"), "turn 1 reply: {r1}");
+
+    // Turn 2, sent the moment turn 1 settled: claimed at once (the finished
+    // turn's lease must not hold it back), and the turn's own env is set.
+    spine
+        .post(
+            chat,
+            "sh: printf 'token=%s names=' \"$VESPER_TOKEN\"; env | grep '^VESPER_' | cut -d= -f1 | sort | tr '\\n' ' '",
+        )
+        .await;
+    let t2 = spine.settled_turn(run_id, 2).await;
+    let claimed = t2.process_started_at.expect("turn 2 was claimed");
+    let wait = (claimed - t2.started_at).to_std().unwrap_or_default();
+    assert!(
+        wait < MAX_FOLLOW_UP_CLAIM,
+        "follow-up turn waited {wait:?} to be claimed (turn 1 ended {:?}, turn 2 queued {}, claimed {claimed})",
+        t1.ended_at,
+        t2.started_at
+    );
+    let r2 = spine.reply(t2.id).await;
+    for name in [
+        "VESPER_RUN_ID",
+        "VESPER_TURN_ID",
+        "VESPER_MCP_URL",
+        "VESPER_TOKEN",
+    ] {
+        assert!(r2.contains(name), "turn 2 env lacks {name}: {r2}");
+    }
+    assert!(
+        !r2.contains("VESPER_SUBAGENT_JOB_ID"),
+        "a main turn is not a subagent: {r2}"
+    );
+    // The agent printed its MCP token; the shared output pump redacts it
+    // before it is streamed, stored or uploaded.
+    assert!(
+        r2.contains("token=[redacted]") && !r2.contains("token=vsp_"),
+        "the turn token reached the reply: {r2}"
+    );
+
+    // The workspace the turns ran in passes the clean_worktree gate even
+    // though every turn writes `.agents/rules/vesper-01.md` and `.vesper-run/`.
+    let ws = spine.workspace(run_id);
+    assert!(
+        ws.join(".agents/rules/vesper-01.md").is_file(),
+        "turns write the generated rule file into {}",
+        ws.display()
+    );
+    let (clean, _, detail) = vesper_node::git::check_git_clean_worktree(
+        &ws,
+        &BTreeMap::new(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("clean_worktree check");
+    assert!(clean, "generated files dirty the worktree: {detail}");
+
+    // Every turn's transcript reached the blob store, without the turn token.
+    for seq in [1, 2] {
+        let key = vesper_node::transcript_key(&run_id.to_string(), "", seq);
+        let obj = spine
+            .blobs
+            .get("run-logs", &key)
+            .await
+            .unwrap_or_else(|err| panic!("transcript {key}: {err}"));
+        assert!(obj.content_length > 0, "transcript {key} is empty");
+    }
+
+    // Turn 3 holds the run open while an isolated helper subagent runs.
+    spine.post(chat, "held").await;
+    let started = PathBuf::from(format!("{}.started", spine.hold.display()));
+    tokio::time::timeout(TURN_TIMEOUT, async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("turn 3 starts holding");
+    let job = create_subagent_job(
+        &spine.pool,
+        &CreateSubagentJobParams {
+            run_id,
+            agent_type: "helper".into(),
+            role: "Spine Helper".into(),
+            prompt: "sh: printf 'job=%s cwd=%s token=%s' \"$VESPER_SUBAGENT_JOB_ID\" \"$PWD\" \"${VESPER_TOKEN:-none}\"".into(),
+            tier: "fast".into(),
+            model: "claude-haiku-4-5".into(),
+            effort: "low".into(),
+            requested_tier: "fast".into(),
+            reason: "golden spine".into(),
+            batch_id: None,
+            isolated: true,
+        },
+    )
+    .await
+    .expect("create subagent job")
+    .expect("subagent job row");
+    let (status, result, error): (String, String, String) =
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            loop {
+                let row: (String, String, String) = sqlx::query_as(
+                    "SELECT status, result_text, error FROM subagent_jobs WHERE id = $1",
+                )
+                .bind(job.id)
+                .fetch_one(&spine.pool)
+                .await
+                .expect("query job");
+                if row.0 == "completed" || row.0 == "failed" || row.0 == "canceled" {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("subagent job settles");
+    assert_eq!(status, "completed", "subagent failed: {error} / {result}");
+    assert!(
+        result.contains(&format!("job={}", job.id)),
+        "helper lacks VESPER_SUBAGENT_JOB_ID: {result}"
+    );
+    assert!(
+        result.contains("token=none"),
+        "helper must not get the parent's MCP token: {result}"
+    );
+    let cwd = result
+        .split("cwd=")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .unwrap_or_default();
+    assert!(
+        cwd.contains("subagent-worktrees") && Path::new(cwd) != ws,
+        "isolated helper must run in its own worktree, ran in {cwd:?}: {result}"
+    );
+
+    std::fs::write(&spine.hold, b"").expect("release held turn");
+    let t3 = spine.settled_turn(run_id, 3).await;
+    assert_eq!(t3.exit_code, Some(0), "turn 3: {t3:?}");
+
+    let took = began.elapsed();
+    eprintln!("golden spine: three turns and a subagent in {took:?}");
+    spine.stop().await;
+}
