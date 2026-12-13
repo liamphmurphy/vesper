@@ -19,7 +19,6 @@ use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 use vesper_knowledge::links::Target;
 use vesper_knowledge::memory::{Owner, Scope};
-use vesper_knowledge::semantic::rrf::{DEFAULT_RRF_K, RankedId, fuse_rrf};
 use vesper_knowledge::semantic::{Match, Service as SemanticService, WorkspaceSearchQuery};
 use vesper_proto::error::ErrorCode;
 use vesper_search::{Kind, SearchRequest, SearchResults};
@@ -603,7 +602,7 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
     // Message hits (with an anchor) are left out so a chat matched by title
     // is the one boosted.
     let mut hit_idx: HashMap<String, usize> = HashMap::new();
-    let mut lex_by_kind: HashMap<String, Vec<RankedId>> = HashMap::new();
+    let mut lex_by_kind: HashMap<String, Vec<Uuid>> = HashMap::new();
     for (i, h) in out.hits.iter().enumerate() {
         let Some(id) = h.target.id else { continue };
         if !h.target.anchor.is_empty() {
@@ -613,10 +612,7 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
         let key = format!("{k}:{id}");
         if let std::collections::hash_map::Entry::Vacant(slot) = hit_idx.entry(key) {
             slot.insert(i);
-            lex_by_kind
-                .entry(k.to_owned())
-                .or_default()
-                .push(RankedId { id, score: h.score });
+            lex_by_kind.entry(k.to_owned()).or_default().push(id);
         }
     }
     for SemanticMatches {
@@ -628,21 +624,15 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
         if matches.is_empty() {
             continue;
         }
-        let ranked: Vec<RankedId> = matches
-            .iter()
-            .map(|m| RankedId {
-                id: m.id,
-                score: m.score,
-            })
-            .collect();
+        let ranked: Vec<Uuid> = matches.iter().map(|m| m.id).collect();
         let mut by_id: HashMap<Uuid, Match> = matches.into_iter().map(|m| (m.id, m)).collect();
         let lexical = lex_by_kind.get(k).map(Vec::as_slice).unwrap_or_default();
         let mut added = 0;
-        for f in fuse_rrf(lexical, &ranked, DEFAULT_RRF_K) {
-            let key = format!("{k}:{}", f.id);
+        for f in vesper_search::fuse(lexical, &ranked) {
+            let key = format!("{k}:{}", f.key);
             // Scale the RRF score (~0.015–0.033) into the palette's
             // [0.1..1.2] range so dual hits rise cleanly.
-            let boost = f.fused_score * 30.0;
+            let boost = f.score * 30.0;
             if let Some(&idx) = hit_idx.get(&key) {
                 if f.semantic_rank > 0 {
                     out.hits[idx].score += boost * 0.35;
@@ -652,7 +642,7 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
             if added >= per_kind {
                 continue;
             }
-            let Some(m) = by_id.remove(&f.id) else {
+            let Some(m) = by_id.remove(&f.key) else {
                 continue;
             };
             out.hits.push(semantic_hit(k, source, m, boost));

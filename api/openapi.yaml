@@ -154,14 +154,18 @@ paths:
       operationId: search
       summary: Search tickets, artifacts, wiki pages, epics, agents, runs and the local user's chats, messages, workflows, personas, memories, Library, spaces, courses, scheduled tasks and canvases
       description: |
+        Keyword matching runs on the unified search index: the last word matches as a prefix, one
+        typo is tolerated, and every type is ranked by one formula (BM25, titles weighted, a small
+        recency boost); each hit is re-checked against the database before it is returned.
         At most 8 hits of each type, or up to 50 of one type when kind is set. counts holds how many
         of each type matched before that cut (chats: those matched by title plus those with matching
         messages among the message hits returned). A message hit is a chat target whose anchor is the
-        message's id.
+        message's id. Semantic matches are blended in unless semantic=false.
       parameters:
         - $ref: "#/components/parameters/IncludeAgent"
         - { name: q, in: query, required: true, schema: { type: string, maxLength: 500 } }
         - { name: kind, in: query, schema: { $ref: "#/components/schemas/SearchType" }, description: "Only this type, with a higher cap" }
+        - { name: semantic, in: query, schema: { type: boolean, default: true }, description: "false returns keyword hits only (no semantic blend), so a client can show them first" }
       responses:
         "200":
           description: Search results
