@@ -402,7 +402,7 @@ mod tests {
         let bundle = PreparedCredentialBundle {
             env: BTreeMap::from([("GH_TOKEN".into(), "ghp_envsecret123".into())]),
             files: BTreeMap::from([(
-                ".codex/auth.json".into(),
+                ".config/harness/auth.json".into(),
                 r#"{"access_token":"filesecret-0123456789abcdef"}"#.into(),
             )]),
             ssh_private_key: Some("-----BEGIN KEY-----\nsshsecret\n-----END KEY-----".into()),
