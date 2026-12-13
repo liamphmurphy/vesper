@@ -1626,6 +1626,43 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
+            // What the legacy turn ran beside its harness: its playground,
+            // the code-graph query worker and video sync. The guard stops
+            // them on every early exit.
+            let sidecar_cancel = ctx.cancel.child_token();
+            let _sidecar_guard = sidecar_cancel.clone().drop_guard();
+            let mut sidecars = None;
+            if !is_subagent
+                && let Some(runner) = &self.runner
+                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
+            {
+                let mut redact: HashMap<String, String> = sensitive
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (format!("SECRET_{i}"), v.clone()))
+                    .collect();
+                let (sc, networks) = runner
+                    .start_node_turn_sidecars(
+                        &sidecar_cancel,
+                        run_uuid,
+                        &mut launch_env,
+                        &mut redact,
+                    )
+                    .await;
+                for net in networks {
+                    if !turn_networks.contains(&net) {
+                        turn_networks.push(net);
+                    }
+                }
+                // The playground's token is a secret of the turn too.
+                for v in redact.into_values() {
+                    if v.len() >= 6 && !sensitive.contains(&v) {
+                        sensitive.push(v);
+                    }
+                }
+                sidecars = Some(sc);
+            }
+
             // A coding chat's review stays live while the turn runs, as the
             // legacy runner's did; the guard ends the watch on every exit.
             let review_cancel = ctx.cancel.child_token();
@@ -1770,6 +1807,9 @@ impl MicroVmNodeTurnExecutor {
             }
 
             let parsed = parser.result();
+            if let (Some(runner), Some(sc)) = (&self.runner, sidecars.take()) {
+                runner.finish_node_turn_sidecars(sc, &parsed).await;
+            }
             let usage = RunnerTurnUsage {
                 input_tokens: parsed.usage.input_tokens,
                 output_tokens: parsed.usage.output_tokens,
