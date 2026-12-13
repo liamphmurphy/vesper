@@ -26,7 +26,7 @@ final class ChatExecutionDisplayTests: XCTestCase {
 
     func testPillAndMenu() {
         var exec = API.ChatExecution(
-            approvalMode: .prompt, backend: .microvm, hostNodes: [], hostRunIds: [],
+            approvalMode: .prompt, backend: .microvm, hostNodes: [], hostRunIds: [], hostToolAllows: [],
             locked: false, spaceDefault: .microvm, waitingForHost: false)
         XCTAssertEqual(ChatExecutionDisplay.pill(for: exec), .init(label: "microVM", isHost: false, locked: false))
         var menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
@@ -57,5 +57,28 @@ final class ChatExecutionDisplayTests: XCTestCase {
     func testHostRun() {
         XCTAssertTrue(ChatExecutionDisplay.isHostRun(runId: "ABC", hostRunIds: ["abc"]))
         XCTAssertFalse(ChatExecutionDisplay.isHostRun(runId: nil, hostRunIds: ["abc"]))
+    }
+
+    func testHostApprovalCardsAndRows() {
+        XCTAssertEqual(ccHostCommandKind(raw: "sudo"), .sudo)
+        let card = ccHostApprovalCard(kind: .install, persona: "Ada", allowLabel: "brew")
+        XCTAssertEqual(card.badge, "INSTALLS SOFTWARE")
+        XCTAssertNil(card.allowInChatTitle)
+        let ord = ccHostApprovalCard(kind: .ordinary, persona: "Ada", allowLabel: "npm test")
+        XCTAssertEqual(ord.allowInChatTitle, "Allow \u{201c}npm test\u{201d} in this chat")
+        let row = ccHostApprovalResolvedRow(kind: .sudo, state: "denied", persona: "Ada", command: "sudo x")
+        XCTAssertEqual(row?.trailing, "Ada was told to work without it")
+        XCTAssertNil(ccHostApprovalResolvedRow(kind: .install, state: "denied", persona: "Ada", command: "x"))
+    }
+
+    func testMenuAllowances() {
+        let exec = API.ChatExecution(
+            approvalMode: .prompt, backend: .host, hostNodes: [], hostRunIds: [],
+            hostToolAllows: [API.HostToolAllow(label: "npm test", program: "npm", subcommand: "test", tool: "Bash")],
+            locked: false, spaceDefault: .microvm, waitingForHost: false)
+        let menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
+        XCTAssertTrue(menu.showsAllows)
+        XCTAssertEqual(menu.allows.map(\.label), ["npm test"])
+        XCTAssertTrue(menu.showsRemoveAll)
     }
 }
