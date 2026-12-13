@@ -22,6 +22,7 @@ use vesper_harness::gocompat::go_quote;
 use vesper_harness::instructions::{
     Persona as HarnessPersona, chat_agents_md_in_space, persona_agents_md,
 };
+use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_harness::skills::merge_skills;
 
 use super::backend::shell_quote;
@@ -133,6 +134,17 @@ grep -qx '.lazyagents/' .git/info/exclude 2>/dev/null || echo '.lazyagents/' >> 
 if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .vesper-run/AGENTS.repo.md; fi
 if git ls-files --error-unmatch AGENTS.md >/dev/null 2>&1; then git update-index --skip-worktree AGENTS.md; else grep -qx 'AGENTS.md' .git/info/exclude || echo 'AGENTS.md' >> .git/info/exclude; fi
 "#;
+
+/// Deletes harness login files an earlier build wrote at the checkout root,
+/// where they sat as live tokens and failed the clean-worktree gate. One the
+/// repository tracks is left alone.
+pub(crate) fn remove_stray_login_files_script() -> String {
+    let paths: Vec<String> = HARNESS_LOGIN_FILES.iter().map(|p| shell_quote(p)).collect();
+    format!(
+        "for f in {}; do if [ -f \"$f\" ] && ! git ls-files --error-unmatch -- \"$f\" >/dev/null 2>&1; then rm -f -- \"$f\"; fi; done\n",
+        paths.join(" ")
+    )
+}
 
 /// Points a chat's git at its credentials. The token helper is scoped to
 /// github.com so it never answers for another host (a submodule, a second
@@ -332,6 +344,7 @@ pub fn chat_repo_setup_script(
     ));
     b.push_str("chmod +x .git/hooks/pre-push\n");
     b.push_str(KEEP_OUR_FILES_OUT_OF_GIT);
+    b.push_str(&remove_stray_login_files_script());
     b.push_str("mkdir -p .vesper-run/outbox\n");
     // A failed dependency check (a missing required tool) must not stop the
     // chat: the agent can still read and edit the repository. The
