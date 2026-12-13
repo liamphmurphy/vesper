@@ -53,6 +53,23 @@ pub struct TurnEnvironment {
 }
 
 impl TurnEnvironment {
+    /// An environment that is already up, exposing `exposed`.
+    #[cfg(test)]
+    pub(crate) fn ready_for_test(exposed: HashMap<String, String>) -> Arc<Self> {
+        let done = CancellationToken::new();
+        done.cancel();
+        Arc::new(TurnEnvironment {
+            cancel: CancellationToken::new(),
+            done,
+            started: std::sync::Mutex::new(Started {
+                exposed,
+                ..Started::default()
+            }),
+            stopped: tokio::sync::Mutex::new(false),
+            abandoned: AtomicBool::new(false),
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Started> {
         self.started.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -127,7 +144,7 @@ impl Runner {
         self: &Arc<Self>,
         ctx: &Ctx,
         c: &RunCtx,
-        turn: &RunTurn,
+        key: &str,
         env: &mut HashMap<String, String>,
     ) -> (Vec<String>, StopFn, String) {
         let services = self.test_env_services(ctx, c).await;
@@ -172,12 +189,11 @@ impl Runner {
             }
             let _ = tx.send(payload);
         });
-        let key = format!("{}-{}", c.run.id, turn.seq);
         let result = sb
             .start_services(
                 &ctx.cancel,
                 &c.run.id.to_string(),
-                &key,
+                key,
                 &services,
                 Some(&notify),
             )
@@ -215,7 +231,7 @@ impl Runner {
         &self,
         ctx: &Ctx,
         c: &RunCtx,
-        turn: &RunTurn,
+        key: &str,
         env: &mut HashMap<String, String>,
     ) -> (Vec<String>, StopFn) {
         let vm_deps = self.resolve_chat_vm_deps(ctx, &c.run).await;
@@ -264,9 +280,8 @@ impl Runner {
         let Some(pb) = &self.caps.docker_proxy else {
             return (Vec::new(), StopFn::noop());
         };
-        let key = format!("{}-{}", c.run.id, turn.seq);
         let td = match pb
-            .start_docker_proxy(&ctx.cancel, &c.run.id.to_string(), &ws_id(&c.run), &key)
+            .start_docker_proxy(&ctx.cancel, &c.run.id.to_string(), &ws_id(&c.run), key)
             .await
         {
             Ok(td) => td,
@@ -296,7 +311,7 @@ impl Runner {
         self: &Arc<Self>,
         ctx: &Ctx,
         c: &RunCtx,
-        turn: &RunTurn,
+        key: &str,
     ) -> Arc<TurnEnvironment> {
         let cctx = ctx.child();
         let te = Arc::new(TurnEnvironment {
@@ -306,21 +321,26 @@ impl Runner {
             stopped: tokio::sync::Mutex::new(false),
             abandoned: AtomicBool::new(false),
         });
-        let (r, c, turn, env) = (Arc::clone(self), c.clone(), turn.clone(), Arc::clone(&te));
+        let (r, c, key, env) = (
+            Arc::clone(self),
+            c.clone(),
+            key.to_string(),
+            Arc::clone(&te),
+        );
         tokio::spawn(async move {
             // Go closes done with a defer: wait and stop must return even if
             // starting the environment panics.
             let _done = env.done.clone().drop_guard();
             let mut exposed = HashMap::new();
             let (networks, stop_services, failure) =
-                r.start_services(&cctx, &c, &turn, &mut exposed).await;
+                r.start_services(&cctx, &c, &key, &mut exposed).await;
             if !failure.is_empty() {
                 env.lock().failure = failure;
                 env.done.cancel();
                 return;
             }
             let (docker_networks, stop_docker) =
-                r.start_docker_proxy(&cctx, &c, &turn, &mut exposed).await;
+                r.start_docker_proxy(&cctx, &c, &key, &mut exposed).await;
             {
                 let mut s = env.lock();
                 s.exposed = exposed;

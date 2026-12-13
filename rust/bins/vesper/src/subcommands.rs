@@ -47,6 +47,7 @@ use vesper_runner::engine::playgrounds::PlaygroundConfig;
 use vesper_runner::engine::runner_lifecycle::{
     AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
 };
+use vesper_runner::engine::services::TurnEnvironment;
 use vesper_runner::engine::warm_session::DEFAULT_WARM_SESSION_TTL;
 use vesper_runner::microvm::kvm::{KvmDriver, KvmDriverConfig, KvmVmmKind, check_kvm_device};
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
@@ -943,6 +944,66 @@ struct MicroVmNodeTurnExecutor {
     pr_gate_caches: Arc<
         std::sync::Mutex<HashMap<Uuid, Arc<vesper_runner::engine::pr_gates::PrGateTier2Cache>>>,
     >,
+    /// Each live main turn's test environment (services, Docker API), so
+    /// mid-turn gate jobs and push staging share it. Entries are removed by
+    /// [`TurnEnvRegistration`] when the turn ends.
+    turn_envs: TurnEnvMap,
+}
+
+type TurnEnvMap = Arc<std::sync::Mutex<HashMap<Uuid, std::sync::Weak<TurnEnvLease>>>>;
+
+/// One test environment shared by its turn and the gate and staging jobs
+/// using it. It stops when the last holder drops it, so a push staged just
+/// before the turn ended keeps its services until its gates finish.
+struct TurnEnvLease {
+    env: Arc<TurnEnvironment>,
+}
+
+impl Drop for TurnEnvLease {
+    fn drop(&mut self) {
+        let env = Arc::clone(&self.env);
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move { env.stop().await });
+            }
+            Err(_) => tracing::debug!("no runtime to stop a turn test environment"),
+        }
+    }
+}
+
+/// Holds a turn's lease and takes it out of the live-turn map when the turn
+/// ends, on every exit path of `execute_turn`.
+struct TurnEnvRegistration {
+    map: TurnEnvMap,
+    run_id: Uuid,
+    lease: Arc<TurnEnvLease>,
+}
+
+impl TurnEnvRegistration {
+    /// Registers `env` as the live environment of `run_id`'s turn.
+    fn register(map: &TurnEnvMap, run_id: Uuid, env: Arc<TurnEnvironment>) -> Self {
+        let lease = Arc::new(TurnEnvLease { env });
+        map.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(run_id, Arc::downgrade(&lease));
+        Self {
+            map: Arc::clone(map),
+            run_id,
+            lease,
+        }
+    }
+}
+
+impl Drop for TurnEnvRegistration {
+    fn drop(&mut self) {
+        let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if m.get(&self.run_id)
+            .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.lease)))
+        {
+            m.remove(&self.run_id);
+        }
+        // `self.lease` drops after this; jobs still holding it keep it alive.
+    }
 }
 
 impl MicroVmNodeTurnExecutor {
@@ -955,6 +1016,34 @@ impl MicroVmNodeTurnExecutor {
             run_id,
             Arc::new(vesper_runner::engine::pr_gates::PrGateTier2Cache::default()),
         );
+    }
+
+    /// The environment a PrGate or PushStage job runs against: a share of the
+    /// run's live turn environment if there is one, else a job-scoped one.
+    /// Either way the job holds the returned lease until it finishes.
+    async fn job_environment(
+        &self,
+        runner: &Arc<Runner>,
+        cancel: &CancellationToken,
+        run_id: Uuid,
+    ) -> Option<Arc<TurnEnvLease>> {
+        let live = self
+            .turn_envs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&run_id)
+            .and_then(std::sync::Weak::upgrade);
+        if live.is_some() {
+            return live;
+        }
+        // Unique per job: a re-dispatched job must not reuse (and so tear
+        // down) another job's containers and network.
+        let suffix = Uuid::new_v4().simple().to_string();
+        let key = format!("{run_id}-job-{}", &suffix[..12]);
+        runner
+            .start_node_job_environment(cancel, run_id, &key)
+            .await
+            .map(|env| Arc::new(TurnEnvLease { env }))
     }
 
     fn pr_gate_cache_for(
@@ -1452,6 +1541,32 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                 launch_env.insert(k, v);
             }
 
+            // A coding chat's test environment, as the legacy runner started
+            // it: recipe packages, an inferred recipe on first sight, and the
+            // recipe's services. What it exposes wins over the harness env.
+            let mut turn_networks: Vec<String> = Vec::new();
+            let mut _turn_env_guard = None;
+            if !is_subagent
+                && let Some(runner) = &self.runner
+                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
+            {
+                let key = format!("{run_uuid}-{}", ctx.spec.seq);
+                // Registered only once it is up: a push staged meanwhile
+                // starts its own job environment, which is correct, if
+                // wasteful.
+                let prepared = runner
+                    .prepare_node_turn_environment(&ctx.cancel, run_uuid, &key, &launch_env)
+                    .await;
+                _turn_env_guard = prepared
+                    .environment
+                    .map(|te| TurnEnvRegistration::register(&self.turn_envs, run_uuid, te));
+                launch_env.extend(prepared.env);
+                turn_networks = prepared.networks;
+                if ctx.cancel.is_cancelled() {
+                    return Err(vesper_node::NodeError::Cancelled);
+                }
+            }
+
             let mut argv = turn_wrapper();
             argv.extend(inv.argv);
             let mut parser = adapter.new_parser(&model_str);
@@ -1466,7 +1581,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                     env: launch_env,
                     dir: String::new(),
                     files,
-                    networks: Vec::new(),
+                    networks: turn_networks,
                 },
             )
             .await
@@ -1669,6 +1784,13 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                             .unwrap_or("run");
                         let params = req.payload.get("params").unwrap_or(&req.payload);
                         let cache = self.pr_gate_cache_for(run_uuid);
+                        // Only `run` executes commands; `infer` scans files.
+                        let job_env = if op == "run" {
+                            self.job_environment(runner, &cancel, run_uuid).await
+                        } else {
+                            None
+                        };
+                        let turn_env = job_env.as_ref().map(|l| Arc::clone(&l.env));
                         return match runner
                             .execute_pr_gate_job_for_node(
                                 &cancel,
@@ -1676,6 +1798,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                                 op,
                                 params,
                                 Some(cache),
+                                turn_env,
                             )
                             .await
                         {
@@ -1857,8 +1980,16 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                         && let Ok(pr_uuid) = Uuid::parse_str(&req.job_id)
                     {
                         let cache = self.pr_gate_cache_for(run_uuid);
+                        let job_env = self.job_environment(runner, &cancel, run_uuid).await;
+                        let turn_env = job_env.as_ref().map(|l| Arc::clone(&l.env));
                         return match runner
-                            .stage_push_request_for_node(&cancel, run_uuid, pr_uuid, Some(cache))
+                            .stage_push_request_for_node(
+                                &cancel,
+                                run_uuid,
+                                pr_uuid,
+                                Some(cache),
+                                turn_env,
+                            )
                             .await
                         {
                             Ok(outcome) => TurnJobResult {
@@ -2749,6 +2880,7 @@ async fn run_app_with_db(
                                     guest_mcp_url,
                                     runner: Some(Arc::clone(&runner)),
                                     pr_gate_caches: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                                    turn_envs: Arc::new(std::sync::Mutex::new(HashMap::new())),
                                 });
                             match spawn_loopback_node_link_with_executor(
                                 &loopback_url,

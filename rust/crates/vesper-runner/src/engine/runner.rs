@@ -474,7 +474,8 @@ impl Runner {
             // alongside it.
             let repo = self.test_env_repo(ctx, &c).await;
             if self.load_test_env(ctx, &c, &repo).await.1 {
-                let te = self.start_turn_environment(ctx, &c, turn);
+                let te =
+                    self.start_turn_environment(ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
                 deferred.push(te.stopper());
                 environment = Some(te);
             }
@@ -757,7 +758,8 @@ impl Runner {
         let environment = match environment {
             Some(te) => te,
             None => {
-                let te = self.start_turn_environment(ctx, &c, turn);
+                let te =
+                    self.start_turn_environment(ctx, &c, &format!("{}-{}", c.run.id, turn.seq));
                 deferred.push(te.stopper());
                 te
             }
