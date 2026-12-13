@@ -30,7 +30,9 @@ pub use script::{
     TaScriptStatus,
 };
 pub use timing::{TaGateLiveness, TaTurnTimingPhase};
-pub use work_log::{TaWorkLogCounts, TaWorkLogEntry, TaWorkLogNote};
+pub use work_log::{
+    TaWorkLogChapter, TaWorkLogChapters, TaWorkLogCounts, TaWorkLogEntry, TaWorkLogNote,
+};
 
 // MARK: - Shell Command Classification FFI
 
@@ -251,6 +253,12 @@ pub fn ta_work_log_entries(
 #[uniffi::export]
 pub fn ta_work_log_note_lead() -> f64 {
     work_log::NOTE_LEAD_SECONDS
+}
+
+/// The log's rows grouped under the work notes that lead them.
+#[uniffi::export]
+pub fn ta_work_log_chapters(entries: Vec<TaWorkLogEntry>) -> TaWorkLogChapters {
+    work_log::chapters(&entries)
 }
 
 #[uniffi::export]

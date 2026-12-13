@@ -14,7 +14,8 @@ import VesperCore
 /// (`CGAssociateMouseAndMouseCursorPosition(false)`), so it can't drift out of
 /// the window, hit hot corners or summon the Dock. Mouse deltas move a virtual
 /// cursor clamped to the console, and every mouse event is re-addressed to it
-/// before VZ sees it. System shortcuts (⌘Tab, ⌘Space, Mission Control) go to
+/// before VZ sees it. Guests on virtio-gpu don't get their own cursor drawn,
+/// so an arrow overlay marks the virtual cursor while captured. System shortcuts (⌘Tab, ⌘Space, Mission Control) go to
 /// the guest when the VM asks for that. The release shortcut, the window
 /// losing focus, or the VM stopping hands everything back to macOS.
 ///
@@ -34,6 +35,8 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
     /// Virtual cursor in view coordinates while captured.
     private var virtualPoint: NSPoint = .zero
     private var cursorHidden = false
+    /// Arrow drawn at the virtual cursor while captured.
+    private lazy var cursorOverlay = CursorOverlayView()
     /// Modifier-only shortcut: the exact modifiers are down and no key has
     /// been pressed since.
     private var releaseArmed = false
@@ -65,7 +68,10 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if isCaptured { virtualPoint = clamped(virtualPoint) }
+        if isCaptured {
+            virtualPoint = clamped(virtualPoint)
+            placeCursorOverlay()
+        }
         onGeometryChange?()
     }
 
@@ -89,6 +95,7 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
             NSCursor.hide()
             cursorHidden = true
         }
+        showCursorOverlay()
         capturesSystemKeys = capturesSystemKeysWhenCaptured
         releaseArmed = false
         isCaptured = true
@@ -104,6 +111,7 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
         capturesSystemKeys = false
         CGAssociateMouseAndMouseCursorPosition(1)
         if window != nil { warpHostCursor(to: virtualPoint) }
+        cursorOverlay.removeFromSuperview()
         if cursorHidden {
             NSCursor.unhide()
             cursorHidden = false
@@ -125,7 +133,7 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
     override func rightMouseUp(with event: NSEvent) { super.rightMouseUp(with: relocated(event)) }
     override func otherMouseDown(with event: NSEvent) { super.otherMouseDown(with: relocated(event)) }
     override func otherMouseUp(with event: NSEvent) { super.otherMouseUp(with: relocated(event)) }
-    override func scrollWheel(with event: NSEvent) { super.scrollWheel(with: relocated(event)) }
+    // Scrolls pass through as they are: `mouseEvent(with:)` can't make one.
 
     override func mouseMoved(with event: NSEvent) { super.mouseMoved(with: moved(event)) }
     override func mouseDragged(with event: NSEvent) { super.mouseDragged(with: moved(event)) }
@@ -144,16 +152,62 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
         guard isCaptured else { return event }
         let dy = isFlipped ? event.deltaY : -event.deltaY
         virtualPoint = clamped(NSPoint(x: virtualPoint.x + event.deltaX, y: virtualPoint.y + dy))
+        placeCursorOverlay()
         return relocated(event)
     }
 
-    /// The same event, located at the virtual cursor. Copies the underlying
-    /// `CGEvent` so deltas, phases, momentum and click state are kept.
+    /// The same event, located at the virtual cursor.
+    ///
+    /// Built with `mouseEvent(with:…windowNumber:)` so it belongs to this
+    /// window and its `locationInWindow` is in window coordinates, which is
+    /// what VZ maps onto the guest's absolute pointer. (An event rebuilt with
+    /// `NSEvent(cgEvent:)` has no window, and the guest pointer ended up
+    /// pinned to its top-left corner.) The guest pointer is absolute, so the
+    /// deltas the rebuilt event drops aren't needed.
     private func relocated(_ event: NSEvent) -> NSEvent {
-        guard isCaptured, let window, let cg = event.cgEvent?.copy() else { return event }
-        let screen = window.convertPoint(toScreen: convert(virtualPoint, to: nil))
-        cg.location = Self.cgGlobalPoint(fromScreen: screen)
-        return NSEvent(cgEvent: cg) ?? event
+        guard isCaptured, let window else { return event }
+        let clickCount: Int
+        let pressure: Float
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            clickCount = event.clickCount
+            pressure = event.pressure
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            clickCount = 0
+            pressure = 1
+        case .mouseMoved:
+            clickCount = 0
+            pressure = 0
+        default:
+            return event
+        }
+        return NSEvent.mouseEvent(
+            with: event.type,
+            location: convert(virtualPoint, to: nil),
+            modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: clickCount,
+            pressure: pressure
+        ) ?? event
+    }
+
+    // MARK: - Cursor overlay
+
+    private func showCursorOverlay() {
+        if cursorOverlay.superview !== self { addSubview(cursorOverlay) }
+        placeCursorOverlay()
+    }
+
+    /// Puts the arrow's hot spot on the virtual cursor.
+    private func placeCursorOverlay() {
+        guard cursorOverlay.superview === self else { return }
+        let size = cursorOverlay.image?.size ?? .zero
+        let hot = NSCursor.arrow.hotSpot // From the image's top-left corner.
+        let y = isFlipped ? virtualPoint.y - hot.y : virtualPoint.y - (size.height - hot.y)
+        cursorOverlay.frame = NSRect(origin: NSPoint(x: virtualPoint.x - hot.x, y: y), size: size)
     }
 
     private func clamped(_ p: NSPoint) -> NSPoint {
@@ -223,4 +277,20 @@ final class CapturingVirtualMachineView: VZVirtualMachineView {
         guard let code = releaseShortcut.keyCode else { return false }
         return event.keyCode == code && event.modifierFlags.intersection(Self.shortcutMask) == shortcutModifiers
     }
+}
+
+/// The arrow drawn at the virtual cursor. Transparent to the mouse, so clicks
+/// still reach the console underneath.
+private final class CursorOverlayView: NSImageView {
+    init() {
+        super.init(frame: .zero)
+        image = NSCursor.arrow.image
+        imageScaling = .scaleNone
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
