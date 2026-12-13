@@ -14,8 +14,9 @@ use super::models::{
     PersonaProposal, RunTurn,
 };
 use chrono::{DateTime, Utc};
-use sqlx::PgExecutor;
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
+use vesper_search::{Kind, SearchRequest};
 
 pub use crate::agents::store::{
     Agent, CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
@@ -1802,42 +1803,96 @@ LIMIT 5"#,
 
 /// `SearchChatMessages` (`chat.sql`): The caller's own messages matching a web-style query, best first. The snippet
 /// marks each match with the private-use characters U+E000 and U+E001.
-pub async fn search_chat_messages<'e>(
-    db: impl PgExecutor<'e>,
+///
+/// The text match and ranking come from the search index; the SQL re-checks
+/// each candidate (own, not hidden or temporary, not an app Space).
+pub async fn search_chat_messages(
+    db: &PgPool,
     query: &str,
     workspace_id: Uuid,
     user_id: Uuid,
     row_limit: i32,
 ) -> sqlx::Result<Vec<SearchChatMessagesRow>> {
-    sqlx::query_as(
-        r#"WITH q AS (SELECT websearch_to_tsquery('english', $1::text) AS tsq),
-hits AS (
-  SELECT m.id, m.session_id, m.seq, m.role, m.body_md, m.created_at, m.persona_id,
-    ts_rank(to_tsvector('english', left(m.body_md, 200000)), q.tsq) AS rank
-  FROM chat_messages m
-  JOIN chat_sessions c ON c.id = m.session_id
-  CROSS JOIN q
-  WHERE c.workspace_id = $2 AND c.created_by = $3 AND NOT c.hidden AND NOT c.temporary
-    AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
-    AND m.role IN ('user', 'assistant')
-    AND to_tsvector('english', left(m.body_md, 200000)) @@ q.tsq
-  ORDER BY rank DESC, m.created_at DESC
-  LIMIT $4
-)
-SELECT h.id, h.session_id, h.seq, h.role, h.created_at, c.title AS chat_title, c.archived, p.name AS persona_name,
-  ts_headline('english', left(h.body_md, 200000), q.tsq, 'StartSel=' || chr(57344) || ',StopSel=' || chr(57345) || ',MaxWords=30,MinWords=12,MaxFragments=1')::text AS snippet
-FROM hits h
-CROSS JOIN q
-JOIN chat_sessions c ON c.id = h.session_id
-LEFT JOIN personas p ON p.id = COALESCE(h.persona_id, c.persona_id)
-ORDER BY h.rank DESC, h.created_at DESC"#,
+    if row_limit <= 0 || query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let req = SearchRequest::new(workspace_id, query)
+        .kinds([Kind::Message])
+        .viewer(user_id)
+        .limit(search_overfetch(row_limit));
+    let found = vesper_search::search(db, req).await.map_err(search_err)?;
+    if found.hits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = found.hits.iter().map(|h| h.id).collect();
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        session_id: Uuid,
+        seq: i64,
+        role: String,
+        created_at: DateTime<Utc>,
+        chat_title: String,
+        archived: bool,
+        persona_name: Option<String>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"SELECT m.id, m.session_id, m.seq, m.role, m.created_at, c.title AS chat_title, c.archived, p.name AS persona_name
+FROM chat_messages m
+JOIN chat_sessions c ON c.id = m.session_id
+LEFT JOIN personas p ON p.id = COALESCE(m.persona_id, c.persona_id)
+WHERE m.id = ANY($1::uuid[])
+  AND c.workspace_id = $2 AND c.created_by = $3 AND NOT c.hidden AND NOT c.temporary
+  AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
+  AND m.role IN ('user', 'assistant')
+ORDER BY array_position($1::uuid[], m.id)
+LIMIT $4"#,
     )
-    .bind(query)
+    .bind(&ids)
     .bind(workspace_id)
     .bind(user_id)
-    .bind(row_limit)
+    .bind(i64::from(row_limit))
     .fetch_all(db)
-    .await
+    .await?;
+    let snippets: std::collections::HashMap<Uuid, &str> = found
+        .hits
+        .iter()
+        .map(|h| (h.id, h.snippet.as_str()))
+        .collect();
+    Ok(rows
+        .into_iter()
+        .map(|r| SearchChatMessagesRow {
+            snippet: private_use_marks(snippets.get(&r.id).copied().unwrap_or_default()),
+            id: r.id,
+            session_id: r.session_id,
+            seq: r.seq,
+            role: r.role,
+            created_at: r.created_at,
+            chat_title: r.chat_title,
+            archived: r.archived,
+            persona_name: r.persona_name,
+        })
+        .collect())
+}
+
+/// Candidates to ask the index for: the SQL re-check drops some, so ask for more than `limit`.
+fn search_overfetch(limit: i32) -> usize {
+    usize::try_from(limit)
+        .unwrap_or(0)
+        .saturating_mul(4)
+        .clamp(50, 500)
+}
+
+fn search_err(e: vesper_search::Error) -> sqlx::Error {
+    match e {
+        vesper_search::Error::Db(e) => e,
+        other => sqlx::Error::Protocol(other.to_string()),
+    }
+}
+
+/// The index's `«…»` snippet markers as the private-use characters U+E000 / U+E001.
+fn private_use_marks(snippet: &str) -> String {
+    snippet.replace('«', "\u{e000}").replace('»', "\u{e001}")
 }
 
 /// `PendingApprovalForRun` (`chat.sql`).
@@ -1872,47 +1927,82 @@ pub struct SearchChatHistoryParams {
 /// only the chats this persona hosted or spoke in (a chat without a persona
 /// sees only chats without one). One row per chat, its best matching message,
 /// with the snippet marked like SearchChatMessages.
-pub async fn search_chat_history<'e>(
-    db: impl PgExecutor<'e>,
+pub async fn search_chat_history(
+    db: &PgPool,
     p: &SearchChatHistoryParams,
 ) -> sqlx::Result<Vec<SearchChatHistoryRow>> {
-    sqlx::query_as(
-        r#"WITH q AS (SELECT websearch_to_tsquery('english', $2::text) AS tsq),
-hits AS (
-  SELECT DISTINCT ON (m.session_id) m.session_id, m.seq, m.role, m.body_md, m.created_at, m.persona_id,
-    ts_rank(to_tsvector('english', left(m.body_md, 200000)), q.tsq) AS rank
-  FROM chat_messages m
-  JOIN chat_sessions c ON c.id = m.session_id
-  CROSS JOIN q
-  WHERE c.workspace_id = $3 AND c.created_by = $4
-    AND c.id <> $5
-    AND (NOT c.hidden OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.chat_id = c.id AND sr.workflow_run_id IS NULL))
-    AND NOT c.temporary
-    AND ($6::bool
-      OR c.persona_id IS NOT DISTINCT FROM $7::uuid
-      OR EXISTS (SELECT 1 FROM chat_messages pm WHERE pm.session_id = c.id AND pm.persona_id = $7::uuid))
-    AND m.role IN ('user', 'assistant')
-    AND to_tsvector('english', left(m.body_md, 200000)) @@ q.tsq
-  ORDER BY m.session_id, rank DESC, m.seq DESC
-)
-SELECT h.session_id, h.seq, h.role, h.created_at, c.title AS chat_title, c.archived, COALESCE(p.name, '')::text AS persona_name,
-  ts_headline('english', left(h.body_md, 200000), q.tsq, 'StartSel=' || chr(57344) || ',StopSel=' || chr(57345) || ',MaxWords=30,MinWords=12,MaxFragments=1')::text AS snippet
-FROM hits h
-CROSS JOIN q
-JOIN chat_sessions c ON c.id = h.session_id
-LEFT JOIN personas p ON p.id = COALESCE(h.persona_id, c.persona_id)
-ORDER BY h.rank DESC, h.created_at DESC
-LIMIT $1"#,
+    if p.row_limit <= 0 || p.query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let req = SearchRequest::new(p.workspace_id, p.query.as_str())
+        .kinds([Kind::Message])
+        .viewer(p.user_id)
+        .limit(search_overfetch(p.row_limit));
+    let found = vesper_search::search(db, req).await.map_err(search_err)?;
+    // Hits come best first: the first one seen for a chat is its best message.
+    let mut seen = std::collections::HashSet::new();
+    let mut best: Vec<(Uuid, String)> = Vec::new();
+    for h in &found.hits {
+        if seen.insert(h.parent_id.clone().unwrap_or_default()) {
+            best.push((h.id, private_use_marks(&h.snippet)));
+        }
+    }
+    if best.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = best.iter().map(|(id, _)| *id).collect();
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        session_id: Uuid,
+        seq: i64,
+        role: String,
+        created_at: DateTime<Utc>,
+        chat_title: String,
+        archived: bool,
+        persona_name: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"SELECT m.id, m.session_id, m.seq, m.role, m.created_at, c.title AS chat_title, c.archived, COALESCE(p.name, '')::text AS persona_name
+FROM chat_messages m
+JOIN chat_sessions c ON c.id = m.session_id
+LEFT JOIN personas p ON p.id = COALESCE(m.persona_id, c.persona_id)
+WHERE m.id = ANY($1::uuid[])
+  AND c.workspace_id = $2 AND c.created_by = $3
+  AND c.id <> $4
+  AND (NOT c.hidden OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.chat_id = c.id AND sr.workflow_run_id IS NULL))
+  AND NOT c.temporary
+  AND ($5::bool
+    OR c.persona_id IS NOT DISTINCT FROM $6::uuid
+    OR EXISTS (SELECT 1 FROM chat_messages pm WHERE pm.session_id = c.id AND pm.persona_id = $6::uuid))
+  AND m.role IN ('user', 'assistant')
+ORDER BY array_position($1::uuid[], m.id)
+LIMIT $7"#,
     )
-    .bind(p.row_limit)
-    .bind(&p.query)
+    .bind(&ids)
     .bind(p.workspace_id)
     .bind(p.user_id)
     .bind(p.current_chat_id)
     .bind(p.any_persona)
     .bind(p.persona_id)
+    .bind(i64::from(p.row_limit))
     .fetch_all(db)
-    .await
+    .await?;
+    let snippets: std::collections::HashMap<Uuid, &str> =
+        best.iter().map(|(id, s)| (*id, s.as_str())).collect();
+    Ok(rows
+        .into_iter()
+        .map(|r| SearchChatHistoryRow {
+            snippet: snippets.get(&r.id).copied().unwrap_or_default().to_owned(),
+            session_id: r.session_id,
+            seq: r.seq,
+            role: r.role,
+            created_at: r.created_at,
+            chat_title: r.chat_title,
+            archived: r.archived,
+            persona_name: r.persona_name,
+        })
+        .collect())
 }
 
 /// `ChatHistorySession`'s parameters.

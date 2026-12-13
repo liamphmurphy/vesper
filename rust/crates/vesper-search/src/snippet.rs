@@ -98,11 +98,11 @@ pub fn snippet(text: &str, words: &[(Word, bool)]) -> String {
         }
     }
     // Start a few words before the first match, so it reads in context.
-    if best_hits > 0 {
-        if let Some(first) = spans[best..best + win].iter().position(|s| s.hit) {
-            let lead = first.saturating_sub(3);
-            best = (best + lead).min(n - win);
-        }
+    if best_hits > 0
+        && let Some(first) = spans[best..best + win].iter().position(|s| s.hit)
+    {
+        let lead = first.saturating_sub(3);
+        best = (best + lead).min(n - win);
     }
     let window = &spans[best..best + win];
     let mut out = String::new();
@@ -159,7 +159,10 @@ mod tests {
 
     #[test]
     fn marks_stems_prefixes_and_folds() {
-        assert_eq!(snip("We were running late", "run "), "We were «running» late");
+        assert_eq!(
+            snip("We were running late", "run "),
+            "We were «running» late"
+        );
         assert_eq!(snip("Vesper is fast", "vesp"), "«Vesper» is fast");
         assert_eq!(snip("Le café ouvert", "cafe "), "Le «café» ouvert");
     }

@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_db::models::Memory;
+use vesper_search::{Kind, SearchRequest};
 
 pub mod consolidate;
 pub mod persona;
@@ -238,13 +239,6 @@ struct NearDuplicateRow {
     #[allow(dead_code)]
     score: f64,
     title_score: f64,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct SearchMemoryRow {
-    #[sqlx(flatten)]
-    memory: Memory,
-    rank: f64,
 }
 
 /// Memory service backed by Postgres.
@@ -708,10 +702,23 @@ impl Service {
                 .collect());
         }
 
-        let rows: Vec<SearchMemoryRow> = sqlx::query_as(
-            "SELECT m.*,
-                    (ts_rank(memory_search_vector(m.title, m.summary, m.body, m.tags), websearch_to_tsquery('english', $9::text))
-                     + similarity(lower(m.title), lower($9::text)))::float8 AS rank
+        // The index ranks the person's memories (partial words and typos
+        // match too); the SQL keeps the ones this scope may see.
+        let mut req = SearchRequest::new(owner.workspace_id, text)
+            .kinds([Kind::Memory])
+            .viewer(owner.user_id)
+            .limit(usize::try_from(limit.saturating_mul(4)).map_or(50, |n| n.clamp(50, 500)))
+            .snippets(false)
+            .typing();
+        if let Some(t) = typ {
+            req = req.any_tags([format!("type:{t}")]);
+        }
+        let found = vesper_search::search(&self.pool, req)
+            .await
+            .map_err(AppError::internal)?;
+        let ids: Vec<Uuid> = found.hits.iter().map(|h| h.id).collect();
+        let rows: Vec<Memory> = sqlx::query_as(
+            "SELECT m.*
              FROM memories m
              WHERE m.workspace_id = $1 AND m.user_id = $2
                AND CASE $3::text
@@ -725,10 +732,7 @@ impl Service {
                AND ($6::bool OR m.superseded_by IS NULL)
                AND ($7::text IS NULL OR m.type = $7)
                AND ($8::uuid IS NULL OR m.space_id = $8)
-               AND (memory_search_vector(m.title, m.summary, m.body, m.tags) @@ websearch_to_tsquery('english', $9::text)
-                    OR similarity(lower(m.title), lower($9::text)) >= 0.3)
-             ORDER BY rank DESC, m.updated_at DESC, m.id DESC
-             LIMIT $10",
+               AND m.id = ANY($9::uuid[])",
         )
         .bind(owner.workspace_id)
         .bind(owner.user_id)
@@ -738,19 +742,28 @@ impl Service {
         .bind(q.include_retired)
         .bind(typ)
         .bind(q.space)
-        .bind(text)
-        .bind(limit)
+        .bind(&ids)
         .fetch_all(&self.pool)
         .await
         .map_err(AppError::internal)?;
 
-        Ok(rows
+        let rank: std::collections::HashMap<Uuid, f32> =
+            found.hits.iter().map(|h| (h.id, h.score)).collect();
+        let mut hits: Vec<Hit> = rows
             .into_iter()
-            .map(|r| Hit {
-                memory: r.memory,
-                rank: r.rank,
+            .map(|memory| Hit {
+                rank: f64::from(rank.get(&memory.id).copied().unwrap_or_default()),
+                memory,
             })
-            .collect())
+            .collect();
+        hits.sort_by(|a, b| {
+            b.rank
+                .total_cmp(&a.rank)
+                .then_with(|| b.memory.updated_at.cmp(&a.memory.updated_at))
+                .then_with(|| b.memory.id.cmp(&a.memory.id))
+        });
+        hits.truncate(usize::try_from(limit).unwrap_or(20));
+        Ok(hits)
     }
 
     /// How many entries match `q`'s type and retired filter (not its text).

@@ -350,6 +350,27 @@ pub(crate) fn map_sqlx_err(err: sqlx::Error) -> AppError {
 }
 
 impl Service {
+    /// Ids of `user`'s recordings the search index ranks for `q`, best first.
+    /// Callers re-check them (and their other filters) in SQL.
+    async fn ranked_recording_ids(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        q: &str,
+        limit: i64,
+    ) -> Result<Vec<Uuid>, AppError> {
+        let want = usize::try_from(limit).unwrap_or(0);
+        let req = vesper_search::SearchRequest::new(ws, q)
+            .kinds([vesper_search::Kind::Recording])
+            .viewer(user)
+            .snippets(false)
+            .limit(want.saturating_mul(4).clamp(50, 500));
+        let found = vesper_search::search(&self.pool, req)
+            .await
+            .map_err(AppError::internal)?;
+        Ok(found.hits.into_iter().map(|h| h.id).collect())
+    }
+
     /// Returns recordings for `(ws, user)` matching `filter`.
     pub async fn list(
         &self,
@@ -369,6 +390,13 @@ impl Service {
             ));
         }
 
+        let q = filter.query.trim();
+        let ranked: Vec<Uuid> = if q.is_empty() {
+            Vec::new()
+        } else {
+            self.ranked_recording_ids(ws, user, q, limit).await?
+        };
+
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
             "SELECT {RECORDING_COLUMNS} FROM meeting_recordings WHERE workspace_id = "
         ));
@@ -384,14 +412,10 @@ impl Service {
             qb.push(" AND source_kind = ");
             qb.push_bind(filter.source_kind.as_str());
         }
-        let q = filter.query.trim();
         if !q.is_empty() {
             let like = format!("%{}%", escape_like(q));
-            qb.push(
-                " AND (to_tsvector('english', title || ' ' || transcript_text || ' ' || summary_md) \
-                 @@ websearch_to_tsquery('english', ",
-            );
-            qb.push_bind(q);
+            qb.push(" AND (id = ANY(");
+            qb.push_bind(ranked);
             qb.push(") OR title ILIKE ");
             qb.push_bind(like.clone());
             qb.push(r" ESCAPE '\' OR transcript_text ILIKE ");
@@ -977,26 +1001,28 @@ impl Service {
         }
         let limit = if limit <= 0 { 20 } else { limit.min(100) };
         let like = format!("%{}%", escape_like(q));
+        let ranked = self.ranked_recording_ids(ws, user, q, limit).await?;
 
+        // Index-ranked recordings first, then substring-only matches.
         let sql = format!(
             "SELECT {RECORDING_COLUMNS}
              FROM meeting_recordings
              WHERE workspace_id = $1
                AND user_id = $2
                AND (
-                 to_tsvector('english', title || ' ' || transcript_text || ' ' || summary_md) @@ websearch_to_tsquery('english', $3)
+                 id = ANY($3::uuid[])
                  OR title ILIKE $4 ESCAPE '\\'
                  OR transcript_text ILIKE $4 ESCAPE '\\'
                  OR summary_md ILIKE $4 ESCAPE '\\'
                )
-             ORDER BY ts_rank(to_tsvector('english', title || ' ' || transcript_text || ' ' || summary_md), websearch_to_tsquery('english', $3)) DESC,
+             ORDER BY array_position($3::uuid[], id) ASC NULLS LAST,
                       started_at DESC
              LIMIT $5"
         );
         let rows = sqlx::query_as::<_, MeetingRecording>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ws)
             .bind(user)
-            .bind(q)
+            .bind(&ranked)
             .bind(&like)
             .bind(limit)
             .fetch_all(&self.pool)

@@ -263,15 +263,22 @@ fn word_query(f: &Fields, w: &Word, loose: Looseness) -> Box<dyn Query> {
             ));
         }
     }
-    if loose.fuzzy && w.plain.chars().count() >= 4 {
-        should.push(boost(
-            Box::new(FuzzyTermQuery::new(
-                Term::from_field_text(f.title_plain, &w.plain),
-                1,
-                true,
-            )),
-            1.0,
-        ));
+    let len = w.plain.chars().count();
+    // Titles and paths are short, so a typo in a three-letter word ("pgs"
+    // for "pgx") is still telling there; in bodies it would match noise.
+    if loose.fuzzy && len >= 3 {
+        for field in [f.title_plain, f.path] {
+            should.push(boost(
+                Box::new(FuzzyTermQuery::new(
+                    Term::from_field_text(field, &w.plain),
+                    1,
+                    true,
+                )),
+                1.0,
+            ));
+        }
+    }
+    if loose.fuzzy && len >= 4 {
         should.push(boost(
             Box::new(FuzzyTermQuery::new(
                 Term::from_field_text(f.body, &w.stem),
@@ -364,7 +371,10 @@ mod tests {
                         Unit::Word(w) => w.plain.clone(),
                         Unit::Phrase(ws) => format!(
                             "\"{}\"",
-                            ws.iter().map(|w| w.plain.as_str()).collect::<Vec<_>>().join(" ")
+                            ws.iter()
+                                .map(|w| w.plain.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
                         ),
                     })
                     .collect()
@@ -408,7 +418,10 @@ mod tests {
     #[test]
     fn hyphenated_words_need_every_part() {
         let p = parse("foo-bar", true);
-        assert_eq!(plain_groups(&p), vec![vec!["foo".to_owned()], vec!["bar".to_owned()]]);
+        assert_eq!(
+            plain_groups(&p),
+            vec![vec!["foo".to_owned()], vec!["bar".to_owned()]]
+        );
         assert!(!p.last_is_prefix, "a split word is not one prefix");
     }
 

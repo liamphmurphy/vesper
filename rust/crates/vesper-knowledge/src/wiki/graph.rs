@@ -9,6 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::pageview;
+use vesper_search::{Hit as VsHit, Kind, SearchRequest};
 
 use super::backlinks::{Ref, stub_artifact};
 use super::queries::db;
@@ -233,51 +234,177 @@ async fn search_knowledge_artifacts(
     lim: i32,
 ) -> Result<Vec<SearchRow>, AppError> {
     let v = pageview::from();
-    sqlx::query_as::<_, SearchRow>(
-        "SELECT top.id, top.type, top.title, top.path, top.number, top.updated_at,
-  ts_headline('english', a.search_text, websearch_to_tsquery('english', $1),
-    'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
-  top.score, top.total::int AS total
-FROM (
-SELECT id, type, title, path, number, updated_at, score, total FROM (
-  SELECT m.id, m.type, m.title, m.path, m.number, m.summary, m.updated_at, m.score,
-    row_number() OVER (PARTITION BY m.type = 'note' ORDER BY m.score DESC, m.updated_at DESC) AS n,
-    count(*) OVER (PARTITION BY m.type = 'note') AS total
-  FROM (
-    SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.summary, ar.updated_at,
-      (ts_rank(ar.search, websearch_to_tsquery('english', $1)) *
-        (1 + ln(1 + (SELECT count(DISTINCT (l.source_kind, l.source_id)) FROM knowledge_links l LEFT JOIN artifacts src ON l.source_kind = 'artifact' AND src.id = l.source_id
-                     WHERE (l.source_kind <> 'artifact' OR (artifact_visible(src.audience, src.owner_user_id, $2::uuid) AND ($3::boolean OR src.audience <> 'agent'))) AND l.target_id = ar.id AND l.target_kind IN ('artifact', 'section'))))
-       + CASE WHEN $4::boolean THEN greatest(word_similarity(lower($1), lower(ar.title)), word_similarity(lower($1), lower(coalesce(ar.path, '')))) ELSE 0 END)::float8 AS score
-    FROM artifacts ar
-    WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ($3::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $5 AND ar.current_version_id IS NOT NULL
-      AND (ar.search @@ websearch_to_tsquery('english', $1) OR ar.title ILIKE '%' || $1 || '%'
-           OR ($4::boolean AND (word_similarity(lower($1), lower(ar.title)) >= 0.3
-               OR ar.path ILIKE '%' || $1 || '%'
-               OR EXISTS (SELECT 1 FROM artifact_aliases al WHERE al.artifact_id = ar.id AND al.path ILIKE '%' || $1 || '%'))))
-      AND ($6::text[] IS NULL OR ar.type = ANY($6::text[]))
-  ) m
-) ranked
-WHERE n <= $7::int
-ORDER BY score DESC, updated_at DESC
-LIMIT $8
-) top
--- The snippet is the costliest part of a row, so only the rows that survive
--- the per-group cut and the limit get one, not every page that matched.
-JOIN artifacts a ON a.id = top.id
-ORDER BY top.score DESC, top.updated_at DESC",
+    let q = q.trim();
+    let per_group = usize::try_from(per_group).unwrap_or(0);
+    let want_notes = types.is_none_or(|t| t.iter().any(|x| x == "note"));
+    let other_types: Option<Vec<String>> =
+        types.map(|t| t.iter().filter(|x| *x != "note").cloned().collect());
+    let want_other = other_types.as_ref().is_none_or(|t| !t.is_empty());
+    // The index overfetches because the visibility check below drops some.
+    let want = (per_group * 4).clamp(50, 500);
+
+    let mut groups: Vec<(Vec<VsHit>, usize)> = Vec::new();
+    let mut ids: Option<Vec<Uuid>> = None;
+    if !q.is_empty() {
+        if want_notes {
+            groups.push(ranked_group(conn, ws, q, fuzzy, true, None, want).await?);
+        }
+        if want_other {
+            groups
+                .push(ranked_group(conn, ws, q, fuzzy, false, other_types.as_deref(), want).await?);
+        }
+        ids = Some(
+            groups
+                .iter()
+                .flat_map(|g| g.0.iter().map(|h| h.id))
+                .collect(),
+        );
+    }
+    let cands: Vec<CandidateRow> = sqlx::query_as(
+        "SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.updated_at,
+  CASE WHEN $6::uuid[] IS NULL THEN 0 ELSE
+    (SELECT count(DISTINCT (l.source_kind, l.source_id)) FROM knowledge_links l LEFT JOIN artifacts src ON l.source_kind = 'artifact' AND src.id = l.source_id
+      WHERE (l.source_kind <> 'artifact' OR (artifact_visible(src.audience, src.owner_user_id, $1::uuid) AND ($2::boolean OR src.audience <> 'agent'))) AND l.target_id = ar.id AND l.target_kind IN ('artifact', 'section'))
+  END::bigint AS links,
+  count(*) OVER (PARTITION BY ar.type = 'note')::bigint AS total
+FROM artifacts ar
+WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ($2::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $3 AND ar.current_version_id IS NOT NULL
+  AND ($4::text[] IS NULL OR ar.type = ANY($4::text[]))
+  AND ($6::uuid[] IS NULL OR ar.id = ANY($6::uuid[]))
+ORDER BY ar.updated_at DESC
+LIMIT $5",
     )
-    .bind(q)
     .bind(v.user_id)
     .bind(v.include_agent)
-    .bind(fuzzy)
     .bind(ws)
     .bind(types)
-    .bind(per_group)
-    .bind(lim)
-    .fetch_all(conn)
+    .bind(if ids.is_some() { 2000_i64 } else { 1000 })
+    .bind(ids.as_deref())
+    .fetch_all(&mut *conn)
     .await
-    .map_err(db)
+    .map_err(db)?;
+
+    let mut rows: Vec<SearchRow> = Vec::new();
+    let by_score = |a: &SearchRow, b: &SearchRow| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    };
+    if ids.is_none() {
+        // No text: everything visible, newest first, capped per group.
+        for notes in [true, false] {
+            let mut g: Vec<SearchRow> = cands
+                .iter()
+                .filter(|c| (c.r#type == "note") == notes)
+                .map(|c| {
+                    let mut r = c.to_row(String::new(), 0.0);
+                    r.total = i32::try_from(c.total).unwrap_or(i32::MAX);
+                    r
+                })
+                .collect();
+            g.truncate(per_group);
+            rows.extend(g);
+        }
+    } else {
+        let by_id: HashMap<Uuid, &CandidateRow> = cands.iter().map(|c| (c.id, c)).collect();
+        for (found, matched) in groups {
+            let mut g: Vec<SearchRow> = found
+                .iter()
+                .filter_map(|h| {
+                    let c = by_id.get(&h.id)?;
+                    // Well-linked pages rank higher.
+                    let boost = 1.0 + (1.0 + c.links as f64).ln();
+                    Some(c.to_row(h.snippet.clone(), f64::from(h.score) * boost))
+                })
+                .collect();
+            // Candidates the visibility check dropped never counted.
+            let dropped = found.len() - g.len();
+            let total = i32::try_from(matched.saturating_sub(dropped)).unwrap_or(i32::MAX);
+            g.sort_by(by_score);
+            g.truncate(per_group);
+            for r in &mut g {
+                r.total = total;
+            }
+            rows.extend(g);
+        }
+    }
+    rows.sort_by(by_score);
+    rows.truncate(usize::try_from(lim).unwrap_or(0));
+    Ok(rows)
+}
+
+/// A page the index ranked, as Postgres sees it: visible to the viewer, with
+/// how many pages link to it.
+#[derive(sqlx::FromRow)]
+struct CandidateRow {
+    id: Uuid,
+    r#type: String,
+    title: String,
+    path: Option<String>,
+    number: Option<i32>,
+    updated_at: DateTime<Utc>,
+    links: i64,
+    total: i64,
+}
+
+impl CandidateRow {
+    fn to_row(&self, snippet: String, score: f64) -> SearchRow {
+        SearchRow {
+            id: self.id,
+            r#type: self.r#type.clone(),
+            title: self.title.clone(),
+            path: self.path.clone(),
+            number: self.number,
+            updated_at: self.updated_at,
+            snippet,
+            score,
+            total: 0,
+        }
+    }
+}
+
+/// The index's top pages of one group (notes, or every other type), best
+/// first, and how many pages of the group it matched in all.
+async fn ranked_group(
+    conn: &mut PgConnection,
+    ws: Uuid,
+    q: &str,
+    typing: bool,
+    notes: bool,
+    other_types: Option<&[String]>,
+    want: usize,
+) -> Result<(Vec<VsHit>, usize), AppError> {
+    let v = pageview::from();
+    let mut req = SearchRequest::new(ws, q)
+        .kinds([Kind::Artifact])
+        .limit(want)
+        .per_kind(true);
+    if typing {
+        req = req.typing();
+    }
+    if let Some(u) = v.user_id {
+        req = req.viewer(u);
+    }
+    let mut exclude = Vec::new();
+    if !v.include_agent {
+        exclude.push("audience:agent".to_owned());
+    }
+    if notes {
+        req = req.any_tags(["type:note".to_owned()]);
+    } else {
+        exclude.push("type:note".to_owned());
+        if let Some(t) = other_types {
+            req = req.any_tags(t.iter().map(|t| format!("type:{t}")));
+        }
+    }
+    let res = vesper_search::search_conn(conn, req.exclude_tags(exclude))
+        .await
+        .map_err(AppError::internal)?;
+    let total = res
+        .counts
+        .get(Kind::Artifact.as_str())
+        .map_or(res.hits.len(), |n| *n as usize);
+    Ok((res.hits, total))
 }
 
 fn row_target(r: &SearchRow) -> Target {

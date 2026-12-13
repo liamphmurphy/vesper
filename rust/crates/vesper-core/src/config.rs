@@ -984,11 +984,17 @@ mod tests {
     #[test]
     fn search_index_dir_defaults_beside_blobs() {
         let c = load(&[("BLOB_DIR", "/tmp/vesper/blobs")]).expect("load");
-        assert_eq!(c.search_index_dir, PathBuf::from("/tmp/vesper/search-index"));
+        assert_eq!(
+            c.search_index_dir,
+            PathBuf::from("/tmp/vesper/search-index")
+        );
         let c = load(&[("SEARCH_INDEX_DIR", "/srv/idx")]).expect("load");
         assert_eq!(c.search_index_dir, PathBuf::from("/srv/idx"));
         let c = load(&[]).expect("load");
-        assert_eq!(c.search_index_dir, PathBuf::from(".vesper-run/search-index"));
+        assert_eq!(
+            c.search_index_dir,
+            PathBuf::from(".vesper-run/search-index")
+        );
     }
 
     #[test]

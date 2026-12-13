@@ -6,6 +6,10 @@
 //!   `search_outbox` (`migrations/00267_search_outbox.sql`); [`run_worker`]
 //!   applies them as they arrive, and every [`search`] applies whatever is
 //!   still queued first, so a write is found by the very next search.
+//! - **One change feed.** Each applied batch is broadcast as [`Change`]s to
+//!   [`SearchIndex::subscribe`] listeners, so the on-device semantic indexer
+//!   re-embeds just the workspaces that changed. Tables only it reads
+//!   ([`SEMANTIC_ONLY_KINDS`]) share the outbox; the index skips them.
 //! - **Visibility.** The index filters by workspace and owner only. Callers
 //!   always re-check the ranked ids against Postgres with their own SQL
 //!   (archived, hidden, audience, persona rules…), so a stale entry can never
@@ -32,7 +36,7 @@ use tokio::sync::OnceCell;
 
 pub use index::{Change, Hit, SearchIndex, SearchRequest, SearchResults, dir_size};
 pub use schema::SCHEMA_VERSION;
-pub use sources::Kind;
+pub use sources::{Kind, SEMANTIC_ONLY_KINDS};
 pub use worker::run_worker;
 
 #[derive(Debug, thiserror::Error)]
@@ -136,11 +140,10 @@ pub async fn index(pool: &PgPool) -> Result<Arc<SearchIndex>> {
 /// inside a transaction (catch-up then uses the server's pool when one is
 /// configured).
 pub async fn search_conn(conn: &mut PgConnection, req: SearchRequest) -> Result<SearchResults> {
-    let (db, pending): (String, bool) = sqlx::query_as(
-        "SELECT current_database()::text, EXISTS (SELECT 1 FROM search_outbox)",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    let (db, pending): (String, bool) =
+        sqlx::query_as("SELECT current_database()::text, EXISTS (SELECT 1 FROM search_outbox)")
+            .fetch_one(&mut *conn)
+            .await?;
     let e = entry(&db);
     let idx = open_entry(&e, conn).await?;
     if pending {

@@ -34,12 +34,28 @@ const META_FILE: &str = "vesper-search.json";
 
 /// What one applied outbox batch changed, for listeners such as the semantic
 /// indexer (Phase 4: one change feeds both indexes).
+///
+/// Every outbox row becomes a change, including kinds the keyword index
+/// doesn't hold ([`sources::SEMANTIC_ONLY_KINDS`], or a kind newer than this
+/// build), so a listener sees each table it cares about through one feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    pub kind: Kind,
+    /// The outbox kind as queued by the trigger: a [`Kind`] name, one of
+    /// [`sources::SEMANTIC_ONLY_KINDS`], or anything else a newer migration
+    /// queues.
+    pub kind: String,
     pub id: Uuid,
-    /// The doc's workspace, or `None` when the row is gone.
+    /// The row's workspace, or `None` when the row is gone (or, for a
+    /// keyword kind, no longer indexed, e.g. a temporary chat's message;
+    /// for an unknown kind, always).
     pub workspace_id: Option<Uuid>,
+}
+
+impl Change {
+    /// The keyword index kind, or `None` for a kind only other listeners use.
+    pub fn index_kind(&self) -> Option<Kind> {
+        Kind::parse(&self.kind)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -338,7 +354,11 @@ impl SearchIndex {
         let index = new_index_in(None)?;
         let started = Instant::now();
         let n = fill(&mut *conn, &index, RAM_HEAP).await?;
-        tracing::debug!(docs = n, ms = started.elapsed().as_millis() as u64, "search index built in memory");
+        tracing::debug!(
+            docs = n,
+            ms = started.elapsed().as_millis() as u64,
+            "search index built in memory"
+        );
         let me = Self::from_index(index, RAM_HEAP)?;
         me.reader.reload().map_err(tantivy_err)?;
         me.catch_up(&mut *conn).await?;
@@ -454,7 +474,9 @@ impl SearchIndex {
         self.drain(conn).await
     }
 
-    /// Applies the outbox in batches until it is empty.
+    /// Applies the outbox in batches until it is empty, broadcasting each
+    /// batch's [`Change`]s. Kinds the index doesn't hold are deleted from the
+    /// outbox too, but still broadcast.
     pub async fn drain(&self, conn: &mut PgConnection) -> Result<usize> {
         let _guard = self.drain.lock().await;
         let mut applied = 0;
@@ -470,9 +492,16 @@ impl SearchIndex {
             }
             let row_ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
             let mut by_kind: BTreeMap<Kind, BTreeSet<Uuid>> = BTreeMap::new();
+            // Kinds the index doesn't hold are only broadcast.
+            let mut others: BTreeMap<&str, BTreeSet<Uuid>> = BTreeMap::new();
             for (_, kind, id) in &rows {
-                if let Some(k) = Kind::parse(kind) {
-                    by_kind.entry(k).or_default().insert(*id);
+                match Kind::parse(kind) {
+                    Some(k) => {
+                        by_kind.entry(k).or_default().insert(*id);
+                    }
+                    None => {
+                        others.entry(kind.as_str()).or_default().insert(*id);
+                    }
                 }
             }
             let mut docs = Vec::new();
@@ -482,7 +511,7 @@ impl SearchIndex {
                 touched.extend(ids.iter().map(|id| (*kind, *id)));
                 docs.extend(sources::load(&mut *conn, *kind, &ids).await?);
             }
-            let changes: Vec<Change> = {
+            let mut changes: Vec<Change> = {
                 let ws: HashMap<(Kind, Uuid), Uuid> = docs
                     .iter()
                     .filter_map(|d| d.kind.map(|k| ((k, d.id), d.workspace_id)))
@@ -490,12 +519,22 @@ impl SearchIndex {
                 touched
                     .iter()
                     .map(|&(kind, id)| Change {
-                        kind,
+                        kind: kind.as_str().to_owned(),
                         id,
                         workspace_id: ws.get(&(kind, id)).copied(),
                     })
                     .collect()
             };
+            for (kind, ids) in &others {
+                let ids: Vec<Uuid> = ids.iter().copied().collect();
+                let found = sources::semantic_only_workspaces(&mut *conn, kind, &ids).await?;
+                let ws: HashMap<Uuid, Uuid> = found.into_iter().collect();
+                changes.extend(ids.iter().map(|id| Change {
+                    kind: (*kind).to_owned(),
+                    id: *id,
+                    workspace_id: ws.get(id).copied(),
+                }));
+            }
             self.apply(touched, docs).await?;
             sqlx::query("DELETE FROM search_outbox WHERE id = ANY($1)")
                 .bind(&row_ids)
@@ -679,7 +718,11 @@ impl SearchIndex {
         let parent = text(f.parent_id);
         let title = text(f.title);
         let path = text(f.path);
-        let body = if snippets { text(f.body) } else { String::new() };
+        let body = if snippets {
+            text(f.body)
+        } else {
+            String::new()
+        };
         let updated = doc
             .get_first(f.updated_at)
             .and_then(|v| v.as_i64())

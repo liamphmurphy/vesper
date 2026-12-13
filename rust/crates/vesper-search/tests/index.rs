@@ -4,7 +4,7 @@
 
 use sqlx::PgPool;
 use uuid::Uuid;
-use vesper_search::{Kind, SearchIndex, SearchRequest};
+use vesper_search::{Change, Kind, SearchIndex, SearchRequest};
 
 async fn db() -> Option<vesper_db::testdb::TestDb> {
     match vesper_db::testdb::new().await {
@@ -162,8 +162,16 @@ async fn round_trip_prefix_typo_phrase_and_snippets() {
     .unwrap();
     assert_eq!(ids(&r), vec![m]);
     assert_eq!(r.hits[0].parent_id.as_deref(), Some(c.to_string().as_str()));
-    assert!(r.hits[0].snippet.contains("«benchmark»"), "{}", r.hits[0].snippet);
-    assert!(r.hits[0].snippet.contains("«pipeline»"), "{}", r.hits[0].snippet);
+    assert!(
+        r.hits[0].snippet.contains("«benchmark»"),
+        "{}",
+        r.hits[0].snippet
+    );
+    assert!(
+        r.hits[0].snippet.contains("«pipeline»"),
+        "{}",
+        r.hits[0].snippet
+    );
 
     // One typo, only through the fuzzy fallback.
     let exact = vesper_search::search(pool, SearchRequest::new(f.ws, "chekclist").fuzzy(false))
@@ -215,11 +223,13 @@ async fn updates_and_deletes_reach_the_next_search() {
     };
     assert_eq!(find("zeppelin").await, vec![m]);
 
-    sqlx::query("UPDATE chat_messages SET body_md = 'The airship milestone slipped.' WHERE id = $1")
-        .bind(m)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE chat_messages SET body_md = 'The airship milestone slipped.' WHERE id = $1",
+    )
+    .bind(m)
+    .execute(pool)
+    .await
+    .unwrap();
     assert!(find("zeppelin").await.is_empty());
     assert_eq!(find("airship").await, vec![m]);
 
@@ -290,9 +300,11 @@ async fn temporary_chats_and_run_noise_stay_out() {
     let m = message(pool, c, 1, "user", "ephemeral marmalade").await;
     message(pool, c, 2, "system", "system marmalade notice").await;
     let find = || async {
-        ids(&vesper_search::search(pool, SearchRequest::new(f.ws, "marmalade"))
-            .await
-            .unwrap())
+        ids(
+            &vesper_search::search(pool, SearchRequest::new(f.ws, "marmalade"))
+                .await
+                .unwrap(),
+        )
     };
     assert!(find().await.is_empty(), "temporary chats aren't indexed");
     // Keeping the chat indexes its messages, but never system rows.
@@ -313,7 +325,14 @@ async fn per_kind_caps_and_counts() {
     for i in 0..5 {
         chat(pool, &f, f.alice, &format!("Orchid chat {i}")).await;
     }
-    page(pool, &f, "Orchid care", "Garden/Orchid care", "water weekly").await;
+    page(
+        pool,
+        &f,
+        "Orchid care",
+        "Garden/Orchid care",
+        "water weekly",
+    )
+    .await;
     let r = vesper_search::search(
         pool,
         SearchRequest::new(f.ws, "orchid")
@@ -326,7 +345,10 @@ async fn per_kind_caps_and_counts() {
     assert_eq!(r.counts.get("chat"), Some(&5));
     assert_eq!(r.counts.get("artifact"), Some(&1));
     assert_eq!(r.hits.iter().filter(|h| h.kind == Kind::Chat).count(), 2);
-    assert_eq!(r.hits.iter().filter(|h| h.kind == Kind::Artifact).count(), 1);
+    assert_eq!(
+        r.hits.iter().filter(|h| h.kind == Kind::Artifact).count(),
+        1
+    );
     db.close().await;
 }
 
@@ -339,7 +361,9 @@ async fn on_disk_index_rebuilds_when_stale() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("search-index");
 
-    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir)
+        .await
+        .unwrap();
     let generation: Uuid = sqlx::query_scalar("SELECT generation FROM search_index_state")
         .fetch_one(pool)
         .await
@@ -353,7 +377,9 @@ async fn on_disk_index_rebuilds_when_stale() {
     // Reopening a current index keeps it, and catches up on writes made
     // while it was closed.
     let c2 = chat(pool, &f, f.alice, "Lighthouse lamp").await;
-    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir)
+        .await
+        .unwrap();
     let same: Uuid = sqlx::query_scalar("SELECT generation FROM search_index_state")
         .fetch_one(pool)
         .await
@@ -370,7 +396,9 @@ async fn on_disk_index_rebuilds_when_stale() {
         format!(r#"{{"generation":"{generation}","schema_version":0}}"#),
     )
     .unwrap();
-    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir)
+        .await
+        .unwrap();
     let rebuilt: Uuid = sqlx::query_scalar("SELECT generation FROM search_index_state")
         .fetch_one(pool)
         .await
@@ -383,7 +411,9 @@ async fn on_disk_index_rebuilds_when_stale() {
         .execute(pool)
         .await
         .unwrap();
-    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir)
+        .await
+        .unwrap();
     assert_eq!(idx.num_docs(), 3);
     // A corrupt index is rebuilt rather than failing.
     drop(idx);
@@ -394,7 +424,9 @@ async fn on_disk_index_rebuilds_when_stale() {
         }
     }
     std::fs::write(dir.join("meta.json"), b"{not json").unwrap();
-    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir).await.unwrap();
+    let idx = SearchIndex::open_on_disk(&mut pool.acquire().await.unwrap(), &dir)
+        .await
+        .unwrap();
     assert_eq!(idx.num_docs(), 3);
     db.close().await;
 }
@@ -414,7 +446,102 @@ async fn every_searchable_table_feeds_the_outbox() {
         .fetch_one(&db.pool)
         .await
         .unwrap();
-        assert_eq!(n, 2, "{} ({}) lacks search outbox triggers", kind, kind.table());
+        assert_eq!(
+            n,
+            2,
+            "{} ({}) lacks search outbox triggers",
+            kind,
+            kind.table()
+        );
     }
+    db.close().await;
+}
+
+async fn apply_outbox(pool: &PgPool, idx: &SearchIndex) {
+    let mut conn = pool.acquire().await.unwrap();
+    idx.catch_up(&mut conn).await.unwrap();
+}
+
+/// Every change applied so far on `rx`, flattened.
+fn received(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<Vec<Change>>>) -> Vec<Change> {
+    let mut out = Vec::new();
+    while let Ok(batch) = rx.try_recv() {
+        out.extend(batch.iter().cloned());
+    }
+    out
+}
+
+#[tokio::test]
+async fn semantic_only_changes_are_broadcast_but_not_indexed() {
+    let Some(db) = db().await else { return };
+    let pool = &db.pool;
+    let f = fixture(pool).await;
+    let idx = vesper_search::index(pool).await.unwrap();
+    let mut rx = idx.subscribe();
+    let catch_up = || apply_outbox(pool, &idx);
+
+    // A keyword kind carries its index kind and workspace.
+    let c = chat(pool, &f, f.alice, "Itinerary for Lisbon").await;
+    catch_up().await;
+    let got = received(&mut rx);
+    let ch = got.iter().find(|x| x.id == c).expect("chat change");
+    assert_eq!(ch.kind, "chat");
+    assert_eq!(ch.index_kind(), Some(Kind::Chat));
+    assert_eq!(ch.workspace_id, Some(f.ws));
+
+    // A calendar event only the semantic index reads: broadcast with its
+    // workspace, removed from the outbox, and never a keyword hit.
+    let (ev,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO calendar_events (workspace_id, user_id, title, notes, start_at, end_at)
+         VALUES ($1, $2, 'Zeppelin maintenance review', 'hangar four', now(), now() + interval '1 hour')
+         RETURNING id",
+    )
+    .bind(f.ws)
+    .bind(f.alice)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    catch_up().await;
+    let got = received(&mut rx);
+    let ch = got.iter().find(|x| x.id == ev).expect("calendar change");
+    assert_eq!(ch.kind, "calendar");
+    assert!(vesper_search::SEMANTIC_ONLY_KINDS.contains(&ch.kind.as_str()));
+    assert_eq!(ch.index_kind(), None);
+    assert_eq!(ch.workspace_id, Some(f.ws));
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM search_outbox")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "semantic-only rows leave the outbox too");
+    let r = vesper_search::search(pool, SearchRequest::new(f.ws, "zeppelin"))
+        .await
+        .unwrap();
+    assert!(
+        r.hits.is_empty(),
+        "calendar events aren't keyword docs: {r:?}"
+    );
+
+    // An edit to text the semantic index reads queues it again; a deleted
+    // row's change has no workspace.
+    sqlx::query("UPDATE calendar_events SET notes = 'hangar five' WHERE id = $1")
+        .bind(ev)
+        .execute(pool)
+        .await
+        .unwrap();
+    catch_up().await;
+    assert!(
+        received(&mut rx)
+            .iter()
+            .any(|x| x.id == ev && x.workspace_id == Some(f.ws))
+    );
+    sqlx::query("DELETE FROM calendar_events WHERE id = $1")
+        .bind(ev)
+        .execute(pool)
+        .await
+        .unwrap();
+    catch_up().await;
+    let got = received(&mut rx);
+    let ch = got.iter().find(|x| x.id == ev).expect("delete change");
+    assert_eq!((ch.kind.as_str(), ch.workspace_id), ("calendar", None));
     db.close().await;
 }

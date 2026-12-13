@@ -37,7 +37,6 @@ vesper-knowledge.workspace = true
 vesper-proto.workspace = true
 vesper-realtime.workspace = true
 vesper-runner.workspace = true
-vesper-search.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
