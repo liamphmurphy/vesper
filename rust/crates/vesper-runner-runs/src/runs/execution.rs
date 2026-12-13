@@ -650,14 +650,9 @@ impl Service {
         } else {
             // The host segment holds a session: end it and start a microVM
             // one with the waiting message.
-            sqlx::query(
-                "UPDATE run_turns SET status = 'done', ended_at = now(), exit_code = 143 \
-                 WHERE id = $1 AND status = 'pending'",
-            )
-            .bind(turn_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+            qe::end_pending_turn_for_backend_move(&mut *tx, turn_id)
+                .await
+                .map_err(db)?;
             chat = end_chat_segment(
                 &mut tx,
                 chat,

@@ -668,7 +668,7 @@ impl ProcessTurnExecutor {
                         }
                     };
                     if let Some(parser) = &mut parser_opt {
-                        if pump.parse(parser.as_mut(), &line, &event_tx)
+                        if pump.parse(parser.as_mut(), &line, event_tx)
                             && let Some(t) = timer.as_deref_mut()
                         {
                             t.first_text();
