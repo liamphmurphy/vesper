@@ -102,6 +102,15 @@ pub enum RunnerTurnEvent {
     Error {
         message: String,
     },
+    /// A canonical harness event (`message`, `tool_call`, `plan`, …) exactly
+    /// as the run's `run_events` keep it, already redacted by the node. The
+    /// control plane stores it; it is not published live (the other
+    /// variants are).
+    RunEvent {
+        event_type: String,
+        #[serde(default)]
+        payload: Value,
+    },
 }
 
 /// Current wire protocol version spoken between control plane and compute nodes.

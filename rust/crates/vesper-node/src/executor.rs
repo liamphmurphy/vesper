@@ -316,6 +316,13 @@ impl ProcessTurnExecutor {
         fs::create_dir_all(&cache_dir).await?;
         fs::create_dir_all(&scratch_root).await?;
 
+        // Credential values scrubbed from every stored event.
+        let mut sensitive: Vec<String> = launch_env_base
+            .values()
+            .filter(|v| v.len() >= 6)
+            .cloned()
+            .collect();
+        sensitive.extend(spec.mcp_token.iter().filter(|v| v.len() >= 6).cloned());
         let mut launch_env = launch_env_base.clone();
         launch_env.insert("VESPER_TURN_ID".to_string(), spec.turn_id.clone());
         launch_env.insert("VESPER_RUN_ID".to_string(), spec.run_id.clone());
@@ -534,6 +541,9 @@ impl ProcessTurnExecutor {
                             transcript_bytes.push(b'\n');
                             if let Some(parser) = &mut parser_opt {
                                 for ev in parser.line(line.as_bytes()) {
+                                    if let Some(stored) = stored_run_event(&ev, &sensitive) {
+                                        let _ = event_tx.send(stored);
+                                    }
                                     if let Some(mapped) = map_harness_event(&ev) {
                                         let _ = event_tx.send(mapped);
                                     }
@@ -1564,6 +1574,32 @@ pub(crate) fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
         }
     }
     out
+}
+
+/// The [`RunnerTurnEvent::RunEvent`] storing harness event `ev` in the
+/// run's `run_events` with `sensitive` values redacted: every canonical
+/// event the legacy runner's session stored, so not streaming text deltas.
+pub fn stored_run_event(ev: &Event, sensitive: &[String]) -> Option<RunnerTurnEvent> {
+    if let Some(EventBody::AssistantMessage {
+        streaming: true, ..
+    }) = ev.as_body()
+    {
+        return None;
+    }
+    let mut payload = serde_json::Value::Object(ev.payload.clone());
+    if !sensitive.is_empty() {
+        let mut text = payload.to_string();
+        if sensitive.iter().any(|v| text.contains(v.as_str())) {
+            for v in sensitive {
+                text = text.replace(v.as_str(), "[redacted]");
+            }
+            payload = serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
+        }
+    }
+    Some(RunnerTurnEvent::RunEvent {
+        event_type: ev.kind.as_str().to_string(),
+        payload,
+    })
 }
 
 fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {

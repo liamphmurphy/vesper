@@ -1326,6 +1326,12 @@ impl MicroVmNodeTurnExecutor {
             }
 
             let mut cred_bundle = std::mem::take(&mut ctx.spec.credentials);
+            // Secret values scrubbed from every stored event, as the legacy
+            // runner redacted its session's events.
+            let mut sensitive: Vec<String> = cred_bundle.env.values().cloned().collect();
+            sensitive.extend(cred_bundle.ssh_private_key.iter().cloned());
+            sensitive.extend(ctx.spec.mcp_token.iter().cloned());
+            sensitive.retain(|v| v.len() >= 6);
             let mut launch_env: HashMap<String, String> =
                 ctx.spec.env.clone().into_iter().collect();
             for (k, v) in &cred_bundle.env {
@@ -1713,6 +1719,9 @@ impl MicroVmNodeTurnExecutor {
                                 transcript_bytes.extend_from_slice(line.as_bytes());
                                 transcript_bytes.push(b'\n');
                                 for ev in parser.line(line.as_bytes()) {
+                                    if let Some(stored) = vesper_node::stored_run_event(&ev, &sensitive) {
+                                        let _ = ctx.event_tx.send(stored);
+                                    }
                                     if let Some(mapped) = Self::map_mv_harness_event(&ev) {
                                         let _ = ctx.event_tx.send(mapped);
                                     }

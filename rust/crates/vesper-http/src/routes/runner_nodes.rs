@@ -1084,9 +1084,14 @@ async fn handle_node_text_frame(
             batch_seq,
             items,
         } => {
-            let ack = state
+            let (ack, accepted_run) = state
                 .node_leases
-                .handle_turn_events(&state.hub, &turn_id, &lease_id, batch_seq, &items);
+                .accept_turn_events(&state.hub, &turn_id, &lease_id, batch_seq, &items);
+            // Stored before the ack, so a node that resends an unacked batch
+            // never loses events (a duplicate batch is acked unstored).
+            if let Some(run_id) = accepted_run {
+                persist_turn_run_events(&state.pool, &run_id, &turn_id, &items).await;
+            }
             send_server_frame(ws_tx, &ack).await.is_ok()
         }
         ClientFrame::TurnCheckpoint {
@@ -1256,6 +1261,41 @@ async fn persist_turn_job_event(pool: &PgPool, ev: &TurnJobEvent) {
         &serde_json::Value::Object(pl),
     )
     .await;
+}
+
+/// Stores a main turn's canonical harness events in `run_events`, as the
+/// legacy runner did for every event its session saw: the run's activity
+/// history, its opening line and skill mining read them back.
+async fn persist_turn_run_events(
+    pool: &PgPool,
+    run_id: &str,
+    turn_id: &str,
+    items: &[vesper_proto::runner_node::TurnEventItem],
+) {
+    let (types, payloads): (Vec<String>, Vec<String>) = items
+        .iter()
+        .filter_map(|item| match &item.event {
+            RunnerTurnEvent::RunEvent {
+                event_type,
+                payload,
+            } if !event_type.trim().is_empty() => Some((event_type.clone(), payload.to_string())),
+            _ => None,
+        })
+        .unzip();
+    if types.is_empty() {
+        return;
+    }
+    let mut run_uuid = Uuid::parse_str(run_id).ok();
+    if run_uuid.is_none()
+        && let Ok(tid) = Uuid::parse_str(turn_id)
+        && let Ok(Some(turn)) = qrunner::get_turn(pool, tid).await
+    {
+        run_uuid = Some(turn.run_id);
+    }
+    let Some(rid) = run_uuid else { return };
+    if let Err(err) = qruns::add_run_events(pool, rid, &types, &payloads).await {
+        tracing::warn!(run = %rid, %err, "store turn run events");
+    }
 }
 
 async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
@@ -2295,26 +2335,51 @@ mod tests {
             turn_id: turn_id.to_string(),
             lease_id: lease_id.clone(),
             batch_seq: 1,
-            items: vec![TurnEventItem::new(
-                1,
-                RunnerTurnEvent::TextDelta {
-                    delta: "Working...".into(),
-                },
-            )],
+            items: vec![
+                TurnEventItem::new(
+                    1,
+                    RunnerTurnEvent::TextDelta {
+                        delta: "Working...".into(),
+                    },
+                ),
+                TurnEventItem::new(
+                    2,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "tool_call".into(),
+                        payload: json!({"id": "call-1", "tool": "Read", "input": {"path": "a"}}),
+                    },
+                ),
+            ],
         };
-        ws.send(WsMsg::Text(
-            serde_json::to_string(&ev_frame).unwrap().into(),
-        ))
+        // Sent twice: a resent batch is acked again but stored once.
+        for _ in 0..2 {
+            ws.send(WsMsg::Text(
+                serde_json::to_string(&ev_frame).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(
+                read_ws_frame(&mut ws).await,
+                ServerFrame::TurnEventsAck {
+                    turn_id: turn_id.to_string(),
+                    batch_seq: 1,
+                    accepted: true,
+                }
+            );
+        }
+        let stored: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT type, payload FROM run_events WHERE run_id = $1 AND type = 'tool_call'",
+        )
+        .bind(run.id)
+        .fetch_all(&env.db.pool)
         .await
         .unwrap();
         assert_eq!(
-            read_ws_frame(&mut ws).await,
-            ServerFrame::TurnEventsAck {
-                turn_id: turn_id.to_string(),
-                batch_seq: 1,
-                accepted: true,
-            }
+            stored.len(),
+            1,
+            "the turn's canonical events are stored once"
         );
+        assert_eq!(stored[0].1["tool"], "Read");
 
         let done_frame = ClientFrame::TurnComplete {
             turn_id: turn_id.to_string(),
