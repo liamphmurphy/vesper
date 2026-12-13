@@ -254,6 +254,108 @@ fn push_bundle_script_keeps_workflow_changes_off_branches() {
     assert!(leaked.is_empty(), "{leaked}");
 }
 
+// Every push script refuses commits that add or modify a credential file at
+// any depth (here behind a symlinked `.claude` and in a backup copy), even
+// for a hidden checkpoint ref, and names the path without its content.
+#[test]
+fn push_bundle_scripts_refuse_login_files_in_pushed_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let remote = dir.join("remote.git");
+    git(dir, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    let work = dir.join("work");
+    git(
+        dir,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(work.join("README.md"), "hello\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-qm", "initial"]);
+    git(&work, &["branch", "-M", "main"]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let r = remote.to_str().unwrap();
+    let w = work.to_str().unwrap();
+
+    for (branch, rel) in [
+        ("feat/deep", "docs/.credentials.json"),
+        ("feat/codex", ".codex/auth.json"),
+        ("feat/backup", "x/.Codex/AUTH.json.bak"),
+    ] {
+        git(&work, &["checkout", "-q", "-b", branch, "main"]);
+        std::fs::create_dir_all(work.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(work.join(rel), "{\"token\":\"live-secret\"}").unwrap();
+        git(&work, &["add", "-f", "--", rel]);
+        git(&work, &["commit", "-qm", "adds a login"]);
+        // A later commit removing it doesn't help: the history carries it.
+        git(&work, &["rm", "-q", "--cached", "--", rel]);
+        git(&work, &["commit", "-qm", "cover"]);
+        let bundle = format!(".vesper-run/push/{}.bundle", branch.replace('/', "-"));
+        let (out, ok) = run_sh(
+            dir,
+            &bundle_script(w, &format!("refs/heads/{branch}"), &bundle),
+        );
+        assert!(ok && out.contains(BUNDLE_MARKER), "{out}");
+        let dest = format!("{}{}", *STAGING_PREFIX, branch.replace('/', "-"));
+        for script in [
+            push_bundle_script(
+                &bundle,
+                dir.join("stage-a.git").to_str().unwrap(),
+                r,
+                &dest,
+                true,
+                true,
+            ),
+            push_checkpoint_bundle_script(
+                &bundle,
+                dir.join("stage-b.git").to_str().unwrap(),
+                r,
+                "refs/vesper/checkpoints/chat/x",
+                true,
+            ),
+        ] {
+            let (out, ok) = run_sh(dir, &script);
+            assert!(!ok, "{out}");
+            assert!(out.contains(rel), "{out}");
+            assert!(out.contains("harness login file"), "{out}");
+            assert!(!out.contains("live-secret"), "{out}");
+        }
+        assert!(git(&remote, &["for-each-ref", "refs/vesper"]).is_empty());
+        assert!(git(&remote, &["for-each-ref", &dest]).is_empty());
+    }
+
+    // A tracked login file already on the remote doesn't block new work.
+    git(&work, &["checkout", "-q", "-b", "feat/tracked", "main"]);
+    std::fs::create_dir_all(work.join(".codex")).unwrap();
+    std::fs::write(work.join(".codex/auth.json"), "placeholder\n").unwrap();
+    git(&work, &["add", "-f", ".codex/auth.json"]);
+    git(&work, &["commit", "-qm", "track placeholder"]);
+    git(&work, &["push", "-q", "origin", "feat/tracked"]);
+    std::fs::write(work.join("README.md"), "more\n").unwrap();
+    git(&work, &["commit", "-qam", "more"]);
+    let (out, ok) = run_sh(
+        dir,
+        &bundle_script(w, "refs/heads/feat/tracked", ".vesper-run/push/t.bundle"),
+    );
+    assert!(ok && out.contains(BUNDLE_MARKER), "{out}");
+    let (out, ok) = run_sh(
+        dir,
+        &push_checkpoint_bundle_script(
+            ".vesper-run/push/t.bundle",
+            dir.join("stage-t.git").to_str().unwrap(),
+            r,
+            "refs/vesper/checkpoints/chat/t",
+            true,
+        ),
+    );
+    assert!(ok, "{out}");
+}
+
 #[test]
 fn bundle_and_checkpoint_scripts_recover_from_stale_locks() {
     let tmp = tempfile::tempdir().unwrap();
@@ -318,10 +420,7 @@ impl SecretReader for Token {
 async fn coding_chat(e: &Env) -> (RunCtx, PathBuf, PathBuf) {
     let input = ChatInput {
         title: "Push".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

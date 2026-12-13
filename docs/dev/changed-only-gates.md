@@ -3,7 +3,7 @@
 Vesper's own repository scopes its Rust gates to the crates a change touches
 (`xtask rust-changed`, run by `make *-rust-changed`). Other repositories get the
 same treatment through `vesper_changed`, a POSIX `sh` function built into the
-gate runner (`rust/crates/vesper-runner/src/prgates/changed_only.sh`).
+gate runner (`rust/crates/vesper-runner-base/src/prgates/changed_only.sh`).
 
 ## How it is wired
 

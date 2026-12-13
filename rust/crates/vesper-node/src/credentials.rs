@@ -7,8 +7,7 @@
 //! zeroizes in-memory strings on [`Drop`].
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use uuid::Uuid;
@@ -16,6 +15,10 @@ use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_proto::runner_node::PreparedCredentialBundle;
 
 use crate::error::NodeError;
+use crate::safe_fs;
+
+/// Name prefix of per-turn credential scratch directories.
+const TURN_CREDS_PREFIX: &str = "turn-creds-";
 
 /// Scrubs a `String`'s underlying heap allocation with zero bytes without
 /// reallocating or using `unsafe`, preventing dead-store elision via `black_box`.
@@ -82,42 +85,19 @@ pub(crate) fn validate_safe_relative_path(raw: &str) -> Result<PathBuf, NodeErro
 }
 
 fn create_dir_0700_all(dir: &Path) -> Result<(), NodeError> {
-    fs::create_dir_all(dir)?;
-    set_mode(dir, 0o700)?;
-    Ok(())
+    safe_fs::create_private_dir_all(dir, 0o700)
 }
 
-#[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) -> Result<(), NodeError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn set_mode(_path: &Path, _mode: u32) -> Result<(), NodeError> {
-    Ok(())
-}
-
-fn write_secret_file_0600(path: &Path, bytes: &[u8]) -> Result<(), NodeError> {
-    if let Some(parent) = path.parent() {
-        create_dir_0700_all(parent)?;
-    }
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    set_mode(path, 0o600)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
+/// How credential `files` are mirrored into a workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkspaceFiles {
+    /// The turn owns the workspace: write (overwrite) every file and remove
+    /// them on drop.
+    Own,
+    /// A mid-turn job shares a live turn's workspace: leave files already
+    /// there untouched (they belong to the turn) and only write, and later
+    /// remove, the missing ones.
+    KeepExisting,
 }
 
 fn shell_single_quote(s: &str) -> String {
@@ -133,8 +113,12 @@ fn shell_single_quote(s: &str) -> String {
 #[derive(Debug)]
 pub struct ZeroizingCredentialGuard {
     scratch_dir: PathBuf,
-    tracked_files: Vec<(PathBuf, usize)>,
+    /// Files this guard created: `(root, relative path, length)`. Only these
+    /// are zeroed and unlinked on drop.
+    tracked_files: Vec<(PathBuf, PathBuf, usize)>,
     materialized_paths: Vec<PathBuf>,
+    /// Secret file contents (credential files, SSH key) kept for redaction.
+    secret_contents: Vec<String>,
     ssh_private_key_path: Option<PathBuf>,
     known_hosts_path: Option<PathBuf>,
     env: BTreeMap<String, String>,
@@ -147,7 +131,13 @@ impl ZeroizingCredentialGuard {
         mut bundle: PreparedCredentialBundle,
     ) -> Result<Self, NodeError> {
         let empty_env = BTreeMap::new();
-        let res = Self::materialize_inner(parent_dir, None, &empty_env, &mut bundle);
+        let res = Self::materialize_inner(
+            parent_dir,
+            None,
+            WorkspaceFiles::Own,
+            &empty_env,
+            &mut bundle,
+        );
         zeroize_bundle(&mut bundle);
         res
     }
@@ -162,7 +152,34 @@ impl ZeroizingCredentialGuard {
         turn_env: &BTreeMap<String, String>,
         mut bundle: PreparedCredentialBundle,
     ) -> Result<Self, NodeError> {
-        let res = Self::materialize_inner(parent_dir, workspace_dir, turn_env, &mut bundle);
+        let res = Self::materialize_inner(
+            parent_dir,
+            workspace_dir,
+            WorkspaceFiles::Own,
+            turn_env,
+            &mut bundle,
+        );
+        zeroize_bundle(&mut bundle);
+        res
+    }
+
+    /// Like [`Self::materialize_for_workspace`], for a mid-turn job (subagent,
+    /// push stage) that shares a live turn's workspace: credential files
+    /// already present there are left alone (and never removed by this
+    /// guard), so dropping it can't delete the turn's own login files.
+    pub fn materialize_for_shared_workspace(
+        parent_dir: &Path,
+        workspace_dir: Option<&Path>,
+        turn_env: &BTreeMap<String, String>,
+        mut bundle: PreparedCredentialBundle,
+    ) -> Result<Self, NodeError> {
+        let res = Self::materialize_inner(
+            parent_dir,
+            workspace_dir,
+            WorkspaceFiles::KeepExisting,
+            turn_env,
+            &mut bundle,
+        );
         zeroize_bundle(&mut bundle);
         res
     }
@@ -170,6 +187,7 @@ impl ZeroizingCredentialGuard {
     fn materialize_inner(
         parent_dir: &Path,
         workspace_dir: Option<&Path>,
+        ws_files: WorkspaceFiles,
         turn_env: &BTreeMap<String, String>,
         bundle: &mut PreparedCredentialBundle,
     ) -> Result<Self, NodeError> {
@@ -183,6 +201,7 @@ impl ZeroizingCredentialGuard {
             scratch_dir: scratch_dir.clone(),
             tracked_files: Vec::new(),
             materialized_paths: Vec::new(),
+            secret_contents: Vec::new(),
             ssh_private_key_path: None,
             known_hosts_path: None,
             env: turn_env.clone(),
@@ -226,24 +245,34 @@ impl ZeroizingCredentialGuard {
 
         for (rel_raw, content) in &bundle.files {
             let rel = validate_safe_relative_path(rel_raw)?;
-            let scratch_target = scratch_dir.join("files").join(&rel);
-            write_secret_file_0600(&scratch_target, content.as_bytes())?;
+            guard.secret_contents.push(content.clone());
+            let scratch_rel = Path::new("files").join(&rel);
+            safe_fs::write_file_in_root(&scratch_dir, &scratch_rel, content.as_bytes(), 0o600)?;
             guard
                 .tracked_files
-                .push((scratch_target.clone(), content.len()));
-            guard.materialized_paths.push(scratch_target);
+                .push((scratch_dir.clone(), scratch_rel.clone(), content.len()));
+            guard
+                .materialized_paths
+                .push(scratch_dir.join(&scratch_rel));
 
             // Harness login files are home-relative: mirrored into the
             // workspace they would sit in the checkout as stray live tokens.
             let is_login_file = HARNESS_LOGIN_FILES.iter().any(|f| rel == Path::new(f));
             if let Some(ws_dir) = workspace_dir.filter(|_| !is_login_file) {
-                let ws_target = ws_dir.join(&rel);
-                if let Some(ws_parent) = ws_target.parent() {
-                    fs::create_dir_all(ws_parent)?;
+                // Recorded either way: callers keep these paths out of git.
+                guard.materialized_paths.push(ws_dir.join(&rel));
+                if ws_files == WorkspaceFiles::KeepExisting
+                    && safe_fs::regular_file_exists_in_root(ws_dir, &rel)
+                {
+                    continue;
                 }
-                write_secret_file_0600(&ws_target, content.as_bytes())?;
-                guard.tracked_files.push((ws_target.clone(), content.len()));
-                guard.materialized_paths.push(ws_target);
+                // Refuses a symbolic link anywhere on the path (a repo's
+                // `.claude -> docs` would otherwise land the login in a
+                // tracked file); the error names the path, never the content.
+                safe_fs::write_file_in_root(ws_dir, &rel, content.as_bytes(), 0o600)?;
+                guard
+                    .tracked_files
+                    .push((ws_dir.to_path_buf(), rel.clone(), content.len()));
             }
         }
 
@@ -253,11 +282,13 @@ impl ZeroizingCredentialGuard {
                 kh_bytes.push(b'\n');
             }
             let kh_path = scratch_dir.join("known_hosts");
-            write_secret_file_0600(&kh_path, &kh_bytes)?;
+            safe_fs::write_file_in_root(&scratch_dir, Path::new("known_hosts"), &kh_bytes, 0o600)?;
             let len = kh_bytes.len();
             kh_bytes.fill(0);
             std::hint::black_box(kh_bytes.as_mut_slice());
-            guard.tracked_files.push((kh_path.clone(), len));
+            guard
+                .tracked_files
+                .push((scratch_dir.clone(), PathBuf::from("known_hosts"), len));
             guard.materialized_paths.push(kh_path.clone());
             guard.known_hosts_path = Some(kh_path);
         }
@@ -268,11 +299,19 @@ impl ZeroizingCredentialGuard {
                 key_bytes.push(b'\n');
             }
             let key_path = scratch_dir.join("ssh_private_key");
-            write_secret_file_0600(&key_path, &key_bytes)?;
+            safe_fs::write_file_in_root(
+                &scratch_dir,
+                Path::new("ssh_private_key"),
+                &key_bytes,
+                0o600,
+            )?;
             let len = key_bytes.len();
             key_bytes.fill(0);
             std::hint::black_box(key_bytes.as_mut_slice());
-            guard.tracked_files.push((key_path.clone(), len));
+            guard.secret_contents.push(key_raw.to_string());
+            guard
+                .tracked_files
+                .push((scratch_dir.clone(), PathBuf::from("ssh_private_key"), len));
             guard.materialized_paths.push(key_path.clone());
 
             let ssh_cmd = if let Some(kh_path) = &guard.known_hosts_path {
@@ -323,43 +362,30 @@ impl ZeroizingCredentialGuard {
         self.known_hosts_path.as_deref()
     }
 
-    /// All secret file paths materialized by this guard.
+    /// All secret file paths materialized by this guard (workspace paths
+    /// included even when a shared-workspace guard left an existing file).
     #[must_use]
     pub fn materialized_files(&self) -> &[PathBuf] {
         &self.materialized_paths
     }
-}
 
-fn overwrite_with_zeros_and_unlink(path: &Path, recorded_len: usize) {
-    let file_len = fs::metadata(path)
-        .ok()
-        .and_then(|m| usize::try_from(m.len()).ok())
-        .unwrap_or(0);
-    let scrub_len = recorded_len.max(file_len);
-    if let Ok(mut file) = OpenOptions::new().write(true).open(path) {
-        let _ = file.seek(SeekFrom::Start(0));
-        if scrub_len > 0 {
-            let chunk = [0u8; 4096];
-            let mut remaining = scrub_len;
-            while remaining > 0 {
-                let to_write = remaining.min(chunk.len());
-                if file.write_all(&chunk[..to_write]).is_err() {
-                    break;
-                }
-                remaining -= to_write;
-            }
-        }
-        let _ = file.sync_all();
+    /// Secret file contents (credential files, SSH private key) to redact
+    /// from agent output; env values are in [`Self::env`].
+    #[must_use]
+    pub fn secret_file_contents(&self) -> &[String] {
+        &self.secret_contents
     }
-    let _ = fs::remove_file(path);
 }
 
 impl Drop for ZeroizingCredentialGuard {
     fn drop(&mut self) {
-        for (path, recorded_len) in self.tracked_files.drain(..) {
-            overwrite_with_zeros_and_unlink(&path, recorded_len);
+        for (root, rel, recorded_len) in self.tracked_files.drain(..) {
+            safe_fs::scrub_and_unlink_in_root(&root, &rel, recorded_len);
         }
         self.materialized_paths.clear();
+        for mut c in self.secret_contents.drain(..) {
+            zeroize_string(&mut c);
+        }
 
         if let Some(mut p) = self.ssh_private_key_path.take() {
             let mut s = p.as_mut_os_string().to_string_lossy().into_owned();
@@ -377,6 +403,52 @@ impl Drop for ZeroizingCredentialGuard {
         }
 
         let _ = fs::remove_dir_all(&self.scratch_dir);
+    }
+}
+
+/// Zeroes and removes `turn-creds-*` scratch directories under
+/// `scratch_root` left behind by a crash (no guard dropped them). Call at
+/// node startup, before any turn runs. Returns how many were removed.
+pub fn sweep_stale_turn_scratch(scratch_root: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(scratch_root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(TURN_CREDS_PREFIX) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_dir() {
+            scrub_tree(&path, Path::new(""));
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+        removed += 1;
+    }
+    removed
+}
+
+/// Zero-fills every regular file below `root/rel` without following links.
+fn scrub_tree(root: &Path, rel: &Path) {
+    let Ok(entries) = fs::read_dir(root.join(rel)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let child = rel.join(entry.file_name());
+        if ft.is_dir() {
+            scrub_tree(root, &child);
+        } else if ft.is_file() {
+            safe_fs::scrub_and_unlink_in_root(root, &child, 0);
+        }
     }
 }
 

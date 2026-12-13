@@ -1115,6 +1115,20 @@ impl TurnCompiler {
                 .attachment_source(&att.blob_key, &att.content_type, fallback_size)
                 .await?;
 
+            if download_url.is_none() || sha256.is_empty() {
+                // Never emit an empty digest: the node would fail the whole
+                // turn trying to fetch it.
+                tracing::warn!(
+                    attachment_id = %att.id,
+                    blob_key = %att.blob_key,
+                    "skipping chat attachment whose blob is unavailable"
+                );
+                note.push_str(&format!(
+                    "- {:?}: attachment unavailable (the stored file is missing)\n",
+                    att.filename
+                ));
+                continue;
+            }
             note.push_str(&format!(
                 "- `{disk_path}`: {:?} ({content_type})\n",
                 att.filename
@@ -1163,16 +1177,12 @@ impl TurnCompiler {
             };
         }
         let maybe_sha = blob::Store::normalize_sha256_hex(blob_key).unwrap_or_default();
-        let dl = if !maybe_sha.is_empty() {
-            format!("{base_url}/api/v1/runner-nodes/blobs/{maybe_sha}")
-        } else {
-            let encoded_key: String =
-                url::form_urlencoded::byte_serialize(blob_key.as_bytes()).collect();
-            format!(
-                "{base_url}/api/v1/runner-nodes/blobs/{}/resolve?key={encoded_key}",
-                self.artifact_bucket
-            )
-        };
+        // Without a store the server can't serve a non-digest key (the
+        // `/resolve` route only serves run transcripts), so there is no URL.
+        if maybe_sha.is_empty() {
+            return Ok((String::new(), fallback_size, content_type.to_owned(), None));
+        }
+        let dl = format!("{base_url}/api/v1/runner-nodes/blobs/{maybe_sha}");
         Ok((maybe_sha, fallback_size, content_type.to_owned(), Some(dl)))
     }
 
@@ -1638,5 +1648,49 @@ mod locality_and_hydration_tests {
             .expect("private tailnet mesh model must succeed when allow_mesh_on_private_tailnet is enabled");
 
         db.close().await;
+    }
+}
+
+#[cfg(test)]
+mod execution_tests {
+    use serde_json::json;
+
+    use super::{execution_note, turn_execution};
+    use crate::execution::HOST_APPROVAL_HOOK_SECS;
+
+    #[test]
+    fn turns_carry_their_runs_isolation_and_approval_wait() {
+        let host = json!({"harness_options": {
+            "isolation": "host", "host_node_id": "mbp", "host_approval_mode": "prompt"
+        }});
+        assert_eq!(
+            turn_execution(&host),
+            ("host".to_owned(), HOST_APPROVAL_HOOK_SECS)
+        );
+        assert_eq!(turn_execution(&json!({})), ("microvm".to_owned(), 0));
+        assert_eq!(
+            turn_execution(
+                &json!({"harness_options": {"isolation": "host", "host_approval_mode": "yolo"}})
+            ),
+            ("host".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn where_you_run_note() {
+        let names = vec!["Studio".to_owned()];
+        let vm = execution_note("microvm", false, &names, None);
+        assert!(vm.starts_with("\n\n## Where you run\n\n"));
+        assert!(vm.contains("isolated microVM"));
+        assert!(vm.contains("(Studio)"));
+        assert!(vm.contains("`propose_execution_backend` with backend `host`"));
+        assert_eq!(
+            execution_note("microvm", true, &names, None),
+            "\n\n## Where you run\n\nThis chat's Space never allows host access; don't propose switching.\n"
+        );
+        assert_eq!(execution_note("microvm", false, &[], None), "");
+        let host = execution_note("host", false, &[], Some("Studio"));
+        assert!(host.contains("runs directly on Studio, the person's own machine"));
+        assert!(host.contains("backend `microvm` (it applies without approval)"));
     }
 }

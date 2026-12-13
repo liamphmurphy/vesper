@@ -171,10 +171,7 @@ async fn local_chat(e: &Env, body: &str) -> Uuid {
         harness: HARNESS_LOCAL.into(),
         model: "lan-model".into(),
         persona_id: Some(p.id),
-        message: Some(ChatMessageInput {
-            body: body.into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body(body.into())),
         ..Default::default()
     };
     e.runs.start_chat(e.ws, e.me, input).await.unwrap().id
@@ -209,10 +206,7 @@ fn a_local_chat_runs_in_process_and_forwards_its_history() {
                 e.ws,
                 e.me,
                 chat,
-                ChatMessageInput {
-                    body: "What did I say earlier?".into(),
-                    ..Default::default()
-                },
+                ChatMessageInput::with_body("What did I say earlier?".into()),
             )
             .await
             .unwrap();

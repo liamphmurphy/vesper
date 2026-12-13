@@ -96,7 +96,25 @@ BASE_ENV["GIT_TERMINAL_PROMPT"] = "0"
 BASE_ENV["GIT_OPTIONAL_LOCKS"] = "0"
 BASE_ENV["GIT_CONFIG_GLOBAL"] = "/dev/null"
 BASE_ENV["GIT_CONFIG_NOSYSTEM"] = "1"
+BASE_ENV["GIT_ATTR_NOSYSTEM"] = "1"
+BASE_ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
 COMMIT_RE = re.compile(rb"^[0-9a-f]{40,64}$")
+# Credential files (vesper_harness::login_files::LOGIN_FILE_ERE, argv[2]) are
+# never diffed, archived or shown, whatever .gitignore or info/exclude say.
+LOGIN_RE = re.compile(sys.argv[2].encode("utf-8"), re.I) if len(sys.argv) > 2 and sys.argv[2] else None
+
+def is_login(p):
+    return LOGIN_RE is not None and LOGIN_RE.search(p) is not None
+
+def with_excludes(pathspec, paths):
+    if not paths:
+        return pathspec
+    ps = list(pathspec)
+    if "--" not in ps:
+        ps = ["--"] + (ps or ["."])
+    elif ps[-1] == "--":
+        ps.append(".")
+    return ps + [":(exclude,literal)" + p.decode("utf-8", "surrogateescape") for p in paths]
 
 def emit(key, code, cut, data):
     if isinstance(key, str):
@@ -158,7 +176,7 @@ def filter_env(cwd):
     return env, 0
 
 def is_excluded(p):
-    return p == b"" or p == b"AGENTS.md" or p == b".vesper-run" or p.startswith(b".vesper-run/") or p == b".lazyagents" or p.startswith(b".lazyagents/")
+    return p == b"" or p == b"AGENTS.md" or p == b".vesper-run" or p.startswith(b".vesper-run/") or p == b".lazyagents" or p.startswith(b".lazyagents/") or is_login(p)
 
 def parse_numstat_meta(b):
     if not b:
@@ -191,6 +209,12 @@ def parse_numstat_meta(b):
 def run_code_changes(cwd, fenv, base, pathspec, diff_limit, untracked_limit, max_files):
     base_bytes = base if isinstance(base, str) else base.decode("utf-8", "surrogateescape")
     args_prefix = ["diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/"]
+    if LOGIN_RE is not None:
+        xc, _, names = run_git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base_bytes] + pathspec, cwd, fenv, 1 << 20)
+        if xc != 0:
+            emit("numstat", xc, False, b"")
+            return 0, [], [], {}
+        pathspec = with_excludes(pathspec, sorted(set(p for p in names.split(b"\x00") if p and is_login(p))))
     nc, ncut, numstat = run_git(args_prefix + ["--numstat", "-z", base_bytes] + pathspec, cwd, fenv, 1 << 20)
     emit("numstat", nc, ncut, numstat)
     if nc != 0 or ncut:
@@ -206,7 +230,11 @@ def run_code_changes(cwd, fenv, base, pathspec, diff_limit, untracked_limit, max
     tracked_count, changed_paths, renamed_old, changed_binary = parse_numstat_meta(numstat)
     seen = 0
     for f in ls_others.split(b"\x00"):
-        if f == b"" or f == b"AGENTS.md" or f.startswith(b".vesper-run/") or f.startswith(b".lazyagents/"):
+        if f == b"" or f == b"AGENTS.md" or f.startswith(b".vesper-run/") or f.startswith(b".lazyagents/") or is_login(f):
+            continue
+        # A symlink would show its target's content (a login file, or a
+        # file outside the checkout): never follow one.
+        if os.path.islink(os.path.join(cwd or ".", os.fsdecode(f))):
             continue
         if tracked_count + seen >= max_files or seen >= max_files:
             break
@@ -214,7 +242,8 @@ def run_code_changes(cwd, fenv, base, pathspec, diff_limit, untracked_limit, max
         uc, ucut, uout = run_git(
             [b"diff", b"--no-index", b"--no-ext-diff", b"--no-textconv", b"--src-prefix=a/", b"--dst-prefix=b/", b"--unified=3", b"--", b"/dev/null", f],
             cwd,
-            BASE_ENV,
+            # `diff --no-index` inside a repo still applies its clean filters.
+            fenv or BASE_ENV,
             untracked_limit,
         )
         emit(b"untracked\x00" + f, uc, ucut, uout)
@@ -436,6 +465,7 @@ pub async fn run_git_batch(
                     "-c".to_string(),
                     GIT_BATCH_SCRIPT.to_string(),
                     req_json,
+                    vesper_harness::login_files::LOGIN_FILE_ERE.to_string(),
                 ],
                 env: HashMap::from([
                     ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
@@ -591,5 +621,72 @@ mod tests {
         );
         let untracked = res.get("untracked\0new.txt").expect("untracked");
         assert!(String::from_utf8_lossy(&untracked.data).contains("+fresh"));
+    }
+
+    // Credential files never reach a review diff: not tracked ones, not
+    // untracked ones a `.gitignore` negation un-ignores (at any depth), and
+    // no untracked symlink is followed.
+    #[tokio::test]
+    async fn code_changes_mode_never_diffs_login_files_or_symlinks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake = Fake::new(tmp.path());
+        let ctx = CancellationToken::new();
+        fake.ensure_workspace(&ctx, "r").await.expect("ensure");
+        let ws = std::path::PathBuf::from(fake.workspace_dir("r"));
+        git(&ws, &["init", "-q"]);
+        std::fs::write(ws.join("a.txt"), "one\n").expect("write");
+        let login = ws.join(
+            vesper_harness::login_files::HARNESS_LOGIN_FILES
+                .iter()
+                .find(|f| f.ends_with("/auth.json"))
+                .expect("an auth.json login file"),
+        );
+        std::fs::create_dir_all(login.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&login, "old\n").expect("write");
+        std::fs::write(ws.join(".gitignore"), "!.claude/**\n!docs/**\n").expect("write");
+        git(&ws, &["add", "-A", "-f"]);
+        git(&ws, &["commit", "-q", "-m", "init"]);
+        let head = git(&ws, &["rev-parse", "HEAD"]);
+        std::fs::write(ws.join("a.txt"), "one\ntwo\n").expect("write");
+        std::fs::write(&login, "live-token-1\n").expect("write");
+        std::fs::create_dir_all(ws.join("docs")).expect("mkdir");
+        std::fs::write(ws.join("docs/.credentials.json"), "live-token-2\n").expect("write");
+        std::fs::create_dir_all(ws.join(".claude")).expect("mkdir");
+        std::fs::write(ws.join(".claude/.credentials.json"), "live-token-3\n").expect("write");
+        let outside = tmp.path().join("outside-secret");
+        std::fs::write(&outside, "live-token-4\n").expect("write");
+        std::os::unix::fs::symlink(&outside, ws.join("link")).expect("symlink");
+        let req = GitBatchRequest {
+            mode: "code_changes".into(),
+            base: head,
+            pathspec: vec!["--".into(), ".".into()],
+            diff_limit: 1 << 20,
+            untracked_limit: 1 << 20,
+            max_files: 50,
+            ..GitBatchRequest::default()
+        };
+        let res = run_git_batch(&ctx, &fake, "r", "", &req)
+            .await
+            .expect("batch");
+        let numstat = res.get("numstat").expect("numstat");
+        let patch = res.get("patch").expect("patch");
+        assert!(
+            numstat.code == 0 && patch.code == 0,
+            "{numstat:?} {patch:?}"
+        );
+        let changes =
+            parse_code_changes(&numstat.data, &String::from_utf8_lossy(&patch.data), false)
+                .expect("parse");
+        let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt"], "{paths:?}");
+        for rec in &res.records {
+            let data = String::from_utf8_lossy(&rec.data);
+            assert!(!data.contains("live-token"), "{}: {data}", rec.key);
+            assert!(
+                !rec.key.contains("credentials") && !rec.key.contains("link"),
+                "{}",
+                rec.key
+            );
+        }
     }
 }

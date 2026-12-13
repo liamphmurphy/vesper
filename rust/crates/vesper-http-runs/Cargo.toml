@@ -1,0 +1,40 @@
+[package]
+name = "vesper-http-runs"
+description = "Layer 3 chats/runs, runner nodes and blobs, sessions/research, personas/workflows and canvas-action routes of the axum HTTP surface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesper-http-base.workspace = true
+vesper-proto.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-realtime.workspace = true
+vesper-harness.workspace = true
+vesper-runner.workspace = true
+vesper-knowledge.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+vesper-http-dev.workspace = true
+vesper-db = { workspace = true, features = ["testdb"] }
+tempfile.workspace = true
+hex.workspace = true
+sha2.workspace = true
+tokio-tungstenite.workspace = true
+tower.workspace = true
+url.workspace = true

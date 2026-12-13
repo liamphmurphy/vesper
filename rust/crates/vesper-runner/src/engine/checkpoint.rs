@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
-use vesper_harness::login_files::HARNESS_LOGIN_FILES;
+use vesper_harness::login_files::{HARNESS_LOGIN_FILES, LOGIN_FILE_ERE};
 
 use super::backend::{ExecSpec, shell_quote};
 use super::execution::{Ctx, cancellable, db};
@@ -81,35 +81,47 @@ pub fn checkpoint_ref(key: &str, run_id: Uuid) -> String {
 }
 
 /// Sets `$commit` to the workspace's work as one commit: HEAD, or a commit of
-/// the working tree on top of it when anything is uncommitted. Harness login
-/// files are dropped from the scratch index, so a credential is never saved.
+/// the working tree on top of it when anything is uncommitted. Credential
+/// files at any depth ([`is_login_file`]; a symlinked `.claude` moves the
+/// login) are dropped from the scratch index, so a credential is never saved.
+///
+/// [`is_login_file`]: vesper_harness::login_files::is_login_file
+///
+/// This runs in the workspace, where the agent controls git and its refs,
+/// so its checks only stop early: what is actually pushed is checked again
+/// on the host by [`login_file_check_script`] in the push script, against
+/// the remote's own history.
+///
+/// [`login_file_check_script`]: super::push_staging::login_file_check_script
 pub fn checkpoint_commit_script() -> String {
-    let logins = HARNESS_LOGIN_FILES
-        .iter()
-        .map(|path| shell_quote(path))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let re = shell_quote(LOGIN_FILE_ERE);
     // `reset` puts HEAD's entry back for a tracked login file, so the live
-    // (materialized) content is never recorded and nothing shows as deleted.
+    // (materialized) content is never recorded and nothing shows as deleted;
+    // an untracked one leaves the index. Paths go NUL-separated to xargs, so
+    // no name escapes the match. If one is still staged afterwards (no
+    // `grep -z`, an odd name), the script refuses rather than save it.
     // Unpushed history that touched a login file is refused outright: the
     // commits would carry the credential to the remote. The bare assignment
-    // makes a failing `rev-list` stop the script (`set -e`) rather than pass.
+    // makes a failing `git log` stop the script (`set -e`) rather than pass.
     format!(
-        "{CHECKPOINT_COMMIT_HEAD}GIT_INDEX_FILE=\"$idx\" git reset -q HEAD -- {logins}\n\
-         login_history=$(git rev-list -1 HEAD --not --remotes -- {logins})\n\
-         if [ -n \"$login_history\" ]; then echo '{CHECKPOINT_LOGIN_IN_HISTORY}'; exit 0; fi\n\
+        "{CHECKPOINT_COMMIT_HEAD}GIT_INDEX_FILE=\"$idx\" git diff --cached --name-only --no-renames -z HEAD | {{ grep -zaiE {re} || true; }} | GIT_INDEX_FILE=\"$idx\" GIT_LITERAL_PATHSPECS=1 xargs -0r git reset -q HEAD --\n\
+         staged_names=$(GIT_INDEX_FILE=\"$idx\" git -c core.quotepath=off diff --cached --name-only --no-renames HEAD)\n\
+         if printf '%s\\n' \"$staged_names\" | sed 's/\"$//' | grep -qaiE {re}; then echo '{CHECKPOINT_LOGIN_IN_HISTORY}'; exit 0; fi\n\
+         history_names=$(git -c core.quotepath=off log -c --no-renames --diff-filter=d --name-only --format= HEAD --not --remotes)\n\
+         if printf '%s\\n' \"$history_names\" | sed 's/\"$//' | grep -qaiE {re}; then echo '{CHECKPOINT_LOGIN_IN_HISTORY}'; exit 0; fi\n\
          {CHECKPOINT_COMMIT_TAIL}"
     )
 }
 
 /// Printed (with exit 0, no commit) when a commit not yet on any remote
-/// touched a harness login file. Callers treat it as an error.
+/// touched a harness login file, or one couldn't be kept out of the
+/// checkpoint. Callers treat it as an error.
 pub const CHECKPOINT_LOGIN_IN_HISTORY: &str = "vesper-checkpoint-login-in-history";
 
 /// The error for [`CHECKPOINT_LOGIN_IN_HISTORY`].
 pub fn checkpoint_login_in_history_error() -> AppError {
     AppError::internal(format!(
-        "checkpoint not pushed: unpushed commits contain a harness login file ({}); remove it from history",
+        "checkpoint not pushed: unpushed commits contain a harness login file (such as {}); remove it from history",
         HARNESS_LOGIN_FILES.join(", ")
     ))
 }

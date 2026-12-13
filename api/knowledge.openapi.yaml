@@ -6,7 +6,7 @@ info:
     The Knowledge surface: pages (Docs and the wiki in one store), reviews of
     persona changes, capture and daily notes, saved queries, attachments and
     Obsidian vault imports. These routes are mounted in
-    rust/crates/vesper-http/src/routes/knowledge*.rs beside the routes in
+    rust/crates/vesper-http-knowledge/src/routes/knowledge*.rs beside the routes in
     openapi.yaml, because uploads stream and several responses are open-ended.
 
     Every route acts as the signed-in person. Pages they can't see answer 404,

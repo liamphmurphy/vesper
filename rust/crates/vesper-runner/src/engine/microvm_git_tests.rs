@@ -855,10 +855,7 @@ async fn host_git_helpers_read_bare_repo_and_redact_diff() {
 async fn coding_chat_local_bare(e: &Env) -> (RunCtx, PathBuf, PathBuf) {
     let input = ChatInput {
         title: "Host Git".into(),
-        message: Some(ChatMessageInput {
-            body: "hello".into(),
-            ..Default::default()
-        }),
+        message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };
     let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();

@@ -593,11 +593,9 @@ mod db {
     }
 
     fn message(refs: Vec<ChatContextRef>) -> Option<ChatMessageInput> {
-        Some(ChatMessageInput {
-            body: "look".into(),
-            context_refs: refs,
-            ..Default::default()
-        })
+        let mut msg = ChatMessageInput::with_body("look".into());
+        msg.context_refs = refs;
+        Some(msg)
     }
 
     async fn page(e: &Env, title: &str, body: &str) -> Uuid {

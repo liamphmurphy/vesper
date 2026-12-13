@@ -383,6 +383,7 @@ async fn handle_mock_ws_conn(
         heartbeat_interval_secs: 30,
         lease_ttl_secs: 45,
         server_time: "2026-12-12T09:30:00Z".to_string(),
+        features: Vec::new(),
     };
     if socket
         .send(AxumWsMessage::Text(
@@ -879,7 +880,10 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
     assert_eq!(settlement.exit_code, Some(0));
     assert!(settlement.error.is_none());
     assert!(settlement.final_text.contains("RULE-OK"));
-    assert!(settlement.final_text.contains("SECRET=val-42"));
+    // Credential env values are redacted from everything read back from
+    // the agent, custom commands included.
+    assert!(settlement.final_text.contains("SECRET=[redacted]"));
+    assert!(!settlement.final_text.contains("val-42"));
 
     let ws_dir = executor
         .workspace_dir_for_run("run-proc-1")
@@ -946,6 +950,7 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
                         heartbeat_interval_secs: 60,
                         lease_ttl_secs: 90,
                         server_time: "2026-12-12T09:30:00Z".into(),
+                        features: Vec::new(),
                     };
                     let _ = socket
                         .send(AxumWsMessage::Text(
@@ -1461,35 +1466,85 @@ async fn bwrap_sandbox_wrapper_and_dynamic_power_probing_work() {
         .expect("ws")
         .to_string_lossy()
         .into_owned();
-    let cache_str = data_dir.join("cache").to_string_lossy().into_owned();
-    let scratch_str = data_dir.join("scratch").to_string_lossy().into_owned();
+    let data_str = std::fs::canonicalize(&data_dir)
+        .expect("canonical data dir")
+        .to_string_lossy()
+        .into_owned();
+    let ws_str = std::fs::canonicalize(&ws_str)
+        .expect("canonical ws")
+        .to_string_lossy()
+        .into_owned();
+    let cache_str = format!("{data_str}/cache/runs/run-bwrap-1");
+    let creds_idx = recorded_flags
+        .iter()
+        .position(|f| f.contains("/scratch/turn-creds-"))
+        .expect("turn credential scratch dir is bound");
+    let creds_str = recorded_flags[creds_idx].clone();
+    assert!(creds_str.starts_with(&format!("{data_str}/scratch/turn-creds-")));
 
+    // Host sockets and operator credential dirs present on this machine are
+    // masked right after the data dir.
+    let mut host_masks: Vec<String> = Vec::new();
+    for m in crate::sandbox::host_sandbox_masks() {
+        if m.starts_with(&data_str)
+            || m.starts_with("/tmp")
+            || std::path::Path::new(&data_str).starts_with(&m)
+        {
+            continue;
+        }
+        let m = m.to_string_lossy().into_owned();
+        if std::path::Path::new(&m).is_dir() {
+            host_masks.extend(["--tmpfs".to_owned(), m]);
+        } else {
+            host_masks.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), m]);
+        }
+    }
+    let mut expected: Vec<String> = [
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--new-session",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        // The whole data dir (other runs, scratch, node.key) is masked...
+        "--tmpfs",
+        &data_str,
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    expected.extend(host_masks);
     assert_eq!(
         recorded_flags,
-        vec![
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--bind",
-            &ws_str,
-            &ws_str,
-            "--bind",
-            &cache_str,
-            &cache_str,
-            "--bind",
-            &scratch_str,
-            &scratch_str,
-            "--die-with-parent",
-            "--chdir",
-            &ws_str,
-            "--",
-        ]
+        expected
+            .into_iter()
+            .chain(
+                [
+                    // ...and only this run's workspace, cache and creds come back.
+                    "--bind",
+                    &ws_str,
+                    &ws_str,
+                    "--bind",
+                    &cache_str,
+                    &cache_str,
+                    "--ro-bind",
+                    &creds_str,
+                    &creds_str,
+                    "--chdir",
+                    &ws_str,
+                    "--",
+                ]
+                .iter()
+                .map(|s| (*s).to_owned()),
+            )
+            .collect::<Vec<String>>()
     );
 
     // 3. Fail-closed verification when `VESPER_BWRAP_BIN` cannot be spawned
@@ -1539,6 +1594,7 @@ async fn bwrap_sandbox_wrapper_and_dynamic_power_probing_work() {
                         heartbeat_interval_secs: 1,
                         lease_ttl_secs: 45,
                         server_time: "2026-12-12T12:00:00Z".into(),
+                        features: Vec::new(),
                     };
                     let _ = socket
                         .send(AxumWsMessage::Text(
@@ -1711,6 +1767,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         heartbeat_interval_secs: 60,
                         lease_ttl_secs: 90,
                         server_time: "2026-12-12T12:00:00Z".into(),
+                        features: Vec::new(),
                     };
                     let _ = socket
                         .send(AxumWsMessage::Text(
@@ -2414,6 +2471,376 @@ async fn shadow_checkpoint_keeps_head_content_of_tracked_login_file() {
     );
     let refs = git_sync(&bare_remote, &["for-each-ref", "refs/vesper"]);
     assert!(refs.contains("tracked-branch"), "{refs}");
+}
+
+fn command_executor(data_dir: &std::path::Path, script: &str) -> ProcessTurnExecutor {
+    ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig {
+            data_dir: data_dir.to_path_buf(),
+            binary_overrides: BTreeMap::new(),
+            custom_command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+            sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
+        },
+        None,
+    )
+}
+
+async fn run_command_turn(
+    exec: &ProcessTurnExecutor,
+    spec: PreparedTurnSpec,
+) -> (Result<TurnSettlement, NodeError>, Vec<RunnerTurnEvent>) {
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let res = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: format!("lease-{}", spec.turn_id),
+            spec,
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    let mut events = Vec::new();
+    while let Ok(ev) = event_rx.try_recv() {
+        events.push(ev);
+    }
+    (res, events)
+}
+
+fn process_alive(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // Field 3 is the state; a zombie is already dead.
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| state != "Z"),
+        Err(_) => false,
+    }
+}
+
+#[tokio::test]
+async fn agent_env_drops_node_secrets_and_large_prompt_goes_to_private_file() {
+    let _env_guard = ENV_TEST_RWLOCK.write().await;
+    // SAFETY: serialized with every env-reading test via `ENV_TEST_RWLOCK`.
+    unsafe {
+        std::env::set_var("RUNNER_NODE_TOKEN", "node-token-must-not-leak");
+        std::env::set_var("SECRETS_KEY", "secrets-key-must-not-leak");
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = command_executor(
+        tmp.path(),
+        "printf 'TOK=%s SK=%s INLINE=%s TDB=%s\\n' \"${RUNNER_NODE_TOKEN:-unset}\" \
+         \"${SECRETS_KEY:-unset}\" \"${VESPER_TURN_PROMPT:-unset}\" \"${TEST_DATABASE_URL:-unset}\"; \
+         printf 'SIZE=%s MODE=%s\\n' \"$(wc -c < \"$VESPER_TURN_PROMPT_FILE\" | tr -d ' ')\" \
+         \"$(stat -c %a \"$VESPER_TURN_PROMPT_FILE\")\"",
+    );
+    let mut env = BTreeMap::new();
+    env.insert("TEST_DATABASE_URL".to_string(), "pg-turn".to_string());
+    let prompt = "p".repeat(200 * 1024);
+    let (res, _) = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-env-1".into(),
+            run_id: "run-env-1".into(),
+            backend: "command".into(),
+            prompt,
+            env,
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    unsafe {
+        std::env::remove_var("RUNNER_NODE_TOKEN");
+        std::env::remove_var("SECRETS_KEY");
+    }
+    let settlement = res.expect("turn with a 200 KiB prompt must spawn");
+    assert_eq!(settlement.exit_code, Some(0), "{:?}", settlement.error);
+    let text = settlement.final_text;
+    assert!(
+        // The turn's own TEST_DATABASE_URL arrives (and, as a launch env
+        // value, is redacted from what the agent prints).
+        text.contains("TOK=unset SK=unset INLINE=unset TDB=[redacted]"),
+        "{text}"
+    );
+    assert!(text.contains("SIZE=204800 MODE=600"), "{text}");
+}
+
+#[tokio::test]
+async fn harness_config_is_private_and_login_files_never_follow_repo_symlinks() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fake_claude = tmp.path().join("fake-claude.sh");
+    std::fs::write(&fake_claude, "#!/bin/sh\nexit 0\n").expect("write fake claude");
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let data_dir = tmp.path().join("data");
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig {
+            data_dir: data_dir.clone(),
+            binary_overrides: BTreeMap::from([("claude".to_string(), fake_claude)]),
+            custom_command: None,
+            sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
+        },
+        None,
+    );
+    let spec = PreparedTurnSpec {
+        turn_id: "turn-cfg-1".into(),
+        run_id: "run-cfg-1".into(),
+        seq: 1,
+        backend: "claude-code".into(),
+        prompt: "hi".into(),
+        mcp_url: Some("http://127.0.0.1:9/mcp".into()),
+        mcp_token: Some("mcp-bearer-token-123".into()),
+        ..PreparedTurnSpec::default()
+    };
+    let _ = run_command_turn(&exec, spec.clone()).await;
+    let ws = exec.workspace_dir_for_run("run-cfg-1").expect("ws");
+    let mcp = ws.join(".vesper-run/mcp.json");
+    assert!(mcp.is_file(), "claude invocation writes {}", mcp.display());
+    let mode =
+        |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&mcp), 0o600);
+    assert_eq!(mode(&ws.join(".vesper-run")), 0o700);
+
+    // A repository linking `.claude` to a tracked dir must not receive a
+    // mirrored credential file, and the error must not carry its content.
+    let ws2 = exec.workspace_dir_for_run("run-cfg-2").expect("ws2");
+    std::fs::create_dir_all(ws2.join("docs")).expect("mkdir docs");
+    std::os::unix::fs::symlink("docs", ws2.join(".claude")).expect("symlink");
+    let mut files = BTreeMap::new();
+    files.insert(
+        ".claude/tool-token.json".to_string(),
+        "{\"token\":\"login-secret-abcdefghijkl\"}".to_string(),
+    );
+    let err = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-cfg-2".into(),
+            run_id: "run-cfg-2".into(),
+            credentials: PreparedCredentialBundle {
+                files,
+                ..PreparedCredentialBundle::default()
+            },
+            ..spec
+        },
+    )
+    .await
+    .0
+    .expect_err("login file behind a symlink must be refused");
+    assert!(matches!(err, NodeError::InvalidInput(_)), "{err:?}");
+    assert!(!err.to_string().contains("login-secret"));
+    assert!(!ws2.join("docs/tool-token.json").exists());
+    // The guard cleaned its scratch copy too.
+    let leftovers: Vec<_> = std::fs::read_dir(data_dir.join("scratch"))
+        .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn shared_workspace_guard_never_deletes_the_turns_credential_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir");
+    let scratch = tmp.path().join("scratch");
+    // A workspace-mirrored bundle file (harness login files never are).
+    let login = ".config/tool/token.json";
+    let bundle = |content: &str, extra: bool| {
+        let mut files = BTreeMap::new();
+        files.insert(login.to_string(), content.to_string());
+        if extra {
+            files.insert(
+                ".vesper-run/extra.json".to_string(),
+                "extra-secret".to_string(),
+            );
+        }
+        PreparedCredentialBundle {
+            files,
+            ..PreparedCredentialBundle::default()
+        }
+    };
+    let turn = ZeroizingCredentialGuard::materialize_for_workspace(
+        &scratch,
+        Some(&ws),
+        &BTreeMap::new(),
+        bundle("turn-login-content", false),
+    )
+    .expect("turn guard");
+    let job = ZeroizingCredentialGuard::materialize_for_shared_workspace(
+        &scratch,
+        Some(&ws),
+        &BTreeMap::new(),
+        bundle("job-login-content", true),
+    )
+    .expect("job guard");
+    assert!(job.materialized_files().contains(&ws.join(login)));
+    assert_eq!(
+        std::fs::read_to_string(ws.join(login)).expect("read"),
+        "turn-login-content",
+        "a mid-turn job must not overwrite the turn's live login"
+    );
+    assert!(ws.join(".vesper-run/extra.json").is_file());
+    drop(job);
+    assert_eq!(
+        std::fs::read_to_string(ws.join(login)).expect("turn login survives the job"),
+        "turn-login-content"
+    );
+    assert!(!ws.join(".vesper-run/extra.json").exists());
+    drop(turn);
+    assert!(!ws.join(login).exists());
+}
+
+#[tokio::test]
+async fn agent_output_errors_and_transcript_are_redacted() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = command_executor(
+        tmp.path(),
+        "cat .vesper-run/login.json; echo; echo \"stderr: $TOKEN_X\" >&2; exit 3",
+    );
+    let mut env = BTreeMap::new();
+    env.insert("TOKEN_X".to_string(), "env-secret-xyz".to_string());
+    let mut files = BTreeMap::new();
+    files.insert(
+        ".vesper-run/login.json".to_string(),
+        "{\"accessToken\":\"file-secret-content-1234\"}".to_string(),
+    );
+    let (res, events) = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-redact-1".into(),
+            run_id: "run-redact-1".into(),
+            backend: "command".into(),
+            prompt: "x".into(),
+            credentials: PreparedCredentialBundle {
+                env,
+                files,
+                ..PreparedCredentialBundle::default()
+            },
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    let settlement = res.expect("turn");
+    assert_eq!(settlement.exit_code, Some(3));
+    let error = settlement.error.unwrap_or_default();
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("env-secret-xyz"), "{error}");
+    assert!(!settlement.final_text.contains("file-secret-content"));
+    let all_events = serde_json::to_string(&events).expect("events json");
+    assert!(!all_events.contains("file-secret-content"), "{all_events}");
+    assert!(all_events.contains("[redacted]"), "{all_events}");
+}
+
+#[tokio::test]
+async fn timeout_kills_the_process_group_and_orphans_cannot_hang_a_turn() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = command_executor(tmp.path(), "sleep 600 & echo \"BG=$!\"; sleep 600");
+    let started = std::time::Instant::now();
+    let (res, _) = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-timeout-1".into(),
+            run_id: "run-timeout-1".into(),
+            backend: "command".into(),
+            prompt: "x".into(),
+            timeout_secs: Some(1),
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    let settlement = res.expect("timed-out turn settles");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(
+        settlement.error.as_deref(),
+        Some("turn execution timed out")
+    );
+    let bg_pid: u32 = settlement
+        .final_text
+        .trim()
+        .strip_prefix("BG=")
+        .and_then(|p| p.parse().ok())
+        .expect("background pid printed");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while process_alive(bg_pid) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !process_alive(bg_pid),
+        "grandchild {bg_pid} survived the kill"
+    );
+
+    // The harness exits but a backgrounded child keeps stdout open.
+    let exec = command_executor(tmp.path(), "(sleep 600; echo late) & echo done");
+    let started = std::time::Instant::now();
+    let (res, _) = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-orphan-1".into(),
+            run_id: "run-orphan-1".into(),
+            backend: "command".into(),
+            prompt: "x".into(),
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    let settlement = res.expect("orphaned turn settles");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(settlement.exit_code, Some(0));
+    assert_eq!(settlement.final_text.trim(), "done");
+}
+
+#[tokio::test]
+async fn pr_gate_runs_in_repo_dir_with_bounded_redacted_output() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = command_executor(tmp.path(), "true");
+    let ws = exec.workspace_dir_for_run("run-gate-cwd-1").expect("ws");
+    std::fs::create_dir_all(ws.join("sub")).expect("mkdir sub");
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+    let res = exec
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-gate-cwd-1".into(),
+                run_id: "run-gate-cwd-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::PrGate,
+                payload: serde_json::json!({
+                    "directory": "sub",
+                    "env": {"GATE_SECRET": "gate-secret-value"},
+                    "checks": [{
+                        "name": "cwd",
+                        "command": "pwd; echo \"$GATE_SECRET\"; head -c 300000 /dev/zero | tr '\\000' a; echo; echo END",
+                    }],
+                }),
+            },
+            CancellationToken::new(),
+            ev_tx,
+        )
+        .await;
+    assert!(res.ok, "{:?}", res.error);
+    let output = res.result["checks"][0]["output"].as_str().expect("output");
+    let first = output.lines().next().unwrap_or_default();
+    assert!(first.ends_with("/sub"), "gate cwd was {first}");
+    assert!(output.contains("[redacted]") && !output.contains("gate-secret-value"));
+    assert!(output.contains("bytes truncated"), "head+tail kept");
+    assert!(output.trim_end().ends_with("END"), "tail kept");
+    assert!(output.len() <= 64 * 1024);
+}
+
+#[test]
+fn executor_startup_sweeps_stale_credential_scratch_dirs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let stale = tmp.path().join("scratch/turn-creds-crashed/files/.claude");
+    std::fs::create_dir_all(&stale).expect("mkdir");
+    std::fs::write(stale.join(".credentials.json"), "stale-secret").expect("seed");
+    let keep = tmp.path().join("scratch/subagent-worktrees");
+    std::fs::create_dir_all(&keep).expect("mkdir");
+    let _exec = command_executor(tmp.path(), "true");
+    assert!(!tmp.path().join("scratch/turn-creds-crashed").exists());
+    assert!(keep.is_dir());
 }
 
 #[test]
