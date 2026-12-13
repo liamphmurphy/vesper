@@ -251,6 +251,24 @@ pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqErr
         }
     }
 
+    // Even a human approval must not ship a branch that is behind its base: the
+    // base can move between staging and approval (e.g. two migrations with the
+    // same number). Drafts and explicitly skipped gates are exempt; a failed
+    // compare does not block.
+    if !r.draft && !gate.gates_skipped {
+        match gh.compare(&owner, &name, base, sha).await {
+            Ok(cmp) if cmp.behind_by > 0 => {
+                let n = cmp.behind_by;
+                return Err(PushReqError::Refusal(format!(
+                    "This branch is {n} commit{} behind {base}. Merge {base} into the branch, re-run the PR gates, and request the push again.",
+                    if n == 1 { "" } else { "s" }
+                )));
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, base, "base comparison failed; shipping anyway"),
+        }
+    }
+
     push_branch_ref(gh, &owner, &name, &r.branch, sha).await?;
 
     let mut out = ShipResult::default();
