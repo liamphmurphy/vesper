@@ -355,11 +355,15 @@ impl NodeCasBlobClient {
         } else {
             validate_safe_relative_path(&attachment.disk_path)?
         };
-        let target = workspace_dir.join(rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        fs::copy(&cached, &target).await?;
+        let target = workspace_dir.join(&rel);
+        // Never through a link the repository (or agent) placed on the path:
+        // links inside `.vesper-run` are replaced, others refused.
+        let root = workspace_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            crate::safe_fs::copy_file_into_root(&root, &rel, &cached, 0o600)
+        })
+        .await
+        .map_err(|e| NodeError::Protocol(format!("attachment copy task failed: {e}")))??;
         Ok(target)
     }
 
