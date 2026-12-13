@@ -1391,8 +1391,26 @@ fn publish_turn_event_items(
     for item in items {
         let seq_val = if item.seq > 0 { item.seq } else { batch_seq };
         match &item.event {
-            // Stored by the control plane, never published live.
-            RunnerTurnEvent::RunEvent { .. } => {}
+            // Published live exactly as `run_events` stores it, as the legacy
+            // runner did: clients merge live `run.event` frames with the
+            // stored list by payload, and read it with the same fold.
+            RunnerTurnEvent::RunEvent {
+                event_type,
+                payload,
+            } if !event_type.trim().is_empty() => {
+                let raw_str = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned());
+                if let Ok(payload) = RawValue::from_string(raw_str) {
+                    hub.publish_ephemeral(&RunEventPush {
+                        r#type: RUN_EVENT_TYPE.to_owned(),
+                        ids: vec![effective_run_id.clone()],
+                        run_id: effective_run_id.clone(),
+                        chat_id: chat_str.clone(),
+                        event_type: event_type.clone(),
+                        at: item.timestamp.clone().unwrap_or_else(|| now_rfc.clone()),
+                        payload,
+                    });
+                }
+            }
             RunnerTurnEvent::TextDelta { delta } => {
                 let ids = if chat_str.is_empty() {
                     vec![effective_run_id.clone()]
@@ -1411,32 +1429,14 @@ fn publish_turn_event_items(
                     done: false,
                 });
             }
-            other => {
-                let event_type = match other {
-                    RunnerTurnEvent::Lifecycle { .. } => "lifecycle",
-                    RunnerTurnEvent::ThinkingDelta { .. } => "thinking",
-                    RunnerTurnEvent::ToolCall { .. } => "tool_call",
-                    RunnerTurnEvent::ToolResult { .. } => "tool_result",
-                    RunnerTurnEvent::PlanUpdate { .. } => "plan_update",
-                    RunnerTurnEvent::Usage { .. } => "usage",
-                    RunnerTurnEvent::ApprovalRequired { .. } => "approval_required",
-                    RunnerTurnEvent::Error { .. } => "error",
-                    RunnerTurnEvent::TextDelta { .. } => "text_delta",
-                    RunnerTurnEvent::RunEvent { .. } => continue,
-                };
-                let raw_str = serde_json::to_string(other).unwrap_or_else(|_| "{}".to_owned());
-                if let Ok(payload) = RawValue::from_string(raw_str) {
-                    hub.publish_ephemeral(&RunEventPush {
-                        r#type: RUN_EVENT_TYPE.to_owned(),
-                        ids: vec![effective_run_id.clone()],
-                        run_id: effective_run_id.clone(),
-                        chat_id: chat_str.clone(),
-                        event_type: event_type.to_owned(),
-                        at: item.timestamp.clone().unwrap_or_else(|| now_rfc.clone()),
-                        payload,
-                    });
-                }
-            }
+            // The node's normalized summaries (`ToolCall` with `call_id`,
+            // `Lifecycle` with `activity:<phase>`, `ThinkingDelta`, …) stay
+            // server-side. Each one has a canonical `RunEvent` twin published
+            // above; pushing both would hand clients a second, differently
+            // shaped copy of every event that never dedupes against the
+            // stored one (open tool calls that never close, phases that flip
+            // whenever the stored list refreshes).
+            _ => {}
         }
     }
 }
@@ -1574,6 +1574,8 @@ mod tests {
 
         // 4. Monotonic TurnEvents batch_seq deduplication:
         // batch_seq=1 publishes to Hub; duplicate batch_seq=1 acks idempotently WITHOUT re-publishing!
+        // A node sends each harness event twice (canonical `RunEvent` + normalized summary);
+        // only the canonical one is published, so it matches the stored copy.
         let items = vec![
             TurnEventItem::new(
                 1,
@@ -1583,6 +1585,13 @@ mod tests {
             ),
             TurnEventItem::new(
                 2,
+                RunnerTurnEvent::RunEvent {
+                    event_type: "tool_call".into(),
+                    payload: json!({"id": "c1", "tool": "Bash", "input": {"command": "cargo test"}}),
+                },
+            ),
+            TurnEventItem::new(
+                3,
                 RunnerTurnEvent::ToolCall {
                     call_id: "c1".into(),
                     tool: "Bash".into(),
@@ -1603,8 +1612,26 @@ mod tests {
         assert!(sse_delta.contains("\"chat.delta\""));
         assert!(sse_delta.contains("Hello mesh"));
         let sse_tool = sub.next().await.unwrap();
-        assert!(sse_tool.contains("\"run.event\""));
-        assert!(sse_tool.contains("\"tool_call\""));
+        let tool_push: serde_json::Value = serde_json::from_str(
+            sse_tool
+                .lines()
+                .find_map(|l| l.strip_prefix("data: "))
+                .expect("SSE data line"),
+        )
+        .unwrap();
+        assert_eq!(tool_push["type"], "run.event");
+        assert_eq!(tool_push["event_type"], "tool_call");
+        assert_eq!(
+            tool_push["payload"],
+            json!({"id": "c1", "tool": "Bash", "input": {"command": "cargo test"}}),
+            "the live payload is the canonical one run_events stores"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), sub.next())
+                .await
+                .is_err(),
+            "the normalized ToolCall summary must not be published as a second copy"
+        );
 
         // Replay batch_seq=1 -> still acked with accepted=true, zero extra SSE frames!
         let ack_dup = coord.handle_turn_events(&hub, "turn-1", &lease_id, 1, &items);

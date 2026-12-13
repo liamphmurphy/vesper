@@ -102,8 +102,9 @@ pub enum RunnerTurnEvent {
     },
     /// A canonical harness event (`message`, `tool_call`, `plan`, …) exactly
     /// as the run's `run_events` keep it, already redacted by the node. The
-    /// control plane stores it; it is not published live (the other
-    /// variants are).
+    /// control plane stores it and publishes it live as a `run.event`, so
+    /// clients merge the live and stored copies as one event. Of the other
+    /// variants only `TextDelta` is published live (as `chat.delta`).
     RunEvent {
         event_type: String,
         #[serde(default)]
