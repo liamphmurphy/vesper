@@ -197,6 +197,25 @@ jobs:
 
   # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target,
   # consuming the prebuilt VesperClientFFI artifact from `rust-apple-ffi`.
+  # The microVM guest binaries ship as static aarch64 musl builds, a target no
+  # other job compiles: the `libc` crate's constants differ from glibc's, so a
+  # musl-only break (e.g. a missing SYS_* constant) otherwise surfaces only in
+  # `make mac-app`. Same Docker build `make mac-app` runs.
+  guest-musl:
+    name: guest binaries (static aarch64 musl)
+    runs-on: ubuntu-24.04-arm
+    needs: [changes]
+    timeout-minutes: 20
+    steps:
+      - name: Fast-pass docs-only pull request
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request; skipping the musl guest build."
+      - uses: actions/checkout@v7
+        if: needs.changes.outputs.docs_only != 'true'
+      - name: Build static musl guest binaries
+        if: needs.changes.outputs.docs_only != 'true'
+        run: scripts/build-rust-guest-agent.sh --out-dir "${RUNNER_TEMP}/guest"
+
   macos:
     name: macos app tests
     # macOS 26 with Xcode 26: the app targets macOS 26 (Live Voice's SpeechAnalyzer).

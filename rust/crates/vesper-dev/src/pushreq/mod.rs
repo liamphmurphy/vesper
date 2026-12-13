@@ -531,6 +531,111 @@ mod tests {
         db.close().await;
     }
 
+    /// Fake GitHub for stale-base tests: `compare` answers `(compare_status,
+    /// compare_body)`; every other call is recorded in `calls` and succeeds.
+    async fn spawn_compare_gh(
+        compare_status: u16,
+        compare_body: &'static str,
+        calls: Arc<Mutex<Vec<String>>>,
+    ) -> GitHub {
+        let base_url = spawn_fake_gh(move |method, path, _body| {
+            if path.contains("/compare/") {
+                return (compare_status, compare_body.into());
+            }
+            calls
+                .lock()
+                .expect("lock")
+                .push(format!("{method} {path}"));
+            match (method, path) {
+                ("GET", p) if p.contains("/git/ref/heads/") => {
+                    (404, r#"{"message":"Not Found"}"#.into())
+                }
+                ("POST", p) if p.ends_with("/git/refs") => {
+                    (201, r#"{"ref":"refs/heads/feat/x"}"#.into())
+                }
+                ("GET", p) if p.contains("/pulls?") => (200, "[]".into()),
+                ("POST", p) if p.ends_with("/pulls") => (
+                    201,
+                    r#"{"number":9,"node_id":"PR_9","html_url":"https://github.com/acme/app/pull/9","title":"Add feature","draft":false}"#
+                        .into(),
+                ),
+                ("POST", p) if p.contains("/statuses/") => (201, r#"{"state":"success"}"#.into()),
+                ("DELETE", p) if p.contains("/git/refs/") => (204, String::new()),
+                _ => (404, r#"{"message":"unhandled"}"#.into()),
+            }
+        })
+        .await;
+        GitHub::with_base_url(base_url, "tok")
+    }
+
+    #[tokio::test]
+    async fn human_approved_ship_refuses_branch_behind_base() {
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let gh =
+            spawn_compare_gh(200, r#"{"status":"diverged","behind_by":2}"#, calls.clone()).await;
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let mut r = seed_push_request(&db.pool, "pr-stale-refuse").await;
+        r.auto = false;
+        r.decided_at = Some(Utc::now());
+        r.draft = false;
+        r.gate_report = Some(json!({"status": "failed", "error_count": 1}));
+
+        let err = ship(&gh, &r).await.expect_err("stale base must refuse");
+        match err {
+            PushReqError::Refusal(m) => {
+                assert!(m.contains("2 commits behind main"), "unexpected: {m}")
+            }
+            other => panic!("expected Refusal, got {other:?}"),
+        }
+        assert!(
+            calls.lock().expect("lock").is_empty(),
+            "refused ship must not push a ref or open a PR"
+        );
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn ship_ignores_behind_by_when_current_draft_skipped_or_compare_fails() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let seeded = seed_push_request(&db.pool, "pr-stale-allow").await;
+        let behind = r#"{"status":"diverged","behind_by":2}"#;
+        // (compare status, compare body, draft, gates_skipped)
+        let cases: [(u16, &'static str, bool, bool); 5] = [
+            (200, r#"{"status":"ahead","behind_by":0}"#, false, false),
+            (200, behind, true, false),
+            (200, behind, false, true),
+            (500, r#"{"message":"boom"}"#, false, false),
+            (404, r#"{"message":"Not Found"}"#, false, false),
+        ];
+        for (status, body, draft, skipped) in cases {
+            let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+            let gh = spawn_compare_gh(status, body, calls.clone()).await;
+            let mut r = seeded.clone();
+            r.auto = false;
+            r.decided_at = Some(Utc::now());
+            r.draft = draft;
+            r.gate_report = Some(if skipped {
+                json!({"status": "skipped", "gates_skipped": true})
+            } else {
+                json!({"status": "passed"})
+            });
+            let res = ship(&gh, &r)
+                .await
+                .unwrap_or_else(|e| panic!("case {status} {draft} {skipped}: {e:?}"));
+            assert_eq!(res.pr_number, 9);
+            assert!(!calls.lock().expect("lock").is_empty());
+        }
+        db.close().await;
+    }
+
     #[tokio::test]
     async fn create_commit_status_truncates_utf8_description_to_140_chars() {
         let posted = Arc::new(Mutex::new(Option::<serde_json::Value>::None));
