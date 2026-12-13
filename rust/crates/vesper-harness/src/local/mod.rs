@@ -379,4 +379,8 @@ impl Parser for LocalParser {
     fn result(&self) -> TurnResult {
         self.res.clone()
     }
+
+    fn context_tokens(&self) -> i64 {
+        self.res.usage.context_tokens
+    }
 }

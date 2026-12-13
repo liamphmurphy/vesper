@@ -505,6 +505,9 @@ impl ProcessTurnExecutor {
         let mut stdout_lines = BufReader::new(stdout).lines();
         let mut raw_final_text = String::new();
         let mut custom_usage = RunnerTurnUsage::default();
+        // Only a main turn's context is the chat's; a subagent's is its own.
+        let record_context = subagent.is_none();
+        let mut context = ContextTracker::default();
         let mut transcript_bytes: Vec<u8> = Vec::new();
         let mut timed_out = false;
         let mut cancelled = false;
@@ -562,6 +565,11 @@ impl ProcessTurnExecutor {
                                         }
                                         let _ = event_tx.send(mapped);
                                     }
+                                }
+                                if record_context
+                                    && let Some(ev) = context.observe(parser.context_tokens())
+                                {
+                                    let _ = event_tx.send(ev);
                                 }
                             } else if let Ok(ev) = serde_json::from_str::<RunnerTurnEvent>(&line) {
                                 match &ev {
@@ -623,7 +631,10 @@ impl ProcessTurnExecutor {
                 TurnSettlement {
                     session_id: spec.resume_session_id.clone(),
                     exit_code: exit_status.code().or(Some(124)),
-                    usage: custom_usage,
+                    usage: RunnerTurnUsage {
+                        context_tokens: context.last(),
+                        ..custom_usage
+                    },
                     final_text,
                     checkpoint_branch: spec.checkpoint_branch.clone(),
                     commit_sha: None,
@@ -643,6 +654,11 @@ impl ProcessTurnExecutor {
                 cache_read_tokens: res.usage.cached_tokens,
                 cache_write_tokens: 0,
                 cost_usd: res.usage.cost_usd,
+                context_tokens: if record_context {
+                    res.usage.context_tokens
+                } else {
+                    0
+                },
             };
             let error = if res.is_error && !res.error.is_empty() {
                 Some(res.error)
@@ -1598,6 +1614,36 @@ pub(crate) fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
     out
 }
 
+/// Follows a turn's context size as its parser reads lines, for the chat's
+/// context meter (the legacy runner's `on_context_tokens` callback).
+#[derive(Debug, Default)]
+pub struct ContextTracker {
+    last: i64,
+}
+
+impl ContextTracker {
+    /// A context-only [`RunnerTurnEvent::Usage`] when the parser's context
+    /// size grew or shrank since the last call, so the control plane can
+    /// update the meter mid-turn.
+    pub fn observe(&mut self, n: i64) -> Option<RunnerTurnEvent> {
+        if n <= 0 || n == self.last {
+            return None;
+        }
+        self.last = n;
+        Some(RunnerTurnEvent::Usage {
+            usage: RunnerTurnUsage {
+                context_tokens: n,
+                ..RunnerTurnUsage::default()
+            },
+        })
+    }
+
+    /// The last context size seen, 0 when none was.
+    pub fn last(&self) -> i64 {
+        self.last
+    }
+}
+
 /// The [`RunnerTurnEvent::RunEvent`] storing harness event `ev` in the
 /// run's `run_events` with `sensitive` values redacted: every canonical
 /// event the legacy runner's session stored, so not streaming text deltas.
@@ -1663,6 +1709,7 @@ fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {
                 cache_read_tokens: u.cached_tokens.unwrap_or(0),
                 cache_write_tokens: 0,
                 cost_usd: u.cost_usd.unwrap_or(0.0),
+                context_tokens: 0,
             },
         }),
         EventBody::Error { message } => Some(RunnerTurnEvent::Error { message }),

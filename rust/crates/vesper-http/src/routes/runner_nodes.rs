@@ -1315,6 +1315,14 @@ async fn persist_turn_job_event(pool: &PgPool, ev: &TurnJobEvent) {
     .await;
 }
 
+/// The last context size a batch of turn events reported, if any.
+fn latest_context_tokens(items: &[vesper_proto::runner_node::TurnEventItem]) -> Option<i64> {
+    items.iter().rev().find_map(|item| match &item.event {
+        RunnerTurnEvent::Usage { usage } if usage.context_tokens > 0 => Some(usage.context_tokens),
+        _ => None,
+    })
+}
+
 /// Stores a main turn's canonical harness events in `run_events`, as the
 /// legacy runner did for every event its session saw: the run's activity
 /// history, its opening line and skill mining read them back.
@@ -1324,6 +1332,14 @@ async fn persist_turn_run_events(
     turn_id: &str,
     items: &[vesper_proto::runner_node::TurnEventItem],
 ) {
+    // The context meter follows the turn as it works, as the legacy
+    // runner's mid-turn context writes did: only the batch's latest size.
+    if let Some(n) = latest_context_tokens(items)
+        && let Ok(rid) = Uuid::parse_str(run_id)
+        && let Err(err) = qrunner::set_run_context_tokens(pool, rid, n).await
+    {
+        tracing::warn!(run = %rid, %err, "record node turn context size");
+    }
     let mut events: Vec<(String, Value)> = items
         .iter()
         .filter_map(|item| match &item.event {
@@ -1865,6 +1881,15 @@ async fn persist_turn_completion(
         qsub::end_subagent_jobs_for_finished_turn(pool, rid, "parent turn ended").await
     {
         tracing::warn!(run = %rid, %err, "end subagent jobs at turn end");
+    }
+    // The turn's final context size, before the chat settles (its rollover
+    // check reads it). A turn that never reached a request (a rejected
+    // resume, an early crash) keeps the last known size.
+    if settled.usage.context_tokens > 0
+        && let Err(err) =
+            qrunner::set_run_context_tokens(pool, rid, settled.usage.context_tokens).await
+    {
+        tracing::warn!(run = %rid, %err, "record node turn context size");
     }
 
     let run = qruns::get_run(pool, rid, settled.workspace_id)
@@ -3385,9 +3410,30 @@ mod tests {
                         }),
                     },
                 ),
+                TurnEventItem::new(
+                    4,
+                    RunnerTurnEvent::Usage {
+                        usage: RunnerTurnUsage {
+                            context_tokens: 1_500,
+                            ..RunnerTurnUsage::default()
+                        },
+                    },
+                ),
             ],
         )
         .await;
+        let context_tokens = |pool: sqlx::PgPool| async move {
+            sqlx::query_scalar::<_, i64>("SELECT context_tokens FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            context_tokens(env.db.pool.clone()).await,
+            1_500,
+            "a mid-turn context size reaches the chat's meter"
+        );
 
         persist_turn_completion(
             &env.db.pool,
@@ -3404,6 +3450,7 @@ mod tests {
                 usage: RunnerTurnUsage {
                     input_tokens: 40,
                     output_tokens: 9,
+                    context_tokens: 1_800,
                     ..RunnerTurnUsage::default()
                 },
                 final_text: "Two runs are going.".into(),
@@ -3412,6 +3459,11 @@ mod tests {
             },
         )
         .await;
+        assert_eq!(
+            context_tokens(env.db.pool.clone()).await,
+            1_800,
+            "the turn's final context size is recorded"
+        );
 
         let msgs: Vec<(String, String)> = sqlx::query_as(
             "SELECT role, body_md FROM chat_messages WHERE session_id = $1 AND role = 'assistant' ORDER BY seq",

@@ -383,6 +383,11 @@ pub enum HarnessError {
 pub trait Parser {
     fn line(&mut self, line: &[u8]) -> Vec<Event>;
     fn result(&self) -> TurnResult;
+    /// The context size read so far (`result().usage.context_tokens`),
+    /// without copying the result: callers check it after every line.
+    fn context_tokens(&self) -> i64 {
+        self.result().usage.context_tokens
+    }
 }
 
 /// One CLI adapter. Adapters live in sibling modules of this crate
