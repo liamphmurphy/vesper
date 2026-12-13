@@ -10,6 +10,7 @@ mod gen_models;
 mod glob;
 mod lint_macos;
 mod lint_vendor;
+mod rust_changed;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -46,6 +47,13 @@ enum Command {
     CheckSql {
         /// Target migrated Postgres URL (if omitted, creates & migrates a scratch DB on TEST_DATABASE_URL).
         database_url: Option<String>,
+    },
+    /// Run a Rust PR gate (lint, test, bins, sql) scoped to the workspace crates affected by the changed files.
+    RustChanged {
+        mode: rust_changed::Mode,
+        /// Print the decision and the commands without running anything.
+        #[arg(long)]
+        plan: bool,
     },
     /// Regenerate `macos/Resources/AppIcon.icns` and `macos/Resources/tray/*.png` using `resvg`.
     GenIcons,
@@ -92,6 +100,7 @@ fn run(cli: Cli) -> Result<bool> {
         Command::CheckGatesParity => check_gates_parity::run(&root),
         Command::CheckNodeDeps => check_node_deps::run(&root),
         Command::CheckSql { database_url } => check_sql::run(&root, database_url.as_deref()),
+        Command::RustChanged { mode, plan } => rust_changed::run(&root, mode, plan),
         Command::GenIcons => {
             gen_icons::run(&root)?;
             Ok(true)

@@ -448,3 +448,71 @@ async fn disk_budget_evicts_in_priority_order_without_touching_active_runs() {
 
     env.finish().await;
 }
+
+// Node Link microVM runs never set `runs.workspace_volume`, so the budget
+// sweeper must evict by what's on disk, and older terminal rows without a
+// run directory must not crowd the real candidates out.
+#[tokio::test]
+async fn disk_budget_evicts_node_link_chat_without_workspace_volume() {
+    let Some(mut env) = setup().await else { return };
+    let storage = Arc::new(MockStorageBackend::default());
+
+    // Older idle chats whose run directories are already gone.
+    for hours in [10, 9, 8] {
+        insert_run(
+            &env,
+            "chat",
+            "waiting",
+            None,
+            Some(Utc::now() - chrono::Duration::hours(hours)),
+        )
+        .await;
+    }
+    let idle_chat = insert_run(
+        &env,
+        "chat",
+        "waiting",
+        None,
+        Some(Utc::now() - chrono::Duration::hours(1)),
+    )
+    .await;
+    env.runner
+        .backend
+        .ensure_workspace(&env.ctx.cancel, &idle_chat.to_string())
+        .await
+        .expect("ensure ws");
+    storage.state.lock().unwrap().run_dirs = vec![RunDirEntry {
+        name: idle_chat.to_string(),
+        path: PathBuf::from("/tmp/node-link-chat"),
+        modified: SystemTime::now() - Duration::from_secs(3600),
+        allocated_bytes: 400,
+        apparent_bytes: 400,
+        active: false,
+        has_legacy_macos_dir: false,
+        macos_allocated_bytes: 0,
+    }];
+    {
+        let r = Arc::get_mut(&mut env.runner).unwrap();
+        r.cfg.max_runs_disk_bytes = Some(100);
+        r.caps.storage = Some(Arc::clone(&storage) as _);
+    }
+
+    env.runner.enforce_runs_disk_budget(&env.ctx).await;
+
+    assert!(
+        !env.runner
+            .backend
+            .has_workspace(&env.ctx.cancel, &idle_chat.to_string())
+            .await
+            .unwrap(),
+        "idle chat workspace with NULL workspace_volume must be evicted"
+    );
+    let state: String = sqlx::query_scalar("SELECT state FROM runs WHERE id = $1")
+        .bind(idle_chat)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "completed");
+
+    env.finish().await;
+}

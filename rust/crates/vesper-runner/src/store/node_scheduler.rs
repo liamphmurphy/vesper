@@ -637,10 +637,12 @@ pub async fn claim_turn_for_eligible_node(
              AND r.mode = 'managed'
              AND r.state = 'running'
              AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
+             -- Only a running turn blocks the run's next one: a done turn's
+             -- leftover lease must not stall a follow-up message.
              AND NOT EXISTS (
                  SELECT 1 FROM run_turns b
                  WHERE b.run_id = t.run_id
-                   AND (b.status = 'running' OR b.execution_expires_at > now())
+                   AND b.status = 'running'
              )
            ORDER BY t.seq ASC, t.started_at ASC
            FOR UPDATE OF t, r SKIP LOCKED
@@ -1188,6 +1190,130 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+
+        db.close().await;
+    }
+
+    // A finished turn's leftover execution lease must not stall the run's
+    // follow-up message: only a running turn blocks the next claim.
+    #[tokio::test]
+    async fn db_follow_up_turn_claims_right_after_finish_turn() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let ws = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Follow-up Agent', 'follow-up-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        enroll_test_node(
+            pool,
+            ws,
+            RedeemEnrollmentParams {
+                node_id: "loopback".into(),
+                name: "Loopback".into(),
+                hostname: "loopback.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["microvm".into()],
+                capabilities: vec![],
+                slot_limit: 4,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec![],
+                disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await;
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose) \
+             VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'chat') RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let insert_turn = |seq: i32| {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+                 VALUES ($1, $2, 'comment', 'hi', 'pending') RETURNING id",
+            )
+            .bind(run_id)
+            .bind(seq)
+            .fetch_one(pool)
+        };
+        let reqs = NodeScheduleRequirements::new().with_backend("microvm");
+
+        let turn_1 = insert_turn(1).await.unwrap();
+        let lease = Utc::now() + chrono::Duration::seconds(90);
+        let claimed_1 =
+            claim_turn_for_eligible_node(pool, &reqs, Some(Uuid::now_v7()), Some(lease))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(claimed_1.turn.id, turn_1);
+        release_node_turn_slot(pool, "loopback").await.unwrap();
+
+        crate::store::runner::finish_turn(pool, turn_1, Some(0), None, &json!({}))
+            .await
+            .unwrap();
+        let expires: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT execution_expires_at FROM run_turns WHERE id = $1")
+                .bind(turn_1)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert!(
+            expires.is_some_and(|at| at > Utc::now()),
+            "turn 1 still holds its lease (stranded-run detection relies on it)"
+        );
+
+        let turn_2 = insert_turn(2).await.unwrap();
+        let claimed_2 =
+            claim_turn_for_eligible_node(pool, &reqs, Some(Uuid::now_v7()), Some(lease))
+                .await
+                .unwrap()
+                .expect("the follow-up turn claims without waiting for turn 1's lease");
+        assert_eq!(claimed_2.turn.id, turn_2);
+
+        crate::store::runner::finish_turn(pool, turn_2, Some(0), None, &json!({}))
+            .await
+            .unwrap();
+        release_node_turn_slot(pool, "loopback").await.unwrap();
+        let turn_3 = insert_turn(3).await.unwrap();
+        let claimed_3 = claim_turn_for_eligible_node(pool, &reqs, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed_3.turn.id, turn_3);
+
+        // A running turn still blocks the next one.
+        let turn_4 = insert_turn(4).await.unwrap();
+        assert!(
+            claim_turn_for_eligible_node(pool, &reqs, None, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "turn {turn_4} must wait for running turn {turn_3}"
         );
 
         db.close().await;

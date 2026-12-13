@@ -1302,6 +1302,43 @@ impl GateRun<'_> {
             .await;
     }
 
+    /// Recounts the finished report, records the self-check for same-turn
+    /// staging reuse (`unreusable` says why staging can't reuse it, or ""),
+    /// emits `finished` and returns the final report.
+    async fn finish(&self, self_check: Option<&SelfCheckRecord>, unreusable: &str) -> Report {
+        let (input, c) = (self.input, self.c);
+        self.with_report(|r| {
+            if input.staging
+                && let Some(sc) = self_check
+                && r.reuse_miss_reason.is_empty()
+            {
+                r.reuse_miss_reason = unexplained_tier2_rerun(r, &sc.summary);
+            }
+            if input.staging {
+                if c.remediation_attempt > 0 {
+                    r.remediation_attempt = i64::from(c.remediation_attempt);
+                }
+                if input.policy.auto_remediates() {
+                    r.max_remediation_attempts = input.policy.effective_max_remediation_attempts();
+                }
+            }
+            r.recount(true);
+            if !input.staging
+                && let Some(cache) = c.pr_gate_cache.as_deref()
+            {
+                cache.put_self_check(
+                    &input.branch,
+                    SelfCheckRecord {
+                        summary: summarize_self_check(r),
+                        unreusable: unreusable.into(),
+                    },
+                );
+            }
+        });
+        self.emit("finished").await;
+        self.with_report(|r| r.clone())
+    }
+
     /// Marks a check running, runs it and records its result, which it
     /// returns.
     #[allow(clippy::too_many_arguments)]
@@ -2281,13 +2318,68 @@ impl Runner {
             secrets_failed = res.status == STATUS_FAILED;
         }
 
+        let p = &input.policy;
+        let need_tier2 = p.build || p.lint || p.tests || p.codegen_sync || p.no_unwired_exports;
+
+        // A failing blocking Tier 1 check already fails the run, so don't
+        // spend minutes on Tier 2 subprocesses: settle every enabled Tier 2
+        // row as skipped (none stays pending) and finish the report.
+        let tier1_failed = run.with_report(|r| {
+            r.checks
+                .iter()
+                .any(|ch| ch.blocking && ch.status == STATUS_FAILED)
+        });
+        if need_tier2 && tier1_failed {
+            let tier2_gates = [
+                (p.build, GATE_BUILD),
+                (p.lint, GATE_LINT),
+                (p.tests, GATE_TESTS),
+                (p.no_unwired_exports, GATE_NO_UNWIRED_EXPORTS),
+                (p.codegen_sync, GATE_CODEGEN_SYNC),
+            ];
+            for (_, id) in tier2_gates.into_iter().filter(|(enabled, _)| *enabled) {
+                // Rows already settled (an explicit skip reason) keep theirs.
+                let pending = run.with_report(|r| {
+                    r.checks
+                        .iter()
+                        .find(|ch| ch.id == id)
+                        .is_none_or(|ch| ch.status == STATUS_PENDING)
+                });
+                if !pending {
+                    continue;
+                }
+                let d = crate::prgates::gate_descriptor(id);
+                run.run_check(
+                    id,
+                    d.map_or(id, |d| d.name),
+                    d.map_or(2, |d| d.tier),
+                    d.map_or("", |d| d.category),
+                    primary,
+                    "",
+                    async { tier1_failed_skip_result() },
+                )
+                .await;
+            }
+            let dirty = worktree_clean_checked && !worktree_clean;
+            let unreusable = if used_workdir_gates_yaml || dirty {
+                self_check_unreusable_reason(
+                    need_tier2,
+                    false,
+                    used_workdir_gates_yaml,
+                    dirty,
+                    false,
+                )
+            } else {
+                TIER1_FAILED_UNREUSABLE
+            };
+            return run.finish(self_check.as_ref(), unreusable).await;
+        }
+
         // Tier 2 verifies the exact staged commit. When HEAD already matches
         // it (the common case), it runs in the checkout to keep warm caches;
         // if the workspace moved to another branch during the turn, a
         // temporary detached worktree at head_sha is verified instead.
         let mut verify_dir = input.dir.clone();
-        let p = &input.policy;
-        let need_tier2 = p.build || p.lint || p.tests || p.codegen_sync || p.no_unwired_exports;
         if need_tier2 {
             let vm_deps = self.resolve_chat_vm_deps(ctx, &c.run).await;
             self.ensure_chat_nix_packages(ctx, &c.run, &vm_deps).await;
@@ -2550,43 +2642,18 @@ impl Runner {
             }
         }
 
-        run.with_report(|r| {
-            if input.staging
-                && let Some(sc) = &self_check
-                && r.reuse_miss_reason.is_empty()
-            {
-                r.reuse_miss_reason = unexplained_tier2_rerun(r, &sc.summary);
-            }
-            if input.staging {
-                if c.remediation_attempt > 0 {
-                    r.remediation_attempt = i64::from(c.remediation_attempt);
-                }
-                if input.policy.auto_remediates() {
-                    r.max_remediation_attempts = input.policy.effective_max_remediation_attempts();
-                }
-            }
-            r.recount(true);
-            if !input.staging
-                && let Some(cache) = c.pr_gate_cache.as_deref()
-            {
-                cache.put_self_check(
-                    &input.branch,
-                    SelfCheckRecord {
-                        summary: summarize_self_check(r),
-                        unreusable: self_check_unreusable_reason(
-                            need_tier2,
-                            store_t2,
-                            used_workdir_gates_yaml,
-                            worktree_clean_checked && !worktree_clean,
-                            moved_during_run,
-                        )
-                        .into(),
-                    },
-                );
-            }
-        });
-        run.emit("finished").await;
-        let report = run.with_report(|r| r.clone());
+        let report = run
+            .finish(
+                self_check.as_ref(),
+                self_check_unreusable_reason(
+                    need_tier2,
+                    store_t2,
+                    used_workdir_gates_yaml,
+                    worktree_clean_checked && !worktree_clean,
+                    moved_during_run,
+                ),
+            )
+            .await;
         if let Some(wt) = worktree {
             self.cleanup_pr_gate_worktree(ctx, c.run.id, &input.dir, &wt)
                 .await;
@@ -3618,6 +3685,22 @@ impl CmdRun<'_> {
 
 // ---------------------------------------------------------------------------
 // Pure helpers
+
+/// Why a self-check whose Tier 2 was skipped after a Tier 1 failure can't be
+/// reused by staging.
+pub const TIER1_FAILED_UNREUSABLE: &str =
+    "run_pr_gates skipped slow gates because a Tier 1 check failed";
+
+/// The result recorded for each enabled Tier 2 gate when a blocking Tier 1
+/// check failed and Tier 2 was short-circuited.
+pub fn tier1_failed_skip_result() -> GateResult {
+    GateResult {
+        status: STATUS_SKIPPED.into(),
+        outcome: OUTCOME_NOT_APPLICABLE.into(),
+        summary: "Skipped — fix failing Tier 1 check(s) first".into(),
+        ..GateResult::default()
+    }
+}
 
 /// Why a run_pr_gates pass left nothing for staging to reuse, or "" when its
 /// passing Tier 2 results were cached.

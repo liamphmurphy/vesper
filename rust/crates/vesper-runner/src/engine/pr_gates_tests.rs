@@ -13,7 +13,7 @@ use crate::engine::test_support::{Env, setup};
 use crate::personas::prgates_policy::PRESET_STANDARD;
 use crate::prgates::eval::SelfCheckGate;
 use crate::prgates::skip::with_gates_skipped;
-use crate::prgates::{GATE_LINT, GATE_PR_CONTRACT};
+use crate::prgates::{GATE_BUILD, GATE_LINT, GATE_PR_CONTRACT, GATE_TESTS};
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::code_review::get_push_request;
 use crate::store::runs::start_turn;
@@ -758,11 +758,126 @@ async fn dirty_self_check_is_not_reused() {
         rec.unreusable,
         "worktree had uncommitted changes during run_pr_gates"
     );
+    // The failed clean_worktree skipped Tier 2, so staging has no passing
+    // slow gates to reuse and no miss to explain.
+    assert_eq!(
+        rep.checks
+            .iter()
+            .find(|c| c.id == GATE_TESTS)
+            .unwrap()
+            .status,
+        STATUS_SKIPPED
+    );
+    assert_eq!(staging_reuse_miss_reason(&rec, &head, false, true), "");
+    let _ = base;
+
+    // Without the clean_worktree gate, Tier 2 still runs on a dirty
+    // worktree, stays out of the cache, and staging explains why.
+    let (mut c, ws, _base, head) = gated_repo(&e).await;
+    c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
+    std::fs::write(ws.join("stray.txt"), "x\n").unwrap();
+    let params = PrGateRunJobParams {
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "tests": true})),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+        .await;
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    let rec = c
+        .pr_gate_cache
+        .as_deref()
+        .unwrap()
+        .self_check(BRANCH)
+        .unwrap();
     assert_eq!(
         staging_reuse_miss_reason(&rec, &head, false, true),
         "worktree had uncommitted changes during run_pr_gates"
     );
-    let _ = base;
+    e.finish().await;
+}
+
+// A failing blocking Tier 1 check (dirty worktree or broken PR contract)
+// short-circuits Tier 2: no gate command runs, and every enabled Tier 2 row
+// settles as skipped instead of staying pending.
+#[tokio::test]
+async fn failed_tier1_skips_tier2_commands() {
+    let Some(e) = setup().await else { return };
+    for (tier1, dirty) in [(GATE_CLEAN_WORKTREE, true), (GATE_PR_CONTRACT, false)] {
+        let marker_dir = tempfile::tempdir().unwrap();
+        let marker = marker_dir.path().join("ran");
+        let m = marker.display();
+        let yaml = format!(
+            "version: 1
+commands:
+  build:
+    - name: Build
+      run: touch {m}.build
+  lint:
+    - name: Lint
+      run: touch {m}.lint
+  tests:
+    - name: Tests
+      run: touch {m}.tests
+"
+        );
+        let (mut c, ws, _base, _head) = gated_repo_with(&e, &yaml).await;
+        c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
+        if dirty {
+            std::fs::write(ws.join("stray.txt"), "x\n").unwrap();
+        }
+        let params = PrGateRunJobParams {
+            branch: BRANCH.into(),
+            title: "Add a thing".into(),
+            body: "no sections here".into(),
+            policy: parse_policy(&json!({
+                "preset": "custom",
+                "build": true,
+                "lint": true,
+                "tests": true,
+                "clean_worktree": dirty,
+                "pr_contract": !dirty,
+            })),
+            ..PrGateRunJobParams::default()
+        };
+        let rep = e
+            .runner
+            .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+            .await;
+        assert_eq!(rep.status, STATUS_FAILED, "{tier1}: {rep:?}");
+        let by_id = |id: &str| rep.checks.iter().find(|c| c.id == id).unwrap().clone();
+        assert_eq!(by_id(tier1).status, STATUS_FAILED, "{tier1}");
+        for id in [GATE_BUILD, GATE_LINT, GATE_TESTS] {
+            let ch = by_id(id);
+            assert_eq!(ch.status, STATUS_SKIPPED, "{tier1}/{id}: {ch:?}");
+            assert_eq!(ch.outcome, OUTCOME_NOT_APPLICABLE, "{tier1}/{id}");
+            assert_eq!(ch.summary, "Skipped — fix failing Tier 1 check(s) first");
+        }
+        assert!(
+            rep.checks.iter().all(|c| c.status != STATUS_PENDING),
+            "{tier1}: {rep:?}"
+        );
+        for suffix in ["build", "lint", "tests"] {
+            assert!(
+                !marker_dir.path().join(format!("ran.{suffix}")).exists(),
+                "{tier1}: Tier 2 {suffix} command ran"
+            );
+        }
+        let rec = c
+            .pr_gate_cache
+            .as_deref()
+            .unwrap()
+            .self_check(BRANCH)
+            .unwrap();
+        let want = if dirty {
+            "worktree had uncommitted changes during run_pr_gates"
+        } else {
+            TIER1_FAILED_UNREUSABLE
+        };
+        assert_eq!(rec.unreusable, want, "{tier1}");
+    }
     e.finish().await;
 }
 

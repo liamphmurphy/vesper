@@ -18,3 +18,6 @@ rust/target/
 # Python bytecode caches
 __pycache__/
 *.py[cod]
+
+# Vesper run scratch (xtask target dir, local runner state)
+/.vesper-run/

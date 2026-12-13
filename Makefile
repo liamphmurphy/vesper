@@ -3,7 +3,7 @@
 # on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-rust-changed test-rust-changed build-rust-bins-changed check-rust-sql-changed lint-macos lint-vendor-agnostic lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -81,7 +81,7 @@ build-ios: build-rust-apple ## Build the iOS companion app, share extension, and
 	  -destination 'generic/platform=iOS Simulator' \
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
 
-XTASK_TARGET_DIR ?= $${TMPDIR:-/tmp}/vesper-xtask-target
+XTASK_TARGET_DIR ?= .vesper-run/xtask-target
 XTASK := CARGO_TARGET_DIR="$(XTASK_TARGET_DIR)" cargo run -q --manifest-path rust/Cargo.toml -p xtask --
 
 gen-icons: ## Regenerate macOS AppIcon.icns and menu bar tray template PNGs via Rust xtask (resvg)
@@ -105,6 +105,20 @@ lint-gates-parity: ## Verify .vesper/gates.yaml v2 checks, embedded Rust paths, 
 	@$(XTASK) check-gates-parity
 
 lint: lint-rust lint-macos lint-vendor-agnostic lint-gates-parity ## Run all static lint and formatting checks
+
+lint-rust-changed: ## Run the lint-rust checks scoped to Rust crates affected by changed files (VESPER_CHANGED_FILES or git diff)
+	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed lint
+
+test-rust-changed: ## Run Rust tests scoped to crates affected by changed files (VESPER_CHANGED_FILES or git diff)
+	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed test
+
+build-rust-bins-changed: ## Build the Rust binaries affected by changed files (VESPER_CHANGED_FILES or git diff)
+	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed bins
+
+# Runs xtask from the shared target dir (not $(XTASK)): check-sql's in-process
+# `cargo run -p vesper migrate` must build into rust/target like check-rust-sql.
+check-rust-sql-changed: ## Run check-rust-sql only when SQL or migrations changed (needs TEST_DATABASE_URL then)
+	@CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo run -q --manifest-path rust/Cargo.toml -p xtask -- rust-changed sql
 
 build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo build --manifest-path rust/Cargo.toml --bins
