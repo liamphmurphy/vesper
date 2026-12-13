@@ -11,6 +11,7 @@ pub mod mockup_canvas;
 pub mod mockup_editor;
 pub mod needs_you_triage;
 pub mod onboarding;
+pub mod palette_matcher;
 pub mod reports;
 pub mod scheduled;
 pub mod space_board;

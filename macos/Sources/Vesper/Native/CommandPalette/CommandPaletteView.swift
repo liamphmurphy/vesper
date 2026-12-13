@@ -58,8 +58,9 @@ struct CommandPaletteView: View {
     }
 
     var body: some View {
+        // Both cached by the model; rebuilt only when their inputs change.
         let sections = model.sections
-        let flatRows = sections.flatMap(\.rows)
+        let flatRows = model.flatRows
         let activeIdx = flatRows.isEmpty ? 0 : min(max(model.activeIndex, 0), flatRows.count - 1)
         let activeRow = flatRows.isEmpty ? nil : flatRows[activeIdx]
 
@@ -464,7 +465,7 @@ struct CommandPaletteView: View {
                             )
                         }
                         ForEach(section.rows) { row in
-                            let rowIndex = flatRows.firstIndex(where: { $0.id == row.id }) ?? 0
+                            let rowIndex = model.rowIndex(of: row.id) ?? 0
                             rowView(row: row, isSelected: row.id == activeRowId, index: rowIndex)
                                 .id(row.id)
                         }
@@ -658,8 +659,14 @@ struct CommandPaletteView: View {
         let weight: Font.Weight = isSelected ? .semibold : .medium
         let size: CGFloat = row.isChildMessage ? 12 : 13
 
-        if row.highlightTitle, !model.highlightQuery.isEmpty {
-            let parts = CommandPaletteLogic.matchParts(text: row.title, query: model.highlightQuery)
+        let highlightParts: [CommandPaletteTextPart]? = if let parts = row.titleMatchParts {
+            parts
+        } else if row.highlightTitle, !model.highlightQuery.isEmpty {
+            CommandPaletteLogic.matchParts(text: row.title, query: model.highlightQuery)
+        } else {
+            nil
+        }
+        if let parts = highlightParts {
             var attr = AttributedString()
             for part in parts {
                 var run = AttributedString(part.text)

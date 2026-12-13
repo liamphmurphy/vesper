@@ -75,6 +75,9 @@ struct PaletteRow: Identifiable {
     var moreOf: CommandPaletteType?
     var facet: String?
     var customAppSlug: String?
+    /// Precomputed title highlight (local fuzzy matches mark the exact characters nucleo
+    /// matched); when nil the view falls back to word matching on `highlightTitle`.
+    var titleMatchParts: [CommandPaletteTextPart]?
     var isChildMessage: Bool { message != nil }
     var perform: (() -> Void)?
 }
@@ -85,6 +88,51 @@ struct PaletteSection: Identifiable {
     var count: Int?
     var tone: PaletteRowTone = .neutral
     var rows: [PaletteRow]
+}
+
+/// A target the palette can match locally by title, index-aligned with the `PlMatcher`
+/// candidates. `type` is nil for recents that aren't a chat, page or space.
+struct PaletteLocalItem: Equatable {
+    var type: CommandPaletteType?
+    var id: String
+    var title: String
+    var subtitle: String?
+    var href: String?
+    var updatedAt: String?
+    var path: String? = nil
+    var kindLabel: String? = nil
+
+    var candidate: PlCandidate {
+        PlCandidate(
+            id: id,
+            kind: type?.rawValue ?? "recent",
+            title: title,
+            subtitle: subtitle,
+            href: href,
+            updatedAt: updatedAt
+        )
+    }
+
+    /// A recent visit, typed when its href is a chat, Knowledge page or space so it shares
+    /// that target's row id (and dedupes against it).
+    static func fromRecent(_ link: CommandPaletteLink) -> PaletteLocalItem {
+        let route = link.href.split(separator: "?", maxSplits: 1).first.map(String.init) ?? link.href
+        let parts = route.split(separator: "/").map(String.init)
+        if parts.count >= 2 {
+            let id = parts[1]
+            switch parts[0] {
+            case "chat":
+                return PaletteLocalItem(type: .chat, id: id, title: link.title, subtitle: nil, href: "/chat/\(id)", updatedAt: nil, kindLabel: link.kind)
+            case "knowledge":
+                return PaletteLocalItem(type: .page, id: id, title: link.title, subtitle: nil, href: link.href, updatedAt: nil, path: link.title, kindLabel: link.kind)
+            case "spaces" where id != "new":
+                return PaletteLocalItem(type: .space, id: id, title: link.title, subtitle: "space", href: "/spaces/\(id)", updatedAt: nil, kindLabel: link.kind)
+            default:
+                break
+            }
+        }
+        return PaletteLocalItem(type: nil, id: link.id, title: link.title, subtitle: link.meta, href: link.href, updatedAt: nil, kindLabel: link.kind)
+    }
 }
 
 // MARK: - Model
@@ -144,16 +192,50 @@ final class CommandPaletteModel {
     // Search & Knowledge results
     var isSearching: Bool = false
     var searchError: String?
+    /// Keyword-only results (`semantic=false`): the first server answer for a query.
     var allSearchResponse: API.SearchResponse?
     var singleTypeSearchResponse: API.SearchResponse?
+    /// Fused keyword + semantic results, fetched after the keyword ones. Hits only it has
+    /// show in their own late "Related" section.
+    var semanticSearchResponse: API.SearchResponse?
+    var isLoadingRelated: Bool = false
     var knowledgePages: [KnowledgePageRow] = []
     var knowledgeError: String?
+
+    /// Local fuzzy title matches for the current query (Rust `PlMatcher`), computed
+    /// synchronously on every keystroke so rows show before the server answers.
+    var localMatches: [PlMatch] = []
 
     // Persisted recents
     var recent: [CommandPaletteLink] = []
 
+    /// How long typing settles before a server search. Local matches don't wait.
+    static let serverDebounce: Duration = .milliseconds(60)
+    static let localMatchLimit: UInt32 = 40
+    static let topHitsCap = 6
+    static let relatedCap = 6
+
+    // Local matcher state
+    @ObservationIgnored private let localMatcher = PlMatcher()
+    /// Index-aligned with the matcher's candidates (observed: rows are built from it).
+    private var localItems: [PaletteLocalItem] = []
+    @ObservationIgnored private var localCandidatesGeneration = 0
+    @ObservationIgnored private var isOpen = false
+
+    // Cached sections (see `sections`)
+    @ObservationIgnored private var sectionsCache: [PaletteSection] = []
+    @ObservationIgnored private var flatRowsCache: [PaletteRow] = []
+    @ObservationIgnored private var rowIndexCache: [String: Int] = [:]
+    @ObservationIgnored private var sectionsDirty = true
+    /// Bumped when an input of `sections` changes; the only thing a cached read observes.
+    private var sectionsVersion = 0
+
     // Internal debouncing & request tracking
     @ObservationIgnored private var searchTask: Task<Void, Never>?
+    /// The request key `searchTask` serves ("" when none).
+    @ObservationIgnored private var searchTaskKey: String = ""
+    /// The query+kind `semanticSearchResponse` answers (observed: Related reads it).
+    private var semanticResponseKey: String = ""
     @ObservationIgnored private var lastRequestedQuery: String = ""
     @ObservationIgnored private var lastRequestedKey: String = ""
     /// The query `allSearchResponse` answers. Picking a
@@ -197,9 +279,13 @@ final class CommandPaletteModel {
         self.knowledgeError = nil
         self.allSearchResponse = nil
         self.singleTypeSearchResponse = nil
+        self.semanticSearchResponse = nil
+        self.semanticResponseKey = ""
+        self.isLoadingRelated = false
         self.scopeToProject = false
         self.previewLoadedKeys.removeAll()
         self.recent = CommandPaletteLogic.parseRecent(data: UserDefaults.standard.data(forKey: Self.recentDefaultsKey))
+        self.isOpen = true
 
         let initialQuery = request.query ?? ""
         if initialQuery.hasPrefix(">") && scope == nil {
@@ -210,13 +296,14 @@ final class CommandPaletteModel {
         }
 
         prefetchSupportingData()
+        reloadLocalCandidates()
         scheduleSearch(immediate: true)
         focusTick &+= 1
     }
 
     func close(restoreFocus: Bool = true) {
-        searchTask?.cancel()
-        searchTask = nil
+        isOpen = false
+        cancelSearch()
         moreMenuOpen = false
         onClose?(restoreFocus)
     }
@@ -398,7 +485,60 @@ final class CommandPaletteModel {
 
     // MARK: - Sections & Rows
 
+    /// The palette's rows, cached: rebuilt only after something they're built from changes
+    /// (query, filters, results, local matches, recents, store entries…), not on every render
+    /// or arrow key. The build runs under `withObservationTracking`, so every input it reads,
+    /// the model's own state and `QueryStore` entries alike, is tracked without listing them;
+    /// the first change marks the cache dirty and bumps `sectionsVersion`, which is all a
+    /// cached read observes, so SwiftUI re-renders and the next read rebuilds.
     var sections: [PaletteSection] {
+        _ = sectionsVersion
+        if sectionsDirty { rebuildSections() }
+        return sectionsCache
+    }
+
+    var flatRows: [PaletteRow] {
+        _ = sections
+        return flatRowsCache
+    }
+
+    /// Position of a row in `flatRows`, for the view (avoids a linear search per row).
+    func rowIndex(of id: String) -> Int? {
+        _ = sections
+        return rowIndexCache[id]
+    }
+
+    private func rebuildSections() {
+        // Cleared before building: an input that changes mid-build marks it dirty again.
+        sectionsDirty = false
+        let built = withObservationTracking {
+            buildSections()
+        } onChange: { [weak self] in
+            // Fires (once) in the willSet of the first input that changes, normally on the
+            // main actor; the flag is read on the next `sections` access, after the set.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.invalidateSections() }
+            } else {
+                Task { @MainActor [weak self] in self?.invalidateSections() }
+            }
+        }
+        sectionsCache = built
+        flatRowsCache = built.flatMap(\.rows)
+        var index: [String: Int] = [:]
+        index.reserveCapacity(flatRowsCache.count)
+        for (i, row) in flatRowsCache.enumerated() where index[row.id] == nil {
+            index[row.id] = i
+        }
+        rowIndexCache = index
+    }
+
+    private func invalidateSections() {
+        guard !sectionsDirty else { return }
+        sectionsDirty = true
+        sectionsVersion &+= 1
+    }
+
+    private func buildSections() -> [PaletteSection] {
         switch mode {
         case .projects:
             return buildProjectSections()
@@ -413,10 +553,6 @@ final class CommandPaletteModel {
             }
             return buildSearchSections()
         }
-    }
-
-    var flatRows: [PaletteRow] {
-        sections.flatMap(\.rows)
     }
 
     var clampedActiveIndex: Int {
@@ -443,6 +579,7 @@ final class CommandPaletteModel {
         store.load(API.listCustomApps())
         store.load(API.listInbox())
         store.load(API.listChats(archived: false))
+        store.load(Self.localPagesRequest)
         if isKnowledgeMode {
             store.load(KnowledgeAPI.listAttachments())
         }
@@ -457,6 +594,180 @@ final class CommandPaletteModel {
         case .artifact, .none:
             break
         }
+    }
+
+    // MARK: - Local Title Matching
+
+    /// The pages list the Knowledge editor and Space inspector already load (shared cache entry).
+    static let localPagesRequest = KnowledgeAPI.listPages(includeAgent: true, limit: 200)
+
+    /// Loads the titles the palette already has (chats, pages, personas, spaces, recents) into
+    /// the Rust matcher, then re-matches the current query. Runs on open and again whenever one
+    /// of those lists changes while the palette is open (store entries landing after open,
+    /// recents updated), via observation tracking.
+    func reloadLocalCandidates() {
+        localCandidatesGeneration &+= 1
+        let generation = localCandidatesGeneration
+        let items = withObservationTracking {
+            collectLocalItems()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isOpen, generation == self.localCandidatesGeneration else { return }
+                self.reloadLocalCandidates()
+            }
+        }
+        localItems = items
+        localMatcher.setCandidates(candidates: items.map(\.candidate))
+        runLocalMatch()
+    }
+
+    private func collectLocalItems() -> [PaletteLocalItem] {
+        var items: [PaletteLocalItem] = []
+        let chats = (store?.entry(API.listChats(archived: false)).data?.chats ?? []).filter { $0.parentChatId == nil }
+        for c in chats {
+            let title = c.title.isEmpty ? "Untitled chat" : c.title
+            items.append(PaletteLocalItem(
+                type: .chat, id: c.id, title: title,
+                subtitle: c.persona?.name ?? "Assistant",
+                href: "/chat/\(c.id)",
+                updatedAt: c.lastMessageAt ?? c.updatedAt
+            ))
+        }
+        for p in store?.entry(Self.localPagesRequest).data?.rows ?? [] {
+            let folder = CommandPaletteLogic.knowledgeFolder(p.path)
+            items.append(PaletteLocalItem(
+                type: .page, id: p.id, title: p.title.isEmpty ? "Untitled" : p.title,
+                subtitle: folder.isEmpty ? nil : folder,
+                href: CommandPaletteLogic.knowledgePageHref(id: p.id),
+                updatedAt: p.updatedAt, path: p.path
+            ))
+        }
+        for p in personas {
+            items.append(PaletteLocalItem(type: .people, id: p.id, title: p.name, subtitle: "persona", href: nil, updatedAt: nil))
+        }
+        for sp in chatSpaces {
+            items.append(PaletteLocalItem(type: .space, id: sp.id, title: sp.name, subtitle: "space", href: "/spaces/\(sp.id)", updatedAt: nil))
+        }
+        for link in recent {
+            items.append(PaletteLocalItem.fromRecent(link))
+        }
+        return items
+    }
+
+    /// Re-matches the current query against the loaded titles. Synchronous: one FFI call.
+    func runLocalMatch() {
+        let q = (mode == .root && !isKnowledgeMode) ? currentSearchQuery : ""
+        let next = q.isEmpty ? [] : localMatcher.matches(query: q, limit: Self.localMatchLimit)
+        if next != localMatches { localMatches = next }
+    }
+
+    /// Rows for the local matches, best first, one per target, optionally narrowed to `types`.
+    /// Personas are left out: they surface as "Chat with …" rows instead.
+    private func localRows(types: [CommandPaletteType]?) -> [PaletteRow] {
+        var seen = Set<String>()
+        var rows: [PaletteRow] = []
+        for m in localMatches {
+            let i = Int(m.index)
+            guard localItems.indices.contains(i) else { continue }
+            let item = localItems[i]
+            if item.type == .people { continue }
+            if let types {
+                guard let t = item.type, types.contains(t) else { continue }
+            }
+            let row = localRow(item, positions: m.positions)
+            guard seen.insert(row.id).inserted else { continue }
+            if let href = row.href, !seen.insert("href:\(href)").inserted { continue }
+            rows.append(row)
+        }
+        return rows
+    }
+
+    /// Persona ids the local matcher found, best first.
+    private var localPersonaIds: [String] {
+        localMatches.compactMap { m in
+            let i = Int(m.index)
+            guard localItems.indices.contains(i), localItems[i].type == .people else { return nil }
+            return localItems[i].id
+        }
+    }
+
+    private func localRow(_ item: PaletteLocalItem, positions: [UInt32]) -> PaletteRow {
+        let parts = Self.titleParts(item.title, positions: positions)
+        switch item.type {
+        case .chat?:
+            let match = CommandPaletteChatMatch(
+                id: item.id, title: item.title, href: item.href ?? "/chat/\(item.id)",
+                persona: item.subtitle, at: item.updatedAt, score: 0, titled: true
+            )
+            var row = chatRow(match)
+            row.titleMatchParts = parts
+            return row
+        case .page?:
+            let href = item.href ?? CommandPaletteLogic.knowledgePageHref(id: item.id)
+            let path = item.path ?? item.title
+            return PaletteRow(
+                id: "page-\(item.id)",
+                title: item.title,
+                subtitle: [item.subtitle, "page"].compactMap { $0 }.joined(separator: " · "),
+                meta: item.updatedAt.map { APIDate.shortAgo($0) },
+                sfSymbol: CommandPaletteType.page.sfSymbol,
+                href: href,
+                recent: CommandPaletteLink(id: item.id, title: path.isEmpty ? item.title : path, meta: "page", href: href, kind: "Pages"),
+                highlightTitle: true,
+                type: .page,
+                preview: .page(id: item.id, path: path, title: item.title, isKnowledge: true, row: nil),
+                attach: PaletteAttachRef(kind: "page", idOrKey: item.id, label: item.title, project: nil),
+                facet: item.subtitle,
+                titleMatchParts: parts
+            )
+        default:
+            let type = item.type
+            let href = item.href
+            let rowId = type.map { "\($0.rawValue)-\(item.id)" } ?? "recent-\(href ?? item.id)"
+            let customAppSlug: String?
+            if let href, case .customApp(let slug) = CommandPaletteLogic.pageContext(path: href) {
+                customAppSlug = slug
+            } else {
+                customAppSlug = nil
+            }
+            return PaletteRow(
+                id: rowId,
+                title: item.title,
+                subtitle: item.subtitle,
+                meta: item.updatedAt.map { APIDate.shortAgo($0) },
+                sfSymbol: type?.sfSymbol ?? Self.symbolForKindLabel(item.kindLabel ?? ""),
+                href: href,
+                recent: href.map { CommandPaletteLink(id: item.id, title: item.title, meta: item.subtitle, href: $0, kind: item.kindLabel ?? type?.label ?? "Recent") },
+                highlightTitle: true,
+                type: type,
+                preview: .item(label: type?.singularLabel ?? (item.kindLabel ?? "Recent"), title: item.title, detail: item.subtitle, updatedAt: item.updatedAt),
+                customAppSlug: customAppSlug,
+                titleMatchParts: parts
+            )
+        }
+    }
+
+    /// Highlight runs for `title` from nucleo's matched offsets (grapheme clusters, which are
+    /// Swift `Character`s).
+    static func titleParts(_ title: String, positions: [UInt32]) -> [CommandPaletteTextPart]? {
+        guard !positions.isEmpty else { return nil }
+        let matched = Set(positions.map(Int.init))
+        var parts: [CommandPaletteTextPart] = []
+        var run = ""
+        var runMatches = false
+        for (i, ch) in title.enumerated() {
+            let isMatch = matched.contains(i)
+            if isMatch != runMatches, !run.isEmpty {
+                parts.append(CommandPaletteTextPart(text: run, match: runMatches))
+                run = ""
+            }
+            runMatches = isMatch
+            run.append(ch)
+        }
+        if !run.isEmpty {
+            parts.append(CommandPaletteTextPart(text: run, match: runMatches))
+        }
+        return parts
     }
 
     func ensurePreviewLoaded(for row: PaletteRow?) {
@@ -512,14 +823,26 @@ final class CommandPaletteModel {
             return
         }
 
+        // Local title matches first, synchronously, so this keystroke's frame has rows.
+        runLocalMatch()
         scheduleSearch(immediate: false)
     }
 
-    func scheduleSearch(immediate: Bool) {
+    private func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+        searchTaskKey = ""
+        isLoadingRelated = false
+    }
 
+    /// Debounces (`serverDebounce`) and sends the server search for the current input.
+    /// Global searches go in two phases on one task: keyword hits (`semantic=false`) first,
+    /// then the fused keyword+semantic results for the Related section. Cancelling the task
+    /// (any newer search) stops both, and each phase checks for cancellation before it
+    /// writes, so a stale response never lands.
+    func scheduleSearch(immediate: Bool) {
         if isKnowledgeMode {
+            cancelSearch()
             let parsed = CommandPaletteLogic.parseKnowledgeQuery(query)
             let reqKey = "k|\(parsed.text)|\(parsed.tag)|\(knowledgeKind?.rawValue ?? "")|\(includeAgent)"
             if reqKey == lastRequestedKey && !knowledgePages.isEmpty && !immediate { return }
@@ -527,7 +850,7 @@ final class CommandPaletteModel {
             knowledgeError = nil
             searchTask = Task { @MainActor [weak self] in
                 if !immediate {
-                    try? await Task.sleep(for: .milliseconds(140))
+                    try? await Task.sleep(for: Self.serverDebounce)
                 }
                 guard let self, !Task.isCancelled else { return }
                 await self.runKnowledgeQuery(text: parsed.text, tag: parsed.tag, key: reqKey)
@@ -536,16 +859,20 @@ final class CommandPaletteModel {
         }
 
         guard mode == .root else {
+            cancelSearch()
             isSearching = false
             return
         }
 
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = currentSearchQuery
         guard !q.isEmpty else {
+            cancelSearch()
             isSearching = false
             searchError = nil
             allSearchResponse = nil
             singleTypeSearchResponse = nil
+            semanticSearchResponse = nil
+            semanticResponseKey = ""
             lastRequestedQuery = ""
             lastRequestedKey = ""
             allResponseKey = ""
@@ -555,68 +882,115 @@ final class CommandPaletteModel {
         let kind = oneType?.singleSearchType
         let proj = scopedProjectFilter
         let reqKey = "s|\(q)|\(proj ?? "")|\(kind?.rawValue ?? "")"
+        var keywordCached = false
         // Edits that don't change the search (trailing spaces) keep the results.
         if reqKey == lastRequestedKey && allSearchResponse != nil && !immediate {
             isSearching = false
-            return
+            // This search's own task may still be fetching Related; let it finish.
+            if searchTaskKey == reqKey { return }
+            cancelSearch()
+            if semanticResponseKey == Self.semanticKey(query: q, kind: kind) { return }
+            // Keyword hits are current but Related isn't: fetch only that, now.
+            keywordCached = true
         }
-        isSearching = true
+        cancelSearch()
+        isSearching = !keywordCached
         searchError = nil
+        let debounce = !(immediate || keywordCached)
+        searchTaskKey = reqKey
         searchTask = Task { @MainActor [weak self] in
-            if !immediate {
-                try? await Task.sleep(for: .milliseconds(140))
+            if debounce {
+                try? await Task.sleep(for: Self.serverDebounce)
             }
             guard let self, !Task.isCancelled else { return }
-            await self.runGlobalSearch(query: q, project: proj, kind: kind, key: reqKey)
+            await self.runGlobalSearch(query: q, project: proj, kind: kind, key: reqKey, keywordCached: keywordCached)
         }
     }
 
-    private func runGlobalSearch(query q: String, project: String?, kind: API.SearchType?, key: String) async {
+    /// The text the server search and local matching run on (filters stripped).
+    var currentSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func semanticKey(query: String, kind: API.SearchType?) -> String {
+        "\(query)|\(kind?.rawValue ?? "")"
+    }
+
+    private func runGlobalSearch(
+        query q: String,
+        project: String?,
+        kind: API.SearchType?,
+        key: String,
+        keywordCached: Bool
+    ) async {
         guard let client = clientProvider?() else {
             isSearching = false
             return
         }
-        do {
-            _ = project
-            // Global search has no "Agent knowledge" chip, so it always covers
-            // pages personas wrote; the server leaves them out unless asked.
-            let includeAgent = true
-            let allKey = q
-            let cachedAll = allResponseKey == allKey ? allSearchResponse : nil
-            switch (kind, cachedAll) {
-            case (let kind?, let cachedAll?):
-                let oneRes = try await client.send(API.search(q: q, includeAgent: includeAgent, kind: kind))
+        // Global search has no "Agent knowledge" chip, so it always covers
+        // pages personas wrote; the server leaves them out unless asked.
+        let includeAgent = true
+
+        // Phase 1: keyword hits only. They come back fast and fill the typed groups.
+        if !keywordCached {
+            do {
+                _ = project
+                let allKey = q
+                let cachedAll = allResponseKey == allKey ? allSearchResponse : nil
+                switch (kind, cachedAll) {
+                case (let kind?, let cachedAll?):
+                    let oneRes = try await client.send(API.search(q: q, includeAgent: includeAgent, kind: kind, semantic: false))
+                    guard !Task.isCancelled else { return }
+                    allSearchResponse = cachedAll
+                    singleTypeSearchResponse = oneRes
+                case (let kind?, nil):
+                    async let allReq = client.send(API.search(q: q, includeAgent: includeAgent, semantic: false))
+                    async let oneReq = client.send(API.search(q: q, includeAgent: includeAgent, kind: kind, semantic: false))
+                    let (allRes, oneRes) = try await (allReq, oneReq)
+                    guard !Task.isCancelled else { return }
+                    allSearchResponse = allRes
+                    singleTypeSearchResponse = oneRes
+                case (nil, let cachedAll?):
+                    allSearchResponse = cachedAll
+                    singleTypeSearchResponse = nil
+                case (nil, nil):
+                    let allRes = try await client.send(API.search(q: q, includeAgent: includeAgent, semantic: false))
+                    guard !Task.isCancelled else { return }
+                    allSearchResponse = allRes
+                    singleTypeSearchResponse = nil
+                }
+                allResponseKey = allKey
+                lastRequestedQuery = q
+                lastRequestedKey = key
+                isSearching = false
+                ensurePreviewLoaded(for: selectedRow)
+            } catch is CancellationError {
+                return
+            } catch {
                 guard !Task.isCancelled else { return }
-                allSearchResponse = cachedAll
-                singleTypeSearchResponse = oneRes
-            case (let kind?, nil):
-                async let allReq = client.send(API.search(q: q, includeAgent: includeAgent))
-                async let oneReq = client.send(API.search(q: q, includeAgent: includeAgent, kind: kind))
-                let (allRes, oneRes) = try await (allReq, oneReq)
-                guard !Task.isCancelled else { return }
-                allSearchResponse = allRes
-                singleTypeSearchResponse = oneRes
-            case (nil, let cachedAll?):
-                allSearchResponse = cachedAll
-                singleTypeSearchResponse = nil
-            case (nil, nil):
-                let allRes = try await client.send(API.search(q: q, includeAgent: includeAgent))
-                guard !Task.isCancelled else { return }
-                allSearchResponse = allRes
-                singleTypeSearchResponse = nil
+                searchError = "Search failed. Try again."
+                isSearching = false
+                return
             }
-            allResponseKey = allKey
-            lastRequestedQuery = q
-            lastRequestedKey = key
-            isSearching = false
-            ensurePreviewLoaded(for: selectedRow)
+        }
+
+        // Phase 2: fused keyword + semantic. Only hits phase 1 didn't have are shown, in
+        // Related at the end, so rows already on screen keep their places.
+        let semKey = Self.semanticKey(query: q, kind: kind)
+        guard semanticResponseKey != semKey else { return }
+        isLoadingRelated = true
+        do {
+            let fused = try await client.send(API.search(q: q, includeAgent: includeAgent, kind: kind))
+            guard !Task.isCancelled else { return }
+            semanticSearchResponse = fused
+            semanticResponseKey = semKey
         } catch is CancellationError {
             return
         } catch {
+            // Related is a bonus: keep the keyword results and say nothing.
             guard !Task.isCancelled else { return }
-            searchError = "Search failed. Try again."
-            isSearching = false
         }
+        isLoadingRelated = false
     }
 
     private func runKnowledgeQuery(text: String, tag: String, key: String) async {
@@ -1159,9 +1533,46 @@ final class CommandPaletteModel {
         return []
     }
 
+    /// Keyword-hit rows by type (plus matching apps).
     private var searchRowsByType: [CommandPaletteType: [PaletteRow]] {
         let response = (oneType?.singleSearchType != nil) ? (singleTypeSearchResponse ?? allSearchResponse) : allSearchResponse
         let hits = searchText.isEmpty ? [] : (response?.hits ?? [])
+        return rowsByType(hits: hits, includeApps: true)
+    }
+
+    /// Fused keyword + semantic rows the keyword search didn't return (nor `exclude`), in the
+    /// server's order, for the late Related section. Empty until the fused response for the
+    /// current query and type arrives.
+    private func relatedRows(excluding exclude: Set<String>) -> [PaletteRow] {
+        guard !searchText.isEmpty,
+              let fused = semanticSearchResponse,
+              semanticResponseKey == Self.semanticKey(query: currentSearchQuery, kind: oneType?.singleSearchType)
+        else { return [] }
+        let byType = rowsByType(hits: fused.hits, includeApps: false)
+        // Server order: rank by each row's best hit position.
+        var order: [String: Int] = [:]
+        for (i, hit) in fused.hits.enumerated() {
+            guard let id = hit.target.id ?? hit.target.href else { continue }
+            if order[id] == nil { order[id] = i }
+        }
+        let rows = byType.values.flatMap { $0 }
+            .filter { !Self.rowKeys($0).contains(where: exclude.contains) }
+            .sorted { a, b in
+                let ai = a.recent.flatMap { order[$0.id] } ?? Int.max
+                let bi = b.recent.flatMap { order[$0.id] } ?? Int.max
+                return ai == bi ? a.id < b.id : ai < bi
+            }
+        return Array(rows.prefix(Self.relatedCap))
+    }
+
+    /// The keys a row dedupes on: its id (`<type>-<target id>`) and its href.
+    private static func rowKeys(_ row: PaletteRow) -> [String] {
+        var keys = [row.id]
+        if let href = row.href { keys.append("href:\(href)") }
+        return keys
+    }
+
+    private func rowsByType(hits: [API.SearchHit], includeApps: Bool) -> [CommandPaletteType: [PaletteRow]] {
         var byType: [CommandPaletteType: [PaletteRow]] = [:]
 
         // Chats folded into one row per chat
@@ -1179,7 +1590,7 @@ final class CommandPaletteModel {
             }
         }
 
-        if shownTypes == nil || shownTypes?.contains(.app) == true {
+        if includeApps && (shownTypes == nil || shownTypes?.contains(.app) == true) {
             let apps = matchingApps.map { app -> PaletteRow in
                 PaletteRow(
                     id: "app-\(app.href)",
@@ -1206,7 +1617,11 @@ final class CommandPaletteModel {
 
         // Chat with matching persona
         if (shownTypes == nil || shownTypes?.contains(.people) == true) && !searchText.isEmpty {
-            let matchedPersonas = CommandPaletteLogic.personaMatches(personas, name: \.name, query: searchText)
+            var matchedPersonas = CommandPaletteLogic.personaMatches(personas, name: \.name, query: searchText)
+            // Fuzzy local matches ("cdr" → "Coder") the word matcher misses.
+            let wordMatched = Set(matchedPersonas.map(\.id))
+            let byId = Dictionary(personas.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            matchedPersonas += localPersonaIds.filter { !wordMatched.contains($0) }.compactMap { byId[$0] }
             if !matchedPersonas.isEmpty {
                 let rows = matchedPersonas.prefix(3).map { p -> PaletteRow in
                     let href = "/chat?new&persona=\(p.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? p.id)"
@@ -1233,15 +1648,22 @@ final class CommandPaletteModel {
             }
         }
 
-        let byType = searchRowsByType
+        var byType = searchRowsByType
+        // Keys of every keyword hit and every local row placed, so Related adds only hits
+        // the fused search alone found.
+        var shownKeys = Set(byType.values.flatMap { $0 }.flatMap(Self.rowKeys))
         if let oneType {
-            var rows = byType[oneType] ?? []
+            // Local title matches of this type first (a server row for the same target
+            // takes its place), then the server's other rows.
+            let local = searchText.isEmpty ? [] : localRows(types: [oneType])
+            var rows = Self.mergeLocal(local, server: byType[oneType] ?? [])
             if let facet {
                 rows = rows.filter { $0.facet == facet }
             }
             let expanded = expandChatRows(rows)
+            shownKeys.formUnion(rows.flatMap(Self.rowKeys))
             if !expanded.isEmpty {
-                result.append(PaletteSection(id: "type-\(oneType.rawValue)", label: oneType.label, count: counts[oneType] ?? rows.count, rows: expanded))
+                result.append(PaletteSection(id: "type-\(oneType.rawValue)", label: oneType.label, count: max(counts[oneType] ?? 0, rows.count), rows: expanded))
             } else if searchText.isEmpty && oneType == .chat {
                 let chats = (store?.entry(API.listChats(archived: false)).data?.chats ?? []).filter { $0.parentChatId == nil }
                 if !chats.isEmpty {
@@ -1266,11 +1688,47 @@ final class CommandPaletteModel {
                 }
             }
         } else if !searchText.isEmpty {
+            // Top hits: local title matches, there from the first keystroke. When keyword
+            // hits arrive, a server row for the same target replaces the local one in place
+            // and leaves its typed group, so nothing above the fold jumps.
+            let serverRows = byType.values.flatMap { $0 }
+            var serverByKey: [String: PaletteRow] = [:]
+            for row in serverRows {
+                for key in Self.rowKeys(row) where serverByKey[key] == nil {
+                    serverByKey[key] = row
+                }
+            }
+            var topRows: [PaletteRow] = []
+            var topKeys = Set<String>()
+            for local in localRows(types: shownTypes) {
+                let row = Self.rowKeys(local).lazy.compactMap { serverByKey[$0] }.first.map { server in
+                    Self.adoptingHighlight(server, from: local)
+                } ?? local
+                let keys = Self.rowKeys(row) + Self.rowKeys(local)
+                guard !keys.contains(where: topKeys.contains) else { continue }
+                topKeys.formUnion(keys)
+                topRows.append(row)
+                if topRows.count == Self.topHitsCap { break }
+            }
+            var groupCounts = counts
+            if !topRows.isEmpty {
+                for type in Array(byType.keys) {
+                    let before = byType[type]?.count ?? 0
+                    byType[type]?.removeAll { Self.rowKeys($0).contains(where: topKeys.contains) }
+                    let moved = before - (byType[type]?.count ?? 0)
+                    if moved > 0, let c = groupCounts[type] {
+                        groupCounts[type] = max(0, c - moved)
+                    }
+                }
+                shownKeys.formUnion(topKeys)
+                result.append(PaletteSection(id: "top-hits", label: "Top hits", rows: expandChatRows(topRows)))
+            }
+
             let pairs = CommandPaletteType.allCases.compactMap { type -> (type: CommandPaletteType, items: [PaletteRow])? in
                 guard let items = byType[type], !items.isEmpty else { return nil }
                 return (type, items)
             }
-            let ranked = CommandPaletteLogic.rankGroups(pairs, score: \.score, cap: CommandPaletteLogic.perGroupCap, counts: counts)
+            let ranked = CommandPaletteLogic.rankGroups(pairs, score: \.score, cap: CommandPaletteLogic.perGroupCap, counts: groupCounts)
             for group in ranked {
                 var rows = expandChatRows(group.items)
                 if group.more > 0 {
@@ -1312,7 +1770,49 @@ final class CommandPaletteModel {
             result.append(PaletteSection(id: "fallbacks", label: "Actions", rows: fallbacks))
         }
 
+        // Related: semantic hits the keyword search didn't find. They arrive last, so they
+        // go last: rows (and the selection index) already on screen never move.
+        let related = relatedRows(excluding: shownKeys)
+        if !related.isEmpty {
+            result.append(PaletteSection(id: "related", label: "Related", tone: .purple, rows: related))
+        }
+
         return result
+    }
+
+    /// Local rows first (each replaced in place by the server row for the same target),
+    /// then the server rows no local row claimed, in server order.
+    private static func mergeLocal(_ local: [PaletteRow], server: [PaletteRow]) -> [PaletteRow] {
+        var serverByKey: [String: Int] = [:]
+        for (i, row) in server.enumerated() {
+            for key in rowKeys(row) where serverByKey[key] == nil {
+                serverByKey[key] = i
+            }
+        }
+        var used = Set<Int>()
+        var merged: [PaletteRow] = []
+        for row in local {
+            if let i = rowKeys(row).lazy.compactMap({ serverByKey[$0] }).first {
+                if used.insert(i).inserted {
+                    merged.append(adoptingHighlight(server[i], from: row))
+                }
+            } else {
+                merged.append(row)
+            }
+        }
+        for (i, row) in server.enumerated() where !used.contains(i) {
+            merged.append(row)
+        }
+        return merged
+    }
+
+    /// The server's row, keeping the local fuzzy highlight when the titles agree.
+    private static func adoptingHighlight(_ server: PaletteRow, from local: PaletteRow) -> PaletteRow {
+        var row = server
+        if row.titleMatchParts == nil, row.title == local.title {
+            row.titleMatchParts = local.titleMatchParts
+        }
+        return row
     }
 
     private func buildKnowledgeSections() -> [PaletteSection] {
