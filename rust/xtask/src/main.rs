@@ -4,6 +4,7 @@
 
 mod check_gates_parity;
 mod check_node_deps;
+mod check_run_transitions;
 mod check_sql;
 mod gen_icons;
 mod gen_models;
@@ -43,6 +44,8 @@ enum Command {
     CheckGatesParity,
     /// Verify the zero-DB `vesper-node` crate never depends on `sqlx` or `vesper-db`.
     CheckNodeDeps,
+    /// Verify run `state` / turn `status` transitions are written only in the runner store.
+    CheckRunTransitions,
     /// Verify every Rust SQL literal in `rust/crates` and `rust/bins` against a migrated Postgres DB.
     CheckSql {
         /// Target migrated Postgres URL (if omitted, creates & migrates a scratch DB on TEST_DATABASE_URL).
@@ -99,6 +102,7 @@ fn run(cli: Cli) -> Result<bool> {
         Command::LintVendor { diff_file } => lint_vendor::run(&root, diff_file.as_deref()),
         Command::CheckGatesParity => check_gates_parity::run(&root),
         Command::CheckNodeDeps => check_node_deps::run(&root),
+        Command::CheckRunTransitions => check_run_transitions::run(&root),
         Command::CheckSql { database_url } => check_sql::run(&root, database_url.as_deref()),
         Command::RustChanged { mode, plan } => rust_changed::run(&root, mode, plan),
         Command::GenIcons => {
