@@ -74,14 +74,43 @@ impl Runner {
             .checkpoint_retry_ttl
             .unwrap_or(DEFAULT_CHECKPOINT_RETRY_TTL);
         let checkpoint_abandon_before = (!ckpt_retry_ttl.is_zero()).then(|| ago(ckpt_retry_ttl));
-        let Ok(rows) = qr::ended_runs_with_workspace_policy(
-            &self.pool,
-            &skip,
-            failed_before,
-            checkpoint_abandon_before,
-        )
-        .await
-        else {
+        // With storage to list, only runs whose directory is on this host are
+        // candidates: Node Link runs never set `runs.workspace_volume`, so
+        // nothing else bounds the query to workspaces that still exist.
+        let rows = match self.caps.storage.clone() {
+            Some(storage) => {
+                let on_disk: Vec<Uuid> =
+                    match tokio::task::spawn_blocking(move || storage.list_run_dirs()).await {
+                        Ok(Ok(entries)) => entries
+                            .iter()
+                            .filter(|e| !e.active)
+                            .filter_map(|e| Uuid::parse_str(&e.name).ok())
+                            .collect(),
+                        _ => return,
+                    };
+                if on_disk.is_empty() {
+                    return;
+                }
+                qr::ended_runs_with_workspace_on_disk(
+                    &self.pool,
+                    &skip,
+                    &on_disk,
+                    failed_before,
+                    checkpoint_abandon_before,
+                )
+                .await
+            }
+            None => {
+                qr::ended_runs_with_workspace_policy(
+                    &self.pool,
+                    &skip,
+                    failed_before,
+                    checkpoint_abandon_before,
+                )
+                .await
+            }
+        };
+        let Ok(rows) = rows else {
             return;
         };
         for row in rows {
@@ -102,6 +131,22 @@ impl Runner {
             self.cleanup_with_policy(ctx, id, row.checkpoint_abandoned)
                 .await;
         }
+    }
+
+    /// The minute pass of [`Runner::run_host_sweeps`]: ends idle chat
+    /// segments, then checkpoints and removes the workspaces of ended runs
+    /// held on this host.
+    pub async fn sweep_host_fast(&self, ctx: &Ctx) {
+        Box::pin(self.sweep_workspaces(ctx)).await;
+    }
+
+    /// The ten-minute pass of [`Runner::run_host_sweeps`]: reaps run
+    /// directories Postgres no longer knows, holds `runs/` to its disk budget
+    /// (`RUNNER_MAX_RUNS_DISK_GB`), and trims the Nix cache.
+    pub async fn sweep_host_gc(&self, ctx: &Ctx) {
+        Box::pin(self.sweep_orphan_run_dirs(ctx)).await;
+        Box::pin(self.enforce_runs_disk_budget(ctx)).await;
+        Box::pin(self.prune_nix_cache_lru(ctx)).await;
     }
 
     /// Low-frequency garbage collection (24h–90d TTLs) and periodic
@@ -180,13 +225,12 @@ impl Runner {
                     // No matching DB row (deleted or crashed mid-setup): reap
                     // once past grace window.
                     None => age >= grace,
-                    // Terminal row whose workspace was already cleared in DB
-                    // and has no running turn: reap immediately.
-                    Some(st) => {
-                        !st.has_running_turn
-                            && st.workspace_volume.is_none()
-                            && matches!(st.state.as_str(), "completed" | "failed" | "cancelled")
-                    }
+                    // A run Postgres still knows is left to `sweep_workspaces`
+                    // and the disk budget, which checkpoint before removing.
+                    // `workspace_volume IS NULL` no longer means "already
+                    // cleaned": Node Link runs never set it, so a failed run's
+                    // unpushed work would be deleted here.
+                    Some(_) => false,
                 },
                 // Non-UUID stray directory under runs/: reap once past grace.
                 Err(_) => age >= grace,
