@@ -14,7 +14,7 @@ use vesper_node::{BoxNodeFuture, NodeJobContext, NodeJobHandler, NodeJobRegistry
 use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest, NodeJobResult};
 use vesper_runner::engine::microvm_backend::MicroVm;
 use vesper_runner::engine::microvm_utility::LoginSpec;
-use vesper_runner::engine::signin::terminal_text;
+use vesper_runner::engine::signin::{build_antigravity_auth_bundle, is_antigravity_login_file};
 use vesper_runner::engine::storage::RunnerStorageBackend as _;
 use vesper_runner::usage::ProbeError;
 
@@ -157,10 +157,11 @@ impl NodeJobHandler for SignInJobHandler {
                         match read_res {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                // Raw: the control plane cleans the joined output, so an
+                                // escape sequence split across chunks still parses.
                                 let chunk = String::from_utf8_lossy(&buf[..n]);
-                                let clean = terminal_text(&chunk);
-                                if !clean.trim().is_empty() {
-                                    ctx.emit("output", json!({ "text": clean }));
+                                if !chunk.is_empty() {
+                                    ctx.emit("output", json!({ "text": chunk }));
                                 }
                             }
                         }
@@ -169,32 +170,50 @@ impl NodeJobHandler for SignInJobHandler {
             }
 
             let exit_code = proc.wait().await.ok();
-            let creds = if !cred_path.is_empty() {
-                proc.read_file(&ctx.cancel, &cred_path)
-                    .await
-                    .ok()
-                    .filter(|b| !b.is_empty())
-            } else {
-                None
-            };
+            let bundle = req
+                .payload
+                .get("antigravity_bundle")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut credentials: Option<String> = None;
+            let mut credentials_error: Option<String> = None;
+            if bundle {
+                match proc.home_files_reader() {
+                    Some(hr) => match hr
+                        .read_home_files(&ctx.cancel, &is_antigravity_login_file)
+                        .await
+                    {
+                        Ok(files) => match build_antigravity_auth_bundle(&files) {
+                            Ok(b) => credentials = Some(b),
+                            Err(e) => credentials_error = Some(e),
+                        },
+                        Err(e) => credentials_error = Some(format!("read home files: {e}")),
+                    },
+                    None => {
+                        credentials_error =
+                            Some("sign-in backend can't capture container home files".into());
+                    }
+                }
+            } else if !cred_path.is_empty() {
+                match proc.read_file(&ctx.cancel, &cred_path).await {
+                    Ok(b) if !b.is_empty() => {
+                        credentials = Some(String::from_utf8_lossy(&b).into_owned());
+                    }
+                    Ok(_) => credentials_error = Some("login file is empty".into()),
+                    Err(e) => credentials_error = Some(format!("read login file: {e}")),
+                }
+            }
             proc.close().await;
 
-            match creds {
-                Some(bytes) => {
-                    let cred_text = String::from_utf8_lossy(&bytes).into_owned();
-                    ok_result(
-                        &req,
-                        json!({
-                            "exit_code": exit_code,
-                            "credentials": cred_text,
-                        }),
-                    )
-                }
-                None => err_result(
-                    &req,
-                    format!("sign-in exited ({exit_code:?}) without producing credentials"),
-                ),
+            // The control plane validates the exit code and the login.
+            let mut out = json!({
+                "exit_code": exit_code.unwrap_or(-1),
+                "credentials": credentials,
+            });
+            if let Some(e) = credentials_error {
+                out["credentials_error"] = json!(e);
             }
+            ok_result(&req, out)
         })
     }
 }

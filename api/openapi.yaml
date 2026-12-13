@@ -8289,7 +8289,7 @@ components:
       properties:
         secrets: { type: array, items: { $ref: "#/components/schemas/SecretInfo" } }
         key_configured: { type: boolean, description: SECRETS_KEY is set }
-        sign_in_available: { type: boolean, description: "A microVM runner is online, so Claude, Codex, Antigravity and GitHub can be signed in from Settings" }
+        sign_in_available: { type: boolean, description: "A runner node that can run sign-ins (microVM) is connected, so Claude, Codex, Antigravity and GitHub can be signed in from Settings" }
         harness_keys_required: { type: boolean, description: "Runs authenticate with the stored harness keys (the microVM backend, which isolates harnesses from the host's own sign-ins); false for the unisolated fake backend, where there is no key to paste" }
         known:
           type: array
