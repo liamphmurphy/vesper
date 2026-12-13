@@ -138,6 +138,27 @@ pub const DEFAULT_NODE_LEASE_TTL_SECS: u64 = 45;
 /// Default node heartbeat interval in seconds.
 pub const DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS: u64 = 15;
 
+/// Feature advertised in [`ServerFrame::Welcome::features`] when the control
+/// plane acknowledges each settled turn with [`ServerFrame::TurnCompleteAck`].
+/// A node only holds `TurnComplete`/`TurnCheckpoint` frames for re-delivery
+/// when the server advertised it, so new nodes keep working with old servers.
+pub const NODE_FEATURE_TURN_COMPLETE_ACK: &str = "turn_complete_ack";
+
+/// Extra `running_leases` entries a node may report beyond its `slot_limit`
+/// (turns still waiting for their completion ack); the control plane ignores
+/// anything past `slot_limit + MAX_EXTRA_REPORTED_LEASES`.
+pub const MAX_EXTRA_REPORTED_LEASES: usize = 8;
+
+/// A turn lease a node reports as still held: the turn it is running (or whose
+/// completion it is still delivering) and the lease id the control plane
+/// assigned it. The control plane only re-adopts a reported lease it can match
+/// against its own persisted assignment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningLease {
+    pub turn_id: String,
+    pub lease_id: String,
+}
+
 /// Host power supply state reported by a compute node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -284,7 +305,7 @@ pub struct RepoCheckoutSpec {
 
 /// Ephemeral turn-scoped credentials decrypted on the control plane and
 /// delivered in memory to the assigned compute node.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedCredentialBundle {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -302,7 +323,7 @@ pub struct PreparedCredentialBundle {
 
 /// Self-contained turn execution specification sent in [`ServerFrame::AssignTurn`]
 /// so compute nodes execute turns without direct Postgres access.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedTurnSpec {
     pub turn_id: String,
     pub run_id: String,
@@ -486,7 +507,7 @@ pub enum TurnJobKind {
 
 /// Request from Plane 1 asking the compute node holding `run_id`'s workspace
 /// to execute an in-turn subagent, PR quality gate run, or branch push stage.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnJobRequest {
     pub job_id: String,
     pub run_id: String,
@@ -555,7 +576,7 @@ impl NodeJobKind {
 }
 
 /// Request from Plane 1 asking a capable compute node to execute a non-turn host job.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeJobRequest {
     pub job_id: String,
     pub workspace_id: String,
@@ -643,6 +664,10 @@ pub enum ClientFrame {
         version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned_chat_id: Option<String>,
+        /// Leases the node still holds across a reconnect. `running_turn_ids`
+        /// is kept for older servers and is never trusted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        running_leases: Vec<RunningLease>,
     },
     Heartbeat {
         node_id: String,
@@ -660,6 +685,8 @@ pub enum ClientFrame {
         tailscale_addrs: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         capabilities: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        running_leases: Vec<RunningLease>,
     },
     LeaseAccept {
         turn_id: String,
@@ -747,6 +774,10 @@ pub enum ServerFrame {
         heartbeat_interval_secs: u64,
         lease_ttl_secs: u64,
         server_time: String,
+        /// Optional protocol features this server supports (for example
+        /// [`NODE_FEATURE_TURN_COMPLETE_ACK`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     HeartbeatAck {
         admin_state: NodeAdminState,
@@ -802,6 +833,149 @@ pub enum ServerFrame {
         request_id: String,
         decision: RunnerPolicyDecision,
     },
+    /// The control plane durably settled (or already had settled) the turn's
+    /// `TurnComplete`: the node may drop its buffered completion frames.
+    TurnCompleteAck {
+        turn_id: String,
+        lease_id: String,
+    },
+}
+
+impl ServerFrame {
+    /// The frame's wire tag, for logs that must not print frame contents
+    /// (an `AssignTurn` or `NodeJobRequest` carries credentials).
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Welcome { .. } => "welcome",
+            Self::HeartbeatAck { .. } => "heartbeat_ack",
+            Self::AssignTurn { .. } => "assign_turn",
+            Self::TurnEventsAck { .. } => "turn_events_ack",
+            Self::SteerTurn { .. } => "steer_turn",
+            Self::CancelTurn { .. } => "cancel_turn",
+            Self::ManageWorkload { .. } => "manage_workload",
+            Self::DrainNode { .. } => "drain_node",
+            Self::TunnelOpen(_) => "tunnel_open",
+            Self::TunnelClose(_) => "tunnel_close",
+            Self::TurnJobRequest(_) => "turn_job_request",
+            Self::NodeJobRequest(_) => "node_job_request",
+            Self::NodeJobInput(_) => "node_job_input",
+            Self::NodeJobCancel(_) => "node_job_cancel",
+            Self::UpdateConfig { .. } => "update_config",
+            Self::PolicyDecision { .. } => "policy_decision",
+            Self::TurnCompleteAck { .. } => "turn_complete_ack",
+        }
+    }
+}
+
+const REDACTED: &str = "<redacted>";
+
+/// Debug view of a string map that keeps keys and hides values.
+struct RedactedMap<'a>(&'a BTreeMap<String, String>);
+
+impl fmt::Debug for RedactedMap<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.0.keys().map(|k| (k, REDACTED)))
+            .finish()
+    }
+}
+
+/// Debug view of an optional secret: whether it is set, never its value.
+struct RedactedOpt<'a>(&'a Option<String>);
+
+impl fmt::Debug for RedactedOpt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(_) => f.write_str("Some(<redacted>)"),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+/// Debug view of a JSON payload that lists only its top-level keys.
+struct PayloadKeys<'a>(&'a Value);
+
+impl fmt::Debug for PayloadKeys<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Value::Object(map) => f
+                .debug_map()
+                .entries(map.keys().map(|k| (k, REDACTED)))
+                .finish(),
+            Value::Null => f.write_str("null"),
+            _ => f.write_str(REDACTED),
+        }
+    }
+}
+
+impl fmt::Debug for PreparedCredentialBundle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedCredentialBundle")
+            .field("env", &RedactedMap(&self.env))
+            .field("files", &RedactedMap(&self.files))
+            .field("ssh_private_key", &RedactedOpt(&self.ssh_private_key))
+            .field("known_hosts", &self.known_hosts.as_ref().map(|_| "<set>"))
+            .field("git_author_name", &self.git_author_name)
+            .field("git_author_email", &self.git_author_email)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PreparedTurnSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedTurnSpec")
+            .field("turn_id", &self.turn_id)
+            .field("run_id", &self.run_id)
+            .field("workspace_id", &self.workspace_id)
+            .field("chat_id", &self.chat_id)
+            .field("seq", &self.seq)
+            .field("backend", &self.backend)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .field("prompt_len", &self.prompt.len())
+            .field("hydrate_from_checkpoint", &self.hydrate_from_checkpoint)
+            .field("checkpoint_branch", &self.checkpoint_branch)
+            .field("resume_session_id", &self.resume_session_id)
+            .field("rules_files", &self.rules_files.len())
+            .field("attachment_digests", &self.attachment_digests)
+            .field("repo_checkouts", &self.repo_checkouts)
+            .field("mcp_url", &self.mcp_url)
+            .field("mcp_token", &RedactedOpt(&self.mcp_token))
+            .field("scopes", &self.scopes)
+            .field("env", &RedactedMap(&self.env))
+            .field("credentials", &self.credentials)
+            .field("policy_mode", &self.policy_mode)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("nix_packages", &self.nix_packages)
+            .field("nix_flake_ref", &self.nix_flake_ref)
+            .field("allow_unfree", &self.allow_unfree)
+            .finish()
+    }
+}
+
+impl fmt::Debug for TurnJobRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TurnJobRequest")
+            .field("job_id", &self.job_id)
+            .field("run_id", &self.run_id)
+            .field("turn_id", &self.turn_id)
+            .field("kind", &self.kind)
+            .field("payload", &PayloadKeys(&self.payload))
+            .finish()
+    }
+}
+
+impl fmt::Debug for NodeJobRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeJobRequest")
+            .field("job_id", &self.job_id)
+            .field("workspace_id", &self.workspace_id)
+            .field("kind", &self.kind)
+            .field("payload", &PayloadKeys(&self.payload))
+            .field("secrets", &RedactedMap(&self.secrets))
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -874,6 +1048,10 @@ mod tests {
                 },
                 version: "0.1.0".into(),
                 pinned_chat_id: None,
+                running_leases: vec![RunningLease {
+                    turn_id: "turn-1".into(),
+                    lease_id: "lease-1".into(),
+                }],
             },
             ClientFrame::Heartbeat {
                 node_id: "mac-studio-1".into(),
@@ -890,6 +1068,7 @@ mod tests {
                 running_turn_ids: vec!["turn-1".into(), "turn-2".into()],
                 tailscale_addrs: vec!["100.64.0.10".into()],
                 capabilities: Vec::new(),
+                running_leases: Vec::new(),
             },
             ClientFrame::LeaseAccept {
                 turn_id: "turn-1".into(),
@@ -1082,6 +1261,7 @@ mod tests {
                 heartbeat_interval_secs: DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS,
                 lease_ttl_secs: DEFAULT_NODE_LEASE_TTL_SECS,
                 server_time: "2026-12-12T02:46:31Z".into(),
+                features: vec![NODE_FEATURE_TURN_COMPLETE_ACK.into()],
             },
             ServerFrame::HeartbeatAck {
                 admin_state: NodeAdminState::Cordoned,
@@ -1192,5 +1372,83 @@ mod nix_fields_tests {
         assert!(!spec.allow_unfree);
         let json = serde_json::to_string(&spec).unwrap();
         assert!(!json.contains("nix_packages") && !json.contains("allow_unfree"));
+    }
+}
+
+#[cfg(test)]
+mod lease_protocol_tests {
+    use super::*;
+
+    #[test]
+    fn new_fields_default_for_older_peers() {
+        let welcome: ServerFrame = serde_json::from_str(
+            r#"{"type":"welcome","protocol_version":1,"node_id":"n","workspace_id":"w",
+                "admin_state":"active","heartbeat_interval_secs":15,"lease_ttl_secs":45,
+                "server_time":"t"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(welcome, ServerFrame::Welcome { ref features, .. } if features.is_empty())
+        );
+        let hb: ClientFrame = serde_json::from_str(
+            r#"{"type":"heartbeat","node_id":"n","active_slots":0,"slot_limit":1,
+                "running_turn_ids":["t1"]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(hb, ClientFrame::Heartbeat { ref running_leases, .. } if running_leases.is_empty())
+        );
+        let ack = ServerFrame::TurnCompleteAck {
+            turn_id: "t1".into(),
+            lease_id: "l1".into(),
+        };
+        let raw = serde_json::to_string(&ack).unwrap();
+        assert!(raw.contains("\"type\":\"turn_complete_ack\""));
+        assert_eq!(serde_json::from_str::<ServerFrame>(&raw).unwrap(), ack);
+        assert_eq!(ack.kind_name(), "turn_complete_ack");
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        let mut env = BTreeMap::new();
+        env.insert("GITHUB_TOKEN".to_owned(), "ghs_supersecret".to_owned());
+        let spec = PreparedTurnSpec {
+            mcp_token: Some("mcp_supersecret".into()),
+            env: env.clone(),
+            credentials: PreparedCredentialBundle {
+                env: env.clone(),
+                ssh_private_key: Some("-----BEGIN supersecret".into()),
+                ..PreparedCredentialBundle::default()
+            },
+            ..PreparedTurnSpec::default()
+        };
+        let frame = ServerFrame::AssignTurn {
+            lease_id: "l".into(),
+            lease_ttl_secs: 45,
+            spec: Box::new(spec),
+        };
+        let job = NodeJobRequest {
+            job_id: "j".into(),
+            workspace_id: "w".into(),
+            kind: NodeJobKind::SignIn,
+            payload: serde_json::json!({"credentials": {"token": "supersecret"}}),
+            secrets: env.clone(),
+        };
+        let turn_job = TurnJobRequest {
+            job_id: "j".into(),
+            run_id: "r".into(),
+            turn_id: None,
+            kind: TurnJobKind::PushStage,
+            payload: serde_json::json!({"credentials": {"env": {"T": "supersecret"}}}),
+        };
+        for dbg in [
+            format!("{frame:?}"),
+            format!("{job:?}"),
+            format!("{turn_job:?}"),
+            format!("{:?}", ServerFrame::NodeJobRequest(job.clone())),
+        ] {
+            assert!(!dbg.contains("supersecret"), "leaked secret: {dbg}");
+        }
+        assert!(format!("{job:?}").contains("GITHUB_TOKEN"));
     }
 }

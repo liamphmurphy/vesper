@@ -383,6 +383,7 @@ async fn handle_mock_ws_conn(
         heartbeat_interval_secs: 30,
         lease_ttl_secs: 45,
         server_time: "2026-12-12T09:30:00Z".to_string(),
+        features: Vec::new(),
     };
     if socket
         .send(AxumWsMessage::Text(
@@ -945,6 +946,7 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
                         heartbeat_interval_secs: 60,
                         lease_ttl_secs: 90,
                         server_time: "2026-12-12T09:30:00Z".into(),
+                        features: Vec::new(),
                     };
                     let _ = socket
                         .send(AxumWsMessage::Text(
@@ -1538,6 +1540,7 @@ async fn bwrap_sandbox_wrapper_and_dynamic_power_probing_work() {
                         heartbeat_interval_secs: 1,
                         lease_ttl_secs: 45,
                         server_time: "2026-12-12T12:00:00Z".into(),
+                        features: Vec::new(),
                     };
                     let _ = socket
                         .send(AxumWsMessage::Text(
@@ -1710,6 +1713,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         heartbeat_interval_secs: 60,
                         lease_ttl_secs: 90,
                         server_time: "2026-12-12T12:00:00Z".into(),
+                        features: Vec::new(),
                     };
                     let _ = socket
                         .send(AxumWsMessage::Text(

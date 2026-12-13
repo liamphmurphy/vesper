@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -18,8 +18,9 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
 use vesper_proto::runner_node::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS, NodeAdminState,
-    NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS,
+    MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
+    NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame,
     TurnEventItem,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
@@ -27,6 +28,11 @@ use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 use crate::hub::Hub;
 
 const SERVER_CHANNEL_CAPACITY: usize = 128;
+
+/// How long a non-assignment frame (steer, cancel, job request) may wait for
+/// room in a node's outbound channel before the send fails. A stalled node
+/// must never block the dispatcher.
+const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Errors returned by [`NodeLeaseCoordinator`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -49,6 +55,10 @@ pub enum NodeLeaseError {
     InvalidLease { turn_id: String, lease_id: String },
     #[error("invalid node hello frame: {0}")]
     InvalidHello(String),
+    #[error("frame run {run_id} does not match the run leased for turn {turn_id}")]
+    RunMismatch { turn_id: String, run_id: String },
+    #[error("turn {0} is already being settled")]
+    SettlementInProgress(String),
 }
 
 /// Metadata supplied when registering a connected runner node after `NodeHello`.
@@ -70,8 +80,102 @@ pub struct NodeRegistration {
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: NodeDiskStats,
     pub version: String,
+    /// Kept for source compatibility; never trusted. Leases are only
+    /// re-adopted from DB-verified [`AdoptableLease`]s.
     pub running_turn_ids: Vec<String>,
     pub pinned_chat_id: Option<String>,
+}
+
+/// Returns the leases a `NodeHello` or `Heartbeat` frame reports, trimmed,
+/// deduplicated by turn and capped at `slot_limit + MAX_EXTRA_REPORTED_LEASES`.
+#[must_use]
+pub fn reported_running_leases(frame: &ClientFrame) -> Vec<RunningLease> {
+    let (leases, slot_limit) = match frame {
+        ClientFrame::NodeHello {
+            running_leases,
+            slot_limit,
+            ..
+        }
+        | ClientFrame::Heartbeat {
+            running_leases,
+            slot_limit,
+            ..
+        } => (running_leases, *slot_limit),
+        _ => return Vec::new(),
+    };
+    cap_reported_leases(leases, slot_limit)
+}
+
+/// Caps a node-reported lease list (see [`reported_running_leases`]).
+#[must_use]
+pub fn cap_reported_leases(leases: &[RunningLease], slot_limit: u32) -> Vec<RunningLease> {
+    let cap = usize::try_from(slot_limit)
+        .unwrap_or(usize::MAX)
+        .saturating_add(MAX_EXTRA_REPORTED_LEASES);
+    let mut seen = HashSet::new();
+    leases
+        .iter()
+        .filter_map(|l| {
+            let turn_id = l.turn_id.trim();
+            let lease_id = l.lease_id.trim();
+            (!turn_id.is_empty() && !lease_id.is_empty() && seen.insert(turn_id.to_owned())).then(
+                || RunningLease {
+                    turn_id: turn_id.to_owned(),
+                    lease_id: lease_id.to_owned(),
+                },
+            )
+        })
+        .take(cap)
+        .collect()
+}
+
+/// A node-reported lease the control plane verified against its persisted
+/// assignment (`run_turns.leased_node_id` / `node_lease_id`, status
+/// `running`, run in the node's workspace). Its run, chat and workspace come
+/// from the database, never from the node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptableLease {
+    pub turn_id: String,
+    pub lease_id: String,
+    pub run_id: String,
+    pub chat_id: Option<String>,
+    pub workspace_id: Uuid,
+}
+
+/// Split of a node's reported leases against in-memory state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportedLeaseTriage {
+    /// Not leased in memory: adopt only after DB verification.
+    pub unknown: Vec<RunningLease>,
+    /// Leased in memory to another node, or to this node under another lease
+    /// id: the node must stop executing it.
+    pub conflicting: Vec<RunningLease>,
+}
+
+/// The server-side facts of a lease a node just accepted, for persisting it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedNodeLease {
+    pub node_id: String,
+    pub turn_id: String,
+    pub run_id: String,
+    pub lease_id: String,
+    pub workspace_id: Uuid,
+    pub lease_ttl_secs: u64,
+}
+
+/// Outcome of [`NodeLeaseCoordinator::begin_turn_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEventsDecision {
+    /// No lease for this turn held by this node under this lease id.
+    InvalidLease,
+    /// Already accepted batch: ack without storing or publishing again.
+    Duplicate,
+    /// New batch: store it, then [`NodeLeaseCoordinator::publish_turn_events`]
+    /// (or [`NodeLeaseCoordinator::rollback_turn_events`] if storing failed).
+    New {
+        run_id: String,
+        chat_id: Option<String>,
+    },
 }
 
 impl NodeRegistration {
@@ -101,6 +205,7 @@ impl NodeRegistration {
                 disk_stats,
                 version,
                 pinned_chat_id,
+                running_leases: _,
             } => {
                 if *protocol_version != RUNNER_NODE_PROTOCOL_VERSION {
                     return Err(NodeLeaseError::InvalidHello(format!(
@@ -157,6 +262,9 @@ pub struct OrphanedNodeTurn {
     pub run_id: String,
     pub chat_id: Option<String>,
     pub lease_id: String,
+    /// Whether the node had accepted the lease (and so it was persisted on
+    /// the turn row) before it was dropped.
+    pub accepted: bool,
 }
 
 /// Handle returned to the WebSocket connection loop upon `register_node`.
@@ -165,7 +273,12 @@ pub struct NodeConnectionHandle {
     pub node_id: String,
     pub welcome: ServerFrame,
     pub rx: mpsc::Receiver<ServerFrame>,
+    /// Leases the previous session of this node held that the node no longer
+    /// reports: it is not running them.
     pub orphaned_turns: Vec<OrphanedNodeTurn>,
+    /// Verified leases that could not be adopted (the turn is leased
+    /// elsewhere meanwhile): the node must cancel them.
+    pub rejected_leases: Vec<RunningLease>,
 }
 
 /// Read-only snapshot of a connected compute node's live telemetry and lease state.
@@ -391,8 +504,14 @@ struct ActiveTurnLease {
     node_id: String,
     lease_id: String,
     accepted: bool,
+    /// Set while a `TurnComplete` is being persisted, so a resent completion
+    /// is not settled twice.
+    settling: bool,
     last_acked_batch_seq: u64,
     lease_ttl_secs: u64,
+    /// When the lease was assigned; an unaccepted lease expires
+    /// `lease_ttl_secs` later.
+    assigned_at: Instant,
     /// Lower-case SHA-256 digests the holding node may read from the runner
     /// blob API while this lease lives: the spec's attachment digests plus
     /// whatever the node uploaded while holding the lease.
@@ -464,11 +583,30 @@ impl NodeLeaseCoordinator {
         }
     }
 
-    /// Registers (or reconnects) a compute node on `NodeHello`, reconciling any
-    /// `running_turn_ids` and returning the `ServerFrame::Welcome` frame and outbound receiver.
+    /// Registers (or reconnects) a compute node on `NodeHello` with no
+    /// re-adopted leases. See [`Self::register_node_with_leases`].
     pub fn register_node(
         &self,
         reg: NodeRegistration,
+    ) -> Result<NodeConnectionHandle, NodeLeaseError> {
+        self.register_node_with_leases(reg, &[], Vec::new())
+    }
+
+    /// Registers (or reconnects) a compute node on `NodeHello`, returning the
+    /// `ServerFrame::Welcome` frame and outbound receiver.
+    ///
+    /// A previous live session's leases stay with the node only when it
+    /// reports them (same turn and lease id) in `reported`; the rest are
+    /// returned as orphaned. `adopt` are leases the caller verified against
+    /// the database ([`AdoptableLease`]); they are re-created with their
+    /// original lease id unless the turn is leased elsewhere meanwhile, in
+    /// which case they come back in `rejected_leases`. Node-reported turn ids
+    /// alone never create a lease.
+    pub fn register_node_with_leases(
+        &self,
+        reg: NodeRegistration,
+        reported: &[RunningLease],
+        adopt: Vec<AdoptableLease>,
     ) -> Result<NodeConnectionHandle, NodeLeaseError> {
         let node_id = reg.node_id.trim().to_owned();
         if node_id.is_empty() {
@@ -480,61 +618,41 @@ impl NodeLeaseCoordinator {
         let now = Utc::now();
         let connection_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(SERVER_CHANNEL_CAPACITY);
-        let running_set: HashSet<String> = reg
-            .running_turn_ids
-            .into_iter()
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
+        let reported_set: HashSet<(&str, &str)> = reported
+            .iter()
+            .map(|l| (l.turn_id.as_str(), l.lease_id.as_str()))
             .collect();
 
         let mut orphaned_turns = Vec::new();
         let mut kept_turns = HashSet::new();
+        let mut rejected_leases = Vec::new();
 
         {
             let mut guard = self.lock();
             if let Some(old_entry) = guard.nodes.remove(&node_id) {
                 for old_turn_id in old_entry.leased_turns {
-                    if running_set.contains(&old_turn_id) {
+                    let still_held = guard.leases.get(&old_turn_id).is_some_and(|l| {
+                        reported_set.contains(&(l.turn_id.as_str(), l.lease_id.as_str()))
+                    });
+                    if still_held {
                         kept_turns.insert(old_turn_id);
                     } else if let Some(removed_lease) = guard.leases.remove(&old_turn_id) {
-                        orphaned_turns.push(OrphanedNodeTurn {
-                            node_id: node_id.clone(),
-                            turn_id: removed_lease.turn_id,
-                            run_id: removed_lease.run_id,
-                            chat_id: removed_lease.chat_id,
-                            lease_id: removed_lease.lease_id,
-                        });
+                        orphaned_turns.push(orphan_of(&node_id, removed_lease));
                     }
                 }
             }
 
-            // Reconcile any reported `running_turn_ids` not previously tracked in memory
-            // (e.g. after a control-plane process restart).
-            for turn_id in &running_set {
-                if !guard.leases.contains_key(turn_id) {
-                    let lease_id = format!("reconciled_{turn_id}");
-                    guard.leases.insert(
-                        turn_id.clone(),
-                        ActiveTurnLease {
-                            turn_id: turn_id.clone(),
-                            run_id: String::new(),
-                            chat_id: None,
-                            workspace_id: reg.workspace_id,
-                            node_id: node_id.clone(),
-                            lease_id,
-                            accepted: true,
-                            last_acked_batch_seq: 0,
-                            lease_ttl_secs: self.lease_ttl_secs(),
-                            blob_shas: HashSet::new(),
-                        },
-                    );
-                }
-                if guard
-                    .leases
-                    .get(turn_id)
-                    .is_some_and(|l| l.node_id == node_id)
-                {
-                    kept_turns.insert(turn_id.clone());
+            for lease in adopt {
+                match insert_adopted_lease(
+                    &mut guard.leases,
+                    &node_id,
+                    lease,
+                    self.lease_ttl_secs(),
+                ) {
+                    Ok(turn_id) => {
+                        kept_turns.insert(turn_id);
+                    }
+                    Err(rejected) => rejected_leases.push(rejected),
                 }
             }
 
@@ -575,15 +693,133 @@ impl NodeLeaseCoordinator {
             heartbeat_interval_secs: self.heartbeat_interval_secs(),
             lease_ttl_secs: self.lease_ttl_secs(),
             server_time: format_rfc3339(now),
+            features: vec![NODE_FEATURE_TURN_COMPLETE_ACK.to_owned()],
         };
 
+        orphaned_turns.sort_by(|a, b| a.turn_id.cmp(&b.turn_id));
         Ok(NodeConnectionHandle {
             connection_id,
             node_id,
             welcome,
             rx,
             orphaned_turns,
+            rejected_leases,
         })
+    }
+
+    /// Splits the leases `node_id` reports into ones unknown in memory (to
+    /// verify against the database before [`Self::adopt_leases`]) and ones that
+    /// conflict with an in-memory lease (the node must cancel them). Leases
+    /// this node already holds under the same id are neither.
+    #[must_use]
+    pub fn triage_reported_leases(
+        &self,
+        node_id: &str,
+        reported: &[RunningLease],
+    ) -> ReportedLeaseTriage {
+        let guard = self.lock();
+        let mut triage = ReportedLeaseTriage::default();
+        for lease in reported {
+            match guard.leases.get(&lease.turn_id) {
+                None => triage.unknown.push(lease.clone()),
+                Some(held) if held.node_id == node_id && held.lease_id == lease.lease_id => {}
+                Some(_) => triage.conflicting.push(lease.clone()),
+            }
+        }
+        triage
+    }
+
+    /// Re-creates DB-verified leases for a connected `node_id` with their
+    /// original lease ids, returning those that could not be adopted (node not
+    /// connected, or the turn is leased elsewhere meanwhile).
+    pub fn adopt_leases(&self, node_id: &str, adopt: Vec<AdoptableLease>) -> Vec<RunningLease> {
+        let ttl = self.lease_ttl_secs();
+        let mut guard = self.lock();
+        if !guard.nodes.contains_key(node_id) {
+            return adopt
+                .into_iter()
+                .map(|l| RunningLease {
+                    turn_id: l.turn_id,
+                    lease_id: l.lease_id,
+                })
+                .collect();
+        }
+        let mut rejected = Vec::new();
+        let mut adopted = Vec::new();
+        for lease in adopt {
+            match insert_adopted_lease(&mut guard.leases, node_id, lease, ttl) {
+                Ok(turn_id) => adopted.push(turn_id),
+                Err(r) => rejected.push(r),
+            }
+        }
+        if let Some(entry) = guard.nodes.get_mut(node_id) {
+            entry.leased_turns.extend(adopted);
+        }
+        rejected
+    }
+
+    /// Drops leases that were assigned but never accepted within their TTL
+    /// (only `node_id`'s when given), freeing their slots. The caller requeues
+    /// the returned turns and tells the node to cancel them.
+    pub fn expire_unaccepted_leases(&self, node_id: Option<&str>) -> Vec<OrphanedNodeTurn> {
+        let now = Instant::now();
+        let mut guard = self.lock();
+        let expired: Vec<String> = guard
+            .leases
+            .values()
+            .filter(|l| {
+                !l.accepted
+                    && node_id.is_none_or(|n| n == l.node_id)
+                    && now.duration_since(l.assigned_at) >= Duration::from_secs(l.lease_ttl_secs)
+            })
+            .map(|l| l.turn_id.clone())
+            .collect();
+        let mut out = Vec::with_capacity(expired.len());
+        for turn_id in expired {
+            if let Some(lease) = guard.leases.remove(&turn_id) {
+                if let Some(entry) = guard.nodes.get_mut(&lease.node_id) {
+                    entry.leased_turns.remove(&turn_id);
+                }
+                out.push(orphan_of(&lease.node_id.clone(), lease));
+            }
+        }
+        out.sort_by(|a, b| a.turn_id.cmp(&b.turn_id));
+        out
+    }
+
+    /// Drops one lease (e.g. after the database refused to record its
+    /// acceptance because the turn is no longer running), freeing its slot.
+    /// Returns whether a matching lease was removed.
+    pub fn drop_lease(&self, node_id: &str, turn_id: &str, lease_id: &str) -> bool {
+        let mut guard = self.lock();
+        let matches = guard
+            .leases
+            .get(turn_id)
+            .is_some_and(|l| l.node_id == node_id && l.lease_id == lease_id);
+        if !matches {
+            return false;
+        }
+        guard.leases.remove(turn_id);
+        if let Some(entry) = guard.nodes.get_mut(node_id) {
+            entry.leased_turns.remove(turn_id);
+        }
+        true
+    }
+
+    /// Sends a frame to a connected node without waiting: a full channel is
+    /// reported as [`NodeLeaseError::NoCapacity`].
+    pub fn try_send_frame(&self, node_id: &str, frame: ServerFrame) -> Result<(), NodeLeaseError> {
+        let tx = self.node_sender(node_id)?;
+        try_send_on(&tx, node_id, frame)
+    }
+
+    fn node_sender(&self, node_id: &str) -> Result<mpsc::Sender<ServerFrame>, NodeLeaseError> {
+        let guard = self.lock();
+        guard
+            .nodes
+            .get(node_id)
+            .map(|e| e.tx.clone())
+            .ok_or_else(|| NodeLeaseError::NodeNotConnected(node_id.to_owned()))
     }
 
     /// Unregisters a connected node unconditionally, releasing and returning all
@@ -639,34 +875,9 @@ impl NodeLeaseCoordinator {
         entry.last_heartbeat_at = now;
         let effective_ac_only = entry.policy_ac_only.unwrap_or(entry.ac_only);
         let admin_state = entry.admin_state;
-        let ws_id = entry.workspace_id;
-
-        for turn_id in hb.running_turn_ids {
-            let trimmed = turn_id.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !guard.leases.contains_key(trimmed) {
-                guard.leases.insert(
-                    trimmed.to_owned(),
-                    ActiveTurnLease {
-                        turn_id: trimmed.to_owned(),
-                        run_id: String::new(),
-                        chat_id: None,
-                        workspace_id: ws_id,
-                        node_id: hb.node_id.clone(),
-                        lease_id: format!("reconciled_{trimmed}"),
-                        accepted: true,
-                        last_acked_batch_seq: 0,
-                        lease_ttl_secs: ttl,
-                        blob_shas: HashSet::new(),
-                    },
-                );
-                if let Some(node_entry) = guard.nodes.get_mut(&hb.node_id) {
-                    node_entry.leased_turns.insert(trimmed.to_owned());
-                }
-            }
-        }
+        // `hb.running_turn_ids` is the node's claim and never creates a lease:
+        // reported leases are re-adopted only through `adopt_leases` after the
+        // caller verified them against the database.
 
         Ok(ServerFrame::HeartbeatAck {
             admin_state,
@@ -770,6 +981,19 @@ impl NodeLeaseCoordinator {
             .values()
             .filter(|l| l.node_id == node_id)
             .map(|l| l.turn_id.clone())
+            .collect()
+    }
+
+    /// Returns `(turn_id, run_id)` of the leases `node_id` holds and has
+    /// accepted (the ones whose claims its heartbeats may renew).
+    #[must_use]
+    pub fn node_accepted_leases(&self, node_id: &str) -> Vec<(String, String)> {
+        let guard = self.lock();
+        guard
+            .leases
+            .values()
+            .filter(|l| l.node_id == node_id && l.accepted)
+            .map(|l| (l.turn_id.clone(), l.run_id.clone()))
             .collect()
     }
 
@@ -888,8 +1112,10 @@ impl NodeLeaseCoordinator {
                     node_id: node_id.to_owned(),
                     lease_id: lease_id.clone(),
                     accepted: false,
+                    settling: false,
                     last_acked_batch_seq: 0,
                     lease_ttl_secs: ttl,
+                    assigned_at: Instant::now(),
                     blob_shas,
                 },
             );
@@ -901,45 +1127,54 @@ impl NodeLeaseCoordinator {
             lease_ttl_secs: ttl,
             spec: Box::new(spec),
         };
-        if tx.send(frame).await.is_err() {
+        // Never wait on a node's channel: one stalled node must not freeze the
+        // dispatcher. A full channel reads as "no capacity" for that node.
+        if let Err(err) = try_send_on(&tx, node_id, frame) {
             let mut guard = self.lock();
-            guard.leases.remove(&turn_id);
+            if guard
+                .leases
+                .get(&turn_id)
+                .is_some_and(|l| l.lease_id == lease_id)
+            {
+                guard.leases.remove(&turn_id);
+            }
             if let Some(entry) = guard.nodes.get_mut(node_id) {
                 entry.leased_turns.remove(&turn_id);
             }
-            return Err(NodeLeaseError::ChannelClosed(node_id.to_owned()));
+            return Err(err);
         }
 
         Ok(lease_id)
     }
 
-    /// Marks an assigned turn lease accepted by `node_id`.
+    /// Marks an assigned turn lease accepted by `node_id`, returning the
+    /// lease's server-side facts for persisting it. The frame's `run_id` must
+    /// match the lease's (or be empty); it is never adopted.
     pub fn handle_lease_accept(
         &self,
         node_id: &str,
         turn_id: &str,
         run_id: &str,
         lease_id: &str,
-    ) -> Result<(), NodeLeaseError> {
+    ) -> Result<AcceptedNodeLease, NodeLeaseError> {
         let mut guard = self.lock();
         let Some(lease) = guard.leases.get_mut(turn_id) else {
             return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
         };
-        if lease.node_id != node_id || lease.lease_id != lease_id {
-            return Err(NodeLeaseError::InvalidLease {
-                turn_id: turn_id.to_owned(),
-                lease_id: lease_id.to_owned(),
-            });
-        }
+        check_lease(lease, node_id, turn_id, lease_id, run_id)?;
         lease.accepted = true;
-        if lease.run_id.is_empty() && !run_id.trim().is_empty() {
-            lease.run_id = run_id.trim().to_owned();
-        }
-        let _ = lease.lease_ttl_secs;
+        let accepted = AcceptedNodeLease {
+            node_id: node_id.to_owned(),
+            turn_id: lease.turn_id.clone(),
+            run_id: lease.run_id.clone(),
+            lease_id: lease.lease_id.clone(),
+            workspace_id: lease.workspace_id,
+            lease_ttl_secs: lease.lease_ttl_secs,
+        };
         if let Some(node) = guard.nodes.get_mut(node_id) {
             node.last_heartbeat_at = Utc::now();
         }
-        Ok(())
+        Ok(accepted)
     }
 
     /// Releases an assigned turn lease rejected by `node_id` and returns [`RejectedNodeTurn`]
@@ -954,15 +1189,9 @@ impl NodeLeaseCoordinator {
         retryable: bool,
     ) -> Result<RejectedNodeTurn, NodeLeaseError> {
         let mut guard = self.lock();
-        let valid = match guard.leases.get(turn_id) {
-            Some(l) => l.node_id == node_id && l.lease_id == lease_id,
+        match guard.leases.get(turn_id) {
+            Some(l) => check_lease(l, node_id, turn_id, lease_id, run_id)?,
             None => return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned())),
-        };
-        if !valid {
-            return Err(NodeLeaseError::InvalidLease {
-                turn_id: turn_id.to_owned(),
-                lease_id: lease_id.to_owned(),
-            });
         }
         let Some(removed) = guard.leases.remove(turn_id) else {
             return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
@@ -970,15 +1199,10 @@ impl NodeLeaseCoordinator {
         if let Some(node) = guard.nodes.get_mut(node_id) {
             node.leased_turns.remove(turn_id);
         }
-        let effective_run_id = if removed.run_id.is_empty() {
-            run_id.to_owned()
-        } else {
-            removed.run_id
-        };
         Ok(RejectedNodeTurn {
             node_id: node_id.to_owned(),
             turn_id: turn_id.to_owned(),
-            run_id: effective_run_id,
+            run_id: removed.run_id,
             chat_id: removed.chat_id,
             lease_id: removed.lease_id,
             reason,
@@ -988,16 +1212,18 @@ impl NodeLeaseCoordinator {
 
     /// Deduplicates monotonic `batch_seq` batches idempotently, publishes newly
     /// accepted `chat.delta` / `run.event` frames immediately via [`Hub::publish_ephemeral`],
-    /// and returns [`ServerFrame::TurnEventsAck`].
+    /// and returns [`ServerFrame::TurnEventsAck`]. Only the node holding the
+    /// lease may append to it.
     pub fn handle_turn_events(
         &self,
         hub: &Hub,
+        node_id: &str,
         turn_id: &str,
         lease_id: &str,
         batch_seq: u64,
         items: &[TurnEventItem],
     ) -> ServerFrame {
-        self.accept_turn_events(hub, turn_id, lease_id, batch_seq, items)
+        self.accept_turn_events(hub, node_id, turn_id, lease_id, batch_seq, items)
             .0
     }
 
@@ -1007,63 +1233,16 @@ impl NodeLeaseCoordinator {
     pub fn accept_turn_events(
         &self,
         hub: &Hub,
+        node_id: &str,
         turn_id: &str,
         lease_id: &str,
         batch_seq: u64,
         items: &[TurnEventItem],
     ) -> (ServerFrame, Option<String>) {
-        enum BatchDecision {
-            InvalidLease,
-            DuplicateAck,
-            Publish {
-                run_id: String,
-                chat_id: Option<String>,
-            },
-        }
-
-        let decision = {
-            let mut guard = self.lock();
-            match guard.leases.get_mut(turn_id) {
-                None => BatchDecision::InvalidLease,
-                Some(lease) if lease.lease_id != lease_id => BatchDecision::InvalidLease,
-                Some(lease) => {
-                    let node_id = lease.node_id.clone();
-                    let decision = if batch_seq == 0 || batch_seq <= lease.last_acked_batch_seq {
-                        BatchDecision::DuplicateAck
-                    } else {
-                        lease.last_acked_batch_seq = batch_seq;
-                        lease.accepted = true;
-                        BatchDecision::Publish {
-                            run_id: lease.run_id.clone(),
-                            chat_id: lease.chat_id.clone(),
-                        }
-                    };
-                    if let Some(node) = guard.nodes.get_mut(&node_id) {
-                        node.last_heartbeat_at = Utc::now();
-                    }
-                    decision
-                }
-            }
-        };
-
-        match decision {
-            BatchDecision::InvalidLease => (
-                ServerFrame::TurnEventsAck {
-                    turn_id: turn_id.to_owned(),
-                    batch_seq,
-                    accepted: false,
-                },
-                None,
-            ),
-            BatchDecision::DuplicateAck => (
-                ServerFrame::TurnEventsAck {
-                    turn_id: turn_id.to_owned(),
-                    batch_seq,
-                    accepted: true,
-                },
-                None,
-            ),
-            BatchDecision::Publish { run_id, chat_id } => {
+        match self.begin_turn_events(node_id, turn_id, lease_id, batch_seq) {
+            TurnEventsDecision::InvalidLease => (turn_events_ack(turn_id, batch_seq, false), None),
+            TurnEventsDecision::Duplicate => (turn_events_ack(turn_id, batch_seq, true), None),
+            TurnEventsDecision::New { run_id, chat_id } => {
                 publish_turn_event_items(
                     hub,
                     turn_id,
@@ -1072,28 +1251,83 @@ impl NodeLeaseCoordinator {
                     batch_seq,
                     items,
                 );
-                (
-                    ServerFrame::TurnEventsAck {
-                        turn_id: turn_id.to_owned(),
-                        batch_seq,
-                        accepted: true,
-                    },
-                    Some(run_id),
-                )
+                (turn_events_ack(turn_id, batch_seq, true), Some(run_id))
             }
         }
+    }
+
+    /// Classifies a `TurnEvents` batch from `node_id` and, when it is new,
+    /// advances the lease's acked `batch_seq`. Nothing is published: the
+    /// caller stores the batch first and then calls
+    /// [`Self::publish_turn_events`], or [`Self::rollback_turn_events`] so the
+    /// node's resend is not mistaken for a duplicate.
+    pub fn begin_turn_events(
+        &self,
+        node_id: &str,
+        turn_id: &str,
+        lease_id: &str,
+        batch_seq: u64,
+    ) -> TurnEventsDecision {
+        let mut guard = self.lock();
+        let decision = match guard.leases.get_mut(turn_id) {
+            Some(lease) if lease.node_id == node_id && lease.lease_id == lease_id => {
+                if batch_seq == 0 || batch_seq <= lease.last_acked_batch_seq {
+                    TurnEventsDecision::Duplicate
+                } else {
+                    lease.last_acked_batch_seq = batch_seq;
+                    lease.accepted = true;
+                    TurnEventsDecision::New {
+                        run_id: lease.run_id.clone(),
+                        chat_id: lease.chat_id.clone(),
+                    }
+                }
+            }
+            _ => return TurnEventsDecision::InvalidLease,
+        };
+        if let Some(node) = guard.nodes.get_mut(node_id) {
+            node.last_heartbeat_at = Utc::now();
+        }
+        decision
+    }
+
+    /// Undoes [`Self::begin_turn_events`] for `batch_seq` when storing the
+    /// batch failed, so the node's resend is accepted again.
+    pub fn rollback_turn_events(&self, turn_id: &str, lease_id: &str, batch_seq: u64) {
+        let mut guard = self.lock();
+        if let Some(lease) = guard.leases.get_mut(turn_id)
+            && lease.lease_id == lease_id
+            && lease.last_acked_batch_seq == batch_seq
+        {
+            lease.last_acked_batch_seq = batch_seq.saturating_sub(1);
+        }
+    }
+
+    /// Publishes a stored batch's live `chat.delta` / `run.event` frames.
+    pub fn publish_turn_events(
+        &self,
+        hub: &Hub,
+        turn_id: &str,
+        run_id: &str,
+        chat_id: Option<&str>,
+        batch_seq: u64,
+        items: &[TurnEventItem],
+    ) {
+        publish_turn_event_items(hub, turn_id, run_id, chat_id, batch_seq, items);
     }
 
     /// Routes a mid-turn [`ServerFrame::SteerTurn`] message to the node executing `turn_id`.
     pub async fn steer_turn(&self, turn_id: &str, message: String) -> Result<(), NodeLeaseError> {
         let (node_id, lease_id, tx) = self.turn_channel(turn_id)?;
-        tx.send(ServerFrame::SteerTurn {
-            turn_id: turn_id.to_owned(),
-            lease_id,
-            message,
-        })
+        send_with_timeout(
+            &tx,
+            &node_id,
+            ServerFrame::SteerTurn {
+                turn_id: turn_id.to_owned(),
+                lease_id,
+                message,
+            },
+        )
         .await
-        .map_err(|_| NodeLeaseError::ChannelClosed(node_id))
     }
 
     /// Routes a [`ServerFrame::CancelTurn`] request to the node executing `turn_id`.
@@ -1103,13 +1337,16 @@ impl NodeLeaseCoordinator {
         reason: Option<String>,
     ) -> Result<(), NodeLeaseError> {
         let (node_id, lease_id, tx) = self.turn_channel(turn_id)?;
-        tx.send(ServerFrame::CancelTurn {
-            turn_id: turn_id.to_owned(),
-            lease_id,
-            reason,
-        })
+        send_with_timeout(
+            &tx,
+            &node_id,
+            ServerFrame::CancelTurn {
+                turn_id: turn_id.to_owned(),
+                lease_id,
+                reason,
+            },
+        )
         .await
-        .map_err(|_| NodeLeaseError::ChannelClosed(node_id))
     }
 
     fn turn_channel(
@@ -1144,18 +1381,10 @@ impl NodeLeaseCoordinator {
     ) -> Result<NodeTurnCheckpoint, NodeLeaseError> {
         let effective_run_id = {
             let mut guard = self.lock();
-            let Some(lease) = guard.leases.get_mut(turn_id) else {
+            let Some(lease) = guard.leases.get(turn_id) else {
                 return Err(NodeLeaseError::UnknownTurn(turn_id.to_owned()));
             };
-            if lease.node_id != node_id || lease.lease_id != lease_id {
-                return Err(NodeLeaseError::InvalidLease {
-                    turn_id: turn_id.to_owned(),
-                    lease_id: lease_id.to_owned(),
-                });
-            }
-            if lease.run_id.is_empty() && !run_id.trim().is_empty() {
-                lease.run_id = run_id.trim().to_owned();
-            }
+            check_lease(lease, node_id, turn_id, lease_id, run_id)?;
             let resolved_run_id = lease.run_id.clone();
             if let Some(node) = guard.nodes.get_mut(node_id) {
                 node.last_heartbeat_at = Utc::now();
@@ -1176,94 +1405,50 @@ impl NodeLeaseCoordinator {
 
     /// Settles an active turn lease on [`ClientFrame::TurnComplete`], freeing its
     /// slot on the node, broadcasting terminal completion on `hub` (when provided),
-    /// and returning [`CompletedNodeTurn`].
+    /// and returning [`CompletedNodeTurn`]. Equivalent to
+    /// [`Self::begin_turn_complete`] followed by [`Self::finish_turn_complete`];
+    /// callers that persist the result use those so the lease survives a
+    /// failed write.
     pub fn handle_turn_complete(
         &self,
         hub: Option<&Hub>,
         input: CompleteNodeTurnInput,
     ) -> Result<CompletedNodeTurn, NodeLeaseError> {
-        let removed = {
-            let mut guard = self.lock();
-            let valid = match guard.leases.get(&input.turn_id) {
-                Some(l) => l.node_id == input.node_id && l.lease_id == input.lease_id,
-                None => return Err(NodeLeaseError::UnknownTurn(input.turn_id)),
-            };
-            if !valid {
-                return Err(NodeLeaseError::InvalidLease {
-                    turn_id: input.turn_id,
-                    lease_id: input.lease_id,
-                });
-            }
-            let Some(removed) = guard.leases.remove(&input.turn_id) else {
-                return Err(NodeLeaseError::UnknownTurn(input.turn_id));
-            };
-            if let Some(node) = guard.nodes.get_mut(&input.node_id) {
-                node.leased_turns.remove(&input.turn_id);
-                node.active_slots = node.active_slots.saturating_sub(1);
-                node.last_heartbeat_at = Utc::now();
-            }
-            removed
-        };
+        let completed = self.begin_turn_complete(input)?;
+        self.finish_turn_complete(hub, &completed);
+        Ok(completed)
+    }
 
-        let effective_run_id = if removed.run_id.is_empty() {
-            input.run_id
-        } else {
-            removed.run_id
+    /// Validates a `TurnComplete` from `input.node_id` against its lease and
+    /// marks the lease as settling, **keeping** it until
+    /// [`Self::finish_turn_complete`] (after the result is persisted) or
+    /// [`Self::abort_turn_complete`] (persisting failed; the node resends).
+    /// The returned run, chat and workspace are the lease's, never the frame's.
+    pub fn begin_turn_complete(
+        &self,
+        input: CompleteNodeTurnInput,
+    ) -> Result<CompletedNodeTurn, NodeLeaseError> {
+        let mut guard = self.lock();
+        let Some(lease) = guard.leases.get_mut(&input.turn_id) else {
+            return Err(NodeLeaseError::UnknownTurn(input.turn_id));
         };
-
-        if let Some(hub) = hub {
-            let chat_str = removed.chat_id.clone().unwrap_or_default();
-            let delta_ids = if chat_str.is_empty() {
-                vec![effective_run_id.clone()]
-            } else {
-                vec![chat_str.clone()]
-            };
-            hub.publish_ephemeral(&ChatDeltaEvent {
-                r#type: CHAT_DELTA_TYPE.to_owned(),
-                ids: delta_ids,
-                chat_id: chat_str.clone(),
-                run_id: effective_run_id.clone(),
-                turn_id: input.turn_id.clone(),
-                seq: 0,
-                delta: String::new(),
-                reset: false,
-                done: true,
-            });
-            let body = json!({
-                "turn_id": input.turn_id,
-                "session_id": input.session_id,
-                "exit_code": input.exit_code,
-                "usage": input.usage,
-                "final_text": input.final_text,
-                "checkpoint_branch": input.checkpoint_branch,
-                "error": input.error,
-            });
-            if let Ok(raw_str) = serde_json::to_string(&body)
-                && let Ok(payload) = RawValue::from_string(raw_str)
-            {
-                let run_id_for_ev = if effective_run_id.is_empty() {
-                    input.turn_id.clone()
-                } else {
-                    effective_run_id.clone()
-                };
-                hub.publish_ephemeral(&RunEventPush {
-                    r#type: RUN_EVENT_TYPE.to_owned(),
-                    ids: vec![run_id_for_ev.clone()],
-                    run_id: run_id_for_ev,
-                    chat_id: chat_str,
-                    event_type: "runner_node_turn_complete".to_owned(),
-                    at: format_rfc3339_micros(Utc::now()),
-                    payload,
-                });
-            }
+        check_lease(
+            lease,
+            &input.node_id,
+            &input.turn_id,
+            &input.lease_id,
+            &input.run_id,
+        )?;
+        if lease.settling {
+            return Err(NodeLeaseError::SettlementInProgress(input.turn_id));
         }
-
+        lease.settling = true;
         Ok(CompletedNodeTurn {
             node_id: input.node_id,
-            workspace_id: removed.workspace_id,
+            workspace_id: lease.workspace_id,
             turn_id: input.turn_id,
-            run_id: effective_run_id,
-            chat_id: removed.chat_id,
+            run_id: lease.run_id.clone(),
+            chat_id: lease.chat_id.clone(),
             lease_id: input.lease_id,
             session_id: input.session_id,
             exit_code: input.exit_code,
@@ -1272,6 +1457,85 @@ impl NodeLeaseCoordinator {
             checkpoint_branch: input.checkpoint_branch,
             error: input.error,
         })
+    }
+
+    /// Clears the settling mark after persisting a completion failed, so the
+    /// node's resend is settled again.
+    pub fn abort_turn_complete(&self, turn_id: &str, lease_id: &str) {
+        let mut guard = self.lock();
+        if let Some(lease) = guard.leases.get_mut(turn_id)
+            && lease.lease_id == lease_id
+        {
+            lease.settling = false;
+        }
+    }
+
+    /// Drops a settled lease (freeing its slot) and broadcasts terminal
+    /// completion on `hub` when provided.
+    pub fn finish_turn_complete(&self, hub: Option<&Hub>, completed: &CompletedNodeTurn) {
+        {
+            let mut guard = self.lock();
+            let matches = guard.leases.get(&completed.turn_id).is_some_and(|l| {
+                l.node_id == completed.node_id && l.lease_id == completed.lease_id
+            });
+            if matches {
+                guard.leases.remove(&completed.turn_id);
+                if let Some(node) = guard.nodes.get_mut(&completed.node_id) {
+                    node.leased_turns.remove(&completed.turn_id);
+                    node.active_slots = node.active_slots.saturating_sub(1);
+                    node.last_heartbeat_at = Utc::now();
+                }
+            }
+        }
+
+        let Some(hub) = hub else {
+            return;
+        };
+        let effective_run_id = completed.run_id.clone();
+        let chat_str = completed.chat_id.clone().unwrap_or_default();
+        let delta_ids = if chat_str.is_empty() {
+            vec![effective_run_id.clone()]
+        } else {
+            vec![chat_str.clone()]
+        };
+        hub.publish_ephemeral(&ChatDeltaEvent {
+            r#type: CHAT_DELTA_TYPE.to_owned(),
+            ids: delta_ids,
+            chat_id: chat_str.clone(),
+            run_id: effective_run_id.clone(),
+            turn_id: completed.turn_id.clone(),
+            seq: 0,
+            delta: String::new(),
+            reset: false,
+            done: true,
+        });
+        let body = json!({
+            "turn_id": completed.turn_id,
+            "session_id": completed.session_id,
+            "exit_code": completed.exit_code,
+            "usage": completed.usage,
+            "final_text": completed.final_text,
+            "checkpoint_branch": completed.checkpoint_branch,
+            "error": completed.error,
+        });
+        if let Ok(raw_str) = serde_json::to_string(&body)
+            && let Ok(payload) = RawValue::from_string(raw_str)
+        {
+            let run_id_for_ev = if effective_run_id.is_empty() {
+                completed.turn_id.clone()
+            } else {
+                effective_run_id
+            };
+            hub.publish_ephemeral(&RunEventPush {
+                r#type: RUN_EVENT_TYPE.to_owned(),
+                ids: vec![run_id_for_ev.clone()],
+                run_id: run_id_for_ev,
+                chat_id: chat_str,
+                event_type: "runner_node_turn_complete".to_owned(),
+                at: format_rfc3339_micros(Utc::now()),
+                payload,
+            });
+        }
     }
 
     /// Updates `node_id`'s cached `admin_state` and pushes [`ServerFrame::DrainNode`].
@@ -1290,13 +1554,15 @@ impl NodeLeaseCoordinator {
             entry.admin_state = admin_state;
             entry.tx.clone()
         };
-        tx.send(ServerFrame::DrainNode {
-            admin_state,
-            grace_period_secs,
-            reason,
-        })
-        .await
-        .map_err(|_| NodeLeaseError::ChannelClosed(node_id.to_owned()))
+        try_send_on(
+            &tx,
+            node_id,
+            ServerFrame::DrainNode {
+                admin_state,
+                grace_period_secs,
+                reason,
+            },
+        )
     }
 
     /// Pushes an arbitrary [`ServerFrame`] (such as `TunnelOpen`, `TunnelClose`,
@@ -1313,9 +1579,7 @@ impl NodeLeaseCoordinator {
             };
             entry.tx.clone()
         };
-        tx.send(frame)
-            .await
-            .map_err(|_| NodeLeaseError::ChannelClosed(node_id.to_owned()))
+        send_with_timeout(&tx, node_id, frame).await
     }
 
     /// Returns the connected node pinned to `chat_id` in `workspace_id`, if any.
@@ -1350,22 +1614,128 @@ impl NodeLeaseCoordinator {
             nixpkgs_rev: Some(nixpkgs_rev),
         };
         for tx in senders {
-            let _ = tx.send(frame.clone()).await;
+            // Best effort: a node with a full channel picks the revision up
+            // on its next config push instead of stalling every other node.
+            let _ = tx.try_send(frame.clone());
         }
     }
+}
+
+fn try_send_on(
+    tx: &mpsc::Sender<ServerFrame>,
+    node_id: &str,
+    frame: ServerFrame,
+) -> Result<(), NodeLeaseError> {
+    tx.try_send(frame).map_err(|err| match err {
+        mpsc::error::TrySendError::Full(_) => NodeLeaseError::NoCapacity(node_id.to_owned()),
+        mpsc::error::TrySendError::Closed(_) => NodeLeaseError::ChannelClosed(node_id.to_owned()),
+    })
+}
+
+async fn send_with_timeout(
+    tx: &mpsc::Sender<ServerFrame>,
+    node_id: &str,
+    frame: ServerFrame,
+) -> Result<(), NodeLeaseError> {
+    tx.send_timeout(frame, SEND_TIMEOUT)
+        .await
+        .map_err(|err| match err {
+            mpsc::error::SendTimeoutError::Timeout(_) => {
+                NodeLeaseError::NoCapacity(node_id.to_owned())
+            }
+            mpsc::error::SendTimeoutError::Closed(_) => {
+                NodeLeaseError::ChannelClosed(node_id.to_owned())
+            }
+        })
+}
+
+/// Checks that a frame from `node_id` names this lease (`lease_id`) and, when
+/// it carries one, the lease's run.
+fn check_lease(
+    lease: &ActiveTurnLease,
+    node_id: &str,
+    turn_id: &str,
+    lease_id: &str,
+    run_id: &str,
+) -> Result<(), NodeLeaseError> {
+    if lease.node_id != node_id || lease.lease_id != lease_id {
+        return Err(NodeLeaseError::InvalidLease {
+            turn_id: turn_id.to_owned(),
+            lease_id: lease_id.to_owned(),
+        });
+    }
+    let run_id = run_id.trim();
+    if !run_id.is_empty() && run_id != lease.run_id {
+        return Err(NodeLeaseError::RunMismatch {
+            turn_id: turn_id.to_owned(),
+            run_id: run_id.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn turn_events_ack(turn_id: &str, batch_seq: u64, accepted: bool) -> ServerFrame {
+    ServerFrame::TurnEventsAck {
+        turn_id: turn_id.to_owned(),
+        batch_seq,
+        accepted,
+    }
+}
+
+fn orphan_of(node_id: &str, lease: ActiveTurnLease) -> OrphanedNodeTurn {
+    OrphanedNodeTurn {
+        node_id: node_id.to_owned(),
+        turn_id: lease.turn_id,
+        run_id: lease.run_id,
+        chat_id: lease.chat_id,
+        lease_id: lease.lease_id,
+        accepted: lease.accepted,
+    }
+}
+
+/// Inserts a DB-verified lease unless the turn is leased already; returns the
+/// turn id, or the lease back when it conflicts with an existing one.
+fn insert_adopted_lease(
+    leases: &mut HashMap<String, ActiveTurnLease>,
+    node_id: &str,
+    lease: AdoptableLease,
+    ttl: u64,
+) -> Result<String, RunningLease> {
+    if let Some(held) = leases.get(&lease.turn_id) {
+        if held.node_id == node_id && held.lease_id == lease.lease_id {
+            return Ok(lease.turn_id);
+        }
+        return Err(RunningLease {
+            turn_id: lease.turn_id,
+            lease_id: lease.lease_id,
+        });
+    }
+    let turn_id = lease.turn_id.clone();
+    leases.insert(
+        turn_id.clone(),
+        ActiveTurnLease {
+            turn_id: lease.turn_id,
+            run_id: lease.run_id,
+            chat_id: lease.chat_id,
+            workspace_id: lease.workspace_id,
+            node_id: node_id.to_owned(),
+            lease_id: lease.lease_id,
+            accepted: true,
+            settling: false,
+            last_acked_batch_seq: 0,
+            lease_ttl_secs: ttl,
+            assigned_at: Instant::now(),
+            blob_shas: HashSet::new(),
+        },
+    );
+    Ok(turn_id)
 }
 
 fn release_entry_turns(guard: &mut State, entry: ConnectedNodeEntry) -> Vec<OrphanedNodeTurn> {
     let mut orphaned = Vec::with_capacity(entry.leased_turns.len());
     for turn_id in entry.leased_turns {
         if let Some(removed) = guard.leases.remove(&turn_id) {
-            orphaned.push(OrphanedNodeTurn {
-                node_id: entry.node_id.clone(),
-                turn_id: removed.turn_id,
-                run_id: removed.run_id,
-                chat_id: removed.chat_id,
-                lease_id: removed.lease_id,
-            });
+            orphaned.push(orphan_of(&entry.node_id, removed));
         }
     }
     orphaned.sort_by(|a, b| a.turn_id.cmp(&b.turn_id));
@@ -1599,7 +1969,7 @@ mod tests {
                 },
             ),
         ];
-        let ack1 = coord.handle_turn_events(&hub, "turn-1", &lease_id, 1, &items);
+        let ack1 = coord.handle_turn_events(&hub, "node-1", "turn-1", &lease_id, 1, &items);
         assert_eq!(
             ack1,
             ServerFrame::TurnEventsAck {
@@ -1634,7 +2004,7 @@ mod tests {
         );
 
         // Replay batch_seq=1 -> still acked with accepted=true, zero extra SSE frames!
-        let ack_dup = coord.handle_turn_events(&hub, "turn-1", &lease_id, 1, &items);
+        let ack_dup = coord.handle_turn_events(&hub, "node-1", "turn-1", &lease_id, 1, &items);
         assert_eq!(
             ack_dup,
             ServerFrame::TurnEventsAck {
@@ -1651,7 +2021,7 @@ mod tests {
         );
 
         // Wrong lease_id is rejected with accepted=false.
-        let ack_bad = coord.handle_turn_events(&hub, "turn-1", "wrong-lease", 2, &items);
+        let ack_bad = coord.handle_turn_events(&hub, "node-1", "turn-1", "wrong-lease", 2, &items);
         assert_eq!(
             ack_bad,
             ServerFrame::TurnEventsAck {
@@ -1815,19 +2185,20 @@ mod tests {
                 run_id: "run-b".into(),
                 chat_id: Some(chat_id.to_string()),
                 lease_id: lease_b,
+                accepted: false,
             }]
         );
         assert!(!coord.is_node_connected("node-2"));
     }
 
     #[tokio::test]
-    async fn reconnect_reconciles_running_turn_ids_and_ignores_stale_disconnect() {
+    async fn reconnect_keeps_only_reported_leases_and_ignores_stale_disconnect() {
         let coord = NodeLeaseCoordinator::new();
         let ws_id = Uuid::now_v7();
         let chat_id = Uuid::now_v7();
 
         let h1 = coord.register_node(sample_reg("node-r", ws_id)).unwrap();
-        let _lease1 = coord
+        let lease_keep = coord
             .assign_turn(
                 "node-r",
                 sample_spec("turn-keep", "run-1", ws_id, chat_id),
@@ -1844,15 +2215,29 @@ mod tests {
             .await
             .unwrap();
 
-        // Reconnect reporting only `turn-keep` still running.
+        // Reconnect reporting only `turn-keep` (with its lease id) still running;
+        // bare `running_turn_ids` and a wrong lease id keep nothing.
         let mut reconnect_reg = sample_reg("node-r", ws_id);
-        reconnect_reg.running_turn_ids = vec!["turn-keep".into()];
-        let h2 = coord.register_node(reconnect_reg).unwrap();
+        reconnect_reg.running_turn_ids = vec!["turn-lost".into()];
+        let reported = vec![
+            RunningLease {
+                turn_id: "turn-keep".into(),
+                lease_id: lease_keep.clone(),
+            },
+            RunningLease {
+                turn_id: "turn-lost".into(),
+                lease_id: "forged".into(),
+            },
+        ];
+        let h2 = coord
+            .register_node_with_leases(reconnect_reg, &reported, Vec::new())
+            .unwrap();
         assert_eq!(h2.orphaned_turns.len(), 1);
         assert_eq!(h2.orphaned_turns[0].turn_id, "turn-lost");
         assert_eq!(h2.orphaned_turns[0].lease_id, lease_drop);
         assert!(coord.is_turn_assigned("turn-keep"));
         assert!(!coord.is_turn_assigned("turn-lost"));
+        assert_eq!(coord.connected_node("node-r").unwrap().leased_turns, 1);
 
         // Stale connection h1 closing after h2 registered must not evict h2!
         assert!(
@@ -1862,6 +2247,296 @@ mod tests {
         );
         assert!(coord.is_node_connected("node-r"));
         assert!(coord.is_turn_assigned("turn-keep"));
+    }
+
+    #[tokio::test]
+    async fn node_claims_never_mint_leases_only_verified_adoption_does() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let _h = coord.register_node(sample_reg("node-f", ws_id)).unwrap();
+
+        // A heartbeat naming any turn id leases nothing.
+        coord
+            .handle_heartbeat(NodeHeartbeatInput {
+                node_id: "node-f".into(),
+                active_slots: 1,
+                slot_limit: 2,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                disk_stats: NodeDiskStats::default(),
+                running_turn_ids: vec!["victim-turn".into()],
+                tailscale_addrs: Vec::new(),
+                capabilities: Vec::new(),
+            })
+            .unwrap();
+        assert!(!coord.is_turn_assigned("victim-turn"));
+        assert!(coord.node_leased_turn_ids("node-f").is_empty());
+        assert!(!coord.node_holds_run("node-f", "victim-run"));
+
+        // Reported leases are triaged; unknown ones need verification.
+        let reported = vec![RunningLease {
+            turn_id: "turn-v".into(),
+            lease_id: "nlease_orig".into(),
+        }];
+        let triage = coord.triage_reported_leases("node-f", &reported);
+        assert_eq!(triage.unknown, reported);
+        assert!(triage.conflicting.is_empty());
+
+        // A verified lease is re-created with its original id and DB facts.
+        let rejected = coord.adopt_leases(
+            "node-f",
+            vec![AdoptableLease {
+                turn_id: "turn-v".into(),
+                lease_id: "nlease_orig".into(),
+                run_id: "run-v".into(),
+                chat_id: Some("chat-v".into()),
+                workspace_id: ws_id,
+            }],
+        );
+        assert!(rejected.is_empty());
+        assert!(coord.node_holds_run("node-f", "run-v"));
+        assert_eq!(coord.connected_node("node-f").unwrap().leased_turns, 1);
+        assert_eq!(
+            coord.node_accepted_leases("node-f"),
+            vec![("turn-v".to_owned(), "run-v".to_owned())]
+        );
+        assert!(
+            coord
+                .triage_reported_leases("node-f", &reported)
+                .unknown
+                .is_empty()
+        );
+
+        // Another node reporting the same turn conflicts; adopting it is refused.
+        let _g = coord.register_node(sample_reg("node-g", ws_id)).unwrap();
+        let triage_g = coord.triage_reported_leases("node-g", &reported);
+        assert_eq!(triage_g.conflicting, reported);
+        let refused = coord.adopt_leases(
+            "node-g",
+            vec![AdoptableLease {
+                turn_id: "turn-v".into(),
+                lease_id: "nlease_orig".into(),
+                run_id: "run-v".into(),
+                chat_id: None,
+                workspace_id: ws_id,
+            }],
+        );
+        assert_eq!(refused, reported);
+        assert!(!coord.node_holds_run("node-g", "run-v"));
+    }
+
+    #[tokio::test]
+    async fn frames_are_bound_to_the_holding_node_and_the_leased_run() {
+        let coord = NodeLeaseCoordinator::new();
+        let hub = Hub::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let _a = coord.register_node(sample_reg("node-a", ws_id)).unwrap();
+        let _b = coord.register_node(sample_reg("node-b", ws_id)).unwrap();
+        let lease = coord
+            .assign_turn("node-a", sample_spec("turn-1", "run-1", ws_id, chat_id), 45)
+            .await
+            .unwrap();
+
+        // Another node cannot accept, stream into, checkpoint or complete it.
+        assert!(matches!(
+            coord.handle_lease_accept("node-b", "turn-1", "run-1", &lease),
+            Err(NodeLeaseError::InvalidLease { .. })
+        ));
+        assert_eq!(
+            coord.handle_turn_events(&hub, "node-b", "turn-1", &lease, 1, &[]),
+            turn_events_ack("turn-1", 1, false)
+        );
+        // The holder cannot redirect it to another run.
+        assert!(matches!(
+            coord.handle_lease_accept("node-a", "turn-1", "victim-run", &lease),
+            Err(NodeLeaseError::RunMismatch { .. })
+        ));
+        assert!(matches!(
+            coord.handle_turn_checkpoint(
+                "node-a",
+                "turn-1",
+                "victim-run",
+                &lease,
+                Some("b".into()),
+                None,
+                None
+            ),
+            Err(NodeLeaseError::RunMismatch { .. })
+        ));
+        let accepted = coord
+            .handle_lease_accept("node-a", "turn-1", "run-1", &lease)
+            .unwrap();
+        assert_eq!(accepted.run_id, "run-1");
+        assert_eq!(accepted.workspace_id, ws_id);
+        assert_eq!(accepted.lease_ttl_secs, 45);
+
+        let complete = |node: &str, run: &str| CompleteNodeTurnInput {
+            node_id: node.into(),
+            turn_id: "turn-1".into(),
+            run_id: run.into(),
+            lease_id: lease.clone(),
+            session_id: None,
+            exit_code: Some(0),
+            usage: RunnerTurnUsage::default(),
+            final_text: "done".into(),
+            checkpoint_branch: None,
+            error: None,
+        };
+        assert!(matches!(
+            coord.begin_turn_complete(complete("node-b", "run-1")),
+            Err(NodeLeaseError::InvalidLease { .. })
+        ));
+        assert!(matches!(
+            coord.begin_turn_complete(complete("node-a", "victim-run")),
+            Err(NodeLeaseError::RunMismatch { .. })
+        ));
+
+        // Two-phase settlement keeps the lease until it is finished.
+        let settled = coord.begin_turn_complete(complete("node-a", "")).unwrap();
+        assert_eq!(settled.run_id, "run-1", "run comes from the lease");
+        assert_eq!(
+            settled.chat_id.as_deref(),
+            Some(chat_id.to_string().as_str())
+        );
+        assert!(matches!(
+            coord.begin_turn_complete(complete("node-a", "run-1")),
+            Err(NodeLeaseError::SettlementInProgress(_))
+        ));
+        coord.abort_turn_complete("turn-1", &lease);
+        assert!(coord.is_turn_assigned("turn-1"));
+        let settled = coord
+            .begin_turn_complete(complete("node-a", "run-1"))
+            .unwrap();
+        coord.finish_turn_complete(None, &settled);
+        assert!(!coord.is_turn_assigned("turn-1"));
+        assert_eq!(coord.connected_node("node-a").unwrap().leased_turns, 0);
+    }
+
+    #[tokio::test]
+    async fn deferred_turn_events_roll_back_when_storing_fails() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let _a = coord.register_node(sample_reg("node-a", ws_id)).unwrap();
+        let lease = coord
+            .assign_turn("node-a", sample_spec("turn-1", "run-1", ws_id, chat_id), 45)
+            .await
+            .unwrap();
+        assert!(matches!(
+            coord.begin_turn_events("node-a", "turn-1", &lease, 1),
+            TurnEventsDecision::New { ref run_id, .. } if run_id == "run-1"
+        ));
+        assert_eq!(
+            coord.begin_turn_events("node-a", "turn-1", &lease, 1),
+            TurnEventsDecision::Duplicate
+        );
+        coord.rollback_turn_events("turn-1", &lease, 1);
+        assert!(matches!(
+            coord.begin_turn_events("node-a", "turn-1", &lease, 1),
+            TurnEventsDecision::New { .. }
+        ));
+        assert_eq!(
+            coord.begin_turn_events("node-b", "turn-1", &lease, 2),
+            TurnEventsDecision::InvalidLease
+        );
+    }
+
+    #[tokio::test]
+    async fn unaccepted_leases_expire_and_free_their_slot() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let _a = coord.register_node(sample_reg("node-a", ws_id)).unwrap();
+        // ttl 1s: still fresh right away.
+        let lease = coord
+            .assign_turn("node-a", sample_spec("turn-1", "run-1", ws_id, chat_id), 1)
+            .await
+            .unwrap();
+        let accepted_lease = coord
+            .assign_turn("node-a", sample_spec("turn-2", "run-2", ws_id, chat_id), 1)
+            .await
+            .unwrap();
+        coord
+            .handle_lease_accept("node-a", "turn-2", "run-2", &accepted_lease)
+            .unwrap();
+        assert!(coord.expire_unaccepted_leases(Some("node-a")).is_empty());
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(coord.expire_unaccepted_leases(Some("node-b")).is_empty());
+        let expired = coord.expire_unaccepted_leases(Some("node-a"));
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].turn_id, "turn-1");
+        assert_eq!(expired[0].lease_id, lease);
+        assert!(!expired[0].accepted);
+        assert!(!coord.is_turn_assigned("turn-1"));
+        assert!(
+            coord.is_turn_assigned("turn-2"),
+            "accepted leases never expire here"
+        );
+        assert_eq!(coord.connected_node("node-a").unwrap().leased_turns, 1);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_node_never_blocks_assignment() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let mut reg = sample_reg("node-s", ws_id);
+        reg.slot_limit = 1_000;
+        // Nobody reads this node's channel.
+        let _h = coord.register_node(reg).unwrap();
+        for i in 0..SERVER_CHANNEL_CAPACITY {
+            coord
+                .send_drain("node-s", NodeAdminState::Active, None, Some(format!("{i}")))
+                .await
+                .unwrap();
+        }
+        let res = tokio::time::timeout(
+            Duration::from_millis(500),
+            coord.assign_turn("node-s", sample_spec("turn-x", "run-x", ws_id, chat_id), 45),
+        )
+        .await
+        .expect("assign_turn must not block on a full channel");
+        assert_eq!(res, Err(NodeLeaseError::NoCapacity("node-s".into())));
+        assert!(!coord.is_turn_assigned("turn-x"));
+        assert_eq!(coord.connected_node("node-s").unwrap().leased_turns, 0);
+        assert_eq!(
+            coord
+                .send_drain("node-s", NodeAdminState::Active, None, None)
+                .await,
+            Err(NodeLeaseError::NoCapacity("node-s".into()))
+        );
+        // Broadcasts skip the full node instead of waiting.
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            coord.broadcast_nixpkgs_rev(ws_id, "rev".into()),
+        )
+        .await
+        .expect("broadcast must not block");
+    }
+
+    #[test]
+    fn reported_leases_are_trimmed_deduplicated_and_capped() {
+        let many: Vec<RunningLease> = (0..40)
+            .map(|i| RunningLease {
+                turn_id: format!(" t{i} "),
+                lease_id: format!("l{i}"),
+            })
+            .chain([
+                RunningLease {
+                    turn_id: "t0".into(),
+                    lease_id: "dup".into(),
+                },
+                RunningLease {
+                    turn_id: String::new(),
+                    lease_id: "x".into(),
+                },
+            ])
+            .collect();
+        let capped = cap_reported_leases(&many, 2);
+        assert_eq!(capped.len(), 2 + MAX_EXTRA_REPORTED_LEASES);
+        assert_eq!(capped[0].turn_id, "t0");
+        assert_eq!(capped[0].lease_id, "l0");
     }
 
     #[tokio::test]
