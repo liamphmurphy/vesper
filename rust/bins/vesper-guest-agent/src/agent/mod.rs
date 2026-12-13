@@ -6,6 +6,8 @@
 //! can talk to either.
 
 mod exec;
+#[cfg(target_os = "linux")]
+mod seccomp;
 
 use std::collections::BTreeMap;
 use std::future::Future;

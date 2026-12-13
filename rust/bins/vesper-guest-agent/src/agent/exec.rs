@@ -345,8 +345,10 @@ fn configure_child(
     }
     let cgroup_procs = init::open_cgroup_procs(cg_path);
     let cg_fd = cgroup_procs.as_ref().map(AsRawFd::as_raw_fd);
+    // Built here, before fork: pre_exec must not allocate.
+    let seccomp = super::seccomp::seccomp_program(super::seccomp::AUDIT_ARCH_NATIVE);
     // SAFETY: the closure runs in the forked child before exec and only
-    // makes async-signal-safe syscalls (write, setsid, ioctl) on
+    // makes async-signal-safe syscalls (write, prctl, setsid, ioctl) on
     // descriptors that stay open in the child.
     unsafe {
         cmd.pre_exec(move || {
@@ -361,6 +363,9 @@ fn configure_child(
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            // Fail closed: this path only runs for guest turns, so a turn
+            // that can't be confined must not start at all (like NNP above).
+            super::seccomp::install(&seccomp)?;
             if tty {
                 if libc::setsid() < 0 {
                     return Err(std::io::Error::last_os_error());
