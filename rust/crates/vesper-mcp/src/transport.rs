@@ -119,6 +119,13 @@ pub async fn dispatch_tool(
                         "{name} isn't available in chats"
                     )));
                 }
+                if runs::chat_tools::HOST_HIDDEN_CHAT_TOOLS.contains(&name)
+                    && runs::chat_tools::runs_on_host(&run.resolved_spec)
+                {
+                    return Err(McpError::conflict(format!(
+                        "{name} only manages microVM packages, and this turn runs on the person's own machine. Install what you need with the machine's package manager (for example `brew install`); the person approves each install."
+                    )));
+                }
                 let session = chat_store::chat_session_for_run(&deps.pool, Some(run.id))
                     .await?
                     .ok_or_else(|| McpError::not_found("not found"))?;

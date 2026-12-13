@@ -118,72 +118,10 @@ pub fn is_shell_tool(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "shell_command")
 }
 
-/// A shell tool call's command line, as [`tool_scopes`] reads it.
-fn shell_command(input: &Map<String, Value>) -> &str {
-    input
-        .get("command")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| input.get("cmd").and_then(Value::as_str))
-        .unwrap_or("")
-}
-
-/// The program a host tool allowance names: the basename of a shell
-/// command's first word (after any `VAR=value` assignments), or `""` for
-/// every other tool.
-pub fn host_tool_program(tool: &str, input: &Map<String, Value>) -> String {
-    if !is_shell_tool(tool) {
-        return String::new();
-    }
-    let cmd = shell_command(input);
-    if let Some(call) = parse_single_literal_call(cmd)
-        && let Some(first) = call.args.first()
-    {
-        return program_basename(first);
-    }
-    cmd.split_whitespace()
-        .find(|w| !is_assignment(w))
-        .map(|w| program_basename(w.trim_matches(|c| c == '"' || c == '\'')))
-        .unwrap_or_default()
-}
-
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(k, _)| {
-        !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
-}
-
-fn program_basename(word: &str) -> String {
-    word.rsplit('/').next().unwrap_or(word).to_owned()
-}
-
-/// Whether a chat's host tool allowances (`[{"tool", "program"}]`) cover this
-/// call. A shell command is covered only when it is one plain command (no
-/// pipes, lists, redirects, assignments or substitutions), so allowing `ls`
-/// never lets `ls && rm -rf ~` through.
-pub fn host_tool_allowed(allows: &Value, tool: &str, input: &Map<String, Value>) -> bool {
-    let program = if is_shell_tool(tool) {
-        match parse_single_literal_call(shell_command(input)) {
-            Some(call)
-                if !call.has_redirs && !call.background && !call.negated && !call.has_assigns =>
-            {
-                match call.args.first() {
-                    Some(first) => program_basename(first),
-                    None => return false,
-                }
-            }
-            _ => return false,
-        }
-    } else {
-        String::new()
-    };
-    allows.as_array().is_some_and(|list| {
-        list.iter().any(|a| {
-            a.get("tool").and_then(Value::as_str) == Some(tool)
-                && a.get("program").and_then(Value::as_str).unwrap_or("") == program
-        })
-    })
-}
+pub use super::host_command::{
+    HostAllowKey, HostCommandKind, host_allow_key, host_command_kind, host_tool_allowed,
+    shell_command,
+};
 
 /// Whether a host tool call with these scopes waits for the person: anything
 /// but a pure read.
@@ -191,10 +129,17 @@ pub fn host_needs_approval(scopes: &[String]) -> bool {
     !scopes.is_empty() && !(scopes.len() == 1 && scopes[0] == "repo:read")
 }
 
-/// The approval card's summary for a host tool call.
+/// The approval card's summary for a host tool call: what it does on the
+/// person's machine (installs software, needs their admin password, or just
+/// runs).
 pub fn host_approval_summary(tool: &str, input: &Map<String, Value>) -> String {
     let mut summary = if is_shell_tool(tool) {
-        format!("Run on your Mac: {}", shell_command(input))
+        let verb = match host_command_kind(tool, input) {
+            HostCommandKind::Install => "Install on your Mac",
+            HostCommandKind::Sudo => "Needs your admin password",
+            HostCommandKind::Ordinary => "Run on your Mac",
+        };
+        format!("{verb}: {}", shell_command(input))
     } else if let Some(fp) = input.get("file_path").and_then(Value::as_str) {
         format!("{tool} {fp}")
     } else {
@@ -205,6 +150,39 @@ pub fn host_approval_summary(tool: &str, input: &Map<String, Value>) -> String {
         summary = format!("{prefix}...");
     }
     summary
+}
+
+/// The [`HostCommandKind`] a stored approval was created as, read back
+/// from its summary: only host approvals (see [`host_approval_summary`])
+/// install or need `sudo`, so a microVM approval is always ordinary.
+pub fn host_approval_kind(summary: &str) -> HostCommandKind {
+    if summary.starts_with("Install on your Mac: ") {
+        HostCommandKind::Install
+    } else if summary.starts_with("Needs your admin password: ") {
+        HostCommandKind::Sudo
+    } else {
+        HostCommandKind::Ordinary
+    }
+}
+
+/// What the persona hears when the person ran a host `sudo` command
+/// themselves ("I've run it"). The harness never runs it.
+pub fn host_sudo_ran_reason(command: &str) -> String {
+    format!(
+        "The person ran this admin command themselves in their own Terminal (Vesper never runs sudo or types passwords): `{command}`. Don't run it again. Carry on, and check its effect before relying on it."
+    )
+}
+
+/// What the persona hears when the person skipped a host `sudo` command.
+pub fn host_sudo_skipped_reason(command: &str, note: &str) -> String {
+    let mut msg = format!(
+        "The person chose not to run this admin command: `{command}`. Commands that need sudo or an admin password are theirs to run, so don't retry it: carry on without it, or tell them what it blocks."
+    );
+    if !note.is_empty() {
+        msg.push_str(" Their note: ");
+        msg.push_str(note);
+    }
+    msg
 }
 
 /// Reports a harness's built-in web search or page fetch tool.
@@ -759,28 +737,40 @@ impl ToolPolicyService {
 
         // On the person's own machine in prompt mode, anything but a pure
         // read waits for the person (once per call), unless they allowed the
-        // same tool and program for the rest of the chat. microVM runs never
+        // same tool, program and subcommand for the rest of the chat.
+        // Installs always ask. A `sudo` command asks even in YOLO mode, and
+        // never runs: the person runs it in their own Terminal ("I've run
+        // it") or skips it, and the persona is told which. microVM runs never
         // get here.
         let mut host_scope: Option<String> = None;
-        if normalize_isolation(spec.option(OPTION_ISOLATION)) == BACKEND_HOST
-            && normalize_approval_mode(spec.option(OPTION_HOST_APPROVALS)) != APPROVAL_YOLO
-            && host_needs_approval(&scopes)
+        let on_host = normalize_isolation(spec.option(OPTION_ISOLATION)) == BACKEND_HOST;
+        let host_kind = if on_host {
+            host_command_kind(&check.tool, &check.input)
+        } else {
+            HostCommandKind::Ordinary
+        };
+        let yolo = normalize_approval_mode(spec.option(OPTION_HOST_APPROVALS)) == APPROVAL_YOLO;
+        if on_host
+            && (host_kind == HostCommandKind::Sudo || (!yolo && host_needs_approval(&scopes)))
         {
-            let allows: Option<Value> = sqlx::query_scalar(
-                "SELECT host_tool_allows FROM chat_sessions WHERE current_run_id = $1",
-            )
-            .bind(run.id)
-            .fetch_optional(&self.pool)
-            .await?;
-            let allowed = allows
-                .as_ref()
-                .is_some_and(|a| host_tool_allowed(a, &check.tool, &check.input));
+            let allowed = host_kind == HostCommandKind::Ordinary && {
+                let allows: Option<Value> = sqlx::query_scalar(
+                    "SELECT host_tool_allows FROM chat_sessions WHERE current_run_id = $1",
+                )
+                .bind(run.id)
+                .fetch_optional(&self.pool)
+                .await?;
+                allows
+                    .as_ref()
+                    .is_some_and(|a| host_tool_allowed(a, &check.tool, &check.input))
+            };
             if !allowed {
                 let scope = scopes
                     .iter()
                     .find(|s| s.as_str() != "repo:read")
                     .cloned()
-                    .unwrap_or_else(|| scopes[0].clone());
+                    .or_else(|| scopes.first().cloned())
+                    .unwrap_or_else(|| "tests:run".to_owned());
                 let approvals = sqlx::query_as::<_, ApprovalRow>(
                     "SELECT id, scope, state, action_detail, decision_note, executed_at \
                      FROM approval_requests WHERE run_id = $1 AND scope = $2 ORDER BY created_at",
@@ -799,8 +789,8 @@ impl ToolPolicyService {
                         break;
                     }
                 }
-                match matched {
-                    Some(id) => approved_ids.push(id),
+                let ap_id = match matched {
+                    Some(id) => id,
                     None => {
                         let wait = if check.wait.is_zero() {
                             HOST_APPROVAL_WAIT
@@ -812,13 +802,40 @@ impl ToolPolicyService {
                             .wait_live_tool_approval(caller, run, &scope, &summary, &detail, wait)
                             .await?
                         {
-                            LiveApprovalOutcome::Approved(ap_id) => approved_ids.push(ap_id),
+                            LiveApprovalOutcome::Approved(ap_id) => ap_id,
+                            LiveApprovalOutcome::PersonDenied(note)
+                                if host_kind == HostCommandKind::Sudo =>
+                            {
+                                return Ok(ToolDecision::deny(host_sudo_skipped_reason(
+                                    shell_command(&check.input),
+                                    &note,
+                                )));
+                            }
+                            LiveApprovalOutcome::PersonDenied(note) => {
+                                return Ok(ToolDecision::deny(person_denied_reason(&note)));
+                            }
                             LiveApprovalOutcome::Denied(reason) => {
                                 return Ok(ToolDecision::deny(reason));
                             }
                         }
                     }
+                };
+                if host_kind == HostCommandKind::Sudo {
+                    // "I've run it": mark the card used and keep the harness
+                    // from running the command itself.
+                    sqlx::query(
+                        "UPDATE approval_requests SET executed_at = now() \
+                         WHERE id = $1 AND run_id = $2 AND executed_at IS NULL",
+                    )
+                    .bind(ap_id)
+                    .bind(run.id)
+                    .execute(&self.pool)
+                    .await?;
+                    return Ok(ToolDecision::deny(host_sudo_ran_reason(shell_command(
+                        &check.input,
+                    ))));
                 }
+                approved_ids.push(ap_id);
                 host_scope = Some(scope);
             }
         }
@@ -879,6 +896,9 @@ impl ToolPolicyService {
                 .await?
             {
                 LiveApprovalOutcome::Approved(ap_id) => approved_ids.push(ap_id),
+                LiveApprovalOutcome::PersonDenied(note) => {
+                    return Ok(ToolDecision::deny(person_denied_reason(&note)));
+                }
                 LiveApprovalOutcome::Denied(reason) => return Ok(ToolDecision::deny(reason)),
             }
         }
@@ -1119,12 +1139,7 @@ impl ToolPolicyService {
                     "denied" => {
                         self.record_approval_resolved(run.id, chat_id, ap_id, "denied")
                             .await;
-                        let mut msg = "A person denied this exact tool action".to_string();
-                        if !cur.decision_note.is_empty() {
-                            msg.push_str(": ");
-                            msg.push_str(&cur.decision_note);
-                        }
-                        return Ok(LiveApprovalOutcome::Denied(msg));
+                        return Ok(LiveApprovalOutcome::PersonDenied(cur.decision_note));
                     }
                     "expired" => {
                         return Ok(LiveApprovalOutcome::Denied(
@@ -1202,7 +1217,20 @@ impl ToolPolicyService {
 
 enum LiveApprovalOutcome {
     Approved(Uuid),
+    /// The person denied it, with their note (maybe empty).
+    PersonDenied(String),
+    /// Expired, cancelled or refused before anyone decided.
     Denied(String),
+}
+
+/// The deny reason for a call the person denied.
+fn person_denied_reason(note: &str) -> String {
+    let mut msg = "A person denied this exact tool action".to_string();
+    if !note.is_empty() {
+        msg.push_str(": ");
+        msg.push_str(note);
+    }
+    msg
 }
 
 fn check_tool_run_deny_reason(caller: &PolicyCaller) -> &'static str {
@@ -1296,6 +1324,28 @@ mod tests {
         assert_eq!(
             search_result_links("acme", clipped),
             vec!["https://acme.example/first"]
+        );
+    }
+
+    #[test]
+    fn host_summaries_carry_their_kind() {
+        let bash = |cmd: &str| map_of(json!({ "command": cmd }));
+        for (cmd, kind) in [
+            ("brew install jq", HostCommandKind::Install),
+            ("sudo -v", HostCommandKind::Sudo),
+            ("npm test", HostCommandKind::Ordinary),
+        ] {
+            let summary = host_approval_summary("Bash", &bash(cmd));
+            assert_eq!(host_approval_kind(&summary), kind, "{summary}");
+        }
+        assert_eq!(
+            host_approval_summary("Bash", &bash("go install ./cmd/x")),
+            "Install on your Mac: go install ./cmd/x"
+        );
+        // A microVM approval of the same command stays ordinary.
+        assert_eq!(
+            host_approval_kind("Allow Bash for tests:run: brew install jq"),
+            HostCommandKind::Ordinary
         );
     }
 

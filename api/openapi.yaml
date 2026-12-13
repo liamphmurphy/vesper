@@ -872,7 +872,7 @@ paths:
               type: object
               properties:
                 note: { type: string, maxLength: 2000 }
-                allow_in_chat: { type: boolean, description: "With approve, on a host chat's tool approval: also allow the same tool and program for the rest of the chat" }
+                allow_in_chat: { type: boolean, description: "With approve, on a host chat's tool approval: also allow calls with the same tool, program and subcommand (the approval's allow_in_chat_label) for the rest of the chat. Ignored for installs, sudo and chained commands, which always ask. For a sudo approval, approve means the person ran the command in their own Terminal and deny means they skipped it; the harness never runs it." }
       responses:
         "200":
           description: Decided
@@ -8589,6 +8589,8 @@ components:
           type: object
           additionalProperties: true
         action_preview: { type: string, description: "What will run, e.g. the SQL, for brokered scopes" }
+        command_kind: { type: string, enum: [install, sudo], description: "A tool call's kind on the person's machine: install (software that stays after the chat) or sudo (needs their admin password, so they run it themselves); absent for anything else" }
+        allow_in_chat_label: { type: string, description: "What allow_in_chat would cover, e.g. \"npm test\"; absent when the call can't be allowed for the chat (installs, sudo, chained commands) or isn't a tool call" }
         risk_summary: { type: string }
         state: { type: string, enum: [pending, approved, denied, expired] }
         brokered: { type: boolean }
@@ -11674,7 +11676,7 @@ components:
         online: { type: boolean, description: "Connected recently and accepting work" }
     ChatExecution:
       type: object
-      required: [backend, space_default, locked, approval_mode, waiting_for_host, host_run_ids, host_nodes]
+      required: [backend, space_default, locked, approval_mode, waiting_for_host, host_run_ids, host_nodes, host_tool_allows]
       properties:
         backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the next turn started by the person's message runs" }
         override: { $ref: "#/components/schemas/ExecutionBackend", description: "The chat's own choice; absent: it follows the space default" }
@@ -11687,12 +11689,23 @@ components:
         waiting_since: { type: string, format: date-time }
         host_run_ids: { type: array, items: { type: string, format: uuid }, description: "This chat's segments that ran on host; assistant messages with these run ids get a HOST badge" }
         host_nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" }, description: "Enrolled host runner nodes in the workspace" }
+        host_tool_allows: { type: array, items: { $ref: "#/components/schemas/HostToolAllow" }, description: "What the person allowed for the rest of this chat on host, oldest first. Installs, sudo and chained commands always ask, so they're never here." }
+    HostToolAllow:
+      type: object
+      required: [tool, program, subcommand, label]
+      properties:
+        tool: { type: string, description: "The harness tool, e.g. Bash or Edit" }
+        program: { type: string, description: "A shell command's program basename; empty for other tools" }
+        subcommand: { type: string, description: "The program's first argument when it's a plain word (test in npm test); empty covers calls with none" }
+        label: { type: string, description: "What the allowance list shows, e.g. \"npm test\"; remove_host_tool_allows names entries by it" }
     ChatExecutionUpdate:
       type: object
       properties:
         backend: { type: string, enum: [microvm, host, default], description: "default follows the space default. 409 host in a locked space." }
         host_node_id: { type: string, description: "A host runner node id, or empty for the space's machine" }
         approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
+        remove_host_tool_allows: { type: array, items: { type: string }, description: "Labels of allow-in-this-chat entries to remove" }
+        clear_host_tool_allows: { type: boolean, description: "Remove every allow-in-this-chat entry" }
     ExecutionBackendProposal:
       type: object
       required: [id, chat_id, backend, reason, approval_mode, state, created_at]

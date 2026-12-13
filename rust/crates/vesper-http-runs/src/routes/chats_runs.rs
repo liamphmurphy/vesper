@@ -35,6 +35,7 @@ use vesper_runner::personas::service::{
     DEFAULT_COLOR as DEFAULT_PERSONA_COLOR, Owner, Service as PersonaService,
 };
 use vesper_runner::personas::store::Persona;
+use vesper_runner::policy::tool::{host_allow_key, host_approval_kind};
 use vesper_runner::runs::attachments::{
     CHAT_ATTACHMENT_ZIP_TYPE, chat_attachment_key, chat_attachment_name, chat_upload_type,
     check_chat_attachment_quota,
@@ -841,6 +842,15 @@ struct ApprovalDto {
     action_detail: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     action_preview: Option<String>,
+    /// A tool call's kind on the person's machine: `install` (stays after
+    /// the chat) or `sudo` (the person runs it themselves); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_kind: Option<&'static str>,
+    /// What "allow in this chat" would cover (`npm test`); absent when the
+    /// call can't be allowed for the chat (installs, `sudo`, chained
+    /// commands) or isn't a tool call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_in_chat_label: Option<String>,
     risk_summary: String,
     state: String,
     brokered: bool,
@@ -2188,6 +2198,7 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
     } else {
         None
     };
+    let (command_kind, allow_in_chat_label) = tool_call_host_labels(&ap.action_summary, &detail);
     let agent = dir
         .agents
         .get(&ap.agent_id)
@@ -2208,6 +2219,8 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
         action_summary: ap.action_summary.clone(),
         action_detail: detail,
         action_preview,
+        command_kind,
+        allow_in_chat_label,
         risk_summary: ap.risk_summary.clone(),
         state: ap.state.clone(),
         brokered: false,
@@ -2221,6 +2234,28 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
         result: ap.result.clone(),
         created_at: ap.created_at,
     }
+}
+
+/// A tool-call approval's [`ApprovalDto::command_kind`] (host approvals
+/// only, as created) and [`ApprovalDto::allow_in_chat_label`].
+fn tool_call_host_labels(summary: &str, detail: &Value) -> (Option<&'static str>, Option<String>) {
+    let Some(tool) = detail
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+    else {
+        return (None, None);
+    };
+    let input = detail
+        .get("tool_input")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let kind = host_approval_kind(summary).as_str();
+    (
+        (!kind.is_empty()).then_some(kind),
+        host_allow_key(tool, &input).map(|k| k.label()),
+    )
 }
 
 async fn readable_run(pool: &PgPool, user: &User, id: Uuid) -> Result<Run, ApiError> {

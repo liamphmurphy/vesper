@@ -1,5 +1,6 @@
 //! Shell AST scope classification and tool-policy evaluation.
 
+pub mod host_command;
 pub mod shell;
 pub mod tool;
 

@@ -24,7 +24,8 @@ public enum ChatExecutionDisplay {
     static func input(_ exec: API.ChatExecution) -> CcChatExecInput {
         CcChatExecInput(backendHost: exec.backend == .host, hasOverride: exec.override != nil,
                         spaceDefaultHost: exec.spaceDefault == .host, locked: exec.locked,
-                        hostNodeName: exec.hostNode.map { $0.name })
+                        hostNodeName: exec.hostNode.map { $0.name },
+                        hostAllowLabels: exec.hostToolAllows.map { $0.label })
     }
 
     /// The header pill for where the next turn runs.
@@ -37,5 +38,35 @@ public enum ChatExecutionDisplay {
     /// Whether a message's run ran on host (gets the HOST badge).
     public static func isHostRun(runId: String?, hostRunIds: [String]) -> Bool {
         ccChatExecIsHostRun(runId: runId, hostRunIds: hostRunIds)
+    }
+
+    // MARK: Host approval cards (install / sudo / ordinary)
+
+    public typealias CommandKind = CcHostCommandKind
+    public typealias ApprovalCard = CcHostApprovalCard
+    public typealias ResolvedRow = CcHostResolvedRow
+
+    public static func commandKind(of approval: API.Approval) -> CommandKind {
+        ccHostCommandKind(raw: approval.commandKind?.rawValue)
+    }
+
+    /// The shell command a shell-tool approval will run (nil for other tools).
+    public static func shellCommand(of approval: API.Approval) -> String? {
+        guard let data = try? JSONEncoder().encode(approval.actionDetail),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return ccHostApprovalShellCommand(actionDetailJson: json)
+    }
+
+    public static func approvalCard(for approval: API.Approval) -> ApprovalCard {
+        ccHostApprovalCard(kind: commandKind(of: approval), persona: approval.agent.name,
+                           allowLabel: approval.allowInChatLabel)
+    }
+
+    /// The compact row for a resolved install/sudo approval; nil keeps the standard card.
+    public static func resolvedRow(for approval: API.Approval) -> ResolvedRow? {
+        ccHostApprovalResolvedRow(
+            kind: commandKind(of: approval), state: approval.state.rawValue,
+            persona: approval.agent.name,
+            command: shellCommand(of: approval) ?? approval.actionSummary)
     }
 }

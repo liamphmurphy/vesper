@@ -137,10 +137,6 @@ fn host_tool_allowances_match_one_plain_command() {
     assert!(host_tool_allowed(&allows, "Write", &Map::new()));
     assert!(!host_tool_allowed(&allows, "Edit", &Map::new()));
     assert_eq!(
-        crate::policy::tool::host_tool_program("Bash", &input("FOO=1 /bin/ls -la | wc")),
-        "ls"
-    );
-    assert_eq!(
         crate::runs::approvals::add_host_tool_allow(
             &allows,
             json!({"tool": "Bash", "program": "spctl"})
@@ -480,6 +476,7 @@ async fn person_controls_backend_and_space_lock() {
                 backend: Some("host".into()),
                 host_node_id: Some("studio".into()),
                 approval_mode: None,
+                ..ChatExecutionUpdate::default()
             },
         )
         .await
@@ -1061,7 +1058,10 @@ async fn host_tool_policy_asks_the_person() {
     assert_eq!(d.decision, "allow", "{}", d.reason);
     assert_eq!(approver.await.unwrap(), "Run on your Mac: spctl --status");
     let allows = e.get(chat.id).await.host_tool_allows;
-    assert_eq!(allows, json!([{"tool": "Bash", "program": "spctl"}]));
+    assert_eq!(
+        allows,
+        json!([{"tool": "Bash", "program": "spctl", "subcommand": ""}])
+    );
     // Allowed now without asking (a zero wait would otherwise block for
     // the host approval wait).
     let d = policy
@@ -1129,4 +1129,211 @@ async fn host_tool_policy_asks_the_person() {
         .await
         .unwrap();
     assert_eq!(asked, 0);
+}
+
+/// Decides the run's next pending approval and returns its summary.
+fn decide_next(
+    e: &Env,
+    run_id: Uuid,
+    approve: bool,
+    note: &'static str,
+    allow_in_chat: bool,
+) -> tokio::task::JoinHandle<String> {
+    let svc = e.svc.clone();
+    let (ws, user, pool) = (e.ws, e.user, e.pool().clone());
+    tokio::spawn(async move {
+        loop {
+            let id: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, action_summary FROM approval_requests WHERE run_id = $1 AND state = 'pending' LIMIT 1",
+            )
+            .bind(run_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if let Some((id, summary)) = id {
+                svc.decide(ws, user, id, approve, note, allow_in_chat)
+                    .await
+                    .unwrap();
+                return summary;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+}
+
+#[tokio::test]
+async fn host_installs_and_sudo_always_ask() {
+    let Some(e) = env().await else { return };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(e.ws)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, None).await;
+    let chat = e.chat(Some(sp.id), "set up jq").await;
+    let run_id = e.running(chat.id).await;
+    let run = q::get_run(e.pool(), run_id, e.ws).await.unwrap().unwrap();
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run.agent_id,
+        run_id: Some(run_id),
+    };
+    let policy =
+        ToolPolicyService::new(e.pool().clone()).with_poll_interval(Duration::from_millis(20));
+    let bash = |cmd: &str, wait_ms: u64| ToolCheck {
+        tool: "Bash".into(),
+        input: json!({ "command": cmd })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        wait: Duration::from_millis(wait_ms),
+    };
+
+    // "Allow in this chat" keys on program + subcommand.
+    let approver = decide_next(&e, run_id, true, "", true);
+    let d = policy
+        .check_tool(&caller, &bash("npm test -- --watch=false", 5_000))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    assert_eq!(
+        approver.await.unwrap(),
+        "Run on your Mac: npm test -- --watch=false"
+    );
+    let d = policy
+        .check_tool(&caller, &bash("npm test", 0))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    let d = policy
+        .check_tool(&caller, &bash("npm run build", 50))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny", "npm test doesn't cover npm run");
+
+    // An install asks once and is never allowed for the chat, even when the
+    // decision asks for it.
+    let approver = decide_next(&e, run_id, true, "", true);
+    let d = policy
+        .check_tool(&caller, &bash("brew install jq", 5_000))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    assert_eq!(
+        approver.await.unwrap(),
+        "Install on your Mac: brew install jq"
+    );
+    let allows = e.get(chat.id).await.host_tool_allows;
+    assert_eq!(
+        allows,
+        json!([{"tool": "Bash", "program": "npm", "subcommand": "test"}])
+    );
+    let d = policy
+        .check_tool(&caller, &bash("brew install jq", 50))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny", "a second install asks again");
+
+    // YOLO: installs run, sudo still asks and never runs.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                approval_mode: Some("yolo".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    let d = policy
+        .check_tool(&caller, &bash("pnpm add -g turbo", 0))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow");
+    let rosetta = "sudo softwareupdate --install-rosetta --agree-to-license";
+    let approver = decide_next(&e, run_id, true, "", true);
+    let d = policy
+        .check_tool(&caller, &bash(rosetta, 5_000))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny", "the harness never runs sudo");
+    assert!(
+        d.reason.contains("ran this admin command themselves"),
+        "{}",
+        d.reason
+    );
+    assert_eq!(
+        approver.await.unwrap(),
+        format!("Needs your admin password: {rosetta}")
+    );
+    let approver = decide_next(&e, run_id, false, "not now", false);
+    let d = policy
+        .check_tool(&caller, &bash("cd /tmp && sudo make install", 5_000))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny");
+    assert!(d.reason.contains("chose not to run"), "{}", d.reason);
+    assert!(d.reason.contains("not now"), "{}", d.reason);
+    approver.await.unwrap();
+    let allows = e.get(chat.id).await.host_tool_allows;
+    assert_eq!(allows.as_array().map(Vec::len), Some(1), "{allows}");
+
+    // The person removes an allowance.
+    let view = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                remove_host_tool_allows: Some(vec!["npm test".into()]),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(view.host_tool_allows.is_empty());
+    assert_eq!(e.get(chat.id).await.host_tool_allows, json!([]));
+}
+
+#[test]
+fn host_turns_hide_vesper_package_tools() {
+    use crate::runs::chat_tools::{HOST_HIDDEN_CHAT_TOOLS, chat_tools_for};
+    let mut spec = vesper_harness::agentdef::Resolved::default();
+    let vm = chat_tools_for(&spec);
+    for t in HOST_HIDDEN_CHAT_TOOLS {
+        assert!(vm.iter().any(|n| n == t), "{t} on microVM");
+    }
+    spec.harness_options
+        .insert(crate::execution::OPTION_ISOLATION.into(), "host".into());
+    let host = chat_tools_for(&spec);
+    for t in HOST_HIDDEN_CHAT_TOOLS {
+        assert!(!host.iter().any(|n| n == t), "{t} on host");
+    }
+    assert!(host.iter().any(|n| n == "propose_execution_backend"));
+}
+
+#[test]
+fn allowance_views_and_removal() {
+    let allows = json!([
+        {"tool": "Bash", "program": "git", "subcommand": "status"},
+        {"tool": "Bash", "program": "make"},
+        {"tool": "Edit", "program": ""}
+    ]);
+    let labels: Vec<String> = HostToolAllowView::list(&allows)
+        .into_iter()
+        .map(|v| v.label)
+        .collect();
+    assert_eq!(labels, ["git status", "make", "Edit"]);
+    assert_eq!(
+        remove_host_tool_allows(&allows, &["make".into()], false),
+        json!([
+            {"tool": "Bash", "program": "git", "subcommand": "status"},
+            {"tool": "Edit", "program": ""}
+        ])
+    );
+    assert_eq!(remove_host_tool_allows(&allows, &[], true), json!([]));
 }

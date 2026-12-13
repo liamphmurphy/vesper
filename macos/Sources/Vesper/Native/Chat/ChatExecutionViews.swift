@@ -134,6 +134,25 @@ struct ChatExecutionHeaderPill: View {
                 }
                 .pickerStyle(.inline)
             }
+            if state.showsAllows {
+                Divider()
+                Menu(state.allowsTitle) {
+                    ForEach(state.allows, id: \.label) { row in
+                        Button(row.removeTitle) { apply(.init(removeHostToolAllows: [row.label])) }
+                    }
+                    if state.allows.isEmpty {
+                        Text("Nothing allowed yet").foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    ForEach(state.allowNotes, id: \.self) { note in
+                        Text(note)
+                    }
+                    if state.showsRemoveAll {
+                        Divider()
+                        Button(state.removeAllTitle, role: .destructive) { apply(.init(clearHostToolAllows: true)) }
+                    }
+                }
+            }
             if state.showsUseSpaceDefault {
                 Button(state.useSpaceDefaultTitle) { apply(.init(backend: .default)) }
             }

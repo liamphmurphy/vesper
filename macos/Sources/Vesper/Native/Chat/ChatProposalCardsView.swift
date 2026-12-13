@@ -111,52 +111,145 @@ struct ChatToolApprovalCardView: View {
     var body: some View {
         if let hostExecution, approval.state == .pending {
             hostCard(hostExecution)
+        } else if let row = ChatExecutionDisplay.resolvedRow(for: approval) {
+            resolvedRow(row)
         } else {
             standardCard
         }
     }
 
+    private func resolvedRow(_ row: ChatExecutionDisplay.ResolvedRow) -> some View {
+        let p = theme.palette
+        return HStack(spacing: 8) {
+            if let badge = row.badge { badgeCapsule(badge) }
+            Text(row.lead)
+                .font(.system(size: theme.pointSize(.small), weight: .medium))
+                .foregroundStyle(p.text)
+            Text(row.command)
+                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                .foregroundStyle(p.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Text(row.trailing)
+                .font(.system(size: theme.pointSize(.micro)))
+                .foregroundStyle(p.tertiaryText)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+    }
+
+    private func badgeCapsule(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .bold))
+            .tracking(0.4)
+            .foregroundStyle(HostTone.text(theme))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(HostTone.fill(theme), in: Capsule())
+            .overlay(Capsule().stroke(HostTone.stroke(theme), lineWidth: 1))
+    }
+
     private func hostCard(_ exec: API.ChatExecution) -> some View {
         let p = theme.palette
+        let card = ChatExecutionDisplay.approvalCard(for: approval)
+        let command = ChatExecutionDisplay.shellCommand(of: approval)
+        let shown = command ?? approval.actionSummary
+        let title = card.kind == .ordinary
+            ? ChatExecutionDisplay.liveApprovalTitle(persona: approval.agent.name, node: exec.hostNode)
+            : card.title
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
                     Circle().fill(HostTone.fill(theme))
                     Circle().stroke(HostTone.stroke(theme))
-                    Image(systemName: "laptopcomputer")
+                    Image(systemName: card.kind == .sudo ? "lock.fill" : "laptopcomputer")
                         .font(.system(size: 13))
                         .foregroundStyle(HostTone.text(theme))
                 }
                 .frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ChatExecutionDisplay.liveApprovalTitle(persona: approval.agent.name, node: exec.hostNode))
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                    if !approval.riskSummary.isEmpty {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                            .foregroundStyle(p.text)
+                        if let badge = card.badge { badgeCapsule(badge) }
+                    }
+                    if let subtitle = card.subtitle {
+                        Text(subtitle)
+                            .font(.system(size: theme.pointSize(.small)))
+                            .foregroundStyle(p.secondaryText)
+                    } else if card.kind == .ordinary, !approval.riskSummary.isEmpty {
                         Text(approval.riskSummary)
                             .font(.system(size: theme.pointSize(.small)))
                             .foregroundStyle(p.secondaryText)
                     }
                 }
             }
-            Text(approval.actionPreview.flatMap { $0.isEmpty ? nil : $0 } ?? approval.actionSummary)
-                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
-                .foregroundStyle(p.text)
-                .padding(8)
+            if card.kind == .sudo, let body = card.noteBody {
+                Text(body)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.secondaryText)
+            }
+            HStack(alignment: .top, spacing: 8) {
+                Text(command.map { "$ \($0)" } ?? shown)
+                    .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                if card.kind == .sudo {
+                    Button(card.copyTitle) { copyToPasteboard(shown) }
+                        .buttonStyle(.vesper(.outline))
+                        .controlSize(.small)
+                }
+            }
+            .padding(8)
+            .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(HostTone.stroke(theme).opacity(0.6)))
+            if card.kind == .install, let noteTitle = card.noteTitle {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(noteTitle)
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    if let body = card.noteBody {
+                        Text(body).font(.system(size: theme.pointSize(.small)))
+                    }
+                }
+                .foregroundStyle(HostTone.text(theme))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.background, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(HostTone.stroke(theme).opacity(0.6)))
-                .textSelection(.enabled)
+                .padding(8)
+                .background(HostTone.fill(theme), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(HostTone.stroke(theme)))
+            }
             HStack(spacing: 8) {
-                Button("Deny") { decide(.deny) }
+                Button(card.denyTitle) { decide(.deny) }
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
-                Button("Allow once") { decide(.approve) }
-                    .buttonStyle(.vesper(.outline))
+                if let terminal = card.openTerminalTitle {
+                    Button(terminal) { copyToPasteboard(shown); openTerminal() }
+                        .buttonStyle(.vesper(.outline))
+                        .disabled(busy)
+                }
+                Button(card.allowOnceTitle) { decide(.approve) }
+                    .buttonStyle(.vesper(card.kind == .ordinary ? .outline : .primary))
                     .disabled(busy)
-                Button("Allow in this chat") { decide(.approve, allowInChat: true) }
-                    .buttonStyle(.vesper(.primary))
-                    .disabled(busy)
+                if let allow = card.allowInChatTitle {
+                    Button(allow) { decide(.approve, allowInChat: true) }
+                        .buttonStyle(.vesper(.primary))
+                        .disabled(busy)
+                }
+            }
+            if let hint = card.allowInChatHint {
+                Text(hint)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            if let footer = card.footer {
+                Text(footer)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
             }
             Text("Waiting for your approval…")
                 .font(.system(size: theme.pointSize(.micro)))
@@ -171,6 +264,18 @@ struct ChatToolApprovalCardView: View {
         .background(HostTone.fill(theme).opacity(theme.mode == .dark ? 0.5 : 0.45), in: RoundedRectangle(cornerRadius: 10))
         .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(HostTone.stroke(theme)))
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Opens Terminal.app; the person pastes the command and then decides on the card.
+    private func openTerminal() {
+        NSWorkspace.shared.openApplication(
+            at: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+            configuration: NSWorkspace.OpenConfiguration())
     }
 
     private var standardCard: some View {

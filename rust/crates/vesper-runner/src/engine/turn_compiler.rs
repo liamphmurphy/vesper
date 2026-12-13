@@ -31,9 +31,7 @@ use super::runner_lifecycle::short_id;
 use super::vm_deps::load_chat_vm_deps;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
-use crate::execution::{
-    APPROVAL_PROMPT, HOST_APPROVAL_HOOK_SECS, run_host_approval_mode, run_host_node, run_isolation,
-};
+use crate::execution::{HOST_APPROVAL_HOOK_SECS, run_host_node, run_isolation};
 use crate::localmodel::locality::{
     LocalModelLocality, discover_mesh_local_models, is_private_tailnet_url,
     validate_local_only_privacy_target, validate_local_only_provider,
@@ -446,14 +444,13 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
 }
 
 /// A turn's isolation and approval wait from its run's resolved spec: a
-/// host turn in prompt mode lets its tool hook wait
-/// [`HOST_APPROVAL_HOOK_SECS`] for the person; everything else is microVM
-/// with no wait.
+/// host turn lets its tool hook wait [`HOST_APPROVAL_HOOK_SECS`] for the
+/// person, in YOLO mode too (a `sudo` command still asks there, and the
+/// mode can change mid-turn); a microVM turn has no wait.
 #[must_use]
 pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
     let iso = run_isolation(resolved_spec);
-    let wait = if iso == ISOLATION_HOST && run_host_approval_mode(resolved_spec) == APPROVAL_PROMPT
-    {
+    let wait = if iso == ISOLATION_HOST {
         HOST_APPROVAL_HOOK_SECS
     } else {
         0
@@ -476,7 +473,7 @@ pub fn execution_note(
             .filter(|n| !n.trim().is_empty())
             .unwrap_or("the person's machine");
         format!(
-            "This turn runs directly on {name}, the person's own machine, not in a VM: you can reach their files and apps, so be careful. Docker, services and Nix aren't set up here. In prompt mode, tool calls that change things wait for the person's approval. When you no longer need host access, call `propose_execution_backend` with backend `microvm` (it applies without approval)."
+            "This turn runs directly on {name}, the person's own machine, not in a VM: you can reach their files and apps, so be careful. In prompt mode, tool calls that change things wait for the person's approval.\n\nVesper's package tools (`request_packages`, `list_installed_packages`) don't apply here. If you need a tool that isn't installed, install it with this machine's own package manager (for example `brew install`, `npm i -g`, `pnpm add -g`, `pip install`, `cargo install`, `go install`): in prompt mode the person approves each install, and it stays on their machine after the chat, so install only what the task needs and say why. Commands that need `sudo` or an admin password are the person's to run: Vesper never runs them or types passwords. When you try one, the person gets a card to run it in their own Terminal, and you're told whether they ran or skipped it. Don't work around that.\n\nWhen you no longer need host access, call `propose_execution_backend` with backend `microvm` (it applies without approval)."
         )
     } else if locked {
         "This chat's Space never allows host access; don't propose switching.".to_owned()
@@ -485,7 +482,7 @@ pub fn execution_note(
     } else {
         let name = host_names.join(" or ");
         format!(
-            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain but has no Docker, services or Nix. If the task truly needs that, call the Vesper MCP tool `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn. Never claim you switched: the person approves it on a card."
+            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain; there it installs tools with the machine's own package manager, each install approved by the person. If the task truly needs that, call the Vesper MCP tool `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn. Never claim you switched: the person approves it on a card."
         )
     };
     format!("\n\n## Where you run\n\n{body}\n")
@@ -1673,7 +1670,8 @@ mod execution_tests {
             turn_execution(
                 &json!({"harness_options": {"isolation": "host", "host_approval_mode": "yolo"}})
             ),
-            ("host".to_owned(), 0)
+            ("host".to_owned(), HOST_APPROVAL_HOOK_SECS),
+            "YOLO still waits: sudo asks there"
         );
     }
 
@@ -1693,5 +1691,9 @@ mod execution_tests {
         let host = execution_note("host", false, &[], Some("Studio"));
         assert!(host.contains("runs directly on Studio, the person's own machine"));
         assert!(host.contains("backend `microvm` (it applies without approval)"));
+        assert!(host.contains("machine's own package manager"));
+        assert!(host.contains("`pnpm add -g`") && host.contains("`go install`"));
+        assert!(host.contains("Vesper never runs them or types passwords"));
+        assert!(!host.contains("Nix aren't set up"));
     }
 }
