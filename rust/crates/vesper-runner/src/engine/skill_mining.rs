@@ -735,7 +735,7 @@ pub async fn enqueue_friction_skill_mining_for(
     };
     // Never mine temporary chats, Eval Lab turns, or ephemeral read-only asides.
     if chat.temporary
-        || is_eval_spec(&spec)
+        || is_eval_spec(spec)
         || (chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
     {
         return;
