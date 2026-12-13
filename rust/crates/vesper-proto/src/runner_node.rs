@@ -112,6 +112,11 @@ pub enum RunnerTurnEvent {
     },
 }
 
+/// The `state` of the lifecycle run event a node sends for each main turn,
+/// carrying its stage timings. The control plane adds `queue_wait_ms` when it
+/// stores the event.
+pub const TURN_TIMING_STATE: &str = "turn_timing";
+
 /// Current wire protocol version spoken between control plane and compute nodes.
 pub const RUNNER_NODE_PROTOCOL_VERSION: u32 = 1;
 

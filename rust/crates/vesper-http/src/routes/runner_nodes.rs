@@ -15,7 +15,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_db::identity::User;
@@ -1324,29 +1324,71 @@ async fn persist_turn_run_events(
     turn_id: &str,
     items: &[vesper_proto::runner_node::TurnEventItem],
 ) {
-    let (types, payloads): (Vec<String>, Vec<String>) = items
+    let mut events: Vec<(String, Value)> = items
         .iter()
         .filter_map(|item| match &item.event {
             RunnerTurnEvent::RunEvent {
                 event_type,
                 payload,
-            } if !event_type.trim().is_empty() => Some((event_type.clone(), payload.to_string())),
+            } if !event_type.trim().is_empty() => Some((event_type.clone(), payload.clone())),
             _ => None,
         })
-        .unzip();
-    if types.is_empty() {
+        .collect();
+    if events.is_empty() {
         return;
     }
-    let mut run_uuid = Uuid::parse_str(run_id).ok();
-    if run_uuid.is_none()
-        && let Ok(tid) = Uuid::parse_str(turn_id)
-        && let Ok(Some(turn)) = qrunner::get_turn(pool, tid).await
+    // The turn's row is only read when something needs it: a batch carrying
+    // the turn's timing (which gains its queue wait), or a node that sent no
+    // run id. Every other batch stays one insert.
+    let run_uuid = Uuid::parse_str(run_id).ok();
+    let has_timing = events.iter().any(|(_, payload)| is_turn_timing(payload));
+    let turn = if has_timing || run_uuid.is_none() {
+        match Uuid::parse_str(turn_id) {
+            Ok(tid) => qrunner::get_turn(pool, tid).await.ok().flatten(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let Some(rid) = run_uuid.or_else(|| turn.as_ref().map(|t| t.run_id)) else {
+        return;
+    };
+    if let Some(turn) = &turn
+        && let Some(claimed) = turn.process_started_at
     {
-        run_uuid = Some(turn.run_id);
+        let queue_wait_ms = (claimed - turn.started_at).num_milliseconds().max(0);
+        for (_, payload) in &mut events {
+            add_queue_wait(payload, queue_wait_ms);
+        }
     }
-    let Some(rid) = run_uuid else { return };
+    let (types, payloads): (Vec<String>, Vec<String>) = events
+        .into_iter()
+        .map(|(event_type, payload)| (event_type, payload.to_string()))
+        .unzip();
     if let Err(err) = qruns::add_run_events(pool, rid, &types, &payloads).await {
         tracing::warn!(run = %rid, %err, "store turn run events");
+    }
+}
+
+fn is_turn_timing(payload: &Value) -> bool {
+    payload.get("state").and_then(Value::as_str)
+        == Some(vesper_proto::runner_node::TURN_TIMING_STATE)
+}
+
+/// Completes a node's `turn_timing` event with what only the control plane
+/// knows: how long the turn waited between being created and a node claiming
+/// it. `total_ms` is then the whole send-to-end time, as the retired
+/// in-process runner reported it. Any other event is left alone.
+fn add_queue_wait(payload: &mut Value, queue_wait_ms: i64) {
+    if !is_turn_timing(payload) {
+        return;
+    }
+    let Some(fields) = payload.as_object_mut() else {
+        return;
+    };
+    fields.insert("queue_wait_ms".into(), json!(queue_wait_ms));
+    if let Some(node_total_ms) = fields.get("node_total_ms").and_then(Value::as_i64) {
+        fields.insert("total_ms".into(), json!(queue_wait_ms + node_total_ms));
     }
 }
 
@@ -2112,6 +2154,39 @@ async fn close_ws(
             reason: reason.into(),
         })))
         .await
+}
+
+#[cfg(test)]
+mod queue_wait_tests {
+    use super::*;
+
+    #[test]
+    fn turn_timing_gains_queue_wait_and_a_total() {
+        let mut payload = json!({"state": "turn_timing", "node_total_ms": 3000, "setup_ms": 900});
+        add_queue_wait(&mut payload, 8300);
+        assert_eq!(payload["queue_wait_ms"], 8300);
+        assert_eq!(payload["total_ms"], 11_300);
+        assert_eq!(payload["setup_ms"], 900, "the node's stages are kept");
+    }
+
+    #[test]
+    fn a_timing_without_a_node_total_still_gets_queue_wait() {
+        let mut payload = json!({"state": "turn_timing"});
+        add_queue_wait(&mut payload, 50);
+        assert_eq!(payload["queue_wait_ms"], 50);
+        assert!(payload.get("total_ms").is_none());
+    }
+
+    #[test]
+    fn other_events_are_left_alone() {
+        let mut payload = json!({"state": "workspace_ready", "node_total_ms": 1});
+        let before = payload.clone();
+        add_queue_wait(&mut payload, 50);
+        assert_eq!(payload, before);
+        let mut not_an_object = json!("turn_timing");
+        add_queue_wait(&mut not_an_object, 50);
+        assert_eq!(not_an_object, json!("turn_timing"));
+    }
 }
 
 #[cfg(test)]

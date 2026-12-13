@@ -36,6 +36,7 @@ use crate::git::{
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
     resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
 };
+use crate::timing::TurnTimer;
 
 /// Default bucket used for best-effort turn transcript CAS uploads.
 const DEFAULT_TRANSCRIPT_BUCKET: &str = "run-logs";
@@ -197,6 +198,8 @@ struct HarnessProcessInput<'a> {
     cancel: &'a CancellationToken,
     /// Set for a subagent job: its own spec, its policy-only token and id.
     subagent: Option<SubagentHarness<'a>>,
+    /// Stage timing, for a main turn's `turn_timing` event.
+    timer: Option<&'a mut TurnTimer>,
 }
 
 /// How a subagent job's harness differs from a main turn's.
@@ -309,6 +312,7 @@ impl ProcessTurnExecutor {
             custom_command_override,
             cancel,
             subagent,
+            mut timer,
         } = input;
         let cache_dir = self.cache_dir();
         let scratch_root = self.scratch_root();
@@ -470,7 +474,13 @@ impl ProcessTurnExecutor {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        if let Some(t) = timer.as_deref_mut() {
+            t.spawn_started();
+        }
         let mut child = cmd.spawn()?;
+        if let Some(t) = timer.as_deref_mut() {
+            t.harness_started();
+        }
         let mut child_stdin = child.stdin.take();
         let stdout = child
             .stdout
@@ -545,12 +555,20 @@ impl ProcessTurnExecutor {
                                         let _ = event_tx.send(stored);
                                     }
                                     if let Some(mapped) = map_harness_event(&ev) {
+                                        if matches!(mapped, RunnerTurnEvent::TextDelta { .. })
+                                            && let Some(t) = timer.as_deref_mut()
+                                        {
+                                            t.first_text();
+                                        }
                                         let _ = event_tx.send(mapped);
                                     }
                                 }
                             } else if let Ok(ev) = serde_json::from_str::<RunnerTurnEvent>(&line) {
                                 match &ev {
                                     RunnerTurnEvent::TextDelta { delta } => {
+                                        if let Some(t) = timer.as_deref_mut() {
+                                            t.first_text();
+                                        }
                                         raw_final_text.push_str(delta);
                                     }
                                     RunnerTurnEvent::Usage { usage } => {
@@ -564,6 +582,9 @@ impl ProcessTurnExecutor {
                                     raw_final_text.push('\n');
                                 }
                                 raw_final_text.push_str(&line);
+                                if let Some(t) = timer.as_deref_mut() {
+                                    t.first_text();
+                                }
                                 let _ = event_tx.send(RunnerTurnEvent::TextDelta {
                                     delta: line,
                                 });
@@ -843,6 +864,7 @@ impl ProcessTurnExecutor {
                         resolved: resolved_spec.as_ref(),
                         policy_token: policy_token.as_deref(),
                     }),
+                    timer: None,
                 },
                 &mut steer_rx,
                 &raw_event_tx,
@@ -1716,6 +1738,7 @@ impl TurnExecutor for ProcessTurnExecutor {
                 return Err(NodeError::Cancelled);
             }
 
+            let mut timer = TurnTimer::start();
             let workspace_dir = self.workspace_dir_for_run(&ctx.spec.run_id)?;
             fs::create_dir_all(&workspace_dir).await?;
 
@@ -1780,6 +1803,7 @@ impl TurnExecutor for ProcessTurnExecutor {
                 state: "workspace_ready".to_string(),
                 detail: Some(workspace_dir.to_string_lossy().into_owned()),
             });
+            timer.workspace_ready();
 
             let run_res = self
                 .run_harness_process(
@@ -1791,11 +1815,15 @@ impl TurnExecutor for ProcessTurnExecutor {
                         custom_command_override: None,
                         cancel: &ctx.cancel,
                         subagent: None,
+                        timer: Some(&mut timer),
                     },
                     &mut ctx.steer_rx,
                     &ctx.event_tx,
                 )
                 .await;
+            if run_res.is_ok() {
+                let _ = ctx.event_tx.send(timer.run_event(&ctx.spec));
+            }
 
             let (mut settlement, mut transcript_bytes) = match run_res {
                 Ok(pair) => pair,
