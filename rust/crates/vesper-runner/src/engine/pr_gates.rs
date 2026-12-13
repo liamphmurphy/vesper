@@ -3474,12 +3474,7 @@ impl CmdRun<'_> {
                 go_path_clean(&format!("{work_dir}/{}", cmd.dir))
             };
         }
-        let mut script = "set -eu\n".to_string();
-        if !work_dir.is_empty() && work_dir != "." {
-            script.push_str(&format!("cd {}\n", shell_quote(&work_dir)));
-        }
-        script.push_str(&cmd.run);
-        script.push('\n');
+        let script = crate::prgates::changed_only::gate_script(&work_dir, &cmd.run, shell_quote);
 
         let tracker = Arc::new(LiveCommandTracker::new(self.env.clone()));
         self.push_live(i, &tracker, cmd_start, true).await;

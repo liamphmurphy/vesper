@@ -11335,6 +11335,9 @@ components:
         run: { type: string }
         when_changed: { type: array, items: { type: string } }
         timeout_seconds: { type: integer }
+        hermetic:
+          type: boolean
+          description: "false when the result depends on the changed files (e.g. vesper_changed changed-only commands), so it is never reused from the tree-hash result cache. Omitted means true."
     PRGateCommandSet:
       type: object
       properties:
