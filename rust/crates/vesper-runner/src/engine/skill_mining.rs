@@ -437,10 +437,9 @@ impl Runner {
                 .session_invocation(&ws, &h_turn)
                 .map_err(AppError::internal)?;
             let section = format!("{sys_prompt}\n");
-            let (placed, _) = instruction_files(&spec.harness, section.as_bytes());
             let mut files: HashMap<String, Vec<u8>> = HashMap::new();
             files.extend(inv.files);
-            files.extend(placed);
+            instruction_files(&spec.harness, section.as_bytes()).merge_into(&mut files);
             env.extend(inv.env);
 
             let mut argv = turn_wrapper();

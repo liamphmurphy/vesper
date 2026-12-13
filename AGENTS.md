@@ -75,6 +75,47 @@ which runs turns on its in-process loopback Node Link runner, blobs in
 it. The dev database for `make dev` is `make dev-infra` (a local Postgres 17
 from the app's bundle).
 
+## The turn spine (Node Link)
+
+Every chat turn, in `vesper app` and `vesper serve` alike, takes one path:
+
+1. The chat API (`runs::Service`, `vesper-runner-runs`) queues a `run_turns` row.
+2. The node dispatcher in `AppWorkers` (`rust/bins/vesper/src/workers.rs`)
+   claims it through `store::node_scheduler`, compiles a `PreparedTurnSpec`
+   (`TurnCompiler`, `vesper-runner`) and sends `AssignTurn` over Node Link.
+3. A `NodeLinkClient` (`rust/crates/vesper-node/src/link.rs`) runs it on a
+   `TurnExecutor`: `MicroVmNodeTurnExecutor` (`rust/bins/vesper/src/subcommands.rs`)
+   for `vesper app`, `ProcessTurnExecutor` (`vesper-node`) for `vesper serve`'s
+   loopback runner, enrolled `vesper runner` nodes and `vesper-tui --local`.
+4. Events stream back as `TurnEvents` and the settlement is stored by
+   `persist_turn_completion` (`rust/crates/vesper-http-runs/src/routes/runner_nodes.rs`).
+
+Rules for changing it:
+
+- **One copy of each step.** Output handling shared by the executors lives in
+  `vesper_node::turn_common`: read harness stdout through `HarnessOutputPump`
+  (it redacts each line once, before anything is streamed, stored or uploaded),
+  build the redactor with `TurnRedactor::builder()`, and use its
+  `harness_usage`, `settled_session_id`, `upload_transcript` and `GitAuthor`.
+  Don't re-implement them in an executor.
+- **State transitions live in the store.** Every `UPDATE` that sets a run's
+  `state` or a turn's `status` is a function in
+  `rust/crates/vesper-runner-base/src/store/` (`runner`, `runs`, `chat`,
+  `node_scheduler`). `xtask check-run-transitions` (in `make lint-rust`) fails
+  on one anywhere else.
+- **Run the Golden Spine test** after touching anything above:
+  `cargo nextest run --manifest-path rust/Cargo.toml -p vesper golden_spine`
+  (needs `TEST_DATABASE_URL`, about a second). It drives real turns through the
+  router, the dispatcher and the loopback node with `fake-harness`
+  (`rust/bins/vesper/src/golden_spine_tests.rs`). When you fix a spine bug, add
+  an assertion there that fails without the fix.
+- **Cutovers keep every side effect.** When a change replaces or deletes a path
+  (an executor, a runner loop, a worker), list what the old path did as a side
+  effect (leases cleared, git excludes written, env vars set, secrets redacted,
+  sweeps run, events emitted) and show where the new path does each, in the PR
+  body. The missed ones are how the Node Link cutover regressed: a lease left
+  on finished turns, rule files no longer excluded, the host sweeps no longer run.
+
 ## Rust client core (`rust/vesper-client`)
 
 Portable client logic lives in the Rust crate `rust/vesper-client`

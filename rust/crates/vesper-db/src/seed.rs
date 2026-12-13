@@ -36,7 +36,7 @@ where
     }
     if opts.demo {
         return Err(Error::Seed(
-            "the demo workspace (SEED=true) isn't in the Rust server yet: demo seed data arrives with Phase 2; unset SEED or use the Go server".to_owned(),
+            "the demo workspace (SEED=true) isn't in the Rust server yet: demo seed data arrives with Phase 2; unset SEED".to_owned(),
         ));
     }
     let name = if opts.user_name.is_empty() {

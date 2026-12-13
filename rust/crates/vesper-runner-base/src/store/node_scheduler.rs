@@ -837,6 +837,235 @@ pub async fn release_node_turn_slot(pool: &PgPool, node_id: &str) -> sqlx::Resul
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Node Link turn transitions
+//
+// Every change to a run's `state` or a turn's `status` lives in this store
+// (`xtask check-run-transitions` fails on one anywhere else), so a fix to a
+// transition, like clearing a finished turn's lease, can't miss a copy.
+// ---------------------------------------------------------------------------
+
+/// Marks a queued run running on `node_id`. Returns false when the run was
+/// not queued anymore (another dispatcher promoted it).
+pub async fn promote_queued_run_to_node<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    run_id: Uuid,
+    node_id: &str,
+) -> sqlx::Result<bool> {
+    let promoted: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE runs \
+         SET state = 'running', runner_id = $2, assigned_node_id = $2, updated_at = now() \
+         WHERE id = $1 AND state = 'queued' \
+         RETURNING id",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(promoted.is_some())
+}
+
+/// Claims a run's next pending turn for a chat pinned to a node, unless one
+/// of its turns is already running.
+pub async fn claim_next_pinned_turn<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    run_id: Uuid,
+    execution_token: Uuid,
+    execution_expires_at: DateTime<Utc>,
+) -> sqlx::Result<Option<RunTurn>> {
+    sqlx::query_as(
+        "UPDATE run_turns \
+         SET status = 'running', \
+             process_started_at = now(), \
+             execution_token = $2, \
+             execution_expires_at = $3, \
+             leased_node_id = NULL, node_lease_id = NULL \
+         WHERE id = ( \
+             SELECT t.id FROM run_turns t \
+             WHERE t.run_id = $1 \
+               AND t.status = 'pending' \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM run_turns b \
+                   WHERE b.run_id = t.run_id AND b.status = 'running' \
+               ) \
+             ORDER BY t.seq ASC \
+             FOR UPDATE SKIP LOCKED \
+             LIMIT 1 \
+         ) \
+         RETURNING id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, \
+                   status, process_started_at, log_key, usage, effort, effort_level, \
+                   effort_reasons, execution_token, execution_expires_at, spoken",
+    )
+    .bind(run_id)
+    .bind(execution_token)
+    .bind(execution_expires_at)
+    .fetch_optional(db)
+    .await
+}
+
+/// Puts a claimed turn that could not be dispatched back to pending. Its
+/// persisted lease (if any) is left alone.
+pub async fn requeue_claimed_turn<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    turn_id: Uuid,
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE run_turns \
+         SET status = 'pending', process_started_at = NULL, \
+             execution_token = NULL, execution_expires_at = NULL \
+         WHERE id = $1 AND status = 'running'",
+    )
+    .bind(turn_id)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
+/// Records a lease a node accepted: the turn row gets the node, the lease id
+/// and a fresh execution claim, and the run is marked running on the node.
+/// Returns false when the turn is not running anymore or not this run's in
+/// `workspace_id` (the lease is void).
+pub async fn accept_node_lease(pool: &PgPool, lease: &AcceptedLease<'_>) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE run_turns t \
+         SET leased_node_id = $3, node_lease_id = $4, execution_expires_at = $5 \
+         FROM runs r \
+         WHERE t.id = $1 AND t.run_id = $2 AND t.status = 'running' \
+           AND r.id = t.run_id AND r.workspace_id = $6",
+    )
+    .bind(lease.turn_id)
+    .bind(lease.run_id)
+    .bind(lease.node_id)
+    .bind(lease.lease_id)
+    .bind(lease.execution_expires_at)
+    .bind(lease.workspace_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE runs \
+         SET assigned_node_id = $2, \
+             runner_id = CASE WHEN state IN ('queued', 'starting') THEN $2 ELSE runner_id END, \
+             state = CASE WHEN state IN ('queued', 'starting') THEN 'running' ELSE state END, \
+             updated_at = now() \
+         WHERE id = $1 AND workspace_id = $3",
+    )
+    .bind(lease.run_id)
+    .bind(lease.node_id)
+    .bind(lease.workspace_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// A lease a node accepted, for [`accept_node_lease`].
+#[derive(Debug, Clone, Copy)]
+pub struct AcceptedLease<'a> {
+    pub turn_id: Uuid,
+    pub run_id: Uuid,
+    pub workspace_id: Uuid,
+    pub node_id: &'a str,
+    pub lease_id: &'a str,
+    pub execution_expires_at: DateTime<Utc>,
+}
+
+/// Which running turns a Node Link requeue may put back to pending. Each
+/// clears the execution claim and the persisted lease.
+#[derive(Debug, Clone, Copy)]
+pub enum NodeTurnRequeue<'a> {
+    /// The node no longer holds the lease: requeue unless the row is
+    /// persisted as leased to another node.
+    Orphaned { node_id: &'a str },
+    /// The node never accepted the lease (it isn't on the row).
+    Unaccepted { node_id: &'a str, lease_id: &'a str },
+    /// The node rejected the turn as retryable.
+    Rejected,
+}
+
+/// Requeues one running turn of a lease that ended without settling.
+pub async fn requeue_node_turn<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    turn_id: Uuid,
+    why: NodeTurnRequeue<'_>,
+) -> sqlx::Result<u64> {
+    let done = match why {
+        NodeTurnRequeue::Orphaned { node_id } => {
+            sqlx::query(
+                "UPDATE run_turns \
+                 SET status = 'pending', process_started_at = NULL, \
+                     execution_token = NULL, execution_expires_at = NULL, \
+                     leased_node_id = NULL, node_lease_id = NULL \
+                 WHERE id = $1 AND status = 'running' \
+                   AND (leased_node_id IS NULL OR leased_node_id = $2)",
+            )
+            .bind(turn_id)
+            .bind(node_id)
+            .execute(db)
+            .await?
+        }
+        NodeTurnRequeue::Unaccepted { node_id, lease_id } => {
+            sqlx::query(
+                "UPDATE run_turns \
+                 SET status = 'pending', process_started_at = NULL, \
+                     execution_token = NULL, execution_expires_at = NULL, \
+                     leased_node_id = NULL, node_lease_id = NULL \
+                 WHERE id = $1 AND status = 'running' \
+                   AND node_lease_id IS DISTINCT FROM $2 \
+                   AND (leased_node_id IS NULL OR leased_node_id = $3)",
+            )
+            .bind(turn_id)
+            .bind(lease_id)
+            .bind(node_id)
+            .execute(db)
+            .await?
+        }
+        NodeTurnRequeue::Rejected => {
+            sqlx::query(
+                "UPDATE run_turns \
+                 SET status = 'pending', process_started_at = NULL, \
+                     execution_token = NULL, execution_expires_at = NULL, \
+                     leased_node_id = NULL, node_lease_id = NULL \
+                 WHERE id = $1 AND status = 'running'",
+            )
+            .bind(turn_id)
+            .execute(db)
+            .await?
+        }
+    };
+    Ok(done.rows_affected())
+}
+
+/// Requeues running turns persisted as leased to `node_id` in `workspace_id`
+/// except `keep` (the turns it reported on reconnect), skipping paused runs.
+pub async fn requeue_unreported_node_turns<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    node_id: &str,
+    workspace_id: Uuid,
+    keep: &[Uuid],
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE run_turns t \
+         SET status = 'pending', process_started_at = NULL, \
+             execution_token = NULL, execution_expires_at = NULL, \
+             leased_node_id = NULL, node_lease_id = NULL \
+         FROM runs r \
+         WHERE t.leased_node_id = $1 AND t.status = 'running' \
+           AND t.id <> ALL($2::uuid[]) \
+           AND r.id = t.run_id AND r.workspace_id = $3 AND r.state <> 'paused'",
+    )
+    .bind(node_id)
+    .bind(keep)
+    .bind(workspace_id)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

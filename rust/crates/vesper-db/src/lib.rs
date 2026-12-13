@@ -27,9 +27,8 @@ pub use migrate::{latest_version, migrate, migrate_to, version};
 pub use pool::open;
 pub use readonly::READ_ONLY_ROLE;
 
-/// A Postgres `tsvector` column: selected with
-/// the rest of a row by sqlc's expanded column lists, but never read, so its
-/// value is discarded on decode.
+/// A Postgres `tsvector` column: selected with the rest of a row (`SELECT *`
+/// or a full column list) but never read, so its value is discarded on decode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TsVector;
 

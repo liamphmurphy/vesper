@@ -89,6 +89,9 @@ pub const OP_READ_FILE: &str = "read_file";
 pub const OP_WALK_DIR: &str = "walk_dir";
 pub const OP_UNLINK_PATHS: &str = "unlink_paths";
 pub const OP_SYNC_AND_DROP_CACHES: &str = "sync_drop_caches";
+/// Discards the free blocks of the writable disks (`FITRIM`) so a sparse
+/// host image can shrink. Guests that predate it answer "unknown op".
+pub const OP_TRIM_FILESYSTEMS: &str = "trim_filesystems";
 pub const OP_START_DOCKERD: &str = "start_dockerd";
 pub const OP_OPEN_DOCKER_GUARD: &str = "open_docker_guard";
 pub const OP_CLOSE_DOCKER_GUARD: &str = "close_docker_guard";
@@ -241,6 +244,15 @@ pub struct DirEntry {
     pub size: i64,
     pub mode: u32,
     pub mod_time_unix_ns: i64,
+}
+
+/// The reply to [`OP_TRIM_FILESYSTEMS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrimFilesystemsResp {
+    /// Bytes the filesystems reported as discarded, summed over the disks
+    /// that support it.
+    pub trimmed_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

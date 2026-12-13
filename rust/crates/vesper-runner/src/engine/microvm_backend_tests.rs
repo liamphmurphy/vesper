@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::io::AsyncReadExt;
 use vesper_guest_proto::{
-    ExecExit, ExecReq, OP_EXEC_START, OP_SYNC_AND_DROP_CACHES, OP_UNLINK_PATHS, OP_WALK_DIR,
-    UnlinkPathsReq, WalkDirReq, WalkDirResp,
+    ExecExit, ExecReq, OP_EXEC_START, OP_SYNC_AND_DROP_CACHES, OP_TRIM_FILESYSTEMS,
+    OP_UNLINK_PATHS, OP_WALK_DIR, UnlinkPathsReq, WalkDirReq, WalkDirResp,
 };
 
 use super::*;
@@ -460,10 +460,15 @@ async fn balloon_and_warm_ttl() {
 #[tokio::test]
 async fn deferred_cache_drop() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let d2 = drops.clone();
+    // How many caches had been dropped when each disk trim arrived.
+    let trims = Arc::new(StdMutex::new(Vec::<usize>::new()));
+    let (d2, t2) = (drops.clone(), trims.clone());
     let drv = Arc::new(scripted_driver(move |op, _| {
         if op == OP_SYNC_AND_DROP_CACHES {
             d2.fetch_add(1, Ordering::SeqCst);
+        }
+        if op == OP_TRIM_FILESYSTEMS {
+            t2.lock().expect("trims").push(d2.load(Ordering::SeqCst));
         }
         GuestReply::ok()
     }));
@@ -489,6 +494,10 @@ async fn deferred_cache_drop() {
     tokio::time::sleep(Duration::from_millis(40)).await;
     run_true(&b, "r1").await;
     assert_eq!(drops.load(Ordering::SeqCst), 0, "dropped during follow-up");
+    assert!(
+        trims.lock().expect("trims").is_empty(),
+        "trimmed during follow-up"
+    );
 
     // After staying idle past the delay, cache drops and the balloon deflates.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -499,6 +508,8 @@ async fn deferred_cache_drop() {
     }
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(mvm.memory_target(), 160 << 20);
+    // The idle VM trimmed its disks once, after the cache drop.
+    assert_eq!(*trims.lock().expect("trims"), vec![1]);
     b.close().await.expect("close");
 }
 

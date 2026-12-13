@@ -295,7 +295,10 @@ fn chats_match_go() {
 
 #[test]
 fn agy_instruction_files_match_go() {
-    let (files, exclude) = instruction_files("antigravity", full_agy_chat().as_bytes());
+    let InstructionFiles {
+        files,
+        git_exclude: exclude,
+    } = instruction_files("antigravity", full_agy_chat().as_bytes());
     let mut got = String::new();
     for (k, v) in &files {
         got += &format!("== {k} ==\n{}", String::from_utf8_lossy(v));
@@ -311,7 +314,10 @@ fn agy_instruction_files_match_go() {
 fn instruction_files_split_for_agy() {
     let section = "# Vesper chat\n\nhello\n";
     for h in ["claude-code", "codex"] {
-        let (files, exclude) = instruction_files(h, section.as_bytes());
+        let InstructionFiles {
+            files,
+            git_exclude: exclude,
+        } = instruction_files(h, section.as_bytes());
         assert_eq!(files.len(), 1);
         assert_eq!(files[AGENTS_SECTION_PATH], section.as_bytes());
         assert!(exclude.is_empty());
@@ -326,7 +332,10 @@ fn instruction_files_split_for_agy() {
         );
     }
     big += &format!("\n## Wall\n\n{}\n", "é".repeat(12000));
-    let (files, exclude) = instruction_files("antigravity", big.as_bytes());
+    let InstructionFiles {
+        files,
+        git_exclude: exclude,
+    } = instruction_files("antigravity", big.as_bytes());
     assert_eq!(files[AGENTS_SECTION_PATH], AGY_RULES_POINTER.as_bytes());
     let mut joined = String::new();
     for i in 1..=AGY_RULE_SLOTS {
@@ -345,7 +354,7 @@ fn instruction_files_split_for_agy() {
     assert!(second[AGY_RULE_HEADER.len()..].starts_with("\n## "));
     // Past six slots the rest goes to the last one rather than being dropped.
     let huge = format!("\n## Part\n\n{}", "x".repeat(20000)).repeat(8);
-    let (files, _) = instruction_files("antigravity", huge.as_bytes());
+    let files = instruction_files("antigravity", huge.as_bytes()).files;
     let joined: String = (1..=AGY_RULE_SLOTS)
         .map(|i| {
             String::from_utf8(files[&format!(".agents/rules/vesper-{i:02}.md")].clone()).unwrap()
@@ -356,7 +365,7 @@ fn instruction_files_split_for_agy() {
     assert_eq!(joined, huge);
     assert!(files[".agents/rules/vesper-05.md"].len() <= 24000);
     // A short section still writes every slot, so no stale chunk survives.
-    let (files, _) = instruction_files("antigravity", section.as_bytes());
+    let files = instruction_files("antigravity", section.as_bytes()).files;
     assert_eq!(
         files[".agents/rules/vesper-01.md"],
         format!("{AGY_RULE_HEADER}{section}").as_bytes()
@@ -375,7 +384,7 @@ fn skills_prompt_stays_in_the_first_agy_rule() {
         ..Resolved::default()
     };
     let section = chat_agents_md_in_space(&s, &[], "", "", None, "", "", false);
-    let (files, _) = instruction_files("antigravity", section.as_bytes());
+    let files = instruction_files("antigravity", section.as_bytes()).files;
     let first = String::from_utf8_lossy(&files[".agents/rules/vesper-01.md"]).to_string();
     assert!(first.contains("## Creating skills") && first.contains("propose_skill"));
 }

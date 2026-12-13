@@ -192,6 +192,22 @@ pub async fn pending_turn<'e>(
     .await
 }
 
+/// Ends a turn still waiting for its host machine because the chat moves to
+/// a microVM (exit 143, like a cancel). Returns whether it was still pending.
+pub async fn end_pending_turn_for_backend_move<'e>(
+    db: impl PgExecutor<'e>,
+    turn_id: Uuid,
+) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE run_turns SET status = 'done', ended_at = now(), exit_code = 143 \
+         WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(turn_id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 /// Whether any of the run's turns finished (or started running).
 pub async fn run_has_executed<'e>(db: impl PgExecutor<'e>, run_id: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
