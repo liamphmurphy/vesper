@@ -535,6 +535,56 @@ fn subagent_swimlanes_worktree_and_conflicts() {
 // MARK: - Plans, Step Rails, Split-Phase Timing, Turn Windows
 
 #[test]
+fn card_status_follows_planning_step_once_thinking_resumes() {
+    let since = "2026-12-04T10:00:00Z";
+    let mut events = vec![
+        ev(
+            1,
+            "tool_call",
+            &at_s(2),
+            json!({"id": "c1", "tool": "Bash", "input": {"command": "git ls-files | grep stream_store"}}),
+        ),
+        ev(
+            2,
+            "tool_result",
+            &at_s(4),
+            json!({"id": "c1", "output": "ok"}),
+        ),
+    ];
+
+    // Inside the grace period with no thinking reported yet, the card still shows the tool.
+    let just_done = ta_fold_turn_activity(
+        events.clone(),
+        Some(since.into()),
+        None,
+        parse_rfc3339(&at_s(5)).unwrap(),
+    );
+    assert_ne!(just_done.status.kind, "next-step");
+    assert!(just_done.active_target.is_some());
+
+    // Thinking without a heading opens the "Planning the next step" row; the card must agree
+    // instead of naming the finished command.
+    events.push(ev(
+        3,
+        "lifecycle",
+        &at_s(5),
+        json!({"state": "activity", "phase": "thinking"}),
+    ));
+    let live = ta_fold_turn_activity(
+        events,
+        Some(since.into()),
+        None,
+        parse_rfc3339(&at_s(6)).unwrap(),
+    );
+    assert_eq!(
+        live.steps.last().map(|s| s.title.as_str()),
+        Some("Planning the next step")
+    );
+    assert_eq!(live.status.kind, "next-step");
+    assert_eq!(live.active_target, None);
+}
+
+#[test]
 fn split_phase_timing_plans_and_turn_windows() {
     let since = "2026-12-04T10:00:00Z";
     // 0s..5s thinking (5s), 5s..15s tool (10s), 15s..20s thinking (5s), 20s..25s writing reply (5s)

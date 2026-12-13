@@ -87,6 +87,28 @@ final class ChatWorkLogLogicTests: XCTestCase {
         XCTAssertEqual(notes[1].at, 30)
     }
 
+    func testChaptersGroupStepsUnderTheirNote() {
+        let entries = ChatWorkLogLogic.entries(
+            thoughts: [],
+            notes: [
+                ChatWorkLogNote(id: "n1", text: "Checking the branch", tag: nil, at: 10),
+                ChatWorkLogNote(id: "n2", text: "Now the tests", tag: nil, at: 20),
+            ],
+            steps: [step("a", at: 5), step("b", at: 10), step("c", at: 12), step("d", at: 20, state: .active)]
+        )
+        let grouped = ChatWorkLogLogic.chapters(entries)
+        XCTAssertEqual(grouped.chapters.map(\.id), ["chapter-start", "chapter-n1", "chapter-n2"])
+        XCTAssertNil(grouped.chapters[0].note)
+        XCTAssertEqual(grouped.chapters.map { ids($0.entries) }, [["step-a"], ["step-b", "step-c"], ["step-d"]])
+        XCTAssertEqual(grouped.chapters[1].stepCount, 2)
+        XCTAssertEqual(grouped.chapters[1].durationMs, 2_500)
+        XCTAssertEqual(grouped.chapters[2].state, .active)
+        XCTAssertNil(grouped.chapters[2].durationMs)
+
+        let flat = ChatWorkLogLogic.chapters(ChatWorkLogLogic.entries(thoughts: [], notes: [], steps: [step("a", at: 1)]))
+        XCTAssertTrue(flat.chapters.isEmpty)
+    }
+
     func testStoredNoteCarriesItsCreatedTime() {
         let note = ChatWorkLogLogic.storedNote(id: "m1", bodyMd: "New approach: read the logs", createdAt: "2026-11-29T01:00:00Z")
         XCTAssertEqual(note.tag, .approach)
