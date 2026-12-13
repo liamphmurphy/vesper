@@ -4,6 +4,7 @@
 pub mod desktop_viewer;
 pub mod dev_terminal;
 pub mod http_client;
+pub mod interactive_vm;
 pub mod run_files;
 pub(crate) mod util;
 pub mod vm_deps;

@@ -421,6 +421,12 @@ struct DesktopScreen: View {
                     }
                     quickLaunchCard
                 }
+
+                Divider()
+                    .padding(.vertical, 6)
+
+                // Interactive ISO-installed VMs run in-process on this Mac.
+                VirtualMachinesSection()
             }
             .padding(20)
         }
