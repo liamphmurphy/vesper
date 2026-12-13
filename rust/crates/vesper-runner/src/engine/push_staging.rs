@@ -212,6 +212,7 @@ fn push_bundle_script_with(
     if isolate {
         b.push_str(ISOLATED_GIT_CONFIG);
     }
+    b.push_str(HARDENED_GIT_ENV);
     b.push_str("helper='!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f'\n");
     b.push_str(&format!(
         "bundle=\"$PWD\"/{}\nb={}\nurl={}\n",
@@ -243,6 +244,7 @@ fn push_bundle_script_with(
     } else {
         b.push_str("if [ -n \"$wf_changed\" ]; then echo \"vesper: refusing to push unapproved .github/workflows/ changes to a GitHub branch before human review\" >&2; exit 6; fi\n");
     }
+    b.push_str(&login_file_check_script());
     b.push_str(&format!(
         "if [ -n \"$prereqs\" ]; then echo \"{BASE_MARKER}$(git log -1 --no-walk=sorted --format=%H $prereqs)\"; fi\n"
     ));
@@ -271,6 +273,31 @@ fn push_bundle_script_with(
     ));
     b
 }
+
+/// Exit code of a push script that refused to push a credential file.
+pub const LOGIN_FILE_PUSH_EXIT: i32 = 7;
+
+/// Refuses (exit [`LOGIN_FILE_PUSH_EXIT`], naming the path, never its content)
+/// when a commit the push carries adds or modifies a credential file at any
+/// depth ([`vesper_harness::login_files::is_login_file`]). It runs on the
+/// host, in the fresh bare repository: the commits checked are those after
+/// the bundle's prerequisites, which were just fetched from the remote
+/// itself, so nothing the agent controls (its refs, its git) decides what
+/// counts as already pushed. Without prerequisites the whole history is new
+/// and is checked. Merges are checked with a combined diff (`-c`), so a file
+/// an evil merge adds is caught. A failing `git log` stops the script.
+pub fn login_file_check_script() -> String {
+    let re = shell_quote(vesper_harness::login_files::LOGIN_FILE_ERE);
+    format!(
+        "if [ -n \"$prereqs\" ]; then login_names=$(git -c core.quotepath=off log -c --no-renames --diff-filter=d --name-only --format= refs/heads/stage --not $prereqs); else login_names=$(git -c core.quotepath=off log -c --no-renames --diff-filter=d --name-only --format= refs/heads/stage); fi\n\
+         login_hit=$(printf '%s\\n' \"$login_names\" | sed 's/\"$//' | {{ grep -aiE {re} || true; }} | head -n 1)\n\
+         if [ -n \"$login_hit\" ]; then echo \"vesper: refusing to push: a commit adds or modifies a harness login file ($login_hit); remove it from history\" >&2; exit {LOGIN_FILE_PUSH_EXIT}; fi\n"
+    )
+}
+
+/// Transports and program-running config a push script's git may not use
+/// (the repository's own config is fresh, but this holds even if not).
+pub const HARDENED_GIT_ENV: &str = "export GIT_ALLOW_PROTOCOL=https:ssh:file\ngit() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c core.askPass= -c push.recurseSubmodules=no -c submodule.recurse=false \"$@\"; }\n";
 
 /// Ignores the home volume's and the image's git config, which the persona
 /// can write on the microVM backend. The fake backend's is the runner host's

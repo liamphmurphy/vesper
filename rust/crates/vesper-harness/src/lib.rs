@@ -10,7 +10,7 @@ pub mod core; // harness contract, pricing, activity, plans, reply blocks, tool 
 pub mod gocompat; // exact-format helpers (quoting, durations, number encoding)
 pub mod instructions; // the generated AGENTS.md sections
 pub mod local; // local-model adapter and its agent loop
-pub mod login_files; // login files a turn writes at the checkout root, never committed
+pub mod login_files; // credential files (any depth) never committed, pushed or diffed
 pub mod policy; // native tool-policy and no-tools hooks
 pub mod registry; // harness name → adapter lookup
 pub mod session; // persistent sessions and the Spawner seam

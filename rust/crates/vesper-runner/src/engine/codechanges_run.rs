@@ -17,6 +17,7 @@ use regex::Regex;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use vesper_harness::core::TurnResult;
+use vesper_harness::login_files::is_login_file;
 
 use super::backend::ExecSpec;
 use super::codechanges::{
@@ -110,6 +111,18 @@ impl Runner {
             "diff.noprefix=false",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.sshCommand=ssh",
+            "-c",
+            "core.askPass=",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "submodule.recurse=false",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -260,6 +273,11 @@ impl Runner {
         };
         let mut changes =
             parse_code_changes(&ns.data, &String::from_utf8_lossy(&patch.data), patch.cut)?;
+        // Credential files never reach a review, even if the workspace-side
+        // script (agent-reachable) let one through.
+        changes.retain(|c| {
+            !is_login_file(&c.path) && !c.old_path.as_deref().is_some_and(is_login_file)
+        });
         let ls = res.get("ls_others");
         if ls.is_none_or(|r| r.code != 0) {
             let code = ls.map_or(0, |r| r.code);
@@ -270,6 +288,9 @@ impl Runner {
             let Some(name) = rec.key.strip_prefix("untracked\x00") else {
                 continue;
             };
+            if is_login_file(name) {
+                continue;
+            }
             if changes.len() >= CODE_CHANGE_MAX_FILES || seen >= CODE_CHANGE_MAX_FILES {
                 break;
             }
