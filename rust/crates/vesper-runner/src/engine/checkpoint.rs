@@ -20,6 +20,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
+use vesper_harness::login_files::HARNESS_LOGIN_FILES;
+
 use super::backend::{ExecSpec, shell_quote};
 use super::execution::{Ctx, cancellable, db};
 use super::hold::go_duration;
@@ -79,8 +81,40 @@ pub fn checkpoint_ref(key: &str, run_id: Uuid) -> String {
 }
 
 /// Sets `$commit` to the workspace's work as one commit: HEAD, or a commit of
-/// the working tree on top of it when anything is uncommitted.
-pub const CHECKPOINT_COMMIT: &str = r#"set -eu
+/// the working tree on top of it when anything is uncommitted. Harness login
+/// files are dropped from the scratch index, so a credential is never saved.
+pub fn checkpoint_commit_script() -> String {
+    let logins = HARNESS_LOGIN_FILES
+        .iter()
+        .map(|path| shell_quote(path))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // `reset` puts HEAD's entry back for a tracked login file, so the live
+    // (materialized) content is never recorded and nothing shows as deleted.
+    // Unpushed history that touched a login file is refused outright: the
+    // commits would carry the credential to the remote. The bare assignment
+    // makes a failing `rev-list` stop the script (`set -e`) rather than pass.
+    format!(
+        "{CHECKPOINT_COMMIT_HEAD}GIT_INDEX_FILE=\"$idx\" git reset -q HEAD -- {logins}\n\
+         login_history=$(git rev-list -1 HEAD --not --remotes -- {logins})\n\
+         if [ -n \"$login_history\" ]; then echo '{CHECKPOINT_LOGIN_IN_HISTORY}'; exit 0; fi\n\
+         {CHECKPOINT_COMMIT_TAIL}"
+    )
+}
+
+/// Printed (with exit 0, no commit) when a commit not yet on any remote
+/// touched a harness login file. Callers treat it as an error.
+pub const CHECKPOINT_LOGIN_IN_HISTORY: &str = "vesper-checkpoint-login-in-history";
+
+/// The error for [`CHECKPOINT_LOGIN_IN_HISTORY`].
+pub fn checkpoint_login_in_history_error() -> AppError {
+    AppError::internal(format!(
+        "checkpoint not pushed: unpushed commits contain a harness login file ({}); remove it from history",
+        HARNESS_LOGIN_FILES.join(", ")
+    ))
+}
+
+const CHECKPOINT_COMMIT_HEAD: &str = r#"set -eu
 [ -d .git ] || exit 0
 git remote get-url origin >/dev/null 2>&1 || exit 0
 git rev-parse -q --verify HEAD >/dev/null || exit 0
@@ -89,7 +123,9 @@ trap 'rm -f "$idx" "$idx.lock"' EXIT
 rm -f "$idx.lock"
 cp -p "$(git rev-parse --git-path index)" "$idx"
 GIT_INDEX_FILE="$idx" git add -A -- .
-tree=$(GIT_INDEX_FILE="$idx" git write-tree)
+"#;
+
+const CHECKPOINT_COMMIT_TAIL: &str = r#"tree=$(GIT_INDEX_FILE="$idx" git write-tree)
 commit=$(git rev-parse HEAD)
 uncommitted=0
 if [ "$tree" != "$(git rev-parse 'HEAD^{tree}')" ]; then
@@ -111,7 +147,7 @@ echo 'vesper-checkpoint-uncommitted '"$uncommitted"
 /// recovered from one survives another run. It prints nothing when there is
 /// nothing to save, and [`CHECKPOINT_PUSHED`] after a push.
 pub fn checkpoint_script(r#ref: &str) -> String {
-    let mut b = String::from(CHECKPOINT_COMMIT);
+    let mut b = checkpoint_commit_script();
     b.push_str(&format!(
         "if [ \"$commit\" = \"$(git rev-parse HEAD)\" ] && [ -z \"$(git rev-list -1 HEAD --not --exclude='origin/{LEGACY_CHECKPOINT_PREFIX}*' --remotes)\" ]; then exit 0; fi\n"
     ));
@@ -169,7 +205,10 @@ pub fn checkpoint_too_large_reason(limit: u64, largest: &str) -> String {
 /// Step 1 of a coding chat's checkpoint, run with no credential: the work as
 /// one commit, at [`CHAT_CHECKPOINT_REF`].
 pub fn chat_checkpoint_commit_script() -> String {
-    format!("{CHECKPOINT_COMMIT}git update-ref {CHAT_CHECKPOINT_REF} \"$commit\"\n")
+    format!(
+        "{}git update-ref {CHAT_CHECKPOINT_REF} \"$commit\"\n",
+        checkpoint_commit_script()
+    )
 }
 
 /// Lists what a chat left that no checkpoint can save: any file beyond
@@ -1008,6 +1047,9 @@ impl Runner {
             .await?;
         if commit_out.contains("vesper-checkpoint-absent") {
             return Ok(commit_out);
+        }
+        if commit_out.contains(CHECKPOINT_LOGIN_IN_HISTORY) {
+            return Err(checkpoint_login_in_history_error());
         }
         let bundle = format!("{PUSH_ROOT}/checkpoint-{}.bundle", run.id);
         let bare = format!("{PUSH_ROOT}/checkpoint-{}.git", run.id);

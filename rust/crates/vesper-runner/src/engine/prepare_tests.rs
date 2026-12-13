@@ -974,3 +974,15 @@ mod db {
         e.finish().await;
     }
 }
+
+// The login files `populate_harness_credentials_into` writes are the ones the
+// checkpoints refuse to save.
+#[test]
+fn harness_auth_paths_are_listed_as_login_files() {
+    for path in [CLAUDE_AUTH_PATH, CODEX_AUTH_PATH] {
+        assert!(
+            vesper_harness::login_files::HARNESS_LOGIN_FILES.contains(&path),
+            "{path}"
+        );
+    }
+}

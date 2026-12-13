@@ -45,9 +45,9 @@ use vesper_core::error::AppError;
 
 use super::backend::{Backend, shell_quote};
 use super::checkpoint::{
-    CHAT_CHECKPOINT_REF, CHECKPOINT_PUSHED, CHECKPOINT_REMOTE_HAS, CheckpointMeta,
-    chat_checkpoint_commit_script, checkpoint_too_large_reason, largest_unsaved_files_script,
-    parse_checkpoint_meta,
+    CHAT_CHECKPOINT_REF, CHECKPOINT_LOGIN_IN_HISTORY, CHECKPOINT_PUSHED, CHECKPOINT_REMOTE_HAS,
+    CheckpointMeta, chat_checkpoint_commit_script, checkpoint_login_in_history_error,
+    checkpoint_too_large_reason, largest_unsaved_files_script, parse_checkpoint_meta,
 };
 use super::code_review::{Commit, is_commit, parse_commit_list};
 use super::codechanges::{CodeChange, parse_code_changes};
@@ -2053,6 +2053,9 @@ impl Runner {
             .await?;
         if commit_out.contains("vesper-checkpoint-absent") {
             return Ok(commit_out);
+        }
+        if commit_out.contains(CHECKPOINT_LOGIN_IN_HISTORY) {
+            return Err(checkpoint_login_in_history_error());
         }
 
         let guest_bundle = format!("{PUSH_ROOT}/checkpoint-{run_id_str}.bundle");

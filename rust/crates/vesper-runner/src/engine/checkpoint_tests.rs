@@ -656,3 +656,127 @@ async fn checkpoint_live_chat_turn_pushes_checkpoint_and_records_work_branches()
     assert_eq!(repo.checkpoint_branch.as_deref(), Some(branch.as_str()));
     e.finish().await;
 }
+
+fn login_file_workspace(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let origin = root.join("origin.git");
+    let ws = root.join("ws");
+    git(root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            ws.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(ws.join("a.txt"), "one\n").unwrap();
+    git(&ws, &["add", "a.txt"]);
+    git(&ws, &["commit", "-q", "-m", "one"]);
+    git(&ws, &["push", "-q", "origin", "HEAD:main"]);
+    git(&ws, &["fetch", "-q"]);
+    for rel in [".claude/.credentials.json", ".codex/auth.json"] {
+        std::fs::create_dir_all(ws.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(ws.join(rel), "{\"token\":\"secret\"}").unwrap();
+    }
+    (origin, ws)
+}
+
+// A turn's login files sit in the checkout; the checkpoint saves the real
+// change and never them.
+#[test]
+fn checkpoint_script_never_saves_login_files() {
+    let root = tempfile::tempdir().unwrap();
+    let (origin, ws) = login_file_workspace(root.path());
+    std::fs::write(ws.join("a.txt"), "two\n").unwrap();
+    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
+
+    let out = sh(&ws, &checkpoint_script(&r#ref));
+    assert!(out.contains(CHECKPOINT_PUSHED), "{out}");
+    let meta = parse_checkpoint_meta(&out);
+    assert!(meta.has_uncommitted, "{meta:?}");
+    assert_eq!(
+        git(&origin, &["show", &format!("{}:a.txt", meta.commit_sha)]),
+        "two"
+    );
+    let tree = git(&origin, &["ls-tree", "-r", "--name-only", &meta.commit_sha]);
+    assert_eq!(tree, "a.txt", "{tree}");
+
+    let out = sh(&ws, &chat_checkpoint_commit_script());
+    let sha = parse_checkpoint_meta(&out).commit_sha;
+    let tree = git(&ws, &["ls-tree", "-r", "--name-only", &sha]);
+    assert_eq!(tree, "a.txt", "{tree}");
+}
+
+// A login file alone is no work to save.
+#[test]
+fn checkpoint_script_ignores_workspace_with_only_login_files() {
+    let root = tempfile::tempdir().unwrap();
+    let (origin, ws) = login_file_workspace(root.path());
+    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
+
+    let out = sh(&ws, &checkpoint_script(&r#ref));
+    assert!(!out.contains(CHECKPOINT_PUSHED), "{out}");
+    assert!(git(&origin, &["for-each-ref", &r#ref]).is_empty());
+
+    let out = sh(&ws, &chat_checkpoint_commit_script());
+    let meta = parse_checkpoint_meta(&out);
+    assert!(!meta.has_uncommitted, "{meta:?}");
+    assert_eq!(meta.commit_sha, git(&ws, &["rev-parse", "HEAD"]));
+}
+
+// An unpushed commit that added a login file: nothing is pushed or saved, and
+// the output carries the marker the callers turn into an error.
+#[test]
+fn checkpoint_scripts_refuse_login_file_in_unpushed_history() {
+    let root = tempfile::tempdir().unwrap();
+    let (origin, ws) = login_file_workspace(root.path());
+    git(&ws, &["add", "-f", ".claude/.credentials.json"]);
+    git(&ws, &["commit", "-q", "-m", "agent adds login"]);
+    std::fs::write(ws.join("a.txt"), "two\n").unwrap();
+    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
+
+    let out = sh(&ws, &checkpoint_script(&r#ref));
+    assert!(out.contains(CHECKPOINT_LOGIN_IN_HISTORY), "{out}");
+    assert!(!out.contains(CHECKPOINT_PUSHED), "{out}");
+    assert!(git(&origin, &["for-each-ref", &r#ref]).is_empty());
+
+    let out = sh(&ws, &chat_checkpoint_commit_script());
+    assert!(out.contains(CHECKPOINT_LOGIN_IN_HISTORY), "{out}");
+    assert!(git(&ws, &["for-each-ref", CHAT_CHECKPOINT_REF]).is_empty());
+    assert!(
+        checkpoint_login_in_history_error()
+            .to_string()
+            .contains(".claude/.credentials.json")
+    );
+}
+
+// A login file HEAD tracks keeps HEAD's content in the checkpoint even when
+// the worktree copy was overwritten, and the real change is saved.
+#[test]
+fn checkpoint_script_keeps_head_content_of_tracked_login_file() {
+    let root = tempfile::tempdir().unwrap();
+    let (_origin, ws) = login_file_workspace(root.path());
+    std::fs::write(ws.join(".codex/auth.json"), "head-content\n").unwrap();
+    git(&ws, &["add", "-f", ".codex/auth.json"]);
+    git(&ws, &["commit", "-q", "-m", "track auth"]);
+    git(&ws, &["push", "-q", "origin", "HEAD:main"]);
+    git(&ws, &["fetch", "-q"]);
+    std::fs::write(ws.join(".codex/auth.json"), "live-secret\n").unwrap();
+    std::fs::write(ws.join("a.txt"), "two\n").unwrap();
+
+    let out = sh(&ws, &chat_checkpoint_commit_script());
+    let meta = parse_checkpoint_meta(&out);
+    assert!(meta.has_uncommitted, "{meta:?}");
+    assert_eq!(
+        git(
+            &ws,
+            &["show", &format!("{}:.codex/auth.json", meta.commit_sha)]
+        ),
+        "head-content"
+    );
+    assert_eq!(
+        git(&ws, &["show", &format!("{}:a.txt", meta.commit_sha)]),
+        "two"
+    );
+}

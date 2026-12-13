@@ -30,6 +30,7 @@ use super::dependencies::{chat_dependency_setup_script, dependency_setup_script}
 use super::execution::{Ctx, db, one};
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
+use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH};
 use crate::agents::assistant::{
     ASSISTANT_FOLLOWUPS_SECTION, ASSISTANT_KNOWLEDGE_SECTION, ASSISTANT_RECOMMEND_SECTION,
     ASSISTANT_RICH_REPLIES_SECTION, ASSISTANT_WORKFLOW_SECTION,
@@ -1496,7 +1497,7 @@ pub(super) async fn populate_harness_credentials_into(
                 } else if parse_claude_auth(&secret).is_some() {
                     bundle
                         .files
-                        .insert(".claude/.credentials.json".to_owned(), secret.clone());
+                        .insert(CLAUDE_AUTH_PATH.to_owned(), secret.clone());
                     bundle.env.insert(CLAUDE_AUTH_ENV.to_owned(), secret);
                     bundle.env.insert(
                         CLAUDE_AUTH_SCOPE_ENV.to_owned(),
@@ -1512,7 +1513,7 @@ pub(super) async fn populate_harness_credentials_into(
                 if parse_codex_auth(&secret).is_some() {
                     bundle
                         .files
-                        .insert(".codex/auth.json".to_owned(), secret.clone());
+                        .insert(CODEX_AUTH_PATH.to_owned(), secret.clone());
                     bundle.env.insert(CODEX_AUTH_ENV.to_owned(), secret);
                     bundle.env.insert(
                         CODEX_AUTH_SCOPE_ENV.to_owned(),
