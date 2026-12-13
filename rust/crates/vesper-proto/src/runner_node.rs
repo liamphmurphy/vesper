@@ -574,6 +574,91 @@ pub struct TurnJobResult {
     pub error: Option<String>,
 }
 
+/// Non-turn host job categories executed on a runner node over the Node Link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeJobKind {
+    SignIn,
+    ModelList,
+    UsageCheck,
+    VmDepsInstall,
+    DockerProxyStart,
+    CachePrewarm,
+    CachePrune,
+    StoragePrune,
+    WorkspaceCleanup,
+    ChatImage,
+}
+
+impl NodeJobKind {
+    /// Capability string advertised by nodes that can execute this job kind.
+    #[must_use]
+    pub const fn capability(self) -> &'static str {
+        match self {
+            Self::SignIn => "job:sign_in",
+            Self::ModelList => "job:model_list",
+            Self::UsageCheck => "job:usage_check",
+            Self::VmDepsInstall => "job:vm_deps",
+            Self::DockerProxyStart => "job:docker_proxy",
+            Self::CachePrewarm => "job:cache_prewarm",
+            Self::CachePrune => "job:cache_prune",
+            Self::StoragePrune => "job:storage_prune",
+            Self::WorkspaceCleanup => "job:workspace_cleanup",
+            Self::ChatImage => "job:chat_image",
+        }
+    }
+}
+
+/// Request from Plane 1 asking a capable compute node to execute a non-turn host job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeJobRequest {
+    pub job_id: String,
+    pub workspace_id: String,
+    pub kind: NodeJobKind,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, String>,
+}
+
+/// Incremental progress or interactive prompt emitted by a running [`NodeJobRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeJobEvent {
+    pub job_id: String,
+    pub kind: NodeJobKind,
+    pub event_type: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// Interactive input sent from Plane 1 to an in-flight [`NodeJobRequest`] (e.g., OAuth callback).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeJobInput {
+    pub job_id: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// Cancellation request for an in-flight [`NodeJobRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeJobCancel {
+    pub job_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Terminal settlement frame returned by a compute node for a [`NodeJobRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeJobResult {
+    pub job_id: String,
+    pub kind: NodeJobKind,
+    pub ok: bool,
+    #[serde(default)]
+    pub output: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Notification closing an open tunnel stream from either side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelClose {
@@ -611,6 +696,8 @@ pub enum ClientFrame {
         disk_stats: NodeDiskStats,
         #[serde(default)]
         version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_chat_id: Option<String>,
     },
     Heartbeat {
         node_id: String,
@@ -694,6 +781,13 @@ pub enum ClientFrame {
     TunnelClose(TunnelClose),
     TurnJobEvent(TurnJobEvent),
     TurnJobResult(TurnJobResult),
+    NodeJobEvent(NodeJobEvent),
+    NodeJobResult(NodeJobResult),
+    PolicyDecision {
+        turn_id: String,
+        request_id: String,
+        decision: RunnerPolicyDecision,
+    },
 }
 
 /// Frames sent from `vesper serve` Control Plane to a compute runner node.
@@ -751,6 +845,18 @@ pub enum ServerFrame {
     TunnelOpen(TunnelOpen),
     TunnelClose(TunnelClose),
     TurnJobRequest(TurnJobRequest),
+    NodeJobRequest(NodeJobRequest),
+    NodeJobInput(NodeJobInput),
+    NodeJobCancel(NodeJobCancel),
+    UpdateConfig {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nixpkgs_rev: Option<String>,
+    },
+    PolicyDecision {
+        turn_id: String,
+        request_id: String,
+        decision: RunnerPolicyDecision,
+    },
 }
 
 impl ServerFrame {
@@ -784,7 +890,12 @@ impl ServerFrame {
             | Self::DrainNode { .. }
             | Self::TunnelOpen(_)
             | Self::TunnelClose(_)
-            | Self::TurnJobRequest(_) => None,
+            | Self::TurnJobRequest(_)
+            | Self::NodeJobRequest(_)
+            | Self::NodeJobInput(_)
+            | Self::NodeJobCancel(_)
+            | Self::UpdateConfig { .. }
+            | Self::PolicyDecision { .. } => None,
         }
     }
 }
@@ -858,6 +969,7 @@ mod tests {
                     workspace_bytes: 12_000_000_000,
                 },
                 version: "0.1.0".into(),
+                pinned_chat_id: None,
             },
             ClientFrame::Heartbeat {
                 node_id: "mac-studio-1".into(),

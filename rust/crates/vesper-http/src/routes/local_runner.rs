@@ -304,6 +304,7 @@ async fn register_session(
                                         disk_stats: NodeDiskStats::default(),
                                         version: String::new(),
                                         running_turn_ids: Vec::new(),
+                                        pinned_chat_id: None,
                                     })
                                     .ok();
                                 return Some((handle, node_handle));

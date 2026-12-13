@@ -4060,6 +4060,7 @@ mod tests {
                 disk_stats: NodeDiskStats::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
+                pinned_chat_id: None,
             })
             .expect("register node");
 
@@ -4184,6 +4185,7 @@ mod tests {
                 disk_stats: NodeDiskStats::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
+                pinned_chat_id: None,
             })
             .expect("register node");
 
@@ -4359,6 +4361,7 @@ mod tests {
                 disk_stats: NodeDiskStats::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
+                pinned_chat_id: None,
             })
             .expect("register node");
 

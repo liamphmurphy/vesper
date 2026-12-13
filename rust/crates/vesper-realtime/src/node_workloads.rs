@@ -1,0 +1,231 @@
+//! Control-plane tracker for non-turn workloads managed via
+//! `ServerFrame::ManageWorkload` and `ClientFrame::WorkloadStatus`.
+//!
+//! Lock discipline: uses an internal `std::sync::Mutex` and never holds the
+//! guard across an `.await` point.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+use vesper_proto::runner_node::{
+    ServerFrame, WorkloadAction, WorkloadKind, WorkloadSpec, WorkloadState,
+};
+
+use crate::node_lease::{NodeLeaseCoordinator, NodeLeaseError};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NodeWorkloadError {
+    #[error("node lease error: {0}")]
+    Lease(#[from] NodeLeaseError),
+    #[error("timed out waiting for workload {0} status")]
+    Timeout(String),
+    #[error("workload {0} waiter closed")]
+    ChannelClosed(String),
+}
+
+/// Live status of a workload hosted on a connected runner node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedWorkload {
+    pub workload_id: String,
+    pub node_id: String,
+    pub workspace_id: Uuid,
+    pub kind: WorkloadKind,
+    pub state: WorkloadState,
+    pub endpoints: BTreeMap<String, String>,
+    pub message: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl TrackedWorkload {
+    /// Parses the primary loopback port from `endpoints` (checking `"http"`,
+    /// `"primary"`, `"ws"`, or the first `host:port` entry).
+    #[must_use]
+    pub fn primary_port(&self) -> Option<u16> {
+        for key in ["http", "primary", "ws", "tcp"] {
+            if let Some(ep) = self.endpoints.get(key)
+                && let Some(port) = parse_endpoint_port(ep)
+            {
+                return Some(port);
+            }
+        }
+        self.endpoints
+            .values()
+            .find_map(|ep| parse_endpoint_port(ep))
+    }
+}
+
+fn parse_endpoint_port(endpoint: &str) -> Option<u16> {
+    let trimmed = endpoint.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .or_else(|| trimmed.strip_prefix("ws://"))
+        .or_else(|| trimmed.strip_prefix("wss://"))
+        .unwrap_or(trimmed);
+    let host_port = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let port_str = host_port.rsplit(':').next()?;
+    port_str.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+#[derive(Default)]
+struct TrackerState {
+    workloads: HashMap<String, TrackedWorkload>,
+    waiters: HashMap<String, Vec<oneshot::Sender<TrackedWorkload>>>,
+}
+
+/// Tracks workloads across all connected runner nodes.
+#[derive(Default)]
+pub struct NodeWorkloadTracker {
+    state: Mutex<TrackerState>,
+}
+
+impl NodeWorkloadTracker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TrackerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records a [`ClientFrame::WorkloadStatus`] update from `node_id` and
+    /// notifies any callers awaiting a status transition for `workload_id`.
+    pub fn record_status(
+        &self,
+        node_id: &str,
+        workspace_id: Uuid,
+        workload_id: String,
+        kind: WorkloadKind,
+        state: WorkloadState,
+        endpoints: BTreeMap<String, String>,
+        message: Option<String>,
+    ) -> TrackedWorkload {
+        let entry = TrackedWorkload {
+            workload_id: workload_id.clone(),
+            node_id: node_id.to_owned(),
+            workspace_id,
+            kind,
+            state,
+            endpoints,
+            message,
+            updated_at: Utc::now(),
+        };
+        let waiters = {
+            let mut guard = self.lock();
+            if matches!(state, WorkloadState::Stopped) {
+                guard.workloads.remove(&workload_id);
+            } else {
+                guard.workloads.insert(workload_id.clone(), entry.clone());
+            }
+            guard.waiters.remove(&workload_id).unwrap_or_default()
+        };
+        for tx in waiters {
+            let _ = tx.send(entry.clone());
+        }
+        entry
+    }
+
+    #[must_use]
+    pub fn get(&self, workload_id: &str) -> Option<TrackedWorkload> {
+        self.lock().workloads.get(workload_id).cloned()
+    }
+
+    #[must_use]
+    pub fn list_for_workspace(&self, workspace_id: Uuid) -> Vec<TrackedWorkload> {
+        self.lock()
+            .workloads
+            .values()
+            .filter(|w| w.workspace_id == workspace_id)
+            .cloned()
+            .collect()
+    }
+
+    /// Sends `ServerFrame::ManageWorkload` to `node_id` and waits up to
+    /// `timeout` for the node's `WorkloadStatus` response.
+    pub async fn manage_and_wait(
+        &self,
+        leases: &NodeLeaseCoordinator,
+        node_id: &str,
+        action: WorkloadAction,
+        spec: WorkloadSpec,
+        timeout: Duration,
+    ) -> Result<TrackedWorkload, NodeWorkloadError> {
+        let workload_id = spec.workload_id.clone();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self.lock();
+            guard
+                .waiters
+                .entry(workload_id.clone())
+                .or_default()
+                .push(tx);
+        }
+
+        if let Err(err) = leases
+            .send_server_frame(node_id, ServerFrame::ManageWorkload { action, spec })
+            .await
+        {
+            let mut guard = self.lock();
+            guard.waiters.remove(&workload_id);
+            return Err(NodeWorkloadError::Lease(err));
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(status)) => Ok(status),
+            Ok(Err(_)) => Err(NodeWorkloadError::ChannelClosed(workload_id)),
+            Err(_) => Err(NodeWorkloadError::Timeout(workload_id)),
+        }
+    }
+
+    /// Marks all workloads hosted by `node_id` as stopped on disconnect.
+    pub fn on_node_disconnected(&self, node_id: &str) {
+        let mut wakeups = Vec::new();
+        {
+            let mut guard = self.lock();
+            let keys: Vec<String> = guard
+                .workloads
+                .iter()
+                .filter_map(|(k, v)| (v.node_id == node_id).then(|| k.clone()))
+                .collect();
+            for key in keys {
+                if let Some(mut entry) = guard.workloads.remove(&key) {
+                    entry.state = WorkloadState::Stopped;
+                    entry.message = Some("runner node disconnected".to_owned());
+                    entry.updated_at = Utc::now();
+                    if let Some(waiters) = guard.waiters.remove(&key) {
+                        for tx in waiters {
+                            wakeups.push((tx, entry.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        for (tx, entry) in wakeups {
+            let _ = tx.send(entry);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_port_parses_loopback_endpoints() {
+        let mut endpoints = BTreeMap::new();
+        endpoints.insert("http".to_owned(), "http://127.0.0.1:4321".to_owned());
+        let wl = TrackedWorkload {
+            workload_id: "pg-1".to_owned(),
+            node_id: "node-1".to_owned(),
+            workspace_id: Uuid::now_v7(),
+            kind: WorkloadKind::Playground,
+            state: WorkloadState::Running,
+            endpoints,
+            message: None,
+            updated_at: Utc::now(),
+        };
+        assert_eq!(wl.primary_port(), Some(4321));
+    }
+}

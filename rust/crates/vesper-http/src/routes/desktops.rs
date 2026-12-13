@@ -1575,6 +1575,7 @@ mod tests {
             tailscale_addrs: Vec::new(),
             disk_stats: NodeDiskStats::default(),
             version: "0.2.0".into(),
+            pinned_chat_id: None,
         };
         let reg =
             NodeRegistration::from_hello(ws_a, NodeAdminState::Active, false, &hello).unwrap();

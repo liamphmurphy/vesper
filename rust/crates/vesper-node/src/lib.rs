@@ -6,6 +6,7 @@ pub mod enroll;
 pub mod error;
 pub mod executor;
 pub mod git;
+pub mod jobs;
 pub mod link;
 
 #[cfg(test)]
@@ -26,6 +27,10 @@ pub use git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,
     ShadowCheckpointOutcome, SubagentWorktreeMergeOutcome, capture_and_push_shadow_checkpoint,
     prepare_repo_checkouts, resolve_repo_target_dir,
+};
+pub use jobs::{
+    BoxNodeFuture, NodeConfigHandler, NodeJobContext, NodeJobHandler, NodeJobRegistry,
+    WorkloadHandler, WorkloadStatusOutcome,
 };
 pub use link::{
     BoxTurnFuture, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor, ProcessTurnExecutorConfig,

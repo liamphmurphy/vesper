@@ -71,6 +71,7 @@ pub struct NodeRegistration {
     pub disk_stats: NodeDiskStats,
     pub version: String,
     pub running_turn_ids: Vec<String>,
+    pub pinned_chat_id: Option<String>,
 }
 
 impl NodeRegistration {
@@ -99,6 +100,7 @@ impl NodeRegistration {
                 tailscale_addrs,
                 disk_stats,
                 version,
+                pinned_chat_id,
             } => {
                 if *protocol_version != RUNNER_NODE_PROTOCOL_VERSION {
                     return Err(NodeLeaseError::InvalidHello(format!(
@@ -133,6 +135,11 @@ impl NodeRegistration {
                     disk_stats: disk_stats.clone(),
                     version: version.trim().to_owned(),
                     running_turn_ids: Vec::new(),
+                    pinned_chat_id: pinned_chat_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
                 })
             }
             _ => Err(NodeLeaseError::InvalidHello(
@@ -182,6 +189,7 @@ pub struct ConnectedNodeSnapshot {
     pub disk_stats: NodeDiskStats,
     pub version: String,
     pub last_heartbeat_at: DateTime<Utc>,
+    pub pinned_chat_id: Option<String>,
 }
 
 impl ConnectedNodeSnapshot {
@@ -343,6 +351,7 @@ struct ConnectedNodeEntry {
     disk_stats: NodeDiskStats,
     version: String,
     last_heartbeat_at: DateTime<Utc>,
+    pinned_chat_id: Option<String>,
     tx: mpsc::Sender<ServerFrame>,
     leased_turns: HashSet<String>,
 }
@@ -368,6 +377,7 @@ impl ConnectedNodeEntry {
             disk_stats: self.disk_stats.clone(),
             version: self.version.clone(),
             last_heartbeat_at: self.last_heartbeat_at,
+            pinned_chat_id: self.pinned_chat_id.clone(),
         }
     }
 }
@@ -550,6 +560,7 @@ impl NodeLeaseCoordinator {
                     disk_stats: reg.disk_stats,
                     version: reg.version,
                     last_heartbeat_at: now,
+                    pinned_chat_id: reg.pinned_chat_id,
                     tx,
                     leased_turns: kept_turns,
                 },
@@ -1282,6 +1293,43 @@ impl NodeLeaseCoordinator {
             .await
             .map_err(|_| NodeLeaseError::ChannelClosed(node_id.to_owned()))
     }
+
+    /// Returns the connected node pinned to `chat_id` in `workspace_id`, if any.
+    #[must_use]
+    pub fn pinned_node_for_chat(
+        &self,
+        workspace_id: Uuid,
+        chat_id: &str,
+    ) -> Option<ConnectedNodeSnapshot> {
+        let guard = self.lock();
+        guard
+            .nodes
+            .values()
+            .find(|n| {
+                n.workspace_id == workspace_id
+                    && n.pinned_chat_id.as_deref() == Some(chat_id)
+            })
+            .map(ConnectedNodeEntry::snapshot)
+    }
+
+    /// Broadcasts `ServerFrame::UpdateConfig` to all connected nodes in `workspace_id`.
+    pub async fn broadcast_nixpkgs_rev(&self, workspace_id: Uuid, nixpkgs_rev: String) {
+        let senders: Vec<mpsc::Sender<ServerFrame>> = {
+            let guard = self.lock();
+            guard
+                .nodes
+                .values()
+                .filter(|n| n.workspace_id == workspace_id)
+                .map(|n| n.tx.clone())
+                .collect()
+        };
+        let frame = ServerFrame::UpdateConfig {
+            nixpkgs_rev: Some(nixpkgs_rev),
+        };
+        for tx in senders {
+            let _ = tx.send(frame.clone()).await;
+        }
+    }
 }
 
 fn release_entry_turns(guard: &mut State, entry: ConnectedNodeEntry) -> Vec<OrphanedNodeTurn> {
@@ -1405,6 +1453,7 @@ mod tests {
             },
             version: "0.2.0".into(),
             running_turn_ids: Vec::new(),
+            pinned_chat_id: None,
         }
     }
 

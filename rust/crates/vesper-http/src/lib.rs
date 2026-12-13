@@ -76,6 +76,8 @@ pub struct AppState {
     pub local_leases: Arc<LocalLeaseCoordinator>,
     pub node_leases: Arc<vesper_realtime::node_lease::NodeLeaseCoordinator>,
     pub node_tunnels: Arc<vesper_realtime::node_tunnel::NodeTunnelRouter>,
+    pub node_jobs: Arc<vesper_realtime::node_jobs::NodeJobDispatcher>,
+    pub node_workloads: Arc<vesper_realtime::node_workloads::NodeWorkloadTracker>,
     pub services: Arc<ApplicationServices>,
     pub mcp_deps: vesper_mcp::Deps,
     pub cli_auth: Arc<routes::companion_auth::CliAuthStore>,
@@ -205,14 +207,21 @@ impl AppState {
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
         ];
+        let node_leases = Arc::new(vesper_realtime::node_lease::NodeLeaseCoordinator::default());
+        let node_jobs = Arc::new(vesper_realtime::node_jobs::NodeJobDispatcher::new(
+            Arc::clone(&node_leases),
+        ));
+        let node_workloads = Arc::new(vesper_realtime::node_workloads::NodeWorkloadTracker::default());
         Self {
             pool,
             hub,
             blobs,
             runs,
             local_leases: Arc::new(LocalLeaseCoordinator::default()),
-            node_leases: Arc::new(vesper_realtime::node_lease::NodeLeaseCoordinator::default()),
+            node_leases,
             node_tunnels: Arc::new(vesper_realtime::node_tunnel::NodeTunnelRouter::default()),
+            node_jobs,
+            node_workloads,
             services,
             mcp_deps,
             cli_auth: Arc::new(routes::companion_auth::CliAuthStore::default()),

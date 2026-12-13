@@ -743,6 +743,7 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
     state
         .node_tunnels
         .register_node(node_id.clone(), tunnel_ctrl_tx, tunnel_bin_tx);
+    state.node_jobs.on_node_reconnected(&node_id);
 
     loop {
         tokio::select! {
@@ -799,6 +800,8 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
         .unregister_connection(&node_id, connection_id);
     if !state.node_leases.is_node_connected(&node_id) {
         state.node_tunnels.drop_node_tunnels(&node_id);
+        state.node_jobs.on_node_disconnected(&node_id);
+        state.node_workloads.on_node_disconnected(&node_id);
     }
     if !orphaned.is_empty() {
         tracing::warn!(
@@ -1165,14 +1168,29 @@ async fn handle_node_text_frame(
             workload_id,
             kind,
             state: wl_state,
-            ..
+            endpoints,
+            message,
         } => {
+            let workspace_id = state
+                .node_leases
+                .connected_node(authed_node_id)
+                .map(|n| n.workspace_id)
+                .unwrap_or_else(Uuid::nil);
             tracing::debug!(
                 node_id = %authed_node_id,
                 %workload_id,
                 ?kind,
                 ?wl_state,
                 "runner node workload status"
+            );
+            state.node_workloads.record_status(
+                authed_node_id,
+                workspace_id,
+                workload_id,
+                kind,
+                wl_state,
+                endpoints,
+                message,
             );
             true
         }
@@ -1196,6 +1214,28 @@ async fn handle_node_text_frame(
         }
         ClientFrame::TurnJobResult(res) => {
             settle_turn_job_result(&state.pool, &res).await;
+            true
+        }
+        ClientFrame::NodeJobEvent(ev) => {
+            state.node_jobs.handle_event(ev);
+            true
+        }
+        ClientFrame::NodeJobResult(res) => {
+            state.node_jobs.handle_result(res);
+            true
+        }
+        ClientFrame::PolicyDecision {
+            turn_id,
+            request_id,
+            decision,
+        } => {
+            tracing::debug!(
+                node_id = %authed_node_id,
+                %turn_id,
+                %request_id,
+                ?decision,
+                "runner node policy decision"
+            );
             true
         }
     }
@@ -2130,6 +2170,7 @@ mod tests {
             tailscale_addrs: vec!["100.64.0.2".into()],
             disk_stats: NodeDiskStats::default(),
             version: "0.2.0".into(),
+            pinned_chat_id: None,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
             .await
@@ -2512,6 +2553,7 @@ mod tests {
             tailscale_addrs: vec![],
             disk_stats: NodeDiskStats::default(),
             version: "0.2.0".into(),
+            pinned_chat_id: None,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
             .await
