@@ -584,8 +584,10 @@ impl Runner {
     ) {
         let _ = tokio::time::timeout(
             CONTROL_TIMEOUT,
-            self.enqueue_friction_skill_mining_inner(
-                c,
+            enqueue_friction_skill_mining_for(
+                &self.pool,
+                c.run.id,
+                &c.spec,
                 turn,
                 reply,
                 work,
@@ -593,261 +595,6 @@ impl Runner {
             ),
         )
         .await;
-    }
-
-    async fn enqueue_friction_skill_mining_inner(
-        &self,
-        c: &RunCtx,
-        turn: &RunTurn,
-        reply: &str,
-        work: &ChatTurnCode,
-        next_remediation_attempt: i32,
-    ) {
-        let chat = match qc::chat_session_for_run(&self.pool, Some(c.run.id)).await {
-            Ok(Some(chat)) => chat,
-            Ok(None) => return,
-            Err(err) => {
-                tracing::warn!(run = %c.run.id, %err, "skill mining chat lookup");
-                return;
-            }
-        };
-        // Never mine temporary chats, Eval Lab turns, or ephemeral read-only asides.
-        if chat.temporary
-            || is_eval_spec(&c.spec)
-            || (chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
-        {
-            return;
-        }
-
-        let svc = SkillMiningStore::new(self.pool.clone());
-        let mut changed_files = Vec::new();
-        if !work.changes.is_empty() {
-            #[derive(Deserialize)]
-            struct ChangeEntry {
-                #[serde(default)]
-                path: String,
-            }
-            if let Ok(parsed) = serde_json::from_slice::<Vec<ChangeEntry>>(&work.changes) {
-                for ch in parsed {
-                    if !ch.path.is_empty() {
-                        changed_files.push(ch.path);
-                    }
-                }
-            }
-        }
-
-        // 1. Accelerate any pending rollback job on this chat with the winning resolution.
-        match svc
-            .attach_rollback_resolution(
-                chat.workspace_id,
-                chat.id,
-                &turn.input_message,
-                reply,
-                &changed_files,
-            )
-            .await
-        {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(chat = %chat.id, %err, "attach rollback skill mining resolution");
-            }
-        }
-
-        let persona_id = chat_speaker_id(&chat);
-        let mut persona_name = String::new();
-        let mut space_name = String::new();
-        let mut local_only = chat.local_only;
-        if let Some(pid) = persona_id
-            && let Ok(Some(p)) =
-                get_persona(&self.pool, pid, chat.workspace_id, chat.created_by).await
-        {
-            persona_name = p.name;
-            if p.local_only {
-                local_only = true;
-            }
-        }
-        if let Some(sid) = chat.space_id
-            && let Ok(Some(sp)) =
-                qcs::get_chat_space(&self.pool, sid, chat.workspace_id, chat.created_by).await
-        {
-            space_name = sp.name;
-        }
-
-        // 2. PR gate remediation passed cleanly (no further remediation scheduled).
-        if turn.trigger == TRIGGER_PR_GATE_REMEDIATION && next_remediation_attempt == 0 {
-            if let Err(err) = svc
-                .enqueue_mining_job(EnqueueMiningJobRequest {
-                    workspace_id: chat.workspace_id,
-                    chat_id: Some(chat.id),
-                    run_id: Some(c.run.id),
-                    turn_id: Some(turn.id),
-                    persona_id,
-                    space_id: chat.space_id,
-                    harness: c.spec.harness.clone(),
-                    model: c.spec.model.clone(),
-                    local_only,
-                    source_kind: "pr_gate_remediation".into(),
-                    source_event_id: format!("remediation:{}", turn.id),
-                    payload: MiningPayload {
-                        trigger_summary: "PR quality gate failed then passed after fix".into(),
-                        failure_context: turn.input_message.clone(),
-                        resolution_summary: reply.to_string(),
-                        changed_files,
-                        chat_title: chat.title.clone(),
-                        space_name,
-                        persona_name,
-                        ..MiningPayload::default()
-                    },
-                    run_after: None,
-                })
-                .await
-            {
-                tracing::warn!(chat = %chat.id, %err, "enqueue pr_gate_remediation skill mining");
-            }
-            return;
-        }
-
-        // 3. Turn classifier detected a course_correction or effort_mismatch and this turn resolved cleanly.
-        let fired_rule = match self
-            .turn_fired_friction_classifier(c.run.id, turn.started_at)
-            .await
-        {
-            Ok(rule) => rule,
-            Err(err) => {
-                tracing::warn!(run = %c.run.id, %err, "check friction classifier event");
-                return;
-            }
-        };
-        if fired_rule.is_empty() {
-            return;
-        }
-        let cooldown_since = Utc::now()
-            - chrono::Duration::from_std(CHAT_MINING_COOLDOWN)
-                .unwrap_or_else(|_| chrono::Duration::minutes(15));
-        match svc
-            .has_recent_chat_mining(chat.workspace_id, chat.id, cooldown_since)
-            .await
-        {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(chat = %chat.id, %err, "check skill mining cooldown");
-                return;
-            }
-        }
-
-        let (prev_assistant, mut user_msg) = self.recent_correction_context(chat.id).await;
-        if user_msg.is_empty() {
-            user_msg = chat_request_text(&turn.input_message).to_string();
-        }
-        let trigger_label = if fired_rule == "effort_mismatch" {
-            "Retry / mismatch resolved"
-        } else {
-            "Course correction resolved"
-        };
-        if let Err(err) = svc
-            .enqueue_mining_job(EnqueueMiningJobRequest {
-                workspace_id: chat.workspace_id,
-                chat_id: Some(chat.id),
-                run_id: Some(c.run.id),
-                turn_id: Some(turn.id),
-                persona_id,
-                space_id: chat.space_id,
-                harness: c.spec.harness.clone(),
-                model: c.spec.model.clone(),
-                local_only,
-                source_kind: "course_correction".into(),
-                source_event_id: format!("correction:{}", turn.id),
-                payload: MiningPayload {
-                    trigger_summary: trigger_label.into(),
-                    failure_context: prev_assistant,
-                    user_correction: user_msg,
-                    resolution_summary: reply.to_string(),
-                    changed_files,
-                    chat_title: chat.title.clone(),
-                    space_name,
-                    persona_name,
-                },
-                run_after: None,
-            })
-            .await
-        {
-            tracing::warn!(chat = %chat.id, %err, "enqueue course_correction skill mining");
-        }
-    }
-
-    async fn turn_fired_friction_classifier(
-        &self,
-        run_id: Uuid,
-        turn_start: DateTime<Utc>,
-    ) -> Result<String, AppError> {
-        let window_start = turn_start - chrono::Duration::seconds(30);
-        let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
-            "SELECT payload
-             FROM run_events
-             WHERE run_id = $1 AND type = 'lifecycle'
-               AND payload->>'state' = 'chat_classified'
-               AND at >= $2
-             ORDER BY seq DESC
-             LIMIT 4",
-        )
-        .bind(run_id)
-        .bind(window_start)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(AppError::internal)?;
-
-        #[derive(Deserialize)]
-        struct ClassifiedEvent {
-            #[serde(default)]
-            fired: Vec<String>,
-        }
-        for raw in payloads {
-            let Ok(ev) = serde_json::from_value::<ClassifiedEvent>(raw) else {
-                continue;
-            };
-            for f in ev.fired {
-                if f == "course_correction" || f == "effort_mismatch" {
-                    return Ok(f);
-                }
-            }
-        }
-        Ok(String::new())
-    }
-
-    async fn recent_correction_context(&self, chat_id: Uuid) -> (String, String) {
-        let rows: Vec<(String, String)> = match sqlx::query_as(
-            "SELECT role, body_md
-             FROM chat_messages
-             WHERE session_id = $1 AND role IN ('user', 'assistant')
-             ORDER BY seq DESC
-             LIMIT 4",
-        )
-        .bind(chat_id)
-        .fetch_all(&self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(_) => return (String::new(), String::new()),
-        };
-        // rows[0] is typically the winning assistant reply just saved; walk older entries
-        // for the user correction and the prior assistant attempt it corrected.
-        let mut saw_user = false;
-        let mut user_correction = String::new();
-        let mut prev_assistant = String::new();
-        for (role, body) in rows.into_iter().skip(1) {
-            if !saw_user && role == "user" {
-                user_correction = body;
-                saw_user = true;
-                continue;
-            }
-            if saw_user && role == "assistant" {
-                prev_assistant = body;
-                break;
-            }
-        }
-        (prev_assistant, user_correction)
     }
 }
 
@@ -965,6 +712,260 @@ pub(crate) async fn read_toolless_session_turn(
         return Err(AppError::internal("harness reported an error"));
     }
     Ok(res)
+}
+
+/// [`Runner::enqueue_friction_skill_mining`]'s work, for the legacy runner
+/// and for chat turns a Node Link node ran (see `settle_node_chat_turn`).
+pub async fn enqueue_friction_skill_mining_for(
+    pool: &sqlx::PgPool,
+    run_id: Uuid,
+    spec: &Resolved,
+    turn: &RunTurn,
+    reply: &str,
+    work: &ChatTurnCode,
+    next_remediation_attempt: i32,
+) {
+    let chat = match qc::chat_session_for_run(pool, Some(run_id)).await {
+        Ok(Some(chat)) => chat,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(run = %run_id, %err, "skill mining chat lookup");
+            return;
+        }
+    };
+    // Never mine temporary chats, Eval Lab turns, or ephemeral read-only asides.
+    if chat.temporary
+        || is_eval_spec(&spec)
+        || (chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
+    {
+        return;
+    }
+
+    let svc = SkillMiningStore::new(pool.clone());
+    let mut changed_files = Vec::new();
+    if !work.changes.is_empty() {
+        #[derive(Deserialize)]
+        struct ChangeEntry {
+            #[serde(default)]
+            path: String,
+        }
+        if let Ok(parsed) = serde_json::from_slice::<Vec<ChangeEntry>>(&work.changes) {
+            for ch in parsed {
+                if !ch.path.is_empty() {
+                    changed_files.push(ch.path);
+                }
+            }
+        }
+    }
+
+    // 1. Accelerate any pending rollback job on this chat with the winning resolution.
+    match svc
+        .attach_rollback_resolution(
+            chat.workspace_id,
+            chat.id,
+            &turn.input_message,
+            reply,
+            &changed_files,
+        )
+        .await
+    {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(err) => {
+            tracing::warn!(chat = %chat.id, %err, "attach rollback skill mining resolution");
+        }
+    }
+
+    let persona_id = chat_speaker_id(&chat);
+    let mut persona_name = String::new();
+    let mut space_name = String::new();
+    let mut local_only = chat.local_only;
+    if let Some(pid) = persona_id
+        && let Ok(Some(p)) = get_persona(pool, pid, chat.workspace_id, chat.created_by).await
+    {
+        persona_name = p.name;
+        if p.local_only {
+            local_only = true;
+        }
+    }
+    if let Some(sid) = chat.space_id
+        && let Ok(Some(sp)) =
+            qcs::get_chat_space(pool, sid, chat.workspace_id, chat.created_by).await
+    {
+        space_name = sp.name;
+    }
+
+    // 2. PR gate remediation passed cleanly (no further remediation scheduled).
+    if turn.trigger == TRIGGER_PR_GATE_REMEDIATION && next_remediation_attempt == 0 {
+        if let Err(err) = svc
+            .enqueue_mining_job(EnqueueMiningJobRequest {
+                workspace_id: chat.workspace_id,
+                chat_id: Some(chat.id),
+                run_id: Some(run_id),
+                turn_id: Some(turn.id),
+                persona_id,
+                space_id: chat.space_id,
+                harness: spec.harness.clone(),
+                model: spec.model.clone(),
+                local_only,
+                source_kind: "pr_gate_remediation".into(),
+                source_event_id: format!("remediation:{}", turn.id),
+                payload: MiningPayload {
+                    trigger_summary: "PR quality gate failed then passed after fix".into(),
+                    failure_context: turn.input_message.clone(),
+                    resolution_summary: reply.to_string(),
+                    changed_files,
+                    chat_title: chat.title.clone(),
+                    space_name,
+                    persona_name,
+                    ..MiningPayload::default()
+                },
+                run_after: None,
+            })
+            .await
+        {
+            tracing::warn!(chat = %chat.id, %err, "enqueue pr_gate_remediation skill mining");
+        }
+        return;
+    }
+
+    // 3. Turn classifier detected a course_correction or effort_mismatch and this turn resolved cleanly.
+    let fired_rule = match turn_fired_friction_classifier(pool, run_id, turn.started_at).await {
+        Ok(rule) => rule,
+        Err(err) => {
+            tracing::warn!(run = %run_id, %err, "check friction classifier event");
+            return;
+        }
+    };
+    if fired_rule.is_empty() {
+        return;
+    }
+    let cooldown_since = Utc::now()
+        - chrono::Duration::from_std(CHAT_MINING_COOLDOWN)
+            .unwrap_or_else(|_| chrono::Duration::minutes(15));
+    match svc
+        .has_recent_chat_mining(chat.workspace_id, chat.id, cooldown_since)
+        .await
+    {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(err) => {
+            tracing::warn!(chat = %chat.id, %err, "check skill mining cooldown");
+            return;
+        }
+    }
+
+    let (prev_assistant, mut user_msg) = recent_correction_context(pool, chat.id).await;
+    if user_msg.is_empty() {
+        user_msg = chat_request_text(&turn.input_message).to_string();
+    }
+    let trigger_label = if fired_rule == "effort_mismatch" {
+        "Retry / mismatch resolved"
+    } else {
+        "Course correction resolved"
+    };
+    if let Err(err) = svc
+        .enqueue_mining_job(EnqueueMiningJobRequest {
+            workspace_id: chat.workspace_id,
+            chat_id: Some(chat.id),
+            run_id: Some(run_id),
+            turn_id: Some(turn.id),
+            persona_id,
+            space_id: chat.space_id,
+            harness: spec.harness.clone(),
+            model: spec.model.clone(),
+            local_only,
+            source_kind: "course_correction".into(),
+            source_event_id: format!("correction:{}", turn.id),
+            payload: MiningPayload {
+                trigger_summary: trigger_label.into(),
+                failure_context: prev_assistant,
+                user_correction: user_msg,
+                resolution_summary: reply.to_string(),
+                changed_files,
+                chat_title: chat.title.clone(),
+                space_name,
+                persona_name,
+            },
+            run_after: None,
+        })
+        .await
+    {
+        tracing::warn!(chat = %chat.id, %err, "enqueue course_correction skill mining");
+    }
+}
+
+async fn turn_fired_friction_classifier(
+    pool: &sqlx::PgPool,
+    run_id: Uuid,
+    turn_start: DateTime<Utc>,
+) -> Result<String, AppError> {
+    let window_start = turn_start - chrono::Duration::seconds(30);
+    let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT payload
+         FROM run_events
+         WHERE run_id = $1 AND type = 'lifecycle'
+           AND payload->>'state' = 'chat_classified'
+           AND at >= $2
+         ORDER BY seq DESC
+         LIMIT 4",
+    )
+    .bind(run_id)
+    .bind(window_start)
+    .fetch_all(pool)
+    .await
+    .map_err(AppError::internal)?;
+
+    #[derive(Deserialize)]
+    struct ClassifiedEvent {
+        #[serde(default)]
+        fired: Vec<String>,
+    }
+    for raw in payloads {
+        let Ok(ev) = serde_json::from_value::<ClassifiedEvent>(raw) else {
+            continue;
+        };
+        for f in ev.fired {
+            if f == "course_correction" || f == "effort_mismatch" {
+                return Ok(f);
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+async fn recent_correction_context(pool: &sqlx::PgPool, chat_id: Uuid) -> (String, String) {
+    let rows: Vec<(String, String)> = match sqlx::query_as(
+        "SELECT role, body_md
+         FROM chat_messages
+         WHERE session_id = $1 AND role IN ('user', 'assistant')
+         ORDER BY seq DESC
+         LIMIT 4",
+    )
+    .bind(chat_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return (String::new(), String::new()),
+    };
+    // rows[0] is typically the winning assistant reply just saved; walk older entries
+    // for the user correction and the prior assistant attempt it corrected.
+    let mut saw_user = false;
+    let mut user_correction = String::new();
+    let mut prev_assistant = String::new();
+    for (role, body) in rows.into_iter().skip(1) {
+        if !saw_user && role == "user" {
+            user_correction = body;
+            saw_user = true;
+            continue;
+        }
+        if saw_user && role == "assistant" {
+            prev_assistant = body;
+            break;
+        }
+    }
+    (prev_assistant, user_correction)
 }
 
 #[cfg(test)]

@@ -1154,6 +1154,18 @@ async fn handle_node_text_frame(
             ) {
                 Ok(settled) => {
                     persist_turn_completion(&state.pool, &state.runs, &settled).await;
+                    // What the turn drafted on designs becomes the person's
+                    // to see now (the legacy runner's finish_chat_turn).
+                    // Best effort: opening the design publishes what this
+                    // misses.
+                    if settled.chat_id.is_some()
+                        && let Ok(tid) = Uuid::parse_str(&settled.turn_id)
+                        && let Err(err) = crate::chat_ports::designs_service(state)
+                            .publish_settled(None, Some(tid))
+                            .await
+                    {
+                        tracing::warn!(turn = %tid, %err, "publish design drafts");
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(node_id = %authed_node_id, %err, "turn_complete ignored");
@@ -1806,6 +1818,90 @@ async fn persist_turn_completion(
         .await
     {
         return;
+    }
+
+    // A chat turn settles through the legacy runner's own transaction, so
+    // relays, follow-ups, steers, remediation and image follow-up turns,
+    // coordinator children, asides and Eval Lab segments behave as before.
+    if chat.is_some()
+        && let Some(tid) = turn_uuid
+    {
+        if let Some(sid) = settled.session_id.as_deref().filter(|s| !s.is_empty()) {
+            let _ = qrunner::set_run_session(pool, rid, Some(sid)).await;
+        }
+        if let Some(branch) = settled
+            .checkpoint_branch
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            let _ = qrunner::set_run_checkpoint(pool, Some(branch), rid).await;
+        }
+        let error = if failed {
+            Some(
+                settled
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "The chat turn stopped (exit {}). Send another message to retry.",
+                            exit_code.unwrap_or(1)
+                        )
+                    }),
+            )
+        } else {
+            None
+        };
+        // A harness that wrote its reply and then exited non-zero keeps the
+        // reply; the failure shows as a notice after it.
+        let reply_survived = error.is_some() && !settled.final_text.trim().is_empty();
+        let settle = vesper_runner::engine::chat::settle_node_chat_turn(
+            pool,
+            runs.clone(),
+            vesper_runner::engine::chat::NodeChatTurn {
+                run_id: rid,
+                workspace_id: settled.workspace_id,
+                turn_id: tid,
+                final_text: settled.final_text.clone(),
+                error: if reply_survived { None } else { error.clone() },
+                exit_code: if reply_survived {
+                    0
+                } else {
+                    exit_code.unwrap_or(0)
+                },
+                input_tokens: settled.usage.input_tokens,
+                output_tokens: settled.usage.output_tokens,
+                cached_tokens: settled.usage.cache_read_tokens,
+                cost_usd: settled.usage.cost_usd,
+                log_key: None,
+            },
+        )
+        .await;
+        match settle {
+            Ok(_) => {
+                if let Some(reason) = error {
+                    if reply_survived && let Some(chat_row) = &chat {
+                        let _ =
+                            append_chat_system_message(pool, chat_row.id, rid, turn_uuid, &reason)
+                                .await;
+                    }
+                    // Like the legacy runner's `end`, leave a visible trace.
+                    let _ = qruns::add_run_event(
+                        pool,
+                        rid,
+                        "lifecycle",
+                        &json!({"state": "failed", "reason": reason}),
+                    )
+                    .await;
+                }
+                return;
+            }
+            Err(err) => {
+                tracing::error!(run = %rid, turn = %tid, %err, "settle node chat turn; saving the reply directly");
+            }
+        }
     }
 
     if let Some(tid) = turn_uuid {
@@ -3106,6 +3202,127 @@ mod tests {
             .await
             .expect("follow-up after failed chat turn must succeed");
         assert_eq!(followup_msg.run_id, Some(run_id));
+
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn chat_turn_settles_through_the_legacy_transaction() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg_in.body = "How many runs are going?".into();
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Node Settle Test".into(),
+                    message: Some(msg_in),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+            .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        // What the node stored while the turn worked.
+        persist_turn_run_events(
+            &env.db.pool,
+            &run_id.to_string(),
+            &turn_id.to_string(),
+            &[
+                TurnEventItem::new(
+                    1,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "message".into(),
+                        payload: json!({"role": "assistant", "text": "Let me check what's running."}),
+                    },
+                ),
+                TurnEventItem::new(
+                    2,
+                    RunnerTurnEvent::RunEvent {
+                        event_type: "tool_call".into(),
+                        payload: json!({"id": "c1", "tool": "list_runs", "input": {}}),
+                    },
+                ),
+            ],
+        )
+        .await;
+
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &CompletedNodeTurn {
+                node_id: "node-1".into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                chat_id: Some(chat.id.to_string()),
+                lease_id: "lease-settle-1".into(),
+                session_id: Some("sess-1".into()),
+                exit_code: Some(0),
+                usage: RunnerTurnUsage {
+                    input_tokens: 40,
+                    output_tokens: 9,
+                    ..RunnerTurnUsage::default()
+                },
+                final_text: "Two runs are going.".into(),
+                checkpoint_branch: None,
+                error: None,
+            },
+        )
+        .await;
+
+        let msgs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT role, body_md FROM chat_messages WHERE session_id = $1 AND role = 'assistant' ORDER BY seq",
+        )
+        .bind(chat.id)
+        .fetch_all(&env.db.pool)
+        .await
+        .unwrap();
+        let bodies: Vec<&str> = msgs.iter().map(|(_, b)| b.as_str()).collect();
+        assert_eq!(
+            bodies,
+            ["Let me check what's running.", "Two runs are going."],
+            "the opening line stays as its own reply ahead of the answer"
+        );
+        let ended: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'lifecycle' \
+             AND payload->>'state' = 'turn_ended'",
+        )
+        .bind(run_id)
+        .fetch_one(&env.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(ended, 1);
+        let (state, tool_calls, input_tokens): (String, i32, i64) =
+            sqlx::query_as("SELECT state, tool_calls, input_tokens FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "waiting");
+        assert_eq!(tool_calls, 1);
+        assert_eq!(input_tokens, 40);
+        let turn_status: String = sqlx::query_scalar("SELECT status FROM run_turns WHERE id = $1")
+            .bind(turn_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(turn_status, "done");
 
         env.db.close().await;
     }
