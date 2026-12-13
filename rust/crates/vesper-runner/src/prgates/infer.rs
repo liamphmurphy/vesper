@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use vesper_harness::gocompat::{is_false, null_default};
 
+use super::changed_only;
 use super::config::{
     CommandSpec, MAX_COMMANDS_PER_CATEGORY, RepoConfig, STORAGE_INTERNAL, STORAGE_REPO,
     STORAGE_UNSET, merge_unique_strings, normalize_gate_storage, parse_yaml,
@@ -38,6 +39,16 @@ pub const CANDIDATE_GLOBS: &[&str] = &[
     "pyproject.toml",
     "*/pyproject.toml",
     "pytest.ini",
+    "pom.xml",
+    "*/pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "*/build.gradle",
+    "*/build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "*/settings.gradle",
+    "*/settings.gradle.kts",
     "Makefile",
     ".github/workflows/*.yml",
     ".github/workflows/*.yaml",
@@ -157,6 +168,59 @@ fn merge_into(dst: &mut Vec<String>, add: &[&str]) {
 struct Inferrer {
     res: InferenceResult,
     stacks: BTreeSet<String>,
+    /// Directories already given Gradle commands (a project has several
+    /// Gradle files).
+    gradle_dirs: BTreeSet<String>,
+    /// Whether any suggested command runs changed-only.
+    changed_only: bool,
+}
+
+/// The note added when inferred commands scope themselves to the change.
+pub const CHANGED_ONLY_NOTE: &str = "Go, Python, JS/TS and Java gates run changed-only through `vesper_changed` (built into Vesper's gate runner): they check the packages, modules and tests the changed files can affect, and fall back to the full sweep when a manifest, lockfile or tool config changes. Set VESPER_FULL_GATES=1 in a command to force the full sweep; CI should keep running the full suites.";
+
+fn has_root_gradle(files: &BTreeMap<String, Vec<u8>>) -> bool {
+    [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ]
+    .iter()
+    .any(|f| files.contains_key(*f))
+}
+
+/// Maven or Gradle build and test commands for the project in `dir`.
+fn infer_jvm(
+    st: &mut Inferrer,
+    label: &str,
+    tool: &str,
+    dir: &str,
+    when_changed: &[String],
+    label_suffix: &str,
+) {
+    st.changed_only = true;
+    let cmds = &mut st.res.suggested_config.commands;
+    cmds.build.push(changed_only::command(
+        format!("{label} build{label_suffix}"),
+        dir,
+        &format!("vesper_changed {tool} build"),
+        when_changed,
+    ));
+    cmds.tests.push(changed_only::command(
+        format!("{label} test{label_suffix}"),
+        dir,
+        &format!("vesper_changed {tool} test"),
+        when_changed,
+    ));
+    merge_into(
+        &mut st.res.suggested_config.test_globs,
+        &[
+            "**/src/test/**",
+            "**/*Test.java",
+            "**/*Tests.java",
+            "**/*Test.kt",
+        ],
+    );
 }
 
 impl Inferrer {
@@ -180,6 +244,8 @@ pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
             ..InferenceResult::default()
         },
         stacks: BTreeSet::new(),
+        gradle_dirs: BTreeSet::new(),
+        changed_only: false,
     };
     // A BTreeMap iterates in sorted (byte) order.
     let paths: Vec<&String> = files.keys().collect();
@@ -235,23 +301,24 @@ pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
             "go.mod" => {
                 st.add_stack("go");
                 st.res.evidence.push(p.to_string());
+                st.changed_only = true;
                 let cmds = &mut st.res.suggested_config.commands;
-                cmds.build.push(spec(
+                cmds.build.push(changed_only::command(
                     format!("Go build{label_suffix}"),
                     &dir,
-                    "go build ./...",
+                    "vesper_changed go build",
                     wc,
                 ));
-                cmds.lint.push(spec(
+                cmds.lint.push(changed_only::command(
                     format!("Go vet & gofmt{label_suffix}"),
                     &dir,
-                    r#"go vet ./... && test -z "$(gofmt -l .)""#,
+                    "vesper_changed go lint",
                     wc,
                 ));
-                cmds.tests.push(spec(
+                cmds.tests.push(changed_only::command(
                     format!("Go test{label_suffix}"),
                     &dir,
-                    "go test ./...",
+                    "vesper_changed go test",
                     wc,
                 ));
                 merge_into(&mut st.res.suggested_config.test_globs, &["**/*_test.go"]);
@@ -323,32 +390,54 @@ pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
                     .get(p)
                     .map(|b| String::from_utf8_lossy(b).into_owned())
                     .unwrap_or_default();
+                st.changed_only = true;
                 let cmds = &mut st.res.suggested_config.commands;
                 if body.contains("ruff") {
-                    cmds.lint.push(spec(
+                    cmds.lint.push(changed_only::command(
                         format!("Ruff check{label_suffix}"),
                         &dir,
-                        "ruff check .",
+                        "vesper_changed python ruff",
                         wc,
                     ));
                 }
                 if body.contains("mypy") {
-                    cmds.build.push(spec(
+                    cmds.build.push(changed_only::command(
                         format!("Mypy typecheck{label_suffix}"),
                         &dir,
-                        "mypy .",
+                        "vesper_changed python mypy",
                         wc,
                     ));
                 }
-                cmds.tests
-                    .push(spec(format!("Pytest{label_suffix}"), &dir, "pytest", wc));
+                cmds.tests.push(changed_only::command(
+                    format!("Pytest{label_suffix}"),
+                    &dir,
+                    "vesper_changed python pytest",
+                    wc,
+                ));
                 merge_into(
                     &mut st.res.suggested_config.test_globs,
                     &["**/test_*.py", "**/*_test.py", "**/tests/**"],
                 );
             }
+            "pom.xml" if dir.is_empty() || !files.contains_key("pom.xml") => {
+                st.add_stack("java");
+                st.res.evidence.push(p.to_string());
+                infer_jvm(&mut st, "Maven", "maven", &dir, wc, &label_suffix);
+            }
+            "build.gradle" | "build.gradle.kts" | "settings.gradle" | "settings.gradle.kts"
+                if (dir.is_empty() || !has_root_gradle(files))
+                    && st.gradle_dirs.insert(dir.clone()) =>
+            {
+                st.add_stack("java");
+                st.res.evidence.push(p.to_string());
+                infer_jvm(&mut st, "Gradle", "gradle", &dir, wc, &label_suffix);
+            }
             _ => {}
         }
+    }
+
+    if st.changed_only {
+        st.res.notes.push(CHANGED_ONLY_NOTE.to_string());
     }
 
     // 3. Makefile fallbacks & codegen target detection.
@@ -462,23 +551,38 @@ fn infer_package_json(
             when_changed,
         ));
     }
-    if pkg.scripts.contains_key("lint") {
-        cmds.lint.push(spec(
-            format!("Lint{label_suffix}"),
-            dir,
-            &format!("{run_prefix}lint"),
-            when_changed,
-        ));
+    if let Some(script) = pkg.scripts.get("lint") {
+        cmds.lint.push(if js_lint_is_scopable(script) {
+            st.changed_only = true;
+            changed_only::command(
+                format!("Lint{label_suffix}"),
+                dir,
+                "vesper_changed js lint",
+                when_changed,
+            )
+        } else {
+            spec(
+                format!("Lint{label_suffix}"),
+                dir,
+                &format!("{run_prefix}lint"),
+                when_changed,
+            )
+        });
     }
     if let Some(script) = pkg.scripts.get("test")
         && !script.contains("no test specified")
     {
-        cmds.tests.push(spec(
-            format!("Test{label_suffix}"),
-            dir,
-            test_cmd,
-            when_changed,
-        ));
+        cmds.tests.push(if js_test_is_scopable(script) {
+            st.changed_only = true;
+            changed_only::command(
+                format!("Test{label_suffix}"),
+                dir,
+                "vesper_changed js test",
+                when_changed,
+            )
+        } else {
+            spec(format!("Test{label_suffix}"), dir, test_cmd, when_changed)
+        });
     }
     merge_into(
         &mut st.res.suggested_config.test_globs,
@@ -489,6 +593,24 @@ fn infer_package_json(
             "**/*.spec.ts",
         ],
     );
+}
+
+/// Whether a package.json `test` script runs vitest or jest, whose
+/// related-file modes (`vitest related`, `jest --findRelatedTests`) the
+/// `vesper_changed js test` helper uses. Mirrors the helper's word match.
+fn js_test_is_scopable(script: &str) -> bool {
+    script
+        .split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+        .any(|w| w == "vitest" || w == "jest")
+}
+
+/// Whether a package.json `lint` script is a single plain eslint or biome
+/// call that `vesper_changed js lint` can point at the changed files.
+fn js_lint_is_scopable(script: &str) -> bool {
+    if ["&&", "||", ";", "|"].iter().any(|op| script.contains(op)) {
+        return false;
+    }
+    matches!(script.split_whitespace().next(), Some("eslint" | "biome"))
 }
 
 // ---- RepoConfig.MarshalYAML ------------------------------------------
@@ -604,6 +726,9 @@ pub fn marshal_yaml(cfg: &RepoConfig) -> String {
                 yaml_str_list(&mut out, 6, "when_changed", &c.when_changed);
                 if c.timeout_seconds != 0 {
                     out.push_str(&format!("      timeout_seconds: {}\n", c.timeout_seconds));
+                }
+                if !c.hermetic {
+                    out.push_str("      hermetic: false\n");
                 }
             }
         }

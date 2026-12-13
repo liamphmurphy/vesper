@@ -576,6 +576,7 @@ pub fn effective_lane(cmd: &CommandSpec) -> String {
     } else if !dir.is_empty() {
         format!("dir:{dir}")
     } else if lower.contains("worker")
+        || lower.contains("vesper_changed js ")
         || lower.contains("npm ")
         || lower.contains("pnpm ")
         || lower.contains("yarn ")
@@ -1389,6 +1390,7 @@ const COMMAND_KEYS_V1: &[&str] = &[
     "lane",
     "when_changed",
     "timeout_seconds",
+    "hermetic",
 ];
 const COMMAND_KEYS_V2: &[&str] = &[
     "id",

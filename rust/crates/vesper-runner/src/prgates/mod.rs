@@ -7,6 +7,7 @@
 //! `ValidateYAMLWithSamples`, the catalog's preset
 //! descriptions and `PromptMarkdown`.
 
+pub mod changed_only;
 pub mod config;
 pub mod eval;
 pub mod infer;
