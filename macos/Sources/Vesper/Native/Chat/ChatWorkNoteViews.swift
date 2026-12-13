@@ -4,10 +4,11 @@ import VesperCore
 // MARK: - Work notes
 //
 // What a persona says between tool calls while it works ("On it, let me reproduce this
-// first") is a work note, not its answer. Notes keep the reply's font and text column but draw
-// in secondary ink on a thin rail in the avatar gutter, so a line that turns out to be the
-// reply only loses its rail and colour: it never moves. `ChatWorkNoteLogic` decides which is
-// which, live (`ChatLiveStreamCanvasView`) and once stored (`ChatTranscriptView`).
+// first") is a work note, not its answer. Once a tool call closes a note it files into the turn's
+// work log (`ChatWorkLogView`), live and stored. The line still streaming can't be told from the
+// reply yet, so it keeps the reply's font and text column but draws in secondary ink on a thin
+// rail in the avatar gutter; a line that turns out to be the reply only loses its rail and
+// colour: it never moves. `ChatWorkNoteLogic` decides which is which.
 
 /// The rail beside a work note, drawn in the gap between the avatar and the text column.
 struct ChatWorkNoteRail: ViewModifier {
@@ -84,28 +85,6 @@ struct ChatWorkNoteTagPill: View {
         .padding(.vertical, 2)
         .background(color.opacity(0.14), in: Capsule())
         .fixedSize()
-    }
-}
-
-/// A stored work note in the transcript: the turn's opening line, shown inside its reply's row
-/// between the speaker header and the answer, the way it looked while the turn ran.
-struct ChatWorkNoteView: View {
-    let note: API.ChatMessage
-    let gutter: CGFloat
-    var joinsAbove: CGFloat = 0
-    var findRow: Int?
-
-    var body: some View {
-        let tagged = ChatWorkNoteLogic.tagged(note.bodyMd)
-        HStack(alignment: .top, spacing: 6) {
-            if let tag = tagged.tag {
-                ChatWorkNoteTagPill(tag: tag)
-                    .padding(.top, 2)
-            }
-            MarkdownView(markdown: tagged.body, textStyle: .chat, textColor: "text-secondary", chat: true, findRow: findRow)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .chatWorkNoteRail(true, tag: tagged.tag, gutter: gutter, joinsAbove: joinsAbove)
     }
 }
 
