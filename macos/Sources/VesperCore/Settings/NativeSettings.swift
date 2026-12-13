@@ -109,6 +109,8 @@ public struct NativeSettings: Sendable, Codable, Equatable {
         public var autoRestart = true
         public var minFreeDiskGb = 10
         public var runnerSlots = 2
+        /// Most memory one agent VM may use, in GB (RUNNER_MEMORY_MB). 0: automatic, from host RAM.
+        public var vmMemoryGb = 0
         /// Absolute paths of extra root certificate files (PEM or DER) for agent VMs (RUNNER_EXTRA_CA_FILE).
         public var extraCaFiles: [String] = []
         /// Allow paired iPhone/mobile companions to reach Vesper over TLS on local Wi-Fi and Tailscale.

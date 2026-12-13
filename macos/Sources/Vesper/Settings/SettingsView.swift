@@ -307,6 +307,15 @@ struct SettingsDetail: View {
         }
     }
 
+    /// GB sizes offered for agent VM memory: those below host RAM, plus the saved one if it isn't among them.
+    private var vmMemoryChoices: [Int] {
+        let hostGb = Int(ProcessInfo.processInfo.physicalMemory / (1 << 30))
+        var choices = [4, 8, 12, 16, 24, 32, 48, 64, 96, 128].filter { $0 < hostGb }
+        let saved = s.stack.vmMemoryGb
+        if saved > 0, !choices.contains(saved) { choices = (choices + [saved]).sorted() }
+        return choices
+    }
+
     @ViewBuilder private var general: some View {
         SettingsServerProfilesSection(aux: aux)
         Section("Menu bar") {
@@ -574,6 +583,13 @@ struct SettingsDetail: View {
             NumberField(title: "Concurrent runner slots", unit: nil,
                         hint: "Applies when the runner next starts, or when you restart it below.",
                         range: 1...32, value: bind(\.stack.runnerSlots))
+            Picker(selection: bind(\.stack.vmMemoryGb)) {
+                Text("Automatic (\(StackLaunch.runnerMemoryMb(settingGb: 0) / 1024) GB)").tag(0)
+                ForEach(vmMemoryChoices, id: \.self) { gb in Text("\(gb) GB").tag(gb) }
+            } label: {
+                Text("Memory per agent VM")
+                Text("The most RAM one run can use. A VM only takes what it uses, but each concurrent slot can grow to this. Applies when the runner next starts.")
+            }
             LabeledContent {
                 HStack {
                     Button(s.stack.extraCaFiles.isEmpty ? "Choose…" : "Add…") { chooseExtraCaFiles() }

@@ -158,7 +158,7 @@ final class StackLaunchTests: XCTestCase {
         let launch = StackLaunch(
             resources: resources(), dataDirectory: URL(fileURLWithPath: "/data"), secretsKey: "k", port: 8080,
             rootfsUrl: "https://github.com/liamphmurphy/vesper/releases/download/v0.2.0/agent-base.erofs",
-            runnerSlots: 3
+            runnerSlots: 3, runnerMemoryMb: 16384
         )
         XCTAssertEqual(launch.arguments, ["app", "-data-dir", "/data", "-addr", "127.0.0.1:8080"])
         let env = launch.environment(base: ["PATH": "/bin", "VESPER_NO_SIGNIN": "1"])
@@ -171,21 +171,38 @@ final class StackLaunchTests: XCTestCase {
         XCTAssertEqual(env["VESPER_VZ_BIN"], "/x/bin/vesper-vz")
         XCTAssertEqual(env["VESPER_ROOTFS_URL"], launch.rootfsUrl)
         XCTAssertEqual(env["RUNNER_MAX_CONCURRENT"], "3")
+        XCTAssertEqual(env["RUNNER_MEMORY_MB"], "16384")
         XCTAssertEqual(env["VESPER_APP_SIGN_IN_CODE"], "stdout")
         XCTAssertNil(env["VESPER_NO_SIGNIN"], "never runs without sign-in")
         XCTAssertEqual(env["PATH"], "/bin")
     }
 
     func testEnvironmentVariablesWinOverRootfsAndSlots() {
-        let launch = StackLaunch(resources: resources(), dataDirectory: URL(fileURLWithPath: "/data"), secretsKey: "k", rootfsUrl: "https://a/b", runnerSlots: 3)
-        let env = launch.environment(base: ["VESPER_ROOTFS_URL": "https://mirror.example/rootfs", "RUNNER_MAX_CONCURRENT": "9"])
+        let launch = StackLaunch(
+            resources: resources(), dataDirectory: URL(fileURLWithPath: "/data"), secretsKey: "k", rootfsUrl: "https://a/b",
+            runnerSlots: 3, runnerMemoryMb: 8192
+        )
+        let env = launch.environment(base: [
+            "VESPER_ROOTFS_URL": "https://mirror.example/rootfs", "RUNNER_MAX_CONCURRENT": "9", "RUNNER_MEMORY_MB": "20000",
+        ])
         XCTAssertEqual(env["VESPER_ROOTFS_URL"], "https://mirror.example/rootfs")
         XCTAssertEqual(env["RUNNER_MAX_CONCURRENT"], "9")
+        XCTAssertEqual(env["RUNNER_MEMORY_MB"], "20000")
         let envVz = launch.environment(base: ["VESPER_VZ_BIN": "/custom/vesper-vz"])
         XCTAssertEqual(envVz["VESPER_VZ_BIN"], "/custom/vesper-vz")
         let none = StackLaunch(resources: resources(), dataDirectory: URL(fileURLWithPath: "/data"), secretsKey: "k").environment(base: [:])
         XCTAssertNil(none["VESPER_ROOTFS_URL"])
         XCTAssertNil(none["RUNNER_MAX_CONCURRENT"])
+        XCTAssertNil(none["RUNNER_MEMORY_MB"])
+    }
+
+    func testRunnerMemoryIsTheSettingOrAQuarterOfHostRamWithin8To32Gb() {
+        let gb: UInt64 = 1 << 30
+        XCTAssertEqual(StackLaunch.runnerMemoryMb(settingGb: 12, physicalMemory: 16 * gb), 12 * 1024)
+        XCTAssertEqual(StackLaunch.runnerMemoryMb(settingGb: 0, physicalMemory: 16 * gb), 8 * 1024)
+        XCTAssertEqual(StackLaunch.runnerMemoryMb(settingGb: 0, physicalMemory: 36 * gb), 9 * 1024)
+        XCTAssertEqual(StackLaunch.runnerMemoryMb(settingGb: 0, physicalMemory: 64 * gb), 16 * 1024)
+        XCTAssertEqual(StackLaunch.runnerMemoryMb(settingGb: 0, physicalMemory: 192 * gb), 32 * 1024)
     }
 
     func testExtraCaFilesSetsRunnerVariableUnlessTheEnvironmentHasOne() {

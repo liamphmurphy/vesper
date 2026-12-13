@@ -122,6 +122,21 @@ Instead, v1 uses a simpler two-tier memory policy:
 
 `Suspend` / `Restore` remains an optional `Driver` capability for future use.
 
+#### Memory inside the guest
+
+`RUNNER_MEMORY_MB` is both the VM's memory and each exec's cgroup `memory.max`
+(the Mac app sets it from Settings → Embedded Stack → "Memory per agent VM").
+Guest init (`rust/bins/vesper-guest-agent/src/init/linux.rs`) adds two guards:
+
+- **zram swap.** PID 1 turns `/dev/zram0` (lz4, half the VM's RAM; the kernel
+  fragment builds `CONFIG_ZRAM` in) into swap before any turn starts, since
+  turns can't `swapon` under seccomp. Exec cgroups may swap into it, so a short
+  rustc or linker peak over the limit slows down instead of being OOM-killed.
+  zram only allocates as pages are swapped out.
+- **`/tmp` is capped at 25% of RAM.** It's tmpfs, and its pages count against
+  the exec's cgroup, so a build directory there fails with ENOSPC instead of
+  eating the turn's memory. Build output belongs on `/workspace`.
+
 ### 2. Backend surface, `Backend.Isolates()`, `Driver` interface & future seams
 
 `microvm` (`rust/crates/vesper-runner/src/engine/microvm_backend.rs`) implements the runner backend

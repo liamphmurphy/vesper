@@ -278,6 +278,7 @@ fn default_native_value() -> Value {
             "autoRestart": true,
             "minFreeDiskGb": 10,
             "runnerSlots": 2,
+            "vmMemoryGb": 0,
             "extraCaFiles": [],
             "companionEnabled": false,
             "companionPort": 8443
@@ -487,6 +488,12 @@ pub(crate) fn normalize_native_value(raw: &Value, base_val: &Value) -> Value {
         _ => b_min_disk,
     };
 
+    // 0 is "automatic" (the app sizes it from host RAM); otherwise 4–128 GB.
+    let vm_memory_gb = match int_in(stack.get("vmMemoryGb"), 0, 128, -1) {
+        n @ (0 | 4..=128) => n,
+        _ => i64_from(b_stack, "vmMemoryGb", 0),
+    };
+
     let b_ca_files: Vec<String> = b_stack
         .get("extraCaFiles")
         .and_then(Value::as_array)
@@ -612,6 +619,7 @@ pub(crate) fn normalize_native_value(raw: &Value, base_val: &Value) -> Value {
             "autoRestart": bool_or(stack.get("autoRestart"), bool_from(b_stack, "autoRestart", true)),
             "minFreeDiskGb": min_disk,
             "runnerSlots": int_in(stack.get("runnerSlots"), 1, 32, i64_from(b_stack, "runnerSlots", 2)),
+            "vmMemoryGb": vm_memory_gb,
             "extraCaFiles": ca_files,
             "companionEnabled": bool_or(stack.get("companionEnabled"), bool_from(b_stack, "companionEnabled", false)),
             "companionPort": int_in(stack.get("companionPort"), 1024, 65535, i64_from(b_stack, "companionPort", 8443)),
@@ -735,7 +743,7 @@ mod tests {
             },
             "quickCapture": {"shortcut": "   "},
             "power": {"onSleep": "hibernate"},
-            "stack": {"minFreeDiskGb": -5},
+            "stack": {"minFreeDiskGb": -5, "vmMemoryGb": 2},
             "updates": {"feedUrl": "http://evil.example/latest"}
         });
         let out: Value = serde_json::from_str(&sh_set_normalize_native_settings_json(
@@ -753,6 +761,7 @@ mod tests {
         assert_eq!(out["quickCapture"]["shortcut"], "Alt+Shift+Space");
         assert_eq!(out["power"]["onSleep"], "keep");
         assert_eq!(out["stack"]["minFreeDiskGb"], 10);
+        assert_eq!(out["stack"]["vmMemoryGb"], 0);
         assert_eq!(out["updates"]["feedUrl"], DEFAULT_UPDATE_FEED_URL);
 
         let local: Value = serde_json::from_str(&sh_set_normalize_native_settings_json(
@@ -761,6 +770,25 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(local["updates"]["feedUrl"], "http://localhost:9/latest");
+    }
+
+    #[test]
+    fn vm_memory_is_automatic_or_4_to_128_gb() {
+        let norm = |stack: Value| -> Value {
+            let out: Value = serde_json::from_str(&sh_set_normalize_native_settings_json(
+                json!({ "stack": stack }).to_string(),
+                None,
+            ))
+            .unwrap();
+            out["stack"]["vmMemoryGb"].clone()
+        };
+        assert_eq!(norm(json!({})), 0);
+        assert_eq!(norm(json!({"vmMemoryGb": 16})), 16);
+        assert_eq!(norm(json!({"vmMemoryGb": 4})), 4);
+        assert_eq!(norm(json!({"vmMemoryGb": 128})), 128);
+        for bad in [json!(3), json!(129), json!(-8), json!(12.5), json!("lots")] {
+            assert_eq!(norm(json!({ "vmMemoryGb": bad })), 0, "{bad}");
+        }
     }
 
     #[test]
