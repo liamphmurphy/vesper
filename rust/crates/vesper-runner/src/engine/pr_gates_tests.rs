@@ -1983,3 +1983,22 @@ commands:
     assert_eq!(lint_status(with), STATUS_PASSED);
     e.finish().await;
 }
+
+// Vesper's own per-turn rule files never count as uncommitted work, but
+// anything else under `.agents/` does.
+#[test]
+fn generated_rules_files_are_recognized() {
+    for p in [".agents/rules/vesper-01.md", ".agents/rules/vesper-06.md"] {
+        assert!(is_generated_rules_file(p), "{p}");
+    }
+    for p in [
+        ".agents/rules/vesper-.md",
+        ".agents/rules/vesper-01.txt",
+        ".agents/rules/vesper-notes.md",
+        ".agents/rules/team.md",
+        ".agents/skills/vesper-01.md",
+        "src/.agents/rules/vesper-01.md",
+    ] {
+        assert!(!is_generated_rules_file(p), "{p}");
+    }
+}

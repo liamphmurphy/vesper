@@ -16,6 +16,7 @@ use vesper_harness::agentdef::{HarnessKind, Mode, Resolved};
 use vesper_harness::instructions::{
     AGENTS_SECTION_PATH, chat_agents_md_in_space, instruction_files, persona_agents_md,
 };
+use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
     AttachmentDigest, PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
@@ -296,9 +297,17 @@ pub struct AssembleTurnParams {
 
 /// Builds workspace instruction files (always including `.agents/rules/vesper-01.md`)
 /// for `backend` and `instructions_markdown`.
+///
+/// The generated `.agents/rules/*` files land at the workspace root, which is
+/// the checkout of a chat's repository. They are listed in
+/// `.vesper-run/skills-exclude.txt`, which the turn wrapper adds to
+/// `.git/info/exclude`, so they never show as untracked changes (the
+/// `clean_worktree` PR gate) in a repository that doesn't ignore them itself.
 #[must_use]
 pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<RulesFileSpec> {
     let canonical = normalize_backend(backend);
+    // The harness's own exclude list only covers agy's split rule files; the
+    // excludes are derived from what is actually written below instead.
     let (mapped, _) = instruction_files(&canonical, instructions_markdown.as_bytes());
     let mut out = Vec::with_capacity(mapped.len() + 1);
     let mut has_primary_rule = false;
@@ -334,8 +343,26 @@ pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<Rule
         });
     }
 
+    let mut exclude: Vec<String> = out
+        .iter()
+        .filter(|r| r.path.starts_with(GENERATED_RULES_DIR))
+        .map(|r| format!("/{}", r.path))
+        .collect();
+    if !exclude.is_empty() && !out.iter().any(|r| r.path == SKILLS_EXCLUDE_FILE) {
+        exclude.sort();
+        exclude.dedup();
+        out.push(RulesFileSpec {
+            path: SKILLS_EXCLUDE_FILE.to_owned(),
+            content: format!("{}\n", exclude.join("\n")),
+            executable: false,
+        });
+    }
+
     out
 }
+
+/// Where generated always-on rule files are written (agy's `.agents/rules`).
+const GENERATED_RULES_DIR: &str = ".agents/rules/";
 
 /// Pure deterministic [`PreparedTurnSpec`] assembler (used by [`TurnCompiler::compile`]
 /// and directly testable without Postgres).

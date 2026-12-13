@@ -113,6 +113,16 @@ fn in_repository(dir: &str) -> &str {
     if dir == "." { "" } else { dir }
 }
 
+/// A rule file Vesper writes into the workspace each turn
+/// (`.agents/rules/vesper-NN.md`, see `turn_compiler::build_rules_files`).
+/// It is git-excluded, but a checkout prepared before that exclude existed
+/// may still list it as untracked; it is never the person's work.
+pub(crate) fn is_generated_rules_file(path: &str) -> bool {
+    path.strip_prefix(".agents/rules/vesper-")
+        .and_then(|rest| rest.strip_suffix(".md"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Go's `time.RFC3339Nano` in UTC: the fraction drops trailing zeros (and
 /// vanishes when zero).
 fn rfc3339_nano(t: DateTime<Utc>) -> String {
@@ -2839,6 +2849,7 @@ impl Runner {
                 || p == ".vesper-run"
                 || p.starts_with(".lazyagents/")
                 || p == ".lazyagents"
+                || (raw.starts_with("??") && is_generated_rules_file(p))
             {
                 continue;
             }
