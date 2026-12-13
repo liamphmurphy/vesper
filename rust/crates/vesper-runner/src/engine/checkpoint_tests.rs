@@ -777,3 +777,28 @@ fn checkpoint_script_keeps_head_content_of_tracked_login_file() {
         "two"
     );
 }
+
+// A symlinked `.claude` (or a copy the agent made) puts the login file
+// elsewhere: it is matched at any depth and case, backups included, and
+// never saved.
+#[test]
+fn checkpoint_script_drops_login_files_at_any_depth() {
+    let root = tempfile::tempdir().unwrap();
+    let (_origin, ws) = login_file_workspace(root.path());
+    std::fs::remove_dir_all(ws.join(".claude")).unwrap();
+    std::fs::create_dir_all(ws.join("docs")).unwrap();
+    std::os::unix::fs::symlink("docs", ws.join(".claude")).unwrap();
+    std::fs::write(ws.join("docs/.credentials.json"), "live-secret\n").unwrap();
+    std::fs::create_dir_all(ws.join("deep/.Codex")).unwrap();
+    std::fs::write(ws.join("deep/.Codex/Auth.json.bak"), "live-secret\n").unwrap();
+    std::fs::write(ws.join("a.txt"), "two\n").unwrap();
+
+    let out = sh(&ws, &chat_checkpoint_commit_script());
+    assert!(!out.contains(CHECKPOINT_LOGIN_IN_HISTORY), "{out}");
+    let meta = parse_checkpoint_meta(&out);
+    assert!(meta.has_uncommitted, "{meta:?}");
+    let tree = git(&ws, &["ls-tree", "-r", "--name-only", &meta.commit_sha]);
+    assert!(!tree.contains("credentials"), "{tree}");
+    assert!(!tree.to_lowercase().contains("auth.json"), "{tree}");
+    assert!(tree.lines().any(|l| l == "a.txt"), "{tree}");
+}

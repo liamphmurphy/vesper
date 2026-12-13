@@ -13,6 +13,7 @@ pub mod events;
 pub mod health;
 pub mod middleware;
 pub mod owner;
+pub mod proxy_headers;
 pub mod runs_seams;
 pub mod session;
 pub mod signin;

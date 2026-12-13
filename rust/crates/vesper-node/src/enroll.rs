@@ -194,6 +194,47 @@ pub fn validate_node_token(token: &str) -> Result<String, NodeError> {
     Ok(trimmed.to_string())
 }
 
+/// Environment variable that, when set to `1`/`true`, allows enrolling against a
+/// plain `http://` control plane that is not on a loopback address.
+pub const ALLOW_INSECURE_ENROLL_ENV: &str = "VESPER_ALLOW_INSECURE_ENROLL";
+
+fn insecure_enroll_opt_in() -> bool {
+    std::env::var(ALLOW_INSECURE_ENROLL_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+/// Refuses to send a one-time enrollment token over cleartext `http://` unless the
+/// host is a loopback address or `allow_insecure` is set.
+pub(crate) fn check_enroll_url_transport(
+    base_url: &str,
+    allow_insecure: bool,
+) -> Result<(), NodeError> {
+    let parsed = url::Url::parse(base_url)?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let loopback = match parsed.host() {
+                Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            if loopback || allow_insecure {
+                Ok(())
+            } else {
+                Err(NodeError::InvalidInput(format!(
+                    "refusing to send an enrollment token over cleartext http:// to a \
+                     non-loopback host; use https:// or set {ALLOW_INSECURE_ENROLL_ENV}=1"
+                )))
+            }
+        }
+        other => Err(NodeError::InvalidInput(format!(
+            "unsupported server_url scheme {other:?} for enrollment (expected https or http)"
+        ))),
+    }
+}
+
 async fn write_atomic_0600(dest: &Path, contents: &[u8]) -> Result<(), NodeError> {
     let parent = dest.parent().ok_or_else(|| {
         NodeError::InvalidInput(format!(
@@ -202,6 +243,12 @@ async fn write_atomic_0600(dest: &Path, contents: &[u8]) -> Result<(), NodeError
         ))
     })?;
     fs::create_dir_all(parent).await?;
+    // The data dir holds the node's bearer credential: keep it owner-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).await?;
+    }
     let file_name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -260,6 +307,7 @@ pub async fn enroll_node(
             "server_url must not be empty".into(),
         ));
     }
+    check_enroll_url_transport(base_url, insecure_enroll_opt_in())?;
     let code = enroll_token.trim();
     if code.is_empty() {
         return Err(NodeError::Auth("enrollment token must not be empty".into()));
@@ -543,4 +591,51 @@ pub async fn wait_for_node_drained(
         status = request_node_drain(server_url, node_token, node_id).await?;
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn enrollment_refuses_cleartext_to_remote_hosts() {
+        for ok in [
+            "https://vesper.example.com",
+            "http://127.0.0.1:8000",
+            "http://localhost:8080",
+            "http://[::1]:9000",
+        ] {
+            assert!(check_enroll_url_transport(ok, false).is_ok(), "{ok}");
+        }
+        for bad in ["http://vesper.example.com", "http://100.64.0.2:8000"] {
+            let err = check_enroll_url_transport(bad, false).unwrap_err();
+            assert!(err.to_string().contains(ALLOW_INSECURE_ENROLL_ENV), "{err}");
+            assert!(
+                check_enroll_url_transport(bad, true).is_ok(),
+                "{bad} opt-in"
+            );
+        }
+        assert!(check_enroll_url_transport("ftp://host", true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn credential_writes_lock_the_data_dir_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("node-data");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_atomic_0600(&dir.join(NODE_KEY_FILENAME), b"vrn_x\n")
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let key_mode = std::fs::metadata(dir.join(NODE_KEY_FILENAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(key_mode, 0o600);
+    }
 }

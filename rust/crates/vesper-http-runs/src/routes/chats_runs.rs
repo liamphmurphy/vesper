@@ -2774,6 +2774,35 @@ async fn cancel_chat_turn(
         .cancel_chat(u.workspace_id, u.id, id)
         .await
         .map_err(ApiError::from)?;
+    // Tell the node holding the turn's lease right away. The node dispatcher
+    // also does this from the database state, which covers other processes
+    // and a node that reconnects later, so a failure here is only logged.
+    if let Some(run_id) = c.current_run_id {
+        match sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT id FROM run_turns WHERE run_id = $1 AND status = 'running'",
+        )
+        .bind(run_id)
+        .fetch_all(&state.pool)
+        .await
+        {
+            Ok(turns) => {
+                for turn_id in turns {
+                    match state
+                        .node_leases
+                        .cancel_turn(&turn_id.to_string(), Some("user_stop".to_owned()))
+                        .await
+                    {
+                        Ok(())
+                        | Err(vesper_realtime::node_lease::NodeLeaseError::UnknownTurn(_)) => {}
+                        Err(err) => {
+                            tracing::warn!(%turn_id, %err, "failed to deliver chat stop to node");
+                        }
+                    }
+                }
+            }
+            Err(err) => tracing::warn!(%err, "failed to look up running turns for chat stop"),
+        }
+    }
     let out = to_chat(&state, u, &c).await?;
     Ok(json_response(StatusCode::OK, &out))
 }

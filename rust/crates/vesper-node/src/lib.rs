@@ -8,6 +8,9 @@ pub mod executor;
 pub mod git;
 pub mod jobs;
 pub mod link;
+mod redact;
+mod safe_fs;
+mod sandbox;
 pub mod timing;
 
 #[cfg(test)]
@@ -16,7 +19,9 @@ mod tests;
 pub const CRATE_NAME: &str = "vesper-node";
 
 pub use blobs::{NodeCasBlobClient, NodeCasBlobConfig, UploadedCasBlob, normalize_sha256_hex};
-pub use credentials::{ZeroizingCredentialGuard, zeroize_bundle, zeroize_string};
+pub use credentials::{
+    ZeroizingCredentialGuard, sweep_stale_turn_scratch, zeroize_bundle, zeroize_string,
+};
 pub use enroll::{
     EnrollNodeRequest, EnrolledNodeCredentials, NODE_KEY_FILENAME, NODE_METADATA_FILENAME,
     NodeDrainStatus, PersistedNodeMetadata, default_node_backends, detect_hostname, enroll_node,

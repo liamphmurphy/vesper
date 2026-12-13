@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio::fs;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -28,13 +28,22 @@ use vesper_proto::runner_node::{
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::blobs::NodeCasBlobClient;
-use crate::credentials::{ZeroizingCredentialGuard, validate_safe_relative_path, zeroize_bundle};
+use crate::credentials::{
+    ZeroizingCredentialGuard, sweep_stale_turn_scratch, validate_safe_relative_path, zeroize_bundle,
+};
 use crate::error::NodeError;
 use crate::git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, capture_and_push_shadow_checkpoint,
     check_git_clean_worktree, cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns,
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
     resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
+};
+use crate::redact::{Redactor, redactor_for_env, redactor_for_tokens};
+use crate::safe_fs;
+use crate::sandbox::{
+    BoundedLine, BoundedLineReader, DEFAULT_MAX_RUNTIME, PIPE_DRAIN_TIMEOUT, SandboxBinds,
+    TranscriptBuffer, build_bwrap_argv, capture_head_tail, collect_stderr_summary,
+    configure_agent_command, host_path, join_bounded, kill_group_remnants, terminate_process_group,
 };
 use crate::timing::TurnTimer;
 
@@ -43,6 +52,20 @@ const DEFAULT_TRANSCRIPT_BUCKET: &str = "run-logs";
 
 /// Maximum combined stdout/stderr bytes retained per PR gate check receipt.
 const MAX_GATE_CHECK_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Most transcript bytes kept (and uploaded) per turn.
+const MAX_TRANSCRIPT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Longest single harness stdout line parsed; longer ones are dropped.
+const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Largest prompt also passed inline as `VESPER_TURN_PROMPT` (the kernel
+/// rejects any single env string over 128 KiB with `E2BIG`).
+const MAX_INLINE_PROMPT_ENV_BYTES: usize = 64 * 1024;
+
+/// File in the turn's credential scratch dir holding the prompt
+/// (`VESPER_TURN_PROMPT_FILE`).
+const PROMPT_FILE_NAME: &str = "prompt.txt";
 
 /// Boxed async turn execution future (`#[async_trait]`-free).
 pub type BoxTurnFuture<'a> =
@@ -191,6 +214,14 @@ pub struct ProcessTurnExecutor {
 
 struct HarnessProcessInput<'a> {
     workspace_dir: &'a Path,
+    /// More directories the sandbox mounts read-write (an isolated
+    /// subagent's parent checkout, whose `.git` its worktree writes to).
+    extra_rw_dirs: Vec<PathBuf>,
+    /// This turn's private `0700` credential scratch dir (prompt file, SSH
+    /// key); mounted read-only into the sandbox.
+    turn_scratch: &'a Path,
+    /// Credential file contents to redact from output.
+    secret_files: &'a [String],
     spec: &'a PreparedTurnSpec,
     launch_env_base: &'a BTreeMap<String, String>,
     image_attachments: Vec<ImageAttachment>,
@@ -212,7 +243,20 @@ struct SubagentHarness<'a> {
 impl ProcessTurnExecutor {
     #[must_use]
     pub fn new(cfg: ProcessTurnExecutorConfig, blobs: Option<Arc<NodeCasBlobClient>>) -> Self {
-        Self { cfg, blobs }
+        let exec = Self { cfg, blobs };
+        crate::sandbox::make_process_undumpable();
+        exec.sweep_stale_turn_scratch();
+        exec
+    }
+
+    /// Zeroes and removes credential scratch dirs a crashed node left in
+    /// `<data_dir>/scratch` (run once at startup, from [`Self::new`]).
+    pub fn sweep_stale_turn_scratch(&self) -> usize {
+        let removed = sweep_stale_turn_scratch(&self.scratch_root());
+        if removed > 0 {
+            tracing::warn!(removed, "removed stale turn credential scratch dirs");
+        }
+        removed
     }
 
     /// Resolves the per-run workspace path `<data_dir>/workspaces/<run_id>`.
@@ -234,11 +278,44 @@ impl ProcessTurnExecutor {
         self.cfg.data_dir.join("scratch")
     }
 
+    /// The dependency cache an agent process may write. Host-process mode
+    /// keeps the node-wide `<data_dir>/cache` (nothing is isolated there
+    /// anyway). Under bwrap each run gets `<data_dir>/cache/runs/<run_id>`:
+    /// a shared writable cache would let one run plant a poisoned package
+    /// that another run then executes, and a read-only one breaks every tool
+    /// that fills its cache, so the cache is kept across a run's turns only.
+    fn agent_cache_dir(&self, run_id: &str) -> Result<PathBuf, NodeError> {
+        match self.cfg.sandbox_mode {
+            NodeSandboxMode::Process => Ok(self.cache_dir()),
+            NodeSandboxMode::Bwrap => {
+                let rel = validate_safe_relative_path(run_id)?;
+                Ok(self.cache_dir().join("runs").join(rel))
+            }
+        }
+    }
+
+    /// Node secrets outside `data_dir` an agent process must not see (the
+    /// enrollment token file `vesper runner` may be pointed at).
+    fn extra_masked_files() -> Vec<PathBuf> {
+        std::env::var("RUNNER_ENROLL_TOKEN_FILE")
+            .ok()
+            .map(|raw| PathBuf::from(raw.trim()))
+            .filter(|p| p.is_absolute() && p.is_file())
+            .into_iter()
+            .collect()
+    }
+
+    /// Wraps `argv` in the configured sandbox. Under bwrap the host root is
+    /// mounted read-only, then the whole node data dir (every run's
+    /// workspace and `.vesper-run/mcp.json`, all credential scratch dirs,
+    /// caches, `node.key` / `node.json`) is hidden behind a tmpfs, and only
+    /// `binds` (this run's workspace, its cache, this turn's credential
+    /// scratch dir) are mounted back. Later mounts shadow earlier ones, so
+    /// the order below matters. PID and IPC namespaces are private; the
+    /// network stays shared.
     fn wrap_command_argv(
         &self,
-        workspace_dir: &Path,
-        cache_dir: &Path,
-        scratch_root: &Path,
+        binds: &SandboxBinds,
         argv: Vec<String>,
     ) -> Result<Vec<String>, NodeError> {
         if argv.is_empty() {
@@ -261,39 +338,15 @@ impl ProcessTurnExecutor {
                     }
                     Err(_) => "bwrap".to_string(),
                 };
-
-                let ws_str = workspace_dir.to_string_lossy().into_owned();
-                let cache_str = cache_dir.to_string_lossy().into_owned();
-                let scratch_str = scratch_root.to_string_lossy().into_owned();
-
-                let mut wrapped = Vec::with_capacity(23 + argv.len());
-                wrapped.extend([
+                let mut masked = Self::extra_masked_files();
+                masked.extend(crate::sandbox::host_sandbox_masks());
+                Ok(build_bwrap_argv(
                     bwrap_bin,
-                    "--ro-bind".to_string(),
-                    "/".to_string(),
-                    "/".to_string(),
-                    "--dev".to_string(),
-                    "/dev".to_string(),
-                    "--proc".to_string(),
-                    "/proc".to_string(),
-                    "--tmpfs".to_string(),
-                    "/tmp".to_string(),
-                    "--bind".to_string(),
-                    ws_str.clone(),
-                    ws_str.clone(),
-                    "--bind".to_string(),
-                    cache_str.clone(),
-                    cache_str,
-                    "--bind".to_string(),
-                    scratch_str.clone(),
-                    scratch_str,
-                    "--die-with-parent".to_string(),
-                    "--chdir".to_string(),
-                    ws_str,
-                    "--".to_string(),
-                ]);
-                wrapped.extend(argv);
-                Ok(wrapped)
+                    &host_path(&self.cfg.data_dir),
+                    &masked,
+                    binds,
+                    argv,
+                ))
             }
         }
     }
@@ -306,6 +359,9 @@ impl ProcessTurnExecutor {
     ) -> Result<(TurnSettlement, Vec<u8>), NodeError> {
         let HarnessProcessInput {
             workspace_dir,
+            extra_rw_dirs,
+            turn_scratch,
+            secret_files,
             spec,
             launch_env_base,
             image_attachments,
@@ -314,23 +370,43 @@ impl ProcessTurnExecutor {
             subagent,
             mut timer,
         } = input;
-        let cache_dir = self.cache_dir();
-        let scratch_root = self.scratch_root();
+        let cache_dir = self.agent_cache_dir(&spec.run_id)?;
         fs::create_dir_all(workspace_dir).await?;
         fs::create_dir_all(&cache_dir).await?;
-        fs::create_dir_all(&scratch_root).await?;
 
-        // Credential values scrubbed from every stored event.
-        let mut sensitive: Vec<String> = launch_env_base
-            .values()
-            .filter(|v| v.len() >= 6)
-            .cloned()
-            .collect();
-        sensitive.extend(spec.mcp_token.iter().filter(|v| v.len() >= 6).cloned());
+        // Every secret the agent could echo: env values, tokens, credential
+        // file contents, each also in its JSON-escaped form. Applied once to
+        // each stdout line, so streamed events, stored events, the final
+        // text and the uploaded transcript all carry the redacted form.
+        let mut redactor = Redactor::default();
+        for (k, v) in launch_env_base {
+            redactor.add_env(k, v);
+        }
+        for t in spec.mcp_token.iter() {
+            redactor.add_token(t);
+        }
+        if let Some(t) = subagent.as_ref().and_then(|s| s.policy_token) {
+            redactor.add_token(t);
+        }
+        for c in secret_files {
+            redactor.add_file_content(c);
+        }
+
         let mut launch_env = launch_env_base.clone();
         launch_env.insert("VESPER_TURN_ID".to_string(), spec.turn_id.clone());
         launch_env.insert("VESPER_RUN_ID".to_string(), spec.run_id.clone());
-        launch_env.insert("VESPER_TURN_PROMPT".to_string(), spec.prompt.clone());
+        // The prompt always goes in a 0600 file in this turn's private
+        // scratch dir; the env copy stays only while it is far below the
+        // kernel's per-string limit (128 KiB, else `E2BIG` at spawn).
+        let prompt_rel = Path::new(PROMPT_FILE_NAME);
+        safe_fs::write_file_in_root(turn_scratch, prompt_rel, spec.prompt.as_bytes(), 0o600)?;
+        launch_env.insert(
+            "VESPER_TURN_PROMPT_FILE".to_string(),
+            turn_scratch.join(prompt_rel).to_string_lossy().into_owned(),
+        );
+        if spec.prompt.len() <= MAX_INLINE_PROMPT_ENV_BYTES {
+            launch_env.insert("VESPER_TURN_PROMPT".to_string(), spec.prompt.clone());
+        }
         if let Some(mcp_url) = &spec.mcp_url {
             launch_env.insert("VESPER_MCP_URL".to_string(), mcp_url.clone());
         }
@@ -439,15 +515,14 @@ impl ProcessTurnExecutor {
                     "harness invocation returned empty argv".into(),
                 ));
             }
+            // Harness config (`.vesper-run/mcp.json` carries the MCP bearer
+            // token): 0600 files in 0700 dirs, never through a link.
             for (rel_raw, content) in inv.files {
                 let rel = validate_safe_relative_path(&rel_raw)?;
-                let target = workspace_dir.join(rel);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).await?;
-                }
-                fs::write(&target, &content).await?;
+                safe_fs::write_file_in_root(workspace_dir, &rel, &content, 0o600)?;
             }
             for (k, v) in inv.env {
+                redactor.add_env(&k, &v);
                 launch_env.insert(k, v);
             }
 
@@ -461,18 +536,29 @@ impl ProcessTurnExecutor {
             (argv, Some(parser))
         };
 
-        let argv = self.wrap_command_argv(workspace_dir, &cache_dir, &scratch_root, raw_argv)?;
+        // Finished only now: the harness invocation adds env of its own
+        // (e.g. a local model API key).
+        let redactor = redactor.finish();
+
+        let mut rw = vec![workspace_dir.to_path_buf()];
+        rw.extend(extra_rw_dirs.iter().cloned());
+        rw.push(cache_dir.clone());
+        let binds = SandboxBinds {
+            chdir: workspace_dir.to_path_buf(),
+            rw,
+            ro: vec![turn_scratch.to_path_buf()],
+        };
+        let argv = self.wrap_command_argv(&binds, raw_argv)?;
 
         let mut cmd = Command::new(&argv[0]);
         if argv.len() > 1 {
             cmd.args(&argv[1..]);
         }
+        configure_agent_command(&mut cmd, &launch_env);
         cmd.current_dir(workspace_dir)
-            .envs(&launch_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
 
         if let Some(t) = timer.as_deref_mut() {
             t.spawn_started();
@@ -481,6 +567,7 @@ impl ProcessTurnExecutor {
         if let Some(t) = timer.as_deref_mut() {
             t.harness_started();
         }
+        let pgid = child.id();
         let mut child_stdin = child.stdin.take();
         let stdout = child
             .stdout
@@ -491,46 +578,59 @@ impl ProcessTurnExecutor {
             .take()
             .ok_or_else(|| NodeError::Protocol("child stderr pipe unavailable".into()))?;
 
-        let stderr_task = tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            let mut collected = Vec::new();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if collected.len() < 32 {
-                    collected.push(line);
-                }
-            }
-            collected.join("\n")
-        });
+        let stderr_task = tokio::spawn(collect_stderr_summary(stderr));
 
-        let mut stdout_lines = BufReader::new(stdout).lines();
+        let mut stdout_lines =
+            BoundedLineReader::new(BufReader::new(stdout), MAX_STDOUT_LINE_BYTES);
         let mut raw_final_text = String::new();
         let mut custom_usage = RunnerTurnUsage::default();
         // Only a main turn's context is the chat's; a subagent's is its own.
         let record_context = subagent.is_none();
         let mut context = ContextTracker::default();
-        let mut transcript_bytes: Vec<u8> = Vec::new();
+        let mut transcript = TranscriptBuffer::new(MAX_TRANSCRIPT_BYTES);
         let mut timed_out = false;
         let mut cancelled = false;
+        let mut exit_status: Option<std::process::ExitStatus> = None;
 
         let timeout_dur = spec
             .timeout_secs
             .filter(|&s| s > 0)
-            .map(Duration::from_secs);
-        let mut timeout_fut: Pin<Box<tokio::time::Sleep>> = Box::pin(tokio::time::sleep(
-            timeout_dur.unwrap_or(Duration::from_secs(86_400 * 365)),
-        ));
-        let has_timeout = timeout_dur.is_some();
+            .map_or(DEFAULT_MAX_RUNTIME, Duration::from_secs);
+        let mut timeout_fut: Pin<Box<tokio::time::Sleep>> =
+            Box::pin(tokio::time::sleep(timeout_dur));
+        // Armed when the harness exits: an orphan still holding stdout gets
+        // `PIPE_DRAIN_TIMEOUT` before its group is killed.
+        let mut drain_fut: Pin<Box<tokio::time::Sleep>> =
+            Box::pin(tokio::time::sleep(DEFAULT_MAX_RUNTIME));
 
         loop {
             tokio::select! {
                 () = cancel.cancelled() => {
                     cancelled = true;
-                    let _ = child.kill().await;
+                    terminate_process_group(&mut child, pgid).await;
                     break;
                 }
-                () = &mut timeout_fut, if has_timeout => {
+                () = &mut timeout_fut => {
                     timed_out = true;
-                    let _ = child.kill().await;
+                    terminate_process_group(&mut child, pgid).await;
+                    break;
+                }
+                status = child.wait(), if exit_status.is_none() => {
+                    match status {
+                        Ok(s) => {
+                            exit_status = Some(s);
+                            drain_fut
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + PIPE_DRAIN_TIMEOUT);
+                        }
+                        Err(err) => {
+                            terminate_process_group(&mut child, pgid).await;
+                            return Err(NodeError::Io(err));
+                        }
+                    }
+                }
+                () = &mut drain_fut, if exit_status.is_some() => {
+                    kill_group_remnants(pgid);
                     break;
                 }
                 maybe_steer = steer_rx.recv() => {
@@ -548,73 +648,108 @@ impl ProcessTurnExecutor {
                     }
                 }
                 line_res = stdout_lines.next_line() => {
-                    match line_res {
-                        Ok(Some(line)) => {
-                            transcript_bytes.extend_from_slice(line.as_bytes());
-                            transcript_bytes.push(b'\n');
-                            if let Some(parser) = &mut parser_opt {
-                                for ev in parser.line(line.as_bytes()) {
-                                    if let Some(stored) = stored_run_event(&ev, &sensitive) {
-                                        let _ = event_tx.send(stored);
-                                    }
-                                    if let Some(mapped) = map_harness_event(&ev) {
-                                        if matches!(mapped, RunnerTurnEvent::TextDelta { .. })
-                                            && let Some(t) = timer.as_deref_mut()
-                                        {
-                                            t.first_text();
-                                        }
-                                        let _ = event_tx.send(mapped);
-                                    }
-                                }
-                                if record_context
-                                    && let Some(ev) = context.observe(parser.context_tokens())
-                                {
-                                    let _ = event_tx.send(ev);
-                                }
-                            } else if let Ok(ev) = serde_json::from_str::<RunnerTurnEvent>(&line) {
-                                match &ev {
-                                    RunnerTurnEvent::TextDelta { delta } => {
-                                        if let Some(t) = timer.as_deref_mut() {
-                                            t.first_text();
-                                        }
-                                        raw_final_text.push_str(delta);
-                                    }
-                                    RunnerTurnEvent::Usage { usage } => {
-                                        custom_usage = usage.clone();
-                                    }
-                                    _ => {}
-                                }
-                                let _ = event_tx.send(ev);
-                            } else {
-                                if !raw_final_text.is_empty() {
-                                    raw_final_text.push('\n');
-                                }
-                                raw_final_text.push_str(&line);
-                                if let Some(t) = timer.as_deref_mut() {
-                                    t.first_text();
-                                }
-                                let _ = event_tx.send(RunnerTurnEvent::TextDelta {
-                                    delta: line,
-                                });
-                            }
+                    let line = match line_res {
+                        Ok(Some(BoundedLine::Line(line))) => redactor.redact(&line),
+                        Ok(Some(BoundedLine::Overlong(n))) => {
+                            tracing::warn!(
+                                run_id = %spec.run_id,
+                                bytes = n,
+                                "dropped overlong harness output line"
+                            );
+                            transcript.push_line(&format!(
+                                "{{\"vesper_node\":\"dropped {n}-byte output line\"}}"
+                            ));
+                            continue;
                         }
                         Ok(None) => break,
                         Err(err) => {
-                            let _ = child.kill().await;
+                            terminate_process_group(&mut child, pgid).await;
                             return Err(NodeError::Io(err));
                         }
+                    };
+                    transcript.push_line(&line);
+                    if let Some(parser) = &mut parser_opt {
+                        for ev in parser.line(line.as_bytes()) {
+                            if let Some(stored) = stored_run_event(&ev, &[]) {
+                                let _ = event_tx.send(stored);
+                            }
+                            if let Some(mapped) = map_harness_event(&ev) {
+                                if matches!(mapped, RunnerTurnEvent::TextDelta { .. })
+                                    && let Some(t) = timer.as_deref_mut()
+                                {
+                                    t.first_text();
+                                }
+                                let _ = event_tx.send(mapped);
+                            }
+                        }
+                        if record_context
+                            && let Some(ev) = context.observe(parser.context_tokens())
+                        {
+                            let _ = event_tx.send(ev);
+                        }
+                    } else if let Ok(ev) = serde_json::from_str::<RunnerTurnEvent>(&line) {
+                        match &ev {
+                            RunnerTurnEvent::TextDelta { delta } => {
+                                if let Some(t) = timer.as_deref_mut() {
+                                    t.first_text();
+                                }
+                                raw_final_text.push_str(delta);
+                            }
+                            RunnerTurnEvent::Usage { usage } => {
+                                custom_usage = usage.clone();
+                            }
+                            _ => {}
+                        }
+                        let _ = event_tx.send(ev);
+                    } else {
+                        if !raw_final_text.is_empty() {
+                            raw_final_text.push('\n');
+                        }
+                        raw_final_text.push_str(&line);
+                        if let Some(t) = timer.as_deref_mut() {
+                            t.first_text();
+                        }
+                        let _ = event_tx.send(RunnerTurnEvent::TextDelta { delta: line });
                     }
                 }
             }
         }
 
         drop(child_stdin);
-        let exit_status = child.wait().await?;
-        let stderr_summary = stderr_task.await.unwrap_or_default();
+        // Stdout hit EOF while the harness still runs: wait for it, still
+        // honouring cancel and the turn deadline.
+        if exit_status.is_none() && !cancelled && !timed_out {
+            tokio::select! {
+                status = child.wait() => match status {
+                    Ok(s) => exit_status = Some(s),
+                    Err(err) => {
+                        terminate_process_group(&mut child, pgid).await;
+                        return Err(NodeError::Io(err));
+                    }
+                },
+                () = cancel.cancelled() => {
+                    cancelled = true;
+                    terminate_process_group(&mut child, pgid).await;
+                }
+                () = &mut timeout_fut => {
+                    timed_out = true;
+                    terminate_process_group(&mut child, pgid).await;
+                }
+            }
+        }
+        if exit_status.is_none() {
+            exit_status = child.try_wait().ok().flatten();
+        }
+        let stderr_summary = redactor.redact(&join_bounded(stderr_task).await);
+        let transcript_bytes = transcript.into_bytes();
 
         if cancelled {
             return Err(NodeError::Cancelled);
         }
+
+        let exit_code = exit_status.and_then(|s| s.code());
+        let status_text = exit_status.map_or_else(|| "unknown".to_string(), |s| s.to_string());
+        let exited_ok = exit_status.is_some_and(|s| s.success());
 
         if timed_out {
             let final_text = if let Some(parser) = parser_opt {
@@ -630,7 +765,7 @@ impl ProcessTurnExecutor {
             return Ok((
                 TurnSettlement {
                     session_id: spec.resume_session_id.clone(),
-                    exit_code: exit_status.code().or(Some(124)),
+                    exit_code: exit_code.or(Some(124)),
                     usage: RunnerTurnUsage {
                         context_tokens: context.last(),
                         ..custom_usage
@@ -645,7 +780,6 @@ impl ProcessTurnExecutor {
             ));
         }
 
-        let exit_code = exit_status.code();
         let settlement = if let Some(parser) = parser_opt {
             let res = parser.result();
             let usage = RunnerTurnUsage {
@@ -661,12 +795,12 @@ impl ProcessTurnExecutor {
                 },
             };
             let error = if res.is_error && !res.error.is_empty() {
-                Some(res.error)
-            } else if !exit_status.success() {
+                Some(redactor.redact(&res.error))
+            } else if !exited_ok {
                 let detail = if stderr_summary.trim().is_empty() {
-                    format!("harness exited with status {exit_status}")
+                    format!("harness exited with status {status_text}")
                 } else {
-                    format!("harness exited with status {exit_status}: {stderr_summary}")
+                    format!("harness exited with status {status_text}: {stderr_summary}")
                 };
                 Some(detail)
             } else {
@@ -688,13 +822,13 @@ impl ProcessTurnExecutor {
                 error,
             }
         } else {
-            let error = if exit_status.success() {
+            let error = if exited_ok {
                 None
             } else if stderr_summary.trim().is_empty() {
-                Some(format!("command exited with status {exit_status}"))
+                Some(format!("command exited with status {status_text}"))
             } else {
                 Some(format!(
-                    "command exited with status {exit_status}: {stderr_summary}"
+                    "command exited with status {status_text}: {stderr_summary}"
                 ))
             };
             TurnSettlement {
@@ -793,12 +927,25 @@ impl ProcessTurnExecutor {
             .as_ref()
             .map_or_else(|| workspace_dir.clone(), |wt| wt.worktree_dir.clone());
 
-        let cred_guard = match ZeroizingCredentialGuard::materialize_for_workspace(
-            &scratch_root,
-            Some(&exec_dir),
-            &payload.env,
-            cred_bundle,
-        ) {
+        // An isolated subagent owns its worktree; otherwise it shares the
+        // live parent turn's workspace and must neither overwrite nor (on
+        // drop) delete the parent's login files there.
+        let materialized = if isolated_wt.is_some() {
+            ZeroizingCredentialGuard::materialize_for_workspace(
+                &scratch_root,
+                Some(&exec_dir),
+                &payload.env,
+                cred_bundle,
+            )
+        } else {
+            ZeroizingCredentialGuard::materialize_for_shared_workspace(
+                &scratch_root,
+                Some(&exec_dir),
+                &payload.env,
+                cred_bundle,
+            )
+        };
+        let cred_guard = match materialized {
             Ok(g) => g,
             Err(err) => {
                 if let Some(ref wt) = isolated_wt {
@@ -870,6 +1017,13 @@ impl ProcessTurnExecutor {
             .run_harness_process(
                 HarnessProcessInput {
                     workspace_dir: &exec_dir,
+                    extra_rw_dirs: if isolated_wt.is_some() {
+                        vec![workspace_dir.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    turn_scratch: cred_guard.scratch_dir(),
+                    secret_files: cred_guard.secret_file_contents(),
                     spec: &sub_spec,
                     launch_env_base: cred_guard.env(),
                     image_attachments: Vec::new(),
@@ -1051,10 +1205,22 @@ impl ProcessTurnExecutor {
             payload.checks
         };
 
-        let cache_dir = self.cache_dir();
-        let scratch_root = self.scratch_root();
+        let cache_dir = match self.agent_cache_dir(&req.run_id) {
+            Ok(d) => d,
+            Err(err) => {
+                return TurnJobResult {
+                    job_id: req.job_id,
+                    run_id: req.run_id,
+                    kind: TurnJobKind::PrGate,
+                    ok: false,
+                    result: serde_json::Value::Null,
+                    error: Some(err.to_string()),
+                };
+            }
+        };
         let _ = fs::create_dir_all(&cache_dir).await;
-        let _ = fs::create_dir_all(&scratch_root).await;
+        // Gate env (e.g. a test database URL) stays out of the receipts.
+        let redactor = redactor_for_env(&payload.env);
 
         let mut receipts = Vec::new();
         let mut failed_names = Vec::new();
@@ -1101,34 +1267,38 @@ impl ProcessTurnExecutor {
             }
 
             let raw_argv = vec!["sh".to_string(), "-lc".to_string(), check.command.clone()];
-            let argv =
-                match self.wrap_command_argv(&workspace_dir, &cache_dir, &scratch_root, raw_argv) {
-                    Ok(a) => a,
-                    Err(err) => {
-                        return TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::PrGate,
-                            ok: false,
-                            result: serde_json::Value::Null,
-                            error: Some(err.to_string()),
-                        };
-                    }
-                };
+            // Checks run where the gates file came from: the repo checkout.
+            let binds = SandboxBinds {
+                chdir: repo_dir.clone(),
+                rw: vec![workspace_dir.clone(), cache_dir.clone()],
+                ro: Vec::new(),
+            };
+            let argv = match self.wrap_command_argv(&binds, raw_argv) {
+                Ok(a) => a,
+                Err(err) => {
+                    return TurnJobResult {
+                        job_id: req.job_id,
+                        run_id: req.run_id,
+                        kind: TurnJobKind::PrGate,
+                        ok: false,
+                        result: serde_json::Value::Null,
+                        error: Some(err.to_string()),
+                    };
+                }
+            };
 
             let started = Instant::now();
             let mut cmd = Command::new(&argv[0]);
             if argv.len() > 1 {
                 cmd.args(&argv[1..]);
             }
-            cmd.current_dir(&workspace_dir)
-                .envs(&payload.env)
+            configure_agent_command(&mut cmd, &payload.env);
+            cmd.current_dir(&repo_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+                .stderr(Stdio::piped());
 
-            let child = match cmd.spawn() {
+            let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(err) => {
                     failed_names.push(check.name.clone());
@@ -1145,29 +1315,50 @@ impl ProcessTurnExecutor {
                 }
             };
 
-            let timeout_secs = check
+            let pgid = child.id();
+            // Read both pipes as they fill, keeping head and tail within the
+            // receipt budget instead of buffering everything.
+            let half = MAX_GATE_CHECK_OUTPUT_BYTES / 2;
+            let stdout_task = child
+                .stdout
+                .take()
+                .map(|out| tokio::spawn(capture_head_tail(out, half)));
+            let stderr_task = child
+                .stderr
+                .take()
+                .map(|err| tokio::spawn(capture_head_tail(err, half)));
+
+            let timeout_dur = check
                 .timeout_secs
                 .or(payload.timeout_secs)
-                .filter(|&s| s > 0);
-            let wait_fut = child.wait_with_output();
+                .filter(|&s| s > 0)
+                .map_or(DEFAULT_MAX_RUNTIME, Duration::from_secs);
 
             enum GateWaitOutcome {
-                Completed(std::io::Result<std::process::Output>),
+                Completed(std::io::Result<std::process::ExitStatus>),
                 TimedOut,
                 Cancelled,
             }
 
-            let wait_outcome = if let Some(secs) = timeout_secs {
-                tokio::select! {
-                    () = cancel.cancelled() => GateWaitOutcome::Cancelled,
-                    () = tokio::time::sleep(Duration::from_secs(secs)) => GateWaitOutcome::TimedOut,
-                    res = wait_fut => GateWaitOutcome::Completed(res),
+            let wait_outcome = tokio::select! {
+                () = cancel.cancelled() => GateWaitOutcome::Cancelled,
+                () = tokio::time::sleep(timeout_dur) => GateWaitOutcome::TimedOut,
+                res = child.wait() => GateWaitOutcome::Completed(res),
+            };
+            match &wait_outcome {
+                // Whatever the check left running in the background.
+                GateWaitOutcome::Completed(_) => kill_group_remnants(pgid),
+                GateWaitOutcome::TimedOut | GateWaitOutcome::Cancelled => {
+                    terminate_process_group(&mut child, pgid).await;
                 }
-            } else {
-                tokio::select! {
-                    () = cancel.cancelled() => GateWaitOutcome::Cancelled,
-                    res = wait_fut => GateWaitOutcome::Completed(res),
-                }
+            }
+            let stdout_cap = match stdout_task {
+                Some(t) => join_bounded(t).await,
+                None => Default::default(),
+            };
+            let stderr_cap = match stderr_task {
+                Some(t) => join_bounded(t).await,
+                None => Default::default(),
             };
 
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
@@ -1193,19 +1384,20 @@ impl ProcessTurnExecutor {
                         "output": "check timed out",
                     }));
                 }
-                GateWaitOutcome::Completed(Ok(out)) => {
-                    let passed = out.status.success();
+                GateWaitOutcome::Completed(Ok(status)) => {
+                    let passed = status.success();
                     if !passed {
                         failed_names.push(check.name.clone());
                     }
-                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-                    let stderr_s = String::from_utf8_lossy(&out.stderr);
+                    let mut combined = stdout_cap.render();
+                    let stderr_s = stderr_cap.render();
                     if !stderr_s.trim().is_empty() {
                         if !combined.is_empty() && !combined.ends_with('\n') {
                             combined.push('\n');
                         }
                         combined.push_str(&stderr_s);
                     }
+                    let mut combined = redactor.redact(&combined);
                     if combined.len() > MAX_GATE_CHECK_OUTPUT_BYTES {
                         combined
                             .truncate(combined.floor_char_boundary(MAX_GATE_CHECK_OUTPUT_BYTES));
@@ -1214,7 +1406,7 @@ impl ProcessTurnExecutor {
                         "name": check.name,
                         "command": check.command,
                         "passed": passed,
-                        "exit_code": out.status.code(),
+                        "exit_code": status.code(),
                         "duration_ms": duration_ms,
                         "output": combined.trim(),
                     }));
@@ -1328,9 +1520,11 @@ impl ProcessTurnExecutor {
 
         let scratch_root = self.scratch_root();
         let cred_bundle = std::mem::take(&mut payload.credentials);
-        let cred_guard = match ZeroizingCredentialGuard::materialize_for_workspace(
+        // A push needs git credentials only: harness login files stay in
+        // this job's scratch dir and never touch the (possibly live) checkout.
+        let cred_guard = match ZeroizingCredentialGuard::materialize_for_shared_workspace(
             &scratch_root,
-            Some(&repo_dir),
+            None,
             &payload.env,
             cred_bundle,
         ) {
@@ -1655,13 +1849,12 @@ pub fn stored_run_event(ev: &Event, sensitive: &[String]) -> Option<RunnerTurnEv
         return None;
     }
     let mut payload = serde_json::Value::Object(ev.payload.clone());
-    if !sensitive.is_empty() {
-        let mut text = payload.to_string();
-        if sensitive.iter().any(|v| text.contains(v.as_str())) {
-            for v in sensitive {
-                text = text.replace(v.as_str(), "[redacted]");
-            }
-            payload = serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
+    let redactor = redactor_for_tokens(sensitive);
+    if !redactor.is_empty() {
+        let text = payload.to_string();
+        let redacted = redactor.redact(&text);
+        if redacted != text {
+            payload = serde_json::from_str(&redacted).unwrap_or_else(|_| serde_json::json!({}));
         }
     }
     Some(RunnerTurnEvent::RunEvent {
@@ -1751,17 +1944,8 @@ async fn materialize_rules_files(
 ) -> Result<(), NodeError> {
     for rule in rules_files {
         let rel = validate_safe_relative_path(&rule.path)?;
-        let target = workspace_dir.join(rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        fs::write(&target, rule.content.as_bytes()).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if rule.executable { 0o755 } else { 0o644 };
-            fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).await?;
-        }
+        let mode = if rule.executable { 0o755 } else { 0o644 };
+        safe_fs::write_file_in_root(workspace_dir, &rel, rule.content.as_bytes(), mode)?;
     }
     Ok(())
 }
@@ -1868,6 +2052,9 @@ impl TurnExecutor for ProcessTurnExecutor {
                 .run_harness_process(
                     HarnessProcessInput {
                         workspace_dir: &workspace_dir,
+                        extra_rw_dirs: Vec::new(),
+                        turn_scratch: cred_guard.scratch_dir(),
+                        secret_files: cred_guard.secret_file_contents(),
                         spec: &ctx.spec,
                         launch_env_base: cred_guard.env(),
                         image_attachments,

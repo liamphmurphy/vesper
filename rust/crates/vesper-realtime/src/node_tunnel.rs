@@ -209,6 +209,9 @@ struct ActiveTunnel {
     inbound_tx: mpsc::Sender<InboundChunk>,
     next_inbound_seq: Option<u64>,
     remote_closed: Arc<AtomicBool>,
+    /// Set when the tunnel was torn down because its inbound queue overflowed, so the reader
+    /// sees an error instead of a clean (truncated) EOF.
+    overflowed: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Default)]
@@ -300,6 +303,7 @@ impl NodeTunnelRouter {
         let (inbound_tx, inbound_rx) =
             mpsc::channel::<InboundChunk>(DEFAULT_TUNNEL_CHANNEL_CAPACITY);
         let remote_closed = Arc::new(AtomicBool::new(false));
+        let overflowed = Arc::new(AtomicBool::new(false));
 
         let (control_tx, binary_tx) = {
             let mut guard = self.lock();
@@ -328,6 +332,7 @@ impl NodeTunnelRouter {
                     inbound_tx,
                     next_inbound_seq: None,
                     remote_closed: Arc::clone(&remote_closed),
+                    overflowed: Arc::clone(&overflowed),
                 },
             );
             (control_tx, binary_tx)
@@ -335,6 +340,16 @@ impl NodeTunnelRouter {
 
         let mut normalized_open = open;
         normalized_open.tunnel_id.clone_from(&tunnel_id);
+
+        // If this future is dropped mid-handshake (e.g. the HTTP client disconnected), the guard
+        // removes the router entries and tells the node to close the tunnel.
+        let mut guard = OpenGuard {
+            router: self.clone(),
+            tunnel_id: tunnel_id.clone(),
+            control_tx: control_tx.clone(),
+            notify_node: true,
+            armed: true,
+        };
 
         let handshake = tokio::time::timeout(timeout, async {
             control_tx
@@ -354,37 +369,34 @@ impl NodeTunnelRouter {
         .await;
 
         match handshake {
-            Ok(Ok(())) => Ok(TunnelStream {
-                tunnel_id,
-                node_id: node_key.to_owned(),
-                router: self.clone(),
-                control_tx,
-                binary_tx,
-                inbound_rx,
-                read_buf: Vec::new(),
-                read_pos: 0,
-                read_chunk_eof: false,
-                read_eof: false,
-                write_seq: 0,
-                write_closed: false,
-                eof_frame_sent: false,
-                close_sent: false,
-                remote_closed,
-                write_reserve_fut: None,
-                ctrl_reserve_fut: None,
-            }),
+            Ok(Ok(())) => {
+                guard.armed = false;
+                Ok(TunnelStream {
+                    tunnel_id,
+                    node_id: node_key.to_owned(),
+                    router: self.clone(),
+                    control_tx,
+                    binary_tx,
+                    inbound_rx,
+                    read_buf: Vec::new(),
+                    read_pos: 0,
+                    read_chunk_eof: false,
+                    read_eof: false,
+                    write_seq: 0,
+                    write_closed: false,
+                    eof_frame_sent: false,
+                    close_sent: false,
+                    remote_closed,
+                    overflowed,
+                    write_reserve_fut: None,
+                })
+            }
             Ok(Err(err)) => {
-                self.cleanup_failed_open(&tunnel_id);
+                // The node already knows about a rejection or is gone; no TunnelClose needed.
+                guard.notify_node = false;
                 Err(err)
             }
-            Err(_elapsed) => {
-                self.cleanup_failed_open(&tunnel_id);
-                let _ = control_tx.try_send(ServerFrame::TunnelClose(TunnelClose {
-                    tunnel_id: tunnel_id.clone(),
-                    reason: Some("open_timeout".into()),
-                }));
-                Err(NodeTunnelError::OpenTimeout { tunnel_id })
-            }
+            Err(_elapsed) => Err(NodeTunnelError::OpenTimeout { tunnel_id }),
         }
     }
 
@@ -405,10 +417,26 @@ impl NodeTunnelRouter {
     /// Completes a pending [`Self::open_tunnel`] handshake when `ClientFrame::TunnelOpenAck` arrives.
     ///
     /// Returns `true` if a waiting open request matched `tunnel_id`.
-    pub fn handle_open_ack(&self, tunnel_id: &str, accepted: bool, error: Option<String>) -> bool {
+    ///
+    /// Acks from a node other than the one the open was sent to are ignored.
+    pub fn handle_open_ack(
+        &self,
+        node_id: &str,
+        tunnel_id: &str,
+        accepted: bool,
+        error: Option<String>,
+    ) -> bool {
         let key = tunnel_id.trim();
+        let node_key = node_id.trim();
         let pending = {
             let mut guard = self.lock();
+            if guard
+                .pending_opens
+                .get(key)
+                .is_none_or(|p| p.node_id != node_key)
+            {
+                return false;
+            }
             if !accepted && let Some(entry) = guard.active_tunnels.remove(key) {
                 entry.remote_closed.store(true, Ordering::Release);
             }
@@ -429,24 +457,39 @@ impl NodeTunnelRouter {
 
     fn prepare_inbound_delivery(
         &self,
+        node_id: &str,
         raw_binary_frame: &[u8],
     ) -> Result<(String, mpsc::Sender<InboundChunk>, InboundChunk), NodeTunnelError> {
         let (header, payload) = TunnelDataHeader::decode(raw_binary_frame)?;
         let tunnel_id = header.tunnel_id.trim().to_owned();
+        let node_key = node_id.trim();
 
         let inbound_tx = {
             let mut guard = self.lock();
             let Some(entry) = guard.active_tunnels.get_mut(&tunnel_id) else {
                 return Err(NodeTunnelError::UnknownTunnel(tunnel_id));
             };
-            if let Some(expected) = entry.next_inbound_seq
-                && header.seq != expected
-            {
-                return Err(NodeTunnelError::SequenceMismatch {
-                    tunnel_id,
-                    expected,
-                    got: header.seq,
-                });
+            if entry.node_id != node_key {
+                // Another node's tunnel: indistinguishable from an unknown one.
+                return Err(NodeTunnelError::UnknownTunnel(tunnel_id));
+            }
+            match entry.next_inbound_seq {
+                Some(expected) if header.seq != expected => {
+                    return Err(NodeTunnelError::SequenceMismatch {
+                        tunnel_id,
+                        expected,
+                        got: header.seq,
+                    });
+                }
+                // First frame: current nodes start at 0; older nodes started at 1.
+                None if header.seq > 1 => {
+                    return Err(NodeTunnelError::SequenceMismatch {
+                        tunnel_id,
+                        expected: 0,
+                        got: header.seq,
+                    });
+                }
+                _ => {}
             }
             entry.next_inbound_seq = Some(header.seq.saturating_add(1));
             let tx = entry.inbound_tx.clone();
@@ -464,37 +507,76 @@ impl NodeTunnelRouter {
         Ok((tunnel_id, inbound_tx, chunk))
     }
 
-    /// Decodes a binary WebSocket tunnel data frame and routes its payload to the matching
-    /// [`TunnelStream`] without blocking.
-    pub fn handle_inbound_data(&self, raw_binary_frame: &[u8]) -> Result<(), NodeTunnelError> {
-        let (tunnel_id, inbound_tx, chunk) = self.prepare_inbound_delivery(raw_binary_frame)?;
+    /// Decodes a binary WebSocket tunnel data frame received from `node_id` and routes its
+    /// payload to the matching [`TunnelStream`] without ever blocking the caller.
+    ///
+    /// Frames for tunnels owned by a different node are rejected. If the tunnel's bounded inbound
+    /// queue is full (a slow consumer), the tunnel is torn down and the node is told to close it
+    /// rather than stalling the node link for every other tunnel.
+    pub fn handle_inbound_data(
+        &self,
+        node_id: &str,
+        raw_binary_frame: &[u8],
+    ) -> Result<(), NodeTunnelError> {
+        let (tunnel_id, inbound_tx, chunk) =
+            self.prepare_inbound_delivery(node_id, raw_binary_frame)?;
         match inbound_tx.try_send(chunk) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(NodeTunnelError::InboundQueueFull { tunnel_id }),
-            Err(TrySendError::Closed(_)) => Err(NodeTunnelError::UnknownTunnel(tunnel_id)),
+            Err(TrySendError::Full(_)) => {
+                self.abort_overflowed_tunnel(&tunnel_id);
+                Err(NodeTunnelError::InboundQueueFull { tunnel_id })
+            }
+            Err(TrySendError::Closed(_)) => {
+                self.remove_active_local(&tunnel_id);
+                Err(NodeTunnelError::UnknownTunnel(tunnel_id))
+            }
         }
     }
 
-    /// Async variant of [`Self::handle_inbound_data`] that awaits bounded channel backpressure
-    /// without holding the router lock.
-    pub async fn handle_inbound_data_async(
-        &self,
-        raw_binary_frame: &[u8],
-    ) -> Result<(), NodeTunnelError> {
-        let (tunnel_id, inbound_tx, chunk) = self.prepare_inbound_delivery(raw_binary_frame)?;
-        inbound_tx
-            .send(chunk)
-            .await
-            .map_err(|_| NodeTunnelError::UnknownTunnel(tunnel_id))
+    fn abort_overflowed_tunnel(&self, tunnel_id: &str) {
+        let control_tx = {
+            let mut guard = self.lock();
+            let removed = guard.active_tunnels.remove(tunnel_id);
+            guard.pending_opens.remove(tunnel_id);
+            let Some(entry) = removed else {
+                return;
+            };
+            entry.overflowed.store(true, Ordering::Release);
+            entry.remote_closed.store(true, Ordering::Release);
+            guard
+                .nodes
+                .get(&entry.node_id)
+                .map(|link| link.control_tx.clone())
+        };
+        if let Some(tx) = control_tx {
+            let _ = tx.try_send(ServerFrame::TunnelClose(TunnelClose {
+                tunnel_id: tunnel_id.to_owned(),
+                reason: Some("inbound_overflow".into()),
+            }));
+        }
     }
 
     /// Closes an active or pending tunnel when `ClientFrame::TunnelClose` arrives from the node.
     ///
     /// Dropping the stream's inbound sender delivers clean EOF after any already-queued bytes.
-    pub fn handle_close(&self, close: TunnelClose) -> bool {
+    ///
+    /// Closes for tunnels owned by a different node than `node_id` are ignored.
+    pub fn handle_close(&self, node_id: &str, close: TunnelClose) -> bool {
         let key = close.tunnel_id.trim();
+        let node_key = node_id.trim();
         let (pending, active) = {
             let mut guard = self.lock();
+            let owned_pending = guard
+                .pending_opens
+                .get(key)
+                .is_none_or(|p| p.node_id == node_key);
+            let owned_active = guard
+                .active_tunnels
+                .get(key)
+                .is_none_or(|a| a.node_id == node_key);
+            if !owned_pending || !owned_active {
+                return false;
+            }
             (
                 guard.pending_opens.remove(key),
                 guard.active_tunnels.remove(key),
@@ -575,16 +657,35 @@ impl NodeTunnelRouter {
     }
 }
 
+/// Cleans up a half-open tunnel when [`NodeTunnelRouter::open_tunnel`] fails or is cancelled.
+struct OpenGuard {
+    router: NodeTunnelRouter,
+    tunnel_id: String,
+    control_tx: mpsc::Sender<ServerFrame>,
+    notify_node: bool,
+    armed: bool,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.router.cleanup_failed_open(&self.tunnel_id);
+        if self.notify_node {
+            let _ = self
+                .control_tx
+                .try_send(ServerFrame::TunnelClose(TunnelClose {
+                    tunnel_id: self.tunnel_id.clone(),
+                    reason: Some("open_aborted".into()),
+                }));
+        }
+    }
+}
+
 type BinaryPermitFuture = Pin<
     Box<dyn Future<Output = Result<mpsc::OwnedPermit<Vec<u8>>, mpsc::error::SendError<()>>> + Send>,
 >;
-type ControlPermitFuture = Pin<
-    Box<
-        dyn Future<Output = Result<mpsc::OwnedPermit<ServerFrame>, mpsc::error::SendError<()>>>
-            + Send,
-    >,
->;
-
 /// Bidirectional `AsyncRead + AsyncWrite + Unpin + Send` stream multiplexed over a compute-node
 /// WebSocket connection.
 ///
@@ -606,8 +707,8 @@ pub struct TunnelStream {
     eof_frame_sent: bool,
     close_sent: bool,
     remote_closed: Arc<AtomicBool>,
+    overflowed: Arc<AtomicBool>,
     write_reserve_fut: Option<BinaryPermitFuture>,
-    ctrl_reserve_fut: Option<ControlPermitFuture>,
 }
 
 impl std::fmt::Debug for TunnelStream {
@@ -670,44 +771,6 @@ impl TunnelStream {
             }
         }
     }
-
-    fn poll_control_permit(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<mpsc::OwnedPermit<ServerFrame>>> {
-        if self.ctrl_reserve_fut.is_none() {
-            match self.control_tx.clone().try_reserve_owned() {
-                Ok(permit) => return Poll::Ready(Ok(permit)),
-                Err(TrySendError::Closed(_)) => {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "compute node control channel closed",
-                    )));
-                }
-                Err(TrySendError::Full(tx)) => {
-                    self.ctrl_reserve_fut = Some(Box::pin(tx.reserve_owned()));
-                }
-            }
-        }
-
-        let Some(fut) = self.ctrl_reserve_fut.as_mut() else {
-            return Poll::Pending;
-        };
-        match fut.as_mut().poll(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(permit)) => {
-                self.ctrl_reserve_fut = None;
-                Poll::Ready(Ok(permit))
-            }
-            Poll::Ready(Err(_)) => {
-                self.ctrl_reserve_fut = None;
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "compute node control channel closed",
-                )))
-            }
-        }
-    }
 }
 
 impl AsyncRead for TunnelStream {
@@ -745,6 +808,12 @@ impl AsyncRead for TunnelStream {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => {
                     this.read_eof = true;
+                    if this.overflowed.load(Ordering::Acquire) {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::ConnectionReset,
+                            "tunnel inbound queue overflowed (slow consumer)",
+                        )));
+                    }
                     return Poll::Ready(Ok(()));
                 }
                 Poll::Ready(Some(InboundChunk::Frame { bytes, eof })) => {
@@ -812,52 +881,38 @@ impl AsyncWrite for TunnelStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.write_closed && this.close_sent {
+        if this.write_closed {
             return Poll::Ready(Ok(()));
         }
 
-        let peer_already_closed = this.remote_closed.load(Ordering::Acquire);
-
-        if !this.eof_frame_sent && !peer_already_closed {
-            match this.poll_binary_permit(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(permit)) => {
-                    let eof_header = TunnelDataHeader {
-                        tunnel_id: this.tunnel_id.clone(),
-                        seq: this.write_seq,
-                        byte_len: 0,
-                        eof: true,
-                    };
-                    if let Ok(frame) = eof_header.encode(&[]) {
-                        this.write_seq = this.write_seq.saturating_add(1);
-                        permit.send(frame);
+        // Half-close only: the EOF data frame travels on the same ordered binary channel as the
+        // payload, so it can never overtake queued chunks. A separate `TunnelClose` on the
+        // control channel could, so it is left to the node (once the target closes) or to
+        // `Drop`.
+        if !this.eof_frame_sent {
+            if this.remote_closed.load(Ordering::Acquire) {
+                this.eof_frame_sent = true;
+            } else {
+                match this.poll_binary_permit(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Ok(permit)) => {
+                        let eof_header = TunnelDataHeader {
+                            tunnel_id: this.tunnel_id.clone(),
+                            seq: this.write_seq,
+                            byte_len: 0,
+                            eof: true,
+                        };
+                        if let Ok(frame) = eof_header.encode(&[]) {
+                            this.write_seq = this.write_seq.saturating_add(1);
+                            permit.send(frame);
+                        }
+                        this.eof_frame_sent = true;
                     }
-                    this.eof_frame_sent = true;
-                }
-                Poll::Ready(Err(_)) => {
-                    this.eof_frame_sent = true;
-                }
-            }
-        } else {
-            this.eof_frame_sent = true;
-        }
-
-        if !this.close_sent && !peer_already_closed {
-            match this.poll_control_permit(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(permit)) => {
-                    permit.send(ServerFrame::TunnelClose(TunnelClose {
-                        tunnel_id: this.tunnel_id.clone(),
-                        reason: Some("eof".into()),
-                    }));
-                    this.close_sent = true;
-                }
-                Poll::Ready(Err(_)) => {
-                    this.close_sent = true;
+                    Poll::Ready(Err(_)) => {
+                        this.eof_frame_sent = true;
+                    }
                 }
             }
-        } else {
-            this.close_sent = true;
         }
 
         this.write_closed = true;
@@ -986,57 +1041,77 @@ fn parse_http_response_head(head: &[u8]) -> Result<ParsedHttpHead, NodeTunnelErr
     })
 }
 
-/// Attempts to decode a complete `Transfer-Encoding: chunked` body from `buf`.
-///
-/// Returns `Ok(Some(decoded_body))` once the terminating `0\r\n...\r\n` chunk has arrived,
-/// or `Ok(None)` when more bytes are still needed from the stream.
-fn try_decode_chunked_body(buf: &[u8]) -> Result<Option<Vec<u8>>, NodeTunnelError> {
-    let mut pos = 0_usize;
-    let mut out = Vec::new();
+/// Longest chunk-size line (`<hex>[;ext]`) tolerated before the body is rejected as malformed.
+const MAX_CHUNK_SIZE_LINE_BYTES: usize = 1024;
 
-    loop {
-        let Some(rel_crlf) = buf[pos..].windows(2).position(|w| w == b"\r\n") else {
-            return Ok(None);
-        };
-        let size_line = std::str::from_utf8(&buf[pos..pos + rel_crlf])
-            .map_err(|_| NodeTunnelError::InvalidHttp("invalid chunk size line".into()))?;
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        if size_hex.is_empty() {
-            return Err(NodeTunnelError::InvalidHttp("empty chunk size".into()));
-        }
-        let chunk_len = usize::from_str_radix(size_hex, 16).map_err(|_| {
-            NodeTunnelError::InvalidHttp(format!("invalid hex chunk size {size_hex:?}"))
-        })?;
-        pos += rel_crlf + 2;
+/// Incremental `Transfer-Encoding: chunked` decoder: remembers how far it parsed so each new
+/// read only re-examines the not-yet-complete chunk instead of the whole body.
+#[derive(Debug, Default)]
+struct ChunkedDecoder {
+    pos: usize,
+    out: Vec<u8>,
+}
 
-        if chunk_len == 0 {
-            // Trailing headers (if any) end with an empty line (\r\n).
-            if buf.len() >= pos + 2 && &buf[pos..pos + 2] == b"\r\n" {
-                return Ok(Some(out));
+impl ChunkedDecoder {
+    /// Feeds the full (growing) raw chunked body `buf`.
+    ///
+    /// Returns `Ok(Some(decoded_body))` once the terminating `0\r\n...\r\n` chunk has arrived,
+    /// or `Ok(None)` when more bytes are still needed from the stream.
+    fn feed(&mut self, buf: &[u8]) -> Result<Option<Vec<u8>>, NodeTunnelError> {
+        loop {
+            let rest = &buf[self.pos..];
+            let Some(rel_crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
+                if rest.len() > MAX_CHUNK_SIZE_LINE_BYTES {
+                    return Err(NodeTunnelError::InvalidHttp(
+                        "chunk size line too long".into(),
+                    ));
+                }
+                return Ok(None);
+            };
+            if rel_crlf > MAX_CHUNK_SIZE_LINE_BYTES {
+                return Err(NodeTunnelError::InvalidHttp(
+                    "chunk size line too long".into(),
+                ));
             }
-            if buf[pos..].windows(4).any(|w| w == b"\r\n\r\n") {
-                return Ok(Some(out));
+            let size_line = std::str::from_utf8(&rest[..rel_crlf])
+                .map_err(|_| NodeTunnelError::InvalidHttp("invalid chunk size line".into()))?;
+            let size_hex = size_line.split(';').next().unwrap_or("").trim();
+            if size_hex.is_empty() {
+                return Err(NodeTunnelError::InvalidHttp("empty chunk size".into()));
             }
-            return Ok(None);
-        }
+            let chunk_len = usize::from_str_radix(size_hex, 16).map_err(|_| {
+                NodeTunnelError::InvalidHttp(format!("invalid hex chunk size {size_hex:?}"))
+            })?;
+            let data_start = self.pos + rel_crlf + 2;
 
-        if out.len().saturating_add(chunk_len) > MAX_TUNNEL_HTTP_RESPONSE_BYTES {
-            return Err(NodeTunnelError::InvalidHttp(
-                "chunked HTTP response exceeds maximum allowed size".into(),
-            ));
-        }
+            if chunk_len == 0 {
+                // Trailing headers (if any) end with an empty line (\r\n).
+                let tail = &buf[data_start..];
+                if tail.starts_with(b"\r\n") || tail.windows(4).any(|w| w == b"\r\n\r\n") {
+                    return Ok(Some(std::mem::take(&mut self.out)));
+                }
+                return Ok(None);
+            }
 
-        let needed = pos.saturating_add(chunk_len).saturating_add(2);
-        if buf.len() < needed {
-            return Ok(None);
+            if self.out.len().saturating_add(chunk_len) > MAX_TUNNEL_HTTP_RESPONSE_BYTES {
+                return Err(NodeTunnelError::InvalidHttp(
+                    "chunked HTTP response exceeds maximum allowed size".into(),
+                ));
+            }
+
+            let needed = data_start.saturating_add(chunk_len).saturating_add(2);
+            if buf.len() < needed {
+                return Ok(None);
+            }
+            if &buf[data_start + chunk_len..needed] != b"\r\n" {
+                return Err(NodeTunnelError::InvalidHttp(
+                    "missing CRLF after chunk payload".into(),
+                ));
+            }
+            self.out
+                .extend_from_slice(&buf[data_start..data_start + chunk_len]);
+            self.pos = needed;
         }
-        if &buf[pos + chunk_len..pos + chunk_len + 2] != b"\r\n" {
-            return Err(NodeTunnelError::InvalidHttp(
-                "missing CRLF after chunk payload".into(),
-            ));
-        }
-        out.extend_from_slice(&buf[pos..pos + chunk_len]);
-        pos = needed;
     }
 }
 
@@ -1158,8 +1233,9 @@ pub async fn proxy_http_over_tunnel(
     });
 
     if is_chunked {
+        let mut decoder = ChunkedDecoder::default();
         loop {
-            if let Some(decoded) = try_decode_chunked_body(&raw[body_start..])? {
+            if let Some(decoded) = decoder.feed(&raw[body_start..])? {
                 return Ok(TunnelHttpResponse {
                     status,
                     reason,
@@ -1299,7 +1375,7 @@ mod tests {
                 }
                 other => panic!("expected TunnelOpen, got {other:?}"),
             };
-            assert!(router_for_node.handle_open_ack(&tunnel_id, true, None));
+            assert!(router_for_node.handle_open_ack("node-mac-1", &tunnel_id, true, None));
 
             // 2. Receive 2 binary data chunks from TunnelStream and echo responses back.
             let out_1 = bin_rx.recv().await.unwrap();
@@ -1328,27 +1404,30 @@ mod tests {
                 }
                 .encode(chunk)
                 .unwrap();
-                router_for_node.handle_inbound_data(&frame).unwrap();
+                router_for_node
+                    .handle_inbound_data("node-mac-1", &frame)
+                    .unwrap();
             }
 
-            // 3. Observe EOF binary frame + ServerFrame::TunnelClose when stream shuts down.
+            // 3. Observe the EOF binary frame when the stream shuts down.
             let eof_bin = bin_rx.recv().await.unwrap();
             let (eof_hdr, eof_payload) = TunnelDataHeader::decode(&eof_bin).unwrap();
             assert_eq!(eof_hdr.seq, 2);
             assert!(eof_hdr.eof);
             assert!(eof_payload.is_empty());
 
-            let close_ctrl = ctrl_rx.recv().await.unwrap();
-            match close_ctrl {
-                ServerFrame::TunnelClose(c) => assert_eq!(c.tunnel_id, tunnel_id),
-                other => panic!("expected TunnelClose, got {other:?}"),
-            }
+            // Shutdown is a pure half-close: no control-channel TunnelClose that could
+            // overtake queued data.
+            assert!(ctrl_rx.try_recv().is_err());
 
             // Send inbound EOF back to complete read side cleanly.
-            router_for_node.handle_close(TunnelClose {
-                tunnel_id,
-                reason: Some("ack_eof".into()),
-            });
+            router_for_node.handle_close(
+                "node-mac-1",
+                TunnelClose {
+                    tunnel_id,
+                    reason: Some("ack_eof".into()),
+                },
+            );
         });
 
         let mut stream = router
@@ -1393,7 +1472,7 @@ mod tests {
         let ack_task = tokio::spawn(async move {
             for _ in 0..2 {
                 if let Some(ServerFrame::TunnelOpen(open)) = ctrl_rx.recv().await {
-                    r_ack.handle_open_ack(&open.tunnel_id, true, None);
+                    r_ack.handle_open_ack("node-ephemeral", &open.tunnel_id, true, None);
                 }
             }
             ctrl_rx
@@ -1454,7 +1533,9 @@ mod tests {
         }
         .encode(b"partial")
         .unwrap();
-        router.handle_inbound_data(&buffered).unwrap();
+        router
+            .handle_inbound_data("node-ephemeral", &buffered)
+            .unwrap();
 
         let dropped = router.drop_node_tunnels("node-ephemeral");
         assert_eq!(dropped, 1);
@@ -1483,7 +1564,7 @@ mod tests {
                 }
                 other => panic!("unexpected {other:?}"),
             };
-            r_node.handle_open_ack(&tid_1, true, None);
+            r_node.handle_open_ack("node-nix", &tid_1, true, None);
 
             let req_frame_1 = bin_rx.recv().await.unwrap();
             let (_, req_bytes_1) = TunnelDataHeader::decode(&req_frame_1).unwrap();
@@ -1515,7 +1596,9 @@ mod tests {
             }
             .encode(http_resp_1)
             .unwrap();
-            r_node.handle_inbound_data(&resp_frame_1).unwrap();
+            r_node
+                .handle_inbound_data("node-nix", &resp_frame_1)
+                .unwrap();
 
             // Drain close frames from round-trip 1.
             let _ = bin_rx.recv().await;
@@ -1526,7 +1609,7 @@ mod tests {
                 ServerFrame::TunnelOpen(open) => open.tunnel_id,
                 other => panic!("unexpected {other:?}"),
             };
-            r_node.handle_open_ack(&tid_2, true, None);
+            r_node.handle_open_ack("node-nix", &tid_2, true, None);
             let _ = bin_rx.recv().await.unwrap();
 
             let part_a = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n";
@@ -1540,7 +1623,7 @@ mod tests {
                 }
                 .encode(part)
                 .unwrap();
-                r_node.handle_inbound_data(&f).unwrap();
+                r_node.handle_inbound_data("node-nix", &f).unwrap();
             }
         });
 
@@ -1591,5 +1674,180 @@ mod tests {
         assert_eq!(resp_2.body, b"hello world");
 
         server_sim.await.unwrap();
+    }
+
+    fn open_req(id: &str) -> TunnelOpen {
+        TunnelOpen {
+            tunnel_id: id.into(),
+            workload_id: None,
+            run_id: None,
+            protocol: TunnelProtocol::Tcp,
+            target_host: "127.0.0.1".into(),
+            target_port: 9000,
+            path: None,
+        }
+    }
+
+    fn data_frame(id: &str, seq: u64, payload: &[u8], eof: bool) -> Vec<u8> {
+        TunnelDataHeader {
+            tunnel_id: id.into(),
+            seq,
+            byte_len: payload.len() as u32,
+            eof,
+        }
+        .encode(payload)
+        .unwrap()
+    }
+
+    /// Opens tunnel `id` on `node` and returns the stream plus the node's control receiver.
+    async fn open_on(
+        router: &NodeTunnelRouter,
+        node: &str,
+        id: &str,
+        ctrl_cap: usize,
+    ) -> (TunnelStream, mpsc::Receiver<ServerFrame>) {
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<ServerFrame>(ctrl_cap);
+        let (bin_tx, bin_rx) = mpsc::channel::<Vec<u8>>(16);
+        std::mem::forget(bin_rx);
+        router.register_node(node, ctrl_tx, bin_tx);
+        let r = router.clone();
+        let node_owned = node.to_owned();
+        let acker = tokio::spawn(async move {
+            if let Some(ServerFrame::TunnelOpen(o)) = ctrl_rx.recv().await {
+                r.handle_open_ack(&node_owned, &o.tunnel_id, true, None);
+            }
+            ctrl_rx
+        });
+        let stream = router
+            .open_tunnel(node, open_req(id), Duration::from_secs(2))
+            .await
+            .unwrap();
+        (stream, acker.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn tunnel_frames_from_another_node_are_ignored() {
+        let router = NodeTunnelRouter::new();
+        let (mut stream, _ctrl_a) = open_on(&router, "node-a", "tun-owned", 8).await;
+        let (_other, _ctrl_b) = open_on(&router, "node-b", "tun-other", 8).await;
+
+        // node-b can neither feed, ack nor close node-a's tunnel.
+        let frame = data_frame("tun-owned", 0, b"evil", false);
+        assert!(matches!(
+            router.handle_inbound_data("node-b", &frame),
+            Err(NodeTunnelError::UnknownTunnel(_))
+        ));
+        assert!(!router.handle_open_ack("node-b", "tun-owned", false, None));
+        assert!(!router.handle_close(
+            "node-b",
+            TunnelClose {
+                tunnel_id: "tun-owned".into(),
+                reason: None
+            }
+        ));
+        assert_eq!(router.active_tunnel_count(), 2);
+
+        router.handle_inbound_data("node-a", &frame).unwrap();
+        router
+            .handle_inbound_data("node-a", &data_frame("tun-owned", 1, b"", true))
+            .unwrap();
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"evil");
+    }
+
+    #[tokio::test]
+    async fn tunnel_first_inbound_seq_is_validated() {
+        let router = NodeTunnelRouter::new();
+        let (_s, _c) = open_on(&router, "node-seq", "tun-seq", 8).await;
+        let bad = data_frame("tun-seq", 99, b"x", false);
+        assert!(matches!(
+            router.handle_inbound_data("node-seq", &bad),
+            Err(NodeTunnelError::SequenceMismatch { .. })
+        ));
+        router
+            .handle_inbound_data("node-seq", &data_frame("tun-seq", 0, b"x", false))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn tunnel_slow_consumer_overflow_closes_only_that_tunnel() {
+        let router = NodeTunnelRouter::new();
+        let (mut stream, mut ctrl) = open_on(&router, "node-slow", "tun-slow", 8).await;
+        let mut overflowed = false;
+        for seq in 0..(DEFAULT_TUNNEL_CHANNEL_CAPACITY as u64 + 2) {
+            let f = data_frame("tun-slow", seq, b"z", false);
+            if matches!(
+                router.handle_inbound_data("node-slow", &f),
+                Err(NodeTunnelError::InboundQueueFull { .. })
+            ) {
+                overflowed = true;
+                break;
+            }
+        }
+        assert!(overflowed, "full queue must be reported, never awaited");
+        assert_eq!(router.active_tunnel_count(), 0);
+        match ctrl.recv().await.unwrap() {
+            ServerFrame::TunnelClose(c) => assert_eq!(c.tunnel_id, "tun-slow"),
+            other => panic!("expected TunnelClose, got {other:?}"),
+        }
+        let mut sink = Vec::new();
+        let err = stream.read_to_end(&mut sink).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[tokio::test]
+    async fn tunnel_cancelled_open_cleans_up_and_notifies_node() {
+        let router = NodeTunnelRouter::new();
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<ServerFrame>(8);
+        let (bin_tx, _bin_rx) = mpsc::channel::<Vec<u8>>(8);
+        router.register_node("node-cancel", ctrl_tx, bin_tx);
+
+        let r = router.clone();
+        let task = tokio::spawn(async move {
+            r.open_tunnel(
+                "node-cancel",
+                open_req("tun-cancel"),
+                Duration::from_secs(30),
+            )
+            .await
+        });
+        match ctrl_rx.recv().await.unwrap() {
+            ServerFrame::TunnelOpen(o) => assert_eq!(o.tunnel_id, "tun-cancel"),
+            other => panic!("expected TunnelOpen, got {other:?}"),
+        }
+        assert_eq!(router.active_tunnel_count(), 1);
+        task.abort();
+        let _ = task.await;
+
+        assert_eq!(router.active_tunnel_count(), 0);
+        match ctrl_rx.recv().await.unwrap() {
+            ServerFrame::TunnelClose(c) => assert_eq!(c.tunnel_id, "tun-cancel"),
+            other => panic!("expected TunnelClose, got {other:?}"),
+        }
+        // Id is reusable: no leaked pending entry.
+        assert!(!router.handle_open_ack("node-cancel", "tun-cancel", true, None));
+    }
+
+    #[test]
+    fn tunnel_chunked_decoder_is_incremental_and_handles_split_input() {
+        let body = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let mut dec = ChunkedDecoder::default();
+        let mut got = None;
+        for end in 1..=body.len() {
+            got = dec.feed(&body[..end]).unwrap();
+            if got.is_some() {
+                assert_eq!(end, body.len());
+            }
+        }
+        assert_eq!(got.unwrap(), b"hello world");
+
+        let mut dec = ChunkedDecoder::default();
+        assert!(dec.feed(b"zz\r\n").is_err());
+        let mut dec = ChunkedDecoder::default();
+        assert!(
+            dec.feed(&vec![b'a'; MAX_CHUNK_SIZE_LINE_BYTES + 8])
+                .is_err()
+        );
     }
 }

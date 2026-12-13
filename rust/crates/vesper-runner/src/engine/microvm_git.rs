@@ -718,14 +718,49 @@ fn prune_empty_parents(root: &Path) {
     }
 }
 
+/// Command-line config every host-side git command gets: no repository
+/// (or guest-supplied) setting may run a program or pick a transport.
+pub(crate) const HOST_GIT_SAFETY_ARGS: &[&str] = &[
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.sshCommand=ssh",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.askPass=",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "push.recurseSubmodules=no",
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "tag.gpgSign=false",
+    "-c",
+    "log.showRoot=true",
+    "-c",
+    "log.showSignature=false",
+];
+
 fn clean_git_command() -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("git");
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", std::env::temp_dir())
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "credential.helper="])
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .args(HOST_GIT_SAFETY_ARGS)
         .kill_on_drop(true);
     cmd
 }
@@ -1424,10 +1459,11 @@ pub async fn host_git_cmd(
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C")
         .arg(bare_dir)
-        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(HOST_GIT_SAFETY_ARGS)
         .args(args)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", std::env::temp_dir())
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")

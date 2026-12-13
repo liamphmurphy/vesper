@@ -1462,7 +1462,7 @@ fn resolve_remote_customapp_node(
                     && w.kind == vesper_proto::runner_node::WorkloadKind::CustomApp
                     && w.state == vesper_proto::runner_node::WorkloadState::Running
             })
-            && let Some(port) = header_port.or_else(|| tracked.primary_port())
+            && let Some(port) = tracked.select_port(header_port)
         {
             return Some((snap.node_id.clone(), port));
         }
@@ -1479,7 +1479,7 @@ fn resolve_remote_customapp_node(
                 && w.state == vesper_proto::runner_node::WorkloadState::Running
                 && state.node_tunnels.has_node(&w.node_id)
         })
-        && let Some(port) = header_port.or_else(|| tracked.primary_port())
+        && let Some(port) = tracked.select_port(header_port)
     {
         return Some((tracked.node_id, port));
     }
@@ -1535,7 +1535,9 @@ fn customapp_tunnel_resp_to_axum(resp: TunnelHttpResponse) -> Response {
     let mut out = Response::new(Body::from(resp.body));
     *out.status_mut() = status;
     for (name, val) in resp.headers {
-        if is_hop_by_hop_customapp_header(&name) {
+        if is_hop_by_hop_customapp_header(&name)
+            || vesper_http_base::proxy_headers::is_vesper_set_cookie(&name, &val)
+        {
             continue;
         }
         if let (Ok(hn), Ok(hv)) = (
@@ -1566,8 +1568,10 @@ async fn proxy_customapp_http_over_tunnel(
         if is_hop_by_hop_customapp_header(n) {
             continue;
         }
-        if let Ok(v) = val.to_str() {
-            fwd_headers.push((n.to_owned(), v.to_owned()));
+        if let Ok(v) = val.to_str()
+            && let Some(v) = vesper_http_base::proxy_headers::forward_header_value(n, v)
+        {
+            fwd_headers.push((n.to_owned(), v));
         }
     }
     let req = TunnelHttpRequest {

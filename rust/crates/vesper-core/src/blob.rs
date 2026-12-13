@@ -263,6 +263,11 @@ impl Store {
 
         // Rename blob first, meta last so readers and listers only observe
         // committed pairs.
+        // Index in `.cas` from the verified temp file (the exact inode we
+        // hashed) before it becomes visible under `paths.blob`: linking by
+        // the final path would race with a concurrent PUT to the same key.
+        self.populate_cas_from_committed(blob_tmp.path(), &digest, content_type, size, &ctx)
+            .await?;
         fs::rename(blob_tmp.path(), &paths.blob)
             .await
             .map_err(|e| io_err(ctx(), e))?;
@@ -271,9 +276,6 @@ impl Store {
             .await
             .map_err(|e| io_err(ctx(), e))?;
         meta_tmp.disarm();
-
-        self.populate_cas_from_committed(&paths.blob, &digest, content_type, size, &ctx)
-            .await?;
         Ok(digest)
     }
 
@@ -355,6 +357,9 @@ impl Store {
         meta_file.flush().await.map_err(|e| io_err(ctx(), e))?;
         drop(meta_file);
 
+        // Link the verified temp inode into `.cas` before publishing it.
+        self.populate_cas_from_committed(blob_tmp.path(), &expected, content_type, written, &ctx)
+            .await?;
         fs::rename(blob_tmp.path(), &paths.blob)
             .await
             .map_err(|e| io_err(ctx(), e))?;
@@ -363,9 +368,6 @@ impl Store {
             .await
             .map_err(|e| io_err(ctx(), e))?;
         meta_tmp.disarm();
-
-        self.populate_cas_from_committed(&paths.blob, &expected, content_type, written, &ctx)
-            .await?;
 
         Ok(CasInfo {
             sha256: expected,
@@ -469,6 +471,16 @@ impl Store {
         let mut file = File::open(&paths.blob)
             .await
             .map_err(|e| not_found_or(e, ctx()))?;
+        // Hash while copying into a private temp file, then index that temp
+        // copy: linking `paths.blob` by path could pick up a concurrently
+        // replaced object whose bytes we never hashed.
+        mkdir_all(&self.tmp_dir())
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        let (mut tmp_file, tmp_path) = self
+            .create_temp("casblob-")
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; STREAM_IO_CHUNK];
         let mut size = 0u64;
@@ -478,11 +490,17 @@ impl Store {
                 break;
             }
             hasher.update(&buf[..n]);
+            tmp_file
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| io_err(ctx(), e))?;
             size = size.saturating_add(n as u64);
         }
+        tmp_file.flush().await.map_err(|e| io_err(ctx(), e))?;
+        drop(tmp_file);
         drop(file);
         let sha = format_sha256(&hasher.finalize());
-        self.populate_cas_from_committed(&paths.blob, &sha, &meta.content_type, size, &ctx)
+        self.populate_cas_from_committed(tmp_path.path(), &sha, &meta.content_type, size, &ctx)
             .await?;
         Ok(CasInfo {
             sha256: sha,
@@ -552,7 +570,9 @@ impl Store {
         Ok(self.get(bucket, key).await?.body)
     }
 
-    /// Removes a blob; a missing key is not an error.
+    /// Removes a blob; a missing key is not an error. Its `.cas` twin (if
+    /// any) stays: another key with the same bytes may be served from it,
+    /// and the per-run upload quota bounds what can pile up.
     pub async fn delete(&self, bucket: &str, key: &str) -> Result<(), BlobError> {
         self.faulted("delete", bucket, key)?;
         let paths = self.object_paths(bucket, key)?;
@@ -836,7 +856,8 @@ fn validate_bucket(bucket: &str) -> Result<(), BlobError> {
     let bad = bucket.is_empty()
         || bucket.len() > 63
         || bucket.starts_with('.')
-        || bucket.contains(['/', '\\', '\0']);
+        || bucket.contains(['/', '\\'])
+        || bucket.chars().any(|c| c.is_control() || c.is_whitespace());
     if bad {
         return Err(BlobError::InvalidBucket(bucket.to_owned()));
     }
@@ -1369,5 +1390,68 @@ mod tests {
             .expect("second ensure_cas");
         assert_eq!(info_again, info);
         assert_eq!(s.list_buckets().await.expect("list_buckets"), ["artifacts"]);
+    }
+
+    #[tokio::test]
+    async fn bucket_rejects_whitespace_and_control_chars() {
+        assert!(validate_bucket("run-logs").is_ok());
+        for bad in ["run-logs ", " run-logs", "a b", "a\tb", "a\nb", "a\0b"] {
+            assert!(validate_bucket(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_keeps_cas_entry_another_key_may_need() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let s = Store::with_dir(root.path(), buckets(&["artifacts"]));
+        s.ensure_buckets().await.expect("ensure");
+        let sha = hex_sha256("shared bytes");
+        for k in ["a", "b"] {
+            s.put_verified(
+                "artifacts",
+                k,
+                &sha,
+                &b"shared bytes"[..],
+                1024,
+                "text/plain",
+            )
+            .await
+            .expect("put");
+        }
+        // "a" owns the CAS link and "b" is a separate copy: deleting "a"
+        // must not take the content "b" is still served from by digest.
+        s.delete("artifacts", "a").await.expect("delete a");
+        let got = read_all(s.get_cas(&sha).await.expect("cas kept")).await;
+        assert_eq!(got, b"shared bytes");
+    }
+
+    #[tokio::test]
+    async fn racing_puts_never_poison_cas() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let s = Store::with_dir(root.path(), buckets(&["artifacts"]));
+        s.ensure_buckets().await.expect("ensure");
+        let sha_a = hex_sha256("AAAA");
+        let sha_b = hex_sha256("BBBB");
+        let s = Arc::new(s);
+        let mut tasks = Vec::new();
+        for i in 0..16 {
+            let s = Arc::clone(&s);
+            let (sha, body): (String, &'static [u8]) = if i % 2 == 0 {
+                (sha_a.clone(), b"AAAA")
+            } else {
+                (sha_b.clone(), b"BBBB")
+            };
+            tasks.push(tokio::spawn(async move {
+                s.put_verified("artifacts", "same", &sha, body, 64, "text/plain")
+                    .await
+            }));
+        }
+        for t in tasks {
+            t.await.expect("join").expect("put");
+        }
+        for (sha, want) in [(&sha_a, &b"AAAA"[..]), (&sha_b, &b"BBBB"[..])] {
+            let got = read_all(s.get_cas(sha).await.expect("cas")).await;
+            assert_eq!(got, want);
+        }
     }
 }

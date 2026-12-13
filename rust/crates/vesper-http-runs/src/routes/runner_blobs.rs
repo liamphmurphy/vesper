@@ -31,6 +31,7 @@ use crate::error::{ApiError, json_response};
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_PUT_BLOB_BYTES: u64 = 512 * 1024 * 1024;
+const DEFAULT_RUN_BLOB_QUOTA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -122,6 +123,19 @@ fn run_hint_from_key(key: &str) -> Option<&str> {
     (!run.is_empty()).then_some(run)
 }
 
+const ATTACHMENT_DIGEST_CACHE_MAX: usize = 4096;
+
+/// `(bucket, blob_key)` -> SHA-256 of attachment objects already hashed.
+/// `chat_attachments` stores no digest, so this avoids re-reading every
+/// same-size attachment on each un-granted GET/HEAD.
+fn attachment_digest_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<(String, String), String>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 /// Whether `sha` (normalized) is the content of one of `refs` in the artifact
 /// bucket. Only attachments whose recorded size equals the blob's size are
 /// hashed, so probing an unrelated digest stays cheap.
@@ -149,13 +163,36 @@ async fn attachment_refs_contain(
         if u64::try_from(r.size_bytes).ok() != Some(size) {
             continue;
         }
+        let cache_key = (state.artifact_bucket.to_string(), r.blob_key.clone());
+        let cached = attachment_digest_cache()
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&cache_key).cloned());
+        if let Some(known) = cached {
+            if known == sha {
+                return Ok(true);
+            }
+            continue;
+        }
         match state
             .blobs
             .ensure_cas_for_object(&state.artifact_bucket, &r.blob_key)
             .await
         {
-            Ok(cas) if cas.sha256 == sha => return Ok(true),
-            Ok(_) | Err(BlobError::NotFound | BlobError::Invalid(_)) => {}
+            Ok(cas) => {
+                // Attachment objects are immutable: remember the digest so
+                // later probes don't re-hash the same bytes.
+                if let Ok(mut c) = attachment_digest_cache().lock() {
+                    if c.len() >= ATTACHMENT_DIGEST_CACHE_MAX {
+                        c.clear();
+                    }
+                    c.insert(cache_key, cas.sha256.clone());
+                }
+                if cas.sha256 == sha {
+                    return Ok(true);
+                }
+            }
+            Err(BlobError::NotFound | BlobError::Invalid(_)) => {}
             Err(err) => return Err(map_blob_error("resolve attachment cas", err)),
         }
     }
@@ -243,14 +280,14 @@ const RUNNER_WRITABLE_BUCKET: &str = "run-logs";
 /// (a node's leased turn, or a run token's own run). Run-less agent tokens may
 /// not touch keys. Without this, any runner token could overwrite or delete
 /// any workspace's objects (attachments, artifacts) by key.
-fn ensure_key_writable(
+async fn ensure_key_writable(
     state: &AppState,
     caller: &BlobCaller,
     bucket: &str,
     key: &str,
 ) -> Result<(), ApiError> {
     let key = key.trim_start_matches('/');
-    let clean = bucket.trim() == RUNNER_WRITABLE_BUCKET
+    let clean = bucket == RUNNER_WRITABLE_BUCKET
         && !key
             .split('/')
             .any(|seg| seg.is_empty() || seg == "." || seg == "..");
@@ -262,11 +299,210 @@ fn ensure_key_writable(
         BlobCaller::Run { run_id, .. } => Uuid::parse_str(run).is_ok_and(|r| r == *run_id),
         BlobCaller::Agent { .. } => false,
     };
-    if allowed {
-        Ok(())
-    } else {
-        Err(blob_not_found())
+    if !allowed {
+        return Err(blob_not_found());
     }
+    // Transcripts are per turn (`runs/{run}/turn-NNN.jsonl`, NNN = the turn's
+    // `seq`): a node may create one, but may only replace or delete an
+    // existing one while it holds that very turn's lease, so a later turn's
+    // node can't rewrite earlier turns' history. Run agent tokens carry no
+    // turn identity, so they keep run-wide scope.
+    // Turn-keyed transcripts (`runs/{run}/turns/{turn_id}.jsonl`, written by
+    // `vesper_node`) name the turn directly: a node may only write the ones of
+    // turns it holds the lease for, new or not.
+    if let BlobCaller::Node { node_id, .. } = caller
+        && let Some(turn_ref) = transcript_turn_ref(key)
+    {
+        let held = turn_ref.is_some_and(|t| {
+            state
+                .node_leases
+                .node_leased_turn_ids(node_id)
+                .iter()
+                .any(|l| Uuid::parse_str(l).is_ok_and(|l| l == t))
+        });
+        if !held {
+            return Err(blob_not_found());
+        }
+    }
+    if let BlobCaller::Node { node_id, .. } = caller
+        && let Some(seq) = transcript_seq(key)
+        && object_exists(state, bucket, key).await?
+    {
+        let run_id = Uuid::parse_str(run).map_err(|_| blob_not_found())?;
+        let turn_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1 AND seq = $2")
+                .bind(run_id)
+                .bind(seq)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|e| ApiError::internal("look up transcript turn", e))?;
+        let held = turn_id.is_some_and(|t| {
+            state
+                .node_leases
+                .node_leased_turn_ids(node_id)
+                .iter()
+                .any(|l| Uuid::parse_str(l).is_ok_and(|l| l == t))
+        });
+        if !held {
+            return Err(blob_not_found());
+        }
+    }
+    Ok(())
+}
+
+async fn object_exists(state: &AppState, bucket: &str, key: &str) -> Result<bool, ApiError> {
+    match state.blobs.get(bucket, key).await {
+        Ok(_) => Ok(true),
+        Err(BlobError::NotFound) => Ok(false),
+        Err(e) => Err(map_blob_error("stat blob", e)),
+    }
+}
+
+/// Per-run cap on total bytes under `runs/{run}/` in the writable bucket
+/// (`RUNNER_RUN_BLOB_QUOTA_BYTES`, default 2 GiB).
+fn run_blob_quota_bytes() -> u64 {
+    std::env::var("RUNNER_RUN_BLOB_QUOTA_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_RUN_BLOB_QUOTA_BYTES)
+}
+
+/// Bytes each run has stored under `runs/{run}/` through this process, plus
+/// the keys being written right now. Uploads reserve quota up front so
+/// parallel PUTs can't overshoot it together, and one key is written by one
+/// request at a time so concurrent overwrites can't each subtract the same
+/// replaced object. Kept in memory (a restart starts every run at zero): it
+/// is a guard against filling the disk, and listing the bucket on every
+/// upload would cost as much as the whole install's history.
+#[derive(Default)]
+struct RunQuotaLedger {
+    used: std::collections::HashMap<String, u64>,
+    writing: std::collections::HashSet<String>,
+}
+
+fn run_quota_ledger() -> std::sync::MutexGuard<'static, RunQuotaLedger> {
+    static LEDGER: std::sync::OnceLock<std::sync::Mutex<RunQuotaLedger>> =
+        std::sync::OnceLock::new();
+    LEDGER
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Exclusive write access to one key, holding its run's quota reservation.
+/// Dropped without [`KeyWrite::settle`] (an error, or the client going away
+/// mid-upload and axum dropping the handler) it releases the reservation and
+/// leaves the run's usage as it was.
+struct KeyWrite {
+    run: String,
+    key: String,
+    reserved: u64,
+    stored: u64,
+    replaced: u64,
+}
+
+impl KeyWrite {
+    /// `None` while another request is writing or deleting `bucket/key`.
+    fn acquire(run: &str, bucket: &str, key: &str) -> Option<Self> {
+        let key = format!("{bucket}/{}", key.trim_start_matches('/'));
+        run_quota_ledger()
+            .writing
+            .insert(key.clone())
+            .then(|| Self {
+                run: run.to_owned(),
+                key,
+                reserved: 0,
+                stored: 0,
+                replaced: 0,
+            })
+    }
+
+    /// Reserves up to `MAX_PUT_BLOB_BYTES` of the run's remaining quota for
+    /// an upload replacing an object of `replaced` bytes. Returns the
+    /// reservation (0 when the quota is used up).
+    fn reserve(&mut self, replaced: u64) -> u64 {
+        let mut ledger = run_quota_ledger();
+        let used = ledger.used.entry(self.run.clone()).or_insert(0);
+        let remaining = run_blob_quota_bytes()
+            .saturating_add(replaced)
+            .saturating_sub(*used);
+        let reserve = MAX_PUT_BLOB_BYTES.min(remaining);
+        *used = used.saturating_add(reserve);
+        self.reserved = reserve;
+        reserve
+    }
+
+    /// Records that `stored` bytes now replace `replaced` ones; applied when
+    /// the guard drops.
+    fn settle(&mut self, stored: u64, replaced: u64) {
+        self.stored = stored;
+        self.replaced = replaced;
+    }
+}
+
+impl Drop for KeyWrite {
+    fn drop(&mut self) {
+        let mut ledger = run_quota_ledger();
+        ledger.writing.remove(&self.key);
+        if self.run.is_empty() {
+            return;
+        }
+        let used = ledger.used.entry(self.run.clone()).or_insert(0);
+        *used = used
+            .saturating_sub(self.reserved)
+            .saturating_add(self.stored)
+            .saturating_sub(self.replaced);
+    }
+}
+
+fn key_busy() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        ErrorCode::Conflict,
+        "another request is writing this key",
+    )
+}
+
+/// Size of the object at `key`, or 0 when there is none.
+async fn existing_object_size(state: &AppState, bucket: &str, key: &str) -> u64 {
+    match state.blobs.get(bucket, key).await {
+        Ok(obj) => obj.content_length,
+        Err(_) => 0,
+    }
+}
+
+/// `N` of a `runs/{run}/turn-N.jsonl` transcript key.
+fn transcript_seq(key: &str) -> Option<i32> {
+    let name = key.trim_start_matches('/').rsplit('/').next()?;
+    name.strip_prefix("turn-")?
+        .strip_suffix(".jsonl")?
+        .parse()
+        .ok()
+}
+
+/// For a key under `runs/{run}/turns/`, `Some(turn id)` (or `Some(None)` when
+/// the name isn't a turn id); `None` for any other key.
+fn transcript_turn_ref(key: &str) -> Option<Option<Uuid>> {
+    let mut segs = key.trim_start_matches('/').split('/');
+    let (Some("runs"), Some(_run), Some("turns"), Some(name), None) = (
+        segs.next(),
+        segs.next(),
+        segs.next(),
+        segs.next(),
+        segs.next(),
+    ) else {
+        // Deeper paths under `turns/` are refused too.
+        let key = key.trim_start_matches('/');
+        let mut parts = key.splitn(4, '/');
+        return (parts.next() == Some("runs")
+            && parts.next().is_some()
+            && parts.next() == Some("turns"))
+        .then_some(None);
+    };
+    Some(
+        name.strip_suffix(".jsonl")
+            .and_then(|id| Uuid::parse_str(id).ok()),
+    )
 }
 
 /// Puts a freshly uploaded `sha` in `caller`'s read scope.
@@ -581,7 +817,7 @@ async fn handle_resolve_blob(
             "key query parameter is required",
         ));
     }
-    ensure_key_writable(&state, &caller, &target, &q.key)?;
+    ensure_key_writable(&state, &caller, &target, &q.key).await?;
     let info = state
         .blobs
         .ensure_cas_for_object(&target, &q.key)
@@ -605,7 +841,7 @@ async fn handle_put_blob(
             "key query parameter is required",
         ));
     }
-    ensure_key_writable(&state, &caller, &target, &q.key)?;
+    ensure_key_writable(&state, &caller, &target, &q.key).await?;
     let sha = Store::normalize_sha256_hex(&q.sha256)
         .map_err(|e| map_blob_error("normalize sha256", e))?;
     let content_type = headers
@@ -616,19 +852,34 @@ async fn handle_put_blob(
         .unwrap_or("application/octet-stream")
         .to_owned();
 
+    let run = run_hint_from_key(q.key.trim_start_matches('/'))
+        .unwrap_or_default()
+        .to_owned();
+    let mut write = KeyWrite::acquire(&run, &target, &q.key).ok_or_else(key_busy)?;
+    let replaced = existing_object_size(&state, &target, &q.key).await;
+    let max_bytes = write.reserve(replaced);
+    let quota_err = || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::Invalid,
+            "run blob quota exceeded",
+        )
+    };
+    if max_bytes == 0 {
+        return Err(quota_err());
+    }
+
     let reader = BodyStreamReader::new(body);
     let info = state
         .blobs
-        .put_verified(
-            &target,
-            &q.key,
-            &sha,
-            reader,
-            MAX_PUT_BLOB_BYTES,
-            &content_type,
-        )
+        .put_verified(&target, &q.key, &sha, reader, max_bytes, &content_type)
         .await
-        .map_err(|e| map_blob_error("put verified blob", e))?;
+        .map_err(|e| match e {
+            BlobError::Invalid(ref m) if m.contains("body exceeds max") => quota_err(),
+            e => map_blob_error("put verified blob", e),
+        })?;
+    write.settle(info.size, replaced);
+    drop(write);
     record_upload_grant(&state, &caller, &q.key, &info.sha256).await?;
     Ok(json_response(StatusCode::CREATED, &CasBlobDto::from(info)))
 }
@@ -647,12 +898,17 @@ async fn handle_delete_blob(
             "key query parameter is required",
         ));
     }
-    ensure_key_writable(&state, &caller, &target, &q.key)?;
+    ensure_key_writable(&state, &caller, &target, &q.key).await?;
+    let run = run_hint_from_key(q.key.trim_start_matches('/')).unwrap_or_default();
+    let mut write = KeyWrite::acquire(run, &target, &q.key).ok_or_else(key_busy)?;
+    let removed = existing_object_size(&state, &target, &q.key).await;
     state
         .blobs
         .delete(&target, &q.key)
         .await
         .map_err(|e| map_blob_error("delete blob", e))?;
+    write.settle(0, removed);
+    drop(write);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1209,7 +1465,7 @@ mod tests {
         let (node, _h) = enroll_and_connect(&env, "node-reconciled").await;
         assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::NOT_FOUND);
 
-        // A heartbeat reporting the running turn reconciles a spec-less lease.
+        // A node merely claiming the turn in a heartbeat gains nothing.
         env.state
             .node_leases
             .handle_heartbeat(vesper_realtime::node_lease::NodeHeartbeatInput {
@@ -1224,6 +1480,21 @@ mod tests {
                 capabilities: vec![],
             })
             .expect("heartbeat");
+        assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::NOT_FOUND);
+
+        // A lease re-adopted after the server verified it against the turn
+        // row (as the WS session does on reconnect) grants the turn's blobs.
+        let rejected = env.state.node_leases.adopt_leases(
+            "node-reconciled",
+            vec![vesper_realtime::node_lease::AdoptableLease {
+                turn_id: turn_id.to_string(),
+                lease_id: "lease-reconciled".into(),
+                run_id: run.id.to_string(),
+                chat_id: None,
+                workspace_id: env.workspace_id,
+            }],
+        );
+        assert!(rejected.is_empty());
         assert_eq!(get_sha(&env.app, &sha, &node).await, StatusCode::OK);
     }
 
@@ -1867,5 +2138,91 @@ mod tests {
             .await
             .expect("revoked get resp");
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn transcript_seq_parses_turn_keys() {
+        assert_eq!(transcript_seq("runs/r/turn-003.jsonl"), Some(3));
+        assert_eq!(transcript_seq("/runs/r/turn-12.jsonl"), Some(12));
+        assert_eq!(transcript_seq("runs/r/notes.txt"), None);
+        assert_eq!(transcript_seq("runs/r/turn-x.jsonl"), None);
+    }
+
+    #[test]
+    fn key_write_is_exclusive_and_releases_its_reservation_on_drop() {
+        let run = "run-keywrite-test";
+        let used = || run_quota_ledger().used.get(run).copied().unwrap_or(0);
+        let mut w = KeyWrite::acquire(run, "run-logs", "runs/r/a.jsonl").expect("free key");
+        assert!(KeyWrite::acquire(run, "run-logs", "/runs/r/a.jsonl").is_none());
+        assert!(w.reserve(0) > 0);
+        assert!(used() > 0);
+        // Dropped unsettled (an error or an aborted upload): nothing stays.
+        drop(w);
+        assert_eq!(used(), 0);
+        let mut w = KeyWrite::acquire(run, "run-logs", "runs/r/a.jsonl").expect("released");
+        w.reserve(0);
+        w.settle(10, 0);
+        drop(w);
+        assert_eq!(used(), 10);
+        // An overwrite replaces the old size once.
+        let mut w = KeyWrite::acquire(run, "run-logs", "runs/r/a.jsonl").expect("released");
+        w.reserve(10);
+        w.settle(4, 10);
+        drop(w);
+        assert_eq!(used(), 4);
+    }
+
+    #[test]
+    fn transcript_turn_ref_parses_turn_id_keys() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            transcript_turn_ref(&format!("runs/r/turns/{id}.jsonl")),
+            Some(Some(id))
+        );
+        assert_eq!(transcript_turn_ref("runs/r/turns/nope.jsonl"), Some(None));
+        assert_eq!(transcript_turn_ref("runs/r/turns/a/b.jsonl"), Some(None));
+        assert_eq!(transcript_turn_ref("runs/r/turn-003.jsonl"), None);
+        assert_eq!(transcript_turn_ref("runs/r/notes.txt"), None);
+    }
+
+    #[tokio::test]
+    async fn put_enforces_exact_bucket_and_per_run_quota() {
+        let Some(env) = setup().await else {
+            return;
+        };
+        // Safe: nextest runs each test in its own process.
+        unsafe { std::env::set_var("RUNNER_RUN_BLOB_QUOTA_BYTES", "20") };
+        let run = running_run(&env.db.pool, env.workspace_id, env.agent_id).await;
+        let auth = run_bearer(&env.db.pool, env.agent_id, run.id, env.user_id).await;
+        let key = |n: u32| format!("runs/{}/extra-{n}.bin", run.id);
+        let payload = [7u8; 15];
+
+        let (st, sha) = put_bytes(&env.app, &auth, &key(1), &payload).await;
+        assert_eq!(st, StatusCode::CREATED);
+        // A second 15-byte object would take the run to 30 > 20.
+        let (st, _) = put_bytes(&env.app, &auth, &key(2), &payload).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        // Replacing the existing key does not double count.
+        let (st, _) = put_bytes(&env.app, &auth, &key(1), &payload).await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        // Whitespace-padded bucket names are not the writable bucket.
+        let encoded: String = url::form_urlencoded::byte_serialize(key(3).as_bytes()).collect();
+        let resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri(format!(
+                        "/api/v1/runner-nodes/blobs/run-logs%20?key={encoded}&sha256={sha}"
+                    ))
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::from(payload.to_vec()))
+                    .expect("put req"),
+            )
+            .await
+            .expect("put resp");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 }
