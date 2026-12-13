@@ -395,6 +395,37 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
     db.close().await;
 }
 
+/// Every generated `.agents/rules/*` file is listed in the exclude file the
+/// turn wrapper adds to `.git/info/exclude`, for every harness: a repository
+/// that doesn't ignore `.agents/` must not see them as untracked changes.
+#[test]
+fn build_rules_files_excludes_generated_rules_from_git() {
+    for backend in ["claude-code", "codex", "antigravity"] {
+        let files = build_rules_files(backend, "## Rules\n\nBe kind.\n");
+        let rules: Vec<&str> = files
+            .iter()
+            .map(|r| r.path.as_str())
+            .filter(|p| p.starts_with(".agents/rules/"))
+            .collect();
+        assert!(
+            rules.contains(&PRIMARY_RULES_FILE_PATH),
+            "{backend}: {rules:?}"
+        );
+        let exclude = files
+            .iter()
+            .find(|r| r.path == SKILLS_EXCLUDE_FILE)
+            .unwrap_or_else(|| panic!("{backend}: no exclude file"));
+        let listed: Vec<&str> = exclude.content.lines().collect();
+        for path in &rules {
+            assert!(
+                listed.contains(&format!("/{path}").as_str()),
+                "{backend}: {path} not excluded in {listed:?}"
+            );
+        }
+        assert_eq!(listed.len(), rules.len(), "{backend}: {listed:?}");
+    }
+}
+
 #[test]
 fn repository_dedupe_key_treats_github_spellings_as_one() {
     let a = repo_dedupe_key("https://github.com/liamphmurphy/vesper.git");

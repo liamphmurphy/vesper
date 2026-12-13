@@ -650,6 +650,27 @@ impl Runner {
         self.listener_up.store(up, Ordering::SeqCst);
     }
 
+    /// Workspace housekeeping for a host whose turns arrive over Node Link
+    /// (`vesper app`'s loopback microVM node), where [`Runner::run`] no longer
+    /// runs: Node Link claims and executes turns, and `AppWorkers` owns the
+    /// database-only passes (workflows, mail triage, temporary chats, link
+    /// previews, attachments). What's left needs this host's backend and
+    /// storage, so it runs here until `cancel` fires:
+    /// [`Runner::sweep_host_fast`] every minute and
+    /// [`Runner::sweep_host_gc`] every ten.
+    pub async fn run_host_sweeps(self: &Arc<Self>, cancel: CancellationToken) {
+        let ctx = Ctx::new(cancel);
+        let mut fast = ticker(FAST_SWEEP_INTERVAL);
+        let mut gc = ticker(GC_SWEEP_INTERVAL);
+        loop {
+            tokio::select! {
+                () = ctx.cancel.cancelled() => return,
+                _ = fast.tick() => self.sweep_host_fast(&ctx).await,
+                _ = gc.tick() => self.sweep_host_gc(&ctx).await,
+            }
+        }
+    }
+
     /// Polls until `cancel` fires. In-flight processes are killed on exit;
     /// their turns run again when a runner starts (the harness resumes).
     pub async fn run(self: &Arc<Self>, cancel: CancellationToken) -> Result<(), AppError> {

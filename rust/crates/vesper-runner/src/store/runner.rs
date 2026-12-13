@@ -305,6 +305,39 @@ pub async fn ended_runs_with_workspace_policy<'e>(
     failed_before: Option<DateTime<Utc>>,
     checkpoint_abandon_before: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Vec<EndedRunWorkspace>> {
+    ended_runs_with_workspace_filtered(db, skip, None, failed_before, checkpoint_abandon_before)
+        .await
+}
+
+/// Like [`ended_runs_with_workspace_policy`], limited to `on_disk`: the run
+/// directories a host's storage actually holds. Without
+/// `runs.workspace_volume` to say which runs still have a workspace, this
+/// keeps the sweep proportional to what is on disk rather than to every run
+/// that ever ended.
+pub async fn ended_runs_with_workspace_on_disk<'e>(
+    db: impl PgExecutor<'e>,
+    skip: &[Uuid],
+    on_disk: &[Uuid],
+    failed_before: Option<DateTime<Utc>>,
+    checkpoint_abandon_before: Option<DateTime<Utc>>,
+) -> sqlx::Result<Vec<EndedRunWorkspace>> {
+    ended_runs_with_workspace_filtered(
+        db,
+        skip,
+        Some(on_disk),
+        failed_before,
+        checkpoint_abandon_before,
+    )
+    .await
+}
+
+async fn ended_runs_with_workspace_filtered<'e>(
+    db: impl PgExecutor<'e>,
+    skip: &[Uuid],
+    on_disk: Option<&[Uuid]>,
+    failed_before: Option<DateTime<Utc>>,
+    checkpoint_abandon_before: Option<DateTime<Utc>>,
+) -> sqlx::Result<Vec<EndedRunWorkspace>> {
     sqlx::query_as(
         r#"SELECT r.id,
   ($3::timestamptz IS NOT NULL
@@ -324,6 +357,12 @@ WHERE (
   )
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
   AND r.id <> ALL($1::uuid[]) -- workspaces on another backend
+  AND ($4::uuid[] IS NULL OR r.id = ANY($4::uuid[])) -- only what this host holds
+  -- A checkpoint that kept the workspace (files it can't save) keeps it until
+  -- the next turn: retrying would only log `workspace_kept` again.
+  AND NOT EXISTS (SELECT 1 FROM run_events e
+    WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'workspace_kept'
+      AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity'))
   -- Work too big to checkpoint fails the same way until it changes: wait for
   -- a turn after the last failure (engine::checkpoint::CHECKPOINT_TOO_LARGE),
   -- unless the stuck-checkpoint retry cap has elapsed.
@@ -345,6 +384,7 @@ LIMIT 100
     .bind(skip)
     .bind(failed_before)
     .bind(checkpoint_abandon_before)
+    .bind(on_disk)
     .fetch_all(db)
     .await
 }

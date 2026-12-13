@@ -154,7 +154,7 @@ async fn insert_run(
 }
 
 #[tokio::test]
-async fn orphan_run_dirs_reap_missing_rows_and_null_volumes_respecting_grace_and_active() {
+async fn orphan_run_dirs_reap_missing_rows_only_respecting_grace_and_active() {
     let Some(mut env) = setup().await else { return };
     let storage = Arc::new(MockStorageBackend::default());
 
@@ -233,7 +233,12 @@ async fn orphan_run_dirs_reap_missing_rows_and_null_volumes_respecting_grace_and
     {
         let st = storage.state.lock().unwrap();
         assert!(st.removed_orphans.contains(&missing_old.to_string()));
-        assert!(st.removed_orphans.contains(&terminal_null_vol.to_string()));
+        // Node Link runs never set `workspace_volume`: a run Postgres still
+        // knows is left to the checkpointing sweeps, never reaped here.
+        assert!(
+            !st.removed_orphans.contains(&terminal_null_vol.to_string()),
+            "a known run's workspace must not be reaped without a checkpoint"
+        );
         assert!(
             !st.removed_orphans.contains(&missing_fresh.to_string()),
             "fresh unknown dir must respect grace window"
@@ -513,6 +518,99 @@ async fn disk_budget_evicts_node_link_chat_without_workspace_volume() {
         .await
         .unwrap();
     assert_eq!(state, "completed");
+
+    env.finish().await;
+}
+
+// With storage to list, the workspace sweep only considers runs whose
+// directory is on this host (Node Link runs never set `workspace_volume`, so
+// older ended runs would otherwise crowd the query), cleans them through the
+// checkpoint, and leaves a workspace a checkpoint kept alone until the next
+// turn instead of logging `workspace_kept` every minute.
+#[tokio::test]
+async fn workspace_sweep_cleans_what_is_on_disk_and_skips_kept_workspaces() {
+    let Some(mut env) = setup().await else { return };
+    let storage = Arc::new(MockStorageBackend::default());
+
+    // Older ended chats whose run directories are already gone.
+    for hours in [10, 9, 8] {
+        insert_run(
+            &env,
+            "chat",
+            "completed",
+            None,
+            Some(Utc::now() - chrono::Duration::hours(hours)),
+        )
+        .await;
+    }
+    let done = insert_run(
+        &env,
+        "chat",
+        "completed",
+        None,
+        Some(Utc::now() - chrono::Duration::hours(1)),
+    )
+    .await;
+    let kept = insert_run(
+        &env,
+        "chat",
+        "completed",
+        None,
+        Some(Utc::now() - chrono::Duration::hours(1)),
+    )
+    .await;
+    sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
+        .bind(kept)
+        .bind(json!({"state": "workspace_kept", "files": ["notes.txt"]}))
+        .execute(&env.pool)
+        .await
+        .expect("insert workspace_kept event");
+    let mut dirs = Vec::new();
+    for id in [done, kept] {
+        env.runner
+            .backend
+            .ensure_workspace(&env.ctx.cancel, &id.to_string())
+            .await
+            .expect("ensure ws");
+        dirs.push(RunDirEntry {
+            name: id.to_string(),
+            path: PathBuf::from(format!("/tmp/{id}")),
+            modified: SystemTime::now() - Duration::from_secs(3600),
+            allocated_bytes: 400,
+            apparent_bytes: 400,
+            active: false,
+            has_legacy_macos_dir: false,
+            macos_allocated_bytes: 0,
+        });
+    }
+    storage.state.lock().unwrap().run_dirs = dirs;
+    Arc::get_mut(&mut env.runner).unwrap().caps.storage = Some(Arc::clone(&storage) as _);
+
+    env.runner.sweep_workspaces(&env.ctx).await;
+
+    let has = |id: Uuid| {
+        let runner = Arc::clone(&env.runner);
+        let cancel = env.ctx.cancel.clone();
+        async move {
+            runner
+                .backend
+                .has_workspace(&cancel, &id.to_string())
+                .await
+                .unwrap()
+        }
+    };
+    assert!(
+        !has(done).await,
+        "an ended run's workspace on disk is cleaned"
+    );
+    assert!(
+        has(kept).await,
+        "a kept workspace stays until the next turn"
+    );
+    assert!(
+        env.runner.other_backend.lock().unwrap().is_empty(),
+        "runs without a directory here are never even considered"
+    );
 
     env.finish().await;
 }

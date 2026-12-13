@@ -1,8 +1,11 @@
 //! Control-plane background workers that drive DB-only sweeps (held runs,
 //! nixpkgs pin refreshes) and dispatch host-side jobs (model listings,
-//! usage checks, VM deps, cache/storage jobs, workspace cleanup, and
-//! non-Gemini chat images) onto connected runner nodes via
-//! [`NodeJobDispatcher`].
+//! usage checks, VM deps, cache/storage jobs, and non-Gemini chat images)
+//! onto connected runner nodes via [`NodeJobDispatcher`].
+//!
+//! Ended runs' workspaces are not cleaned from here: the host that holds them
+//! sweeps them itself (`Runner::run_host_sweeps` in `vesper app`), because
+//! only it can checkpoint unpushed work first and knows which still exist.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -74,7 +77,6 @@ pub fn spawn_host_job_workers(deps: HostJobWorkerDeps) -> tokio::task::JoinHandl
                         &deps.node_leases,
                     )
                     .await;
-                    tick_workspace_cleanup_via_node(&deps.pool, &deps.node_jobs).await;
                 }
             }
         }
@@ -425,47 +427,6 @@ async fn tick_usage_checks_via_node(
             .dispatch(ws_id, req, None, Duration::from_secs(90))
             .await;
         let _ = qu::finish_usage_check(pool, check.claim_id, retry_after).await;
-    }
-}
-
-/// Finds ended runs with leftover workspace volumes and asks connected nodes to clean them up.
-async fn tick_workspace_cleanup_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
-    let Ok(run_ids) = qr::ended_runs_with_workspace(pool, &[]).await else {
-        return;
-    };
-    for run_id in run_ids.into_iter().take(8) {
-        let Ok(Some((workspace_id, assigned_node_id))) =
-            sqlx::query_as::<_, (Uuid, Option<String>)>(
-                "SELECT workspace_id, assigned_node_id FROM runs WHERE id = $1",
-            )
-            .bind(run_id)
-            .fetch_optional(pool)
-            .await
-        else {
-            continue;
-        };
-        let req = NodeJobRequest {
-            job_id: format!("cleanup-{run_id}"),
-            workspace_id: workspace_id.to_string(),
-            kind: NodeJobKind::WorkspaceCleanup,
-            payload: json!({ "run_id": run_id.to_string() }),
-            secrets: BTreeMap::new(),
-        };
-        let res = match assigned_node_id.as_deref().filter(|s| !s.is_empty()) {
-            Some(node_id) => {
-                node_jobs
-                    .dispatch_to_node(node_id, req, None, Duration::from_secs(30))
-                    .await
-            }
-            None => {
-                node_jobs
-                    .dispatch(workspace_id, req, None, Duration::from_secs(30))
-                    .await
-            }
-        };
-        if matches!(res, Ok(r) if r.ok) {
-            let _ = qr::set_run_workspace(pool, run_id, None).await;
-        }
     }
 }
 

@@ -2833,6 +2833,15 @@ async fn run_app_with_db(
                 runner.playground_auth = Some(session_auth as _);
                 runner.on_heartbeat = Some(on_heartbeat);
                 let runner = Arc::new(runner);
+                // Node Link runs this host's turns, so `Runner::run` doesn't
+                // run here; its workspace sweeps (checkpoint then remove ended
+                // runs, idle chats, orphans, the `runs/` disk budget) still
+                // need this host's backend.
+                let host_sweeps = {
+                    let runner = Arc::clone(&runner);
+                    let cancel = cancel.clone();
+                    tokio::spawn(async move { runner.run_host_sweeps(cancel).await })
+                };
 
                 let mut mv_loopback_handle: Option<LoopbackNodeLinkHandle> = None;
                 {
@@ -2903,6 +2912,8 @@ async fn run_app_with_db(
                 if let Some(h) = mv_loopback_handle {
                     let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;
                 }
+                // Let an in-flight sweep stop before the backend closes.
+                let _ = tokio::time::timeout(Duration::from_secs(5), host_sweeps).await;
 
                 {
                     if let Ok(mut hook_guard) = nixpkgs_rev_hook.write() {
