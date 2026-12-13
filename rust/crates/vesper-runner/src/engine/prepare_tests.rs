@@ -986,3 +986,48 @@ fn harness_auth_paths_are_listed_as_login_files() {
         );
     }
 }
+
+// An earlier build left login files in chat checkouts. Repo setup deletes the
+// untracked ones each turn, keeps one the repository tracks, and leaves the
+// rest of `.claude/` alone.
+#[test]
+fn chat_repo_setup_removes_stray_untracked_login_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@x"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::create_dir_all(dir.join(".codex")).unwrap();
+    std::fs::write(dir.join(".codex/auth.json"), "placeholder").unwrap();
+    git(&["add", ".codex/auth.json"]);
+    git(&["commit", "-q", "-m", "seed"]);
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    std::fs::write(dir.join(".claude/.credentials.json"), "{\"t\":1}").unwrap();
+    std::fs::write(dir.join(".claude/settings.json"), "{}").unwrap();
+
+    let script = remove_stray_login_files_script();
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!("set -eu\n{script}"))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    assert!(!dir.join(".claude/.credentials.json").exists());
+    assert!(dir.join(".claude/settings.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".codex/auth.json")).unwrap(),
+        "placeholder"
+    );
+    assert!(
+        chat_repo_setup_script("https://github.com/o/r.git", &[], "A", "a@x").contains(&script)
+    );
+}

@@ -1416,10 +1416,10 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
+            // `files` lands in the checkout. The bundle's login files are
+            // home-relative: the backend writes them under the guest's `$HOME`
+            // from the matching auth env vars, so they never go here.
             let mut files: HashMap<String, Vec<u8>> = HashMap::new();
-            for (rel, content) in &cred_bundle.files {
-                files.insert(rel.clone(), content.as_bytes().to_vec());
-            }
             for rule in &ctx.spec.rules_files {
                 files.insert(rule.path.clone(), rule.content.as_bytes().to_vec());
             }
