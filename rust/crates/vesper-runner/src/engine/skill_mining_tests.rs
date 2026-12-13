@@ -1,5 +1,4 @@
-//! Tests for `engine/skill_mining.rs`, ported from
-//! `server/internal/runner/skill_mining_test.go` plus pure-logic unit tests
+//! Tests for `engine/skill_mining.rs`, plus pure-logic unit tests
 //! for target resolution, extraction prompt building, JSON parsing, and
 //! secret scrubbing.
 

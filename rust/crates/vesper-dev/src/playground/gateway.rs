@@ -1,4 +1,4 @@
-//! Playground gateway, ported from `server/internal/playground/gateway.go`.
+//! Playground gateway.
 //!
 //! Stays HTTP-framework-agnostic via [`GatewayRequest`] / [`GatewayResponse`]
 //! so `vesper-http` can bridge it onto Axum/Hyper without coupling `vesper-dev`

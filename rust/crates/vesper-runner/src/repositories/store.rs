@@ -1,11 +1,10 @@
-//! The sqlc queries `server/internal/repositories` calls, from
-//! `server/internal/store/queries/repositories.sql`. `AddRepositorySource`
-//! is already ported in [`crate::personas::store`].
+//! The queries the repositories module calls. `AddRepositorySource` lives in
+//! [`crate::personas::store`].
 
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `repository_sources` row (Go's `store.RepositorySource`).
+/// A `repository_sources` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct RepositorySource {
     pub workspace_id: Uuid,

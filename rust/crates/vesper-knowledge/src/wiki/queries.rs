@@ -1,6 +1,5 @@
-//! Queries shared by several wiki files, copied from the sqlc-generated
-//! `server/internal/store` (columns expanded). Each takes the viewer
-//! explicitly; callers pass `pageview::from().user_id`, as Go does.
+//! Queries shared by several wiki files (columns expanded). Each takes the
+//! viewer explicitly; callers pass `pageview::from().user_id`.
 
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -16,7 +15,7 @@ pub(crate) fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// `GetArtifact`: `None` is Go's `pgx.ErrNoRows`.
+/// `GetArtifact`: `None` when no row matches.
 pub(crate) async fn get_artifact(
     conn: &mut PgConnection,
     ws: Uuid,
@@ -83,7 +82,7 @@ pub(crate) async fn lock_paths(conn: &mut PgConnection, ws: Uuid) -> Result<(), 
     lock_note_paths(conn, ws).await
 }
 
-/// Row of `ListSuggestions` (Go `store.ListSuggestionsRow`).
+/// Row of `ListSuggestions`.
 #[derive(Debug, Clone, sqlx::FromRow)]
 #[allow(dead_code)]
 pub struct SuggestionRow {

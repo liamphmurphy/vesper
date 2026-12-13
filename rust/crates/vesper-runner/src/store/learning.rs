@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/learning.sql` the
-//! runs and runner packages call.
+//! Queries on the learning tables, called by the runs and runner modules.
 
 use super::models::{
     LearningAttempt, LearningCheck, LearningCourse, LearningLesson, LearningRun, LearningSource,
@@ -7,7 +6,7 @@ use super::models::{
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// Go's `store.ListLearningRunsRow`: a course run with its run's state.
+/// A row of the `ListLearningRuns` query: a course run with its run's state.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListLearningRunsRow {
     pub run_id: Uuid,

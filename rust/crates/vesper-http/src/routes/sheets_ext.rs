@@ -1,8 +1,7 @@
-//! Sheet bindings, range, smart import, feeds, charts and pivots
-//! (Go `server/internal/httpapi/sheets_data.go`).
+//! Sheet bindings, range, smart import, feeds, charts and pivots.
 //!
 //! Every handler resolves the workbook through the sheets service, which
-//! scopes by workspace and owning user (a foreign workbook is a 404), as Go does.
+//! scopes by workspace and owning user (a foreign workbook is a 404).
 //! `POST .../feeds/{fid}/run` needs the HTTP Client's saved-request runner and
 //! local auto-categorization needs a local model; neither is wired into
 //! `AppState` yet, so the first answers 409 "HTTP Client service is not
@@ -97,7 +96,7 @@ where
     }
 }
 
-/// Mirrors Go `sheetsDataService`: the Knowledge wiki is attached for Base bindings.
+/// The Knowledge wiki is attached for Base bindings.
 fn sheets_service(state: &AppState) -> SheetsService {
     let artifacts = ArtifactService {
         pool: state.pool.clone(),
@@ -123,7 +122,7 @@ fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
     })
 }
 
-/// Go answers any decode failure with `invalid JSON` on field `body`.
+/// Any decode failure answers with `invalid JSON` on field `body`.
 async fn decode_json<T: serde::de::DeserializeOwned>(
     body: Body,
     limit: usize,
@@ -160,7 +159,7 @@ fn no_content() -> Response {
 
 // --- Live Knowledge Base bindings -------------------------------------------
 
-/// Go `GET /api/v1/sheets/{id}/bindings` -> `{"bindings": [...]}`.
+/// `GET /api/v1/sheets/{id}/bindings` -> `{"bindings": [...]}`.
 async fn list_bindings(
     State(state): State<AppState>,
     ext: Extensions,
@@ -175,7 +174,7 @@ async fn list_bindings(
     Ok(json_response(StatusCode::OK, &json!({ "bindings": items })))
 }
 
-/// Go `POST /api/v1/sheets/{id}/bindings` -> 201 `BindBaseResult`.
+/// `POST /api/v1/sheets/{id}/bindings` -> 201 `BindBaseResult`.
 async fn bind_base(
     State(state): State<AppState>,
     ext: Extensions,
@@ -192,7 +191,7 @@ async fn bind_base(
     Ok(json_response(StatusCode::CREATED, &res))
 }
 
-/// Go `DELETE /api/v1/sheets/{id}/bindings/{bid}` -> 204.
+/// `DELETE /api/v1/sheets/{id}/bindings/{bid}` -> 204.
 async fn delete_binding(
     State(state): State<AppState>,
     ext: Extensions,
@@ -207,7 +206,7 @@ async fn delete_binding(
     Ok(no_content())
 }
 
-/// Go `POST /api/v1/sheets/{id}/bindings/{bid}/sync` -> 200 `BindBaseResult`.
+/// `POST /api/v1/sheets/{id}/bindings/{bid}/sync` -> 200 `BindBaseResult`.
 async fn sync_binding(
     State(state): State<AppState>,
     ext: Extensions,
@@ -233,7 +232,7 @@ struct PushReq {
     edits: Vec<BaseCellEdit>,
 }
 
-/// Go `POST /api/v1/sheets/{id}/bindings/{bid}/push` -> 200 `PushBaseEditsResult`.
+/// `POST /api/v1/sheets/{id}/bindings/{bid}/push` -> 200 `PushBaseEditsResult`.
 /// An empty `sheet_name` defaults to the binding's sheet (404 if absent).
 async fn push_binding(
     State(state): State<AppState>,
@@ -266,7 +265,7 @@ async fn push_binding(
 
 // --- Range ---------------------------------------------------------------------
 
-/// Go `GET /api/v1/sheets/{id}/range?sheet=&range=` -> 200 `SheetRangeResult`.
+/// `GET /api/v1/sheets/{id}/range?sheet=&range=` -> 200 `SheetRangeResult`.
 async fn query_range(
     State(state): State<AppState>,
     ext: Extensions,
@@ -288,7 +287,7 @@ async fn query_range(
 
 // --- Smart import ----------------------------------------------------------------
 
-/// Go `POST /api/v1/sheets/{id}/import-smart` -> 200 `SmartImportResult`.
+/// `POST /api/v1/sheets/{id}/import-smart` -> 200 `SmartImportResult`.
 async fn import_smart(
     State(state): State<AppState>,
     ext: Extensions,
@@ -309,7 +308,7 @@ async fn import_smart(
 
 // --- Feeds -------------------------------------------------------------------------
 
-/// Go `GET .../feeds` -> `{"feeds": [...]}`.
+/// `GET .../feeds` -> `{"feeds": [...]}`.
 async fn list_feeds(
     State(state): State<AppState>,
     ext: Extensions,
@@ -323,7 +322,7 @@ async fn list_feeds(
     Ok(json_response(StatusCode::OK, &json!({ "feeds": items })))
 }
 
-/// Go `POST .../feeds` -> 201 `DataFeed`.
+/// `POST .../feeds` -> 201 `DataFeed`.
 async fn create_feed(
     State(state): State<AppState>,
     ext: Extensions,
@@ -339,7 +338,7 @@ async fn create_feed(
     Ok(json_response(StatusCode::CREATED, &feed))
 }
 
-/// Go `PATCH .../feeds/{fid}` -> 200 `DataFeed`.
+/// `PATCH .../feeds/{fid}` -> 200 `DataFeed`.
 async fn update_feed(
     State(state): State<AppState>,
     ext: Extensions,
@@ -356,7 +355,7 @@ async fn update_feed(
     Ok(json_response(StatusCode::OK, &feed))
 }
 
-/// Go `DELETE .../feeds/{fid}` -> 204.
+/// `DELETE .../feeds/{fid}` -> 204.
 async fn delete_feed(
     State(state): State<AppState>,
     ext: Extensions,
@@ -371,7 +370,7 @@ async fn delete_feed(
     Ok(no_content())
 }
 
-/// Go `POST .../feeds/{fid}/run` -> 200 `RunFeedResult` (409 until the HTTP
+/// `POST .../feeds/{fid}/run` -> 200 `RunFeedResult` (409 until the HTTP
 /// Client runner is wired into the Rust server).
 async fn run_feed(
     State(state): State<AppState>,
@@ -390,7 +389,7 @@ async fn run_feed(
 
 // --- Charts ---------------------------------------------------------------------------
 
-/// Go `GET .../charts` -> `{"charts": [...]}`.
+/// `GET .../charts` -> `{"charts": [...]}`.
 async fn list_charts(
     State(state): State<AppState>,
     ext: Extensions,
@@ -404,7 +403,7 @@ async fn list_charts(
     Ok(json_response(StatusCode::OK, &json!({ "charts": items })))
 }
 
-/// Go `POST .../charts` -> 201 `SheetChart`.
+/// `POST .../charts` -> 201 `SheetChart`.
 async fn create_chart(
     State(state): State<AppState>,
     ext: Extensions,
@@ -420,7 +419,7 @@ async fn create_chart(
     Ok(json_response(StatusCode::CREATED, &chart))
 }
 
-/// Go `PATCH .../charts/{cid}` -> 200 `SheetChart`.
+/// `PATCH .../charts/{cid}` -> 200 `SheetChart`.
 async fn update_chart(
     State(state): State<AppState>,
     ext: Extensions,
@@ -437,7 +436,7 @@ async fn update_chart(
     Ok(json_response(StatusCode::OK, &chart))
 }
 
-/// Go `DELETE .../charts/{cid}` -> 204.
+/// `DELETE .../charts/{cid}` -> 204.
 async fn delete_chart(
     State(state): State<AppState>,
     ext: Extensions,
@@ -452,7 +451,7 @@ async fn delete_chart(
     Ok(no_content())
 }
 
-/// Go `GET .../charts/{cid}/data` -> 200 `EvaluatedChart`.
+/// `GET .../charts/{cid}/data` -> 200 `EvaluatedChart`.
 async fn chart_data(
     State(state): State<AppState>,
     ext: Extensions,
@@ -469,7 +468,7 @@ async fn chart_data(
 
 // --- Pivot ------------------------------------------------------------------------------
 
-/// Go `POST .../pivot` -> 200 `PivotResult`.
+/// `POST .../pivot` -> 200 `PivotResult`.
 async fn pivot(
     State(state): State<AppState>,
     ext: Extensions,

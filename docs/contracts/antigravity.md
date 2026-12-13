@@ -36,7 +36,7 @@ sign-in container, or using the host's `agy` login in local/no-key mode).
 
 ## Invocation
 
-**Bidirectional ACP stdio session (primary runner path, `antigravity_session.go`):**
+**Bidirectional ACP stdio session (primary runner path, `antigravity/session.rs`):**
 
 ```
 python3 .lazyagents/agy-launch.py [--config .lazyagents/<tag>-agy-config.json] agy acp --stdio --disable-telemetry
@@ -191,8 +191,8 @@ declarations in the captured file):
 | `manage_task`, `ask_question`, `list_resources`, `read_resource` | | unchanged: unknown, so `tests:run` |
 
 **Every MCP tool goes through `call_mcp_tool`.** There are no per-tool
-`mcp_<server>_<tool>` names. `antigravityTool` (Go) and `canonical`
-(`agy_policy.py`) must agree; `TestAgyPolicyHookAgreesWithTheParser` runs both.
+`mcp_<server>_<tool>` names. `antigravity_tool` (Rust) and `canonical`
+(`agy_policy.py`) must agree; a test runs both.
 `init`'s list also holds internal names (`view_file`, `write_to_file`,
 `list_dir`, `grep_search`…), which are still mapped in case a step reports one.
 
@@ -212,7 +212,7 @@ headless:
    answers `auto_approve`**. A read-only chat's `run_command` and `write_file`
    were refused with "Matches user-configured deny rule" although the policy
    allowed them.
-2. **The PreToolUse hook & ACP permissions** (`agy_policy.py` & `antigravity_session.go` → `runs.CheckTool`):
+2. **The PreToolUse hook & ACP permissions** (`agy_policy.py` & `antigravity/session.rs` → `runs.CheckTool`):
    In legacy `-p` mode, `agy_policy.py` calls Vesper's `/api/v1/agent/tool-policy`
    (forwarding `X-Vesper-Subagent-Job` when `LAZYAGENTS_SUBAGENT_JOB_ID` is set)
    and answers `allow`/`deny`. Under `LAZYAGENTS_AGY_ACP=1` (`agy acp --stdio`),

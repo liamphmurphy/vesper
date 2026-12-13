@@ -1,6 +1,6 @@
 //! The slice of an MCP streamable-HTTP client `local-harness` needs: connect,
-//! list tools, call tools, close. Go uses the go-sdk client; this speaks the
-//! same requests on the wire (see `testdata/local_golden_*.json`):
+//! list tools, call tools, close. The requests on the wire are pinned by the
+//! golden vectors (see `testdata/local_golden_*.json`):
 //!
 //! - It probes `server/discover` (protocol 2026-07-28, stateless: every
 //!   request carries the client's `_meta`) and falls back to the legacy
@@ -8,7 +8,7 @@
 //! - Responses may be JSON or an SSE stream; server-initiated requests and
 //!   notifications on that stream are ignored.
 //!
-//! Unlike go-sdk it opens no standalone GET stream for server-initiated
+//! It opens no standalone GET stream for server-initiated
 //! messages: the local harness advertises no capability a server would call
 //! back into (roots are never listed), so there's nothing to receive.
 
@@ -25,7 +25,7 @@ use crate::gocompat::{go_quote, null_default};
 
 const MODERN_PROTOCOL: &str = "2026-07-28";
 const LEGACY_PROTOCOL: &str = "2025-11-25";
-/// go-sdk v1.9's supported versions, newest first; an `initialize` answer
+/// Supported protocol versions, newest first; an `initialize` answer
 /// outside them fails the connection.
 const SUPPORTED_PROTOCOLS: [&str; 5] = [
     "2026-07-28",
@@ -158,7 +158,7 @@ fn find_sse_response(body: &str, id: i64) -> Option<Value> {
 
 impl McpSession {
     /// Connects to `endpoint`, authorizing with `token` when set. `timeout`
-    /// bounds every request, tool calls included (Go's http.Client.Timeout).
+    /// bounds every request, tool calls included.
     pub async fn connect(
         endpoint: &str,
         token: &str,
@@ -224,7 +224,7 @@ impl McpSession {
         Ok(session)
     }
 
-    /// One page of tools, as go-sdk's `ListTools` returns.
+    /// One page of tools, of the server's tool list.
     pub async fn list_tools(
         &self,
         cancel: &CancellationToken,
@@ -269,7 +269,7 @@ impl McpSession {
     }
 
     /// Ends a legacy session with DELETE; a stateless session has nothing
-    /// to end. Best effort, as go-sdk's Close is.
+    /// to end. Best effort.
     pub async fn close(&self) {
         let Mode::Legacy {
             version,

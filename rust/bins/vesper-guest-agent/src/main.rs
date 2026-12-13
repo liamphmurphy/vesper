@@ -1,6 +1,6 @@
 //! `vesper-guest-agent` runs inside Vesper microVMs as /sbin/init (PID 1)
 //! and serves host-to-guest RPC, process execution, and network/cache setup
-//! over AF_VSOCK (main.go).
+//! over AF_VSOCK.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -166,7 +166,7 @@ async fn serve_vsock(_srv: &Arc<AgentServer>, _cancel: CancellationToken) -> Res
     }
 }
 
-/// Go's `signal.NotifyContext(ctx, SIGTERM, SIGINT)`.
+/// Resolves when SIGTERM or SIGINT arrives.
 fn spawn_signal_watcher(cancel: CancellationToken) {
     use tokio::signal::unix::{SignalKind, signal};
     let (Ok(mut term), Ok(mut int)) = (

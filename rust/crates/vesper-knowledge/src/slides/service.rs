@@ -1,4 +1,4 @@
-//! Port of `server/internal/slides/slides.go`.
+//! The Slides app service: decks, their chats and versions.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,8 +48,7 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// One of the person's canvases, with the chat it lives in (Go
-/// `store.GetMyCanvasRow`).
+/// One of the person's canvases, with the chat it lives in.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct MyCanvas {
     pub id: Uuid,
@@ -61,7 +60,7 @@ pub struct MyCanvas {
     pub chat_title: String,
 }
 
-/// Go `GetMyCanvas`: `None` when the canvas isn't the person's.
+/// Loads one of the person's canvases: `None` when it isn't theirs.
 pub async fn get_my_canvas(
     pool: &PgPool,
     id: Uuid,
@@ -81,7 +80,7 @@ WHERE cv.id = $1 AND c.workspace_id = $2 AND c.created_by = $3 AND NOT c.hidden"
     .map_err(db)
 }
 
-/// Collapses whitespace and checks the length (Go `CleanTitle`).
+/// Collapses whitespace and checks the length.
 pub fn clean_title(title: &str) -> Result<String, AppError> {
     let mut title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -308,7 +307,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {ASSET_COLUMNS}"
     }
 }
 
-/// The inputs of Go `store.CreateDeckAssetParams`.
+/// The inputs for creating a deck asset.
 #[derive(Debug, Clone)]
 pub struct NewAsset {
     pub canvas_id: Uuid,
@@ -403,8 +402,7 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Width and height from a PNG's IHDR chunk, checked against its CRC (Go's
-/// `png.DecodeConfig` reads no further).
+/// Width and height from a PNG's IHDR chunk, checked against its CRC.
 fn png_dimensions(b: &[u8]) -> Option<(u32, u32)> {
     let ihdr = b.get(8..8 + 8 + 13 + 4)?;
     if ihdr[..4] != 13u32.to_be_bytes() || &ihdr[4..8] != b"IHDR" {
@@ -463,7 +461,7 @@ impl BlobDeleter for Store {
 }
 
 /// What [`sweep_blobs`] did: how many blobs it deleted, and what went wrong
-/// for the keys it couldn't handle (Go joins these into one error).
+/// for the keys it couldn't handle.
 #[derive(Debug, Default)]
 pub struct SweepOutcome {
     pub deleted: usize,

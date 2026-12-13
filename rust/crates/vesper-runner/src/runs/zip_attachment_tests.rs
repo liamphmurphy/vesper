@@ -1,4 +1,4 @@
-//! Tests of `zip_attachment.go` (Go `zip_attachment_test.go`), plus hostile
+//! Tests of `zip_attachment.rs`, plus hostile
 //! archives: unsafe paths, size bombs, encrypted and repeated entries.
 
 use std::io::Write as _;

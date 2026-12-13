@@ -1,6 +1,6 @@
 """Checks a deck's exports inside the LibreOffice container (run.sh).
 
-/work holds what web/scripts/slides-deck-evidence.mjs wrote (slide-NN.png,
+/work holds the evidence the render step wrote (slide-NN.png,
 deck.pdf, deck.pptx, slides.json) plus the deck itself as deck.json. Writes
 report.json and compare-NN.png (editor | app PDF | LibreOffice's render of the
 PPTX) into /work/evidence and exits 1 if any check fails.

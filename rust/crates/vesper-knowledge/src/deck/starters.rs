@@ -1,10 +1,7 @@
-//! Port of `server/internal/deck/starters.go`.
-//!
 //! Starter decks are deck JSON fixtures a new deck can start from instead of
 //! one blank title slide. Each is a complete deck in the light theme using
 //! theme colour names only, so it takes any theme it's created in. The
-//! fixtures are copied from `server/internal/deck/starters/` into
-//! `starters/` beside this file.
+//! fixtures live in `starters/` beside this file.
 
 use vesper_core::error::AppError;
 

@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/learning_prompts.go`: the instructions and
+//! The instructions and
 //! prompts for a course's scoping, authoring and review runs, and the
 //! tutor's course context.
 
@@ -23,7 +23,7 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// The frozen instructions of a run in `role` (Go `learningInstructions`);
+/// The frozen instructions of a run in `role`;
 /// empty for an unknown role, as a missing map key is.
 pub(super) fn learning_instructions(role: &str) -> String {
     match role {
@@ -54,7 +54,7 @@ pub(super) fn learning_instructions(role: &str) -> String {
     }
 }
 
-/// How a level reads in a prompt (Go `learningLevels`); empty for an unknown
+/// How a level reads in a prompt; empty for an unknown
 /// level.
 pub(super) fn learning_level(level: &str) -> &'static str {
     match level {
@@ -237,8 +237,7 @@ pub(super) fn tutor_lesson_text(body: &str) -> String {
     serde_json::to_string(&blocks).unwrap_or_else(|_| body.to_owned())
 }
 
-/// The course context for a tutor chat's turn, or empty for any other chat
-/// (Go `LearningTutorNote`).
+/// The course context for a tutor chat's turn, or empty for any other chat.
 pub async fn learning_tutor_note(
     conn: &mut PgConnection,
     chat: &ChatSession,
@@ -296,7 +295,7 @@ pub async fn learning_tutor_note(
     Ok(b)
 }
 
-/// A jsonb body as the text Go reads it as.
+/// A jsonb body as text.
 fn body_text(v: &Value) -> String {
     v.to_string()
 }

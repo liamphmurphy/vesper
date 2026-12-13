@@ -1,4 +1,4 @@
-//! Inbox item classification. Port of `server/internal/runs/inbox.go`.
+//! Inbox item classification.
 
 use std::sync::LazyLock;
 

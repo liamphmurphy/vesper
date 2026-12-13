@@ -1,6 +1,4 @@
 //! Memory insights, space memory proposals and search source/context settings.
-//!
-//! Ported from `server/internal/httpapi/{memory_insights,coordinator,semantic}.go`.
 
 use std::collections::HashMap;
 
@@ -29,7 +27,7 @@ use vesper_runner::store::models::SpaceMemoryProposal;
 use crate::error::{ApiError, json_response};
 use crate::{AppState, acting_user};
 
-/// Go's `json.NewDecoder(r.Body).Decode` has no size cap; keep one anyway.
+/// JSON bodies are capped at 4 MiB.
 const MAX_JSON_BODY: usize = 4 << 20;
 
 type Handled = Result<Response, ApiError>;
@@ -65,7 +63,7 @@ fn semantic_service(state: &AppState) -> SemanticService {
     SemanticService::new(state.pool.clone(), None)
 }
 
-/// Go `writeSemanticJSON`: JSON with `Cache-Control: no-store`.
+/// JSON with `Cache-Control: no-store`.
 fn semantic_json<T: Serialize>(value: &T) -> Response {
     let mut resp = json_response(StatusCode::OK, value);
     resp.headers_mut()
@@ -97,7 +95,7 @@ async fn decode_body<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, Ap
 }
 
 // ---------------------------------------------------------------------------
-// Memory insights (memory_insights.go)
+// Memory insights
 // ---------------------------------------------------------------------------
 
 async fn list_insights(
@@ -146,7 +144,7 @@ async fn resolve_insight(
 }
 
 // ---------------------------------------------------------------------------
-// Space memory proposals (coordinator.go)
+// Space memory proposals
 // ---------------------------------------------------------------------------
 
 /// `api.SpaceMemoryProposal`: nullable ids and `decided_at` are omitted.
@@ -212,9 +210,9 @@ struct DecideProposalReq {
     decision: String,
 }
 
-/// Go `memory.New(q).Save` for an approved proposal. The memory service
+/// Saves an approved proposal. The memory service
 /// writes through its own pool, so the memory row is committed before the
-/// proposal's transaction (Go shares one transaction).
+/// proposal's transaction.
 struct PoolMemorySaver(MemoryService);
 
 impl SpaceMemorySaver for PoolMemorySaver {
@@ -284,7 +282,7 @@ async fn decide_memory_proposal(
 }
 
 // ---------------------------------------------------------------------------
-// Search source settings and context preferences (semantic.go)
+// Search source settings and context preferences
 // ---------------------------------------------------------------------------
 
 async fn list_source_settings(State(state): State<AppState>, ext: Extensions) -> Handled {
@@ -295,7 +293,7 @@ async fn list_source_settings(State(state): State<AppState>, ext: Extensions) ->
     Ok(semantic_json(&json!({ "sources": sources })))
 }
 
-/// Go's `semantic.SourceSettingInput`: absent fields are their zero value.
+/// Absent fields are their zero value.
 #[derive(Deserialize)]
 struct SourceSettingBody {
     #[serde(default)]

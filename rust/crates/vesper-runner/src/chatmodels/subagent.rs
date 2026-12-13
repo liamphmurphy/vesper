@@ -1,5 +1,4 @@
-//! Which model and effort an in-turn subagent runs on, ported from
-//! `server/internal/chatmodels/subagent.go`.
+//! Which model and effort an in-turn subagent runs on.
 //!
 //! By default a subagent keeps its parent's model and scales reasoning
 //! effort (de-orchestrated on Antigravity), never guessing model codenames.
@@ -37,7 +36,7 @@ static ORCHESTRATOR_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(?-u:\b)orchestr
 static ORCHESTRATOR_LABEL_VARIANT_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)(?-u:\b)orchestrator[\t\n\f\r ]*\(([^)]+)\)"));
 
-/// Go's `CutEffortSuffix`: the base slug and effort, or the model itself.
+/// Splits off an effort suffix: the base slug and effort, or the model itself.
 fn cut_effort(model: &str) -> (&str, &'static str) {
     cut_effort_suffix(model).unwrap_or((model, ""))
 }
@@ -94,7 +93,7 @@ impl SubagentTierRules {
     }
 }
 
-/// A rejected tier rule (Go returns a plain error the caller wraps).
+/// A rejected tier rule (a plain error the caller wraps).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct TierRulesError(pub String);

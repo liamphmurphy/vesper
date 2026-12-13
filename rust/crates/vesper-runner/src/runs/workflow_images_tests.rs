@@ -1,4 +1,4 @@
-//! Tests of `workflow_images.go` (the Go suite has none of its own). The
+//! Tests of `workflow_images.rs`. The
 //! engine and persona checks run in `workflow_tests.rs`.
 
 use chrono::Utc;

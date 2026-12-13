@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode};
 use crate::gocompat::{is_false, is_zero_i64, null_default};
 
-/// What Vesper can enforce or observe on a harness (§6.2). Field order and
-/// `omitempty` rules match Go's JSON so the capabilities endpoint is
-/// unchanged.
+/// What Vesper can enforce or observe on a harness. Field order and
+/// `omitempty` rules are kept stable so the capabilities endpoint's JSON
+/// is unchanged.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Caps {
     /// Allow/deny individual tools.
@@ -219,7 +219,7 @@ impl Caps {
     }
 }
 
-/// How strongly a scope holds (§6.3), strongest first.
+/// How strongly a scope holds, strongest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Enforcement {
     /// The agent only gets the secret when the scope is allowed.

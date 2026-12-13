@@ -1,4 +1,4 @@
-//! Port of `fabric_test.go`.
+//! Tests for the Universal Context Fabric.
 
 use std::sync::Arc;
 

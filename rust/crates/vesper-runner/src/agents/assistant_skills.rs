@@ -1,5 +1,4 @@
-//! Chat playbooks delivered as harness skills, ported from
-//! `server/internal/agents/assistant_skills.go`.
+//! Chat playbooks delivered as harness skills.
 //!
 //! Playbooks for features a turn rarely uses go to the harness as skills,
 //! not into AGENTS.md: every harness (Claude Code, Codex, agy) lists a

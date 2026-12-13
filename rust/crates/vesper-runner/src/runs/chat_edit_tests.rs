@@ -1,4 +1,4 @@
-//! Tests of `chat_edit.go` (the Go suite has none of its own).
+//! Tests of `chat_edit.rs`.
 
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::models::ChatSession;

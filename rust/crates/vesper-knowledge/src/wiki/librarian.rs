@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/librarian.go`: the librarian pass links
+//! Librarian pass links
 //! unlinked mentions by proposing edits (never publishing them directly).
 
 use std::collections::HashMap;

@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-// MARK: - Context Markers (`web/lib/chat-context.ts`)
+// MARK: - Context Markers
 
 public enum ChatContextMarker {
     public static let legacyWork = "\n\n<!-- vesper:work-context -->\n"
@@ -20,7 +20,7 @@ extension CsStrippedContext {
     }
 }
 
-// MARK: - Sources & Citations (`web/lib/chat-sources.ts`)
+// MARK: - Sources & Citations
 
 
 // MARK: - Transcript Segments

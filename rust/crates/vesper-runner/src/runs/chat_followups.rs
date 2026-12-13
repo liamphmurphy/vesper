@@ -1,5 +1,3 @@
-//! Port of `server/internal/runs/chat_followups.go`.
-//!
 //! A follow-up is a message the person queued while a reply ran, instead of
 //! interrupting it. When a turn ends with a reply, the runner sends the
 //! oldest one as an ordinary message ([`Service::send_next_followup`]), so
@@ -22,7 +20,7 @@ use super::Service;
 /// Bounds a chat's queue.
 pub const MAX_CHAT_FOLLOWUPS: i64 = 20;
 
-/// A `chat_followups` row (Go `store.ChatFollowup`).
+/// A `chat_followups` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatFollowup {
     pub id: Uuid,

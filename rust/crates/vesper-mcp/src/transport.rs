@@ -1,8 +1,5 @@
 //! MCP Streamable HTTP (`/mcp`) and REST Agent API (`/api/v1/agent/*`)
 //! transport, bearer token authentication, and audited tool dispatch.
-//!
-//! Ported from `server/internal/agentapi/transport.go` and
-//! `server/internal/agentapi/subagent.go::checkSubagentJobPolicy`.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -72,7 +69,7 @@ pub fn router(deps: Deps) -> Router {
 }
 
 // ---------------------------------------------------------------------------
-// Audited tool dispatch (`agentapi/transport.go::define`)
+// Audited tool dispatch
 // ---------------------------------------------------------------------------
 
 /// Runs profile, aside, chat, coordinator, research, learning, and workflow
@@ -242,8 +239,8 @@ pub(crate) async fn dispatch_script_tool(
 }
 
 /// Calls `tool` as `person`'s chat when there is one, and otherwise as a run
-/// that never sees private pages (Go's `pageview.Run`, then
-/// `pageview.IncludeAgents(pageview.Person(..), true)` for chats).
+/// that never sees private pages (`pageview::run`, then
+/// `pageview::include_agents` inside `pageview::person` for chats).
 async fn invoke(
     deps: &Deps,
     caller: &Caller,

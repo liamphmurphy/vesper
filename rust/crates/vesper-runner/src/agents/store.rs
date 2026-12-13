@@ -1,8 +1,6 @@
-//! The sqlc queries `server/internal/agents` calls, from
-//! `server/internal/store/queries/{agents,catalog,chat,credentials}.sql`,
-//! with Go's `store.Agent`, `store.AgentDefinitionVersion` and
-//! `store.AgentToken` rows. They are public so later ports (runs, the runner,
-//! MCP auth) reuse them.
+//! The sqlc queries the agents module calls, with the `Agent`,
+//! `AgentDefinitionVersion` and `AgentToken` rows. They are public so other
+//! modules (runs, the runner, MCP auth) reuse them.
 //!
 //! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`). sqlc's
 //! `:one` "no rows" is `Ok(None)` here.
@@ -11,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// An `agents` row (Go's `store.Agent`).
+/// An `agents` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Agent {
     pub id: Uuid,
@@ -31,7 +29,7 @@ pub struct Agent {
     pub archived_at: Option<DateTime<Utc>>,
 }
 
-/// An `agent_definition_versions` row (Go's `store.AgentDefinitionVersion`).
+/// An `agent_definition_versions` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct AgentDefinitionVersion {
     pub id: Uuid,
@@ -44,7 +42,7 @@ pub struct AgentDefinitionVersion {
     pub created_at: DateTime<Utc>,
 }
 
-/// An `agent_tokens` row (Go's `store.AgentToken`).
+/// An `agent_tokens` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct AgentToken {
     pub id: Uuid,

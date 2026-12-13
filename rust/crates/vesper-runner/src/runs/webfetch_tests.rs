@@ -1,5 +1,5 @@
-//! Tests of `webfetch.go` (the Go suite has none of its own; the policy
-//! package covers the allowlist end to end).
+//! Tests of `webfetch.rs` (the policy package covers the allowlist end to
+//! end).
 
 use serde_json::json;
 use uuid::Uuid;

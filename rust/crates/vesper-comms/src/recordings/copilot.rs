@@ -1,6 +1,5 @@
 //! Live Meeting Co-Pilot context surfacing, scratchpad notes, fused Markdown
 //! export, and deterministic commitment extraction.
-//! Ported from `server/internal/recordings/copilot.go`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

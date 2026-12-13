@@ -328,7 +328,7 @@ pub struct StartDesktopResp {
     pub port: u32,
 }
 
-/// An empty JSON object payload (`{}`), which Go sends as `struct{}{}`.
+/// An empty JSON object payload (`{}`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Empty {}
 
@@ -377,7 +377,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin + ?Sized>(w: &mut W, f: &Frame) -
     if len > 0 {
         w.write_all(&f.data).await?;
     }
-    // Go writes straight to the conn; flush so a buffered writer behaves alike.
+    // Flush so a buffered writer behaves alike.
     w.flush().await?;
     Ok(())
 }
@@ -403,7 +403,7 @@ pub async fn read_frame<R: AsyncRead + Unpin + ?Sized>(r: &mut R) -> Result<Fram
     })
 }
 
-/// Go `io.ReadFull`: `Eof` if nothing was read, `UnexpectedEof` if some was.
+/// Reads exactly the buffer: `Eof` if nothing was read, `UnexpectedEof` if some was.
 pub(crate) async fn read_full<R: AsyncRead + Unpin + ?Sized>(
     r: &mut R,
     buf: &mut [u8],
@@ -464,7 +464,7 @@ where
     w.write_frame(&Frame::new(frame_type, id, data)).await
 }
 
-/// Writes a `FRAME_REQ`. `None` omits `v` entirely (Go's nil payload); use
+/// Writes a `FRAME_REQ`. `None` omits `v` entirely; use
 /// `Some(&Empty {})` to send `{}`.
 pub async fn write_request<W, P>(w: &mut W, id: u32, op: &str, payload: Option<&P>) -> Result<()>
 where
@@ -525,7 +525,7 @@ pub async fn read_response_raw<R: AsyncRead + Unpin + ?Sized>(
 }
 
 /// Reads a `FRAME_RESP` and decodes its `v`; a response without `v` yields
-/// `T::default()`, like Go leaving `out` at its zero value.
+/// `T::default()`.
 pub async fn read_response<R, T>(r: &mut R) -> Result<T>
 where
     R: AsyncRead + Unpin + ?Sized,
@@ -565,8 +565,8 @@ pub fn decode_signal(b: &[u8]) -> Result<u32> {
     }
 }
 
-/// Writes the egress TCP header `[dst ipv4(4)][dst port u16 BE]`. Like Go's
-/// `IP.To4`, an IPv4-mapped IPv6 address is accepted.
+/// Writes the egress TCP header `[dst ipv4(4)][dst port u16 BE]`. An IPv4-mapped
+/// IPv6 address is accepted.
 pub async fn write_egress_tcp_header<W: AsyncWrite + Unpin + ?Sized>(
     w: &mut W,
     dst_ip: IpAddr,
@@ -743,7 +743,7 @@ mod tests {
             Err(Error::UnexpectedFrameType(FRAME_STDOUT))
         ));
 
-        // No `v` leaves the default, like Go's untouched out value.
+        // No `v` leaves the default.
         let mut buf = Vec::new();
         write_response::<_, ()>(&mut buf, 1, None).await.unwrap();
         assert_eq!(

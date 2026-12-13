@@ -1,6 +1,5 @@
-//! Tests for `prepare.rs`, ported from Go's `prepare_ssh_test.go` and
-//! `TestChatSecretPlanAndScrub`. The setup scripts run under a real `sh` and
-//! `git`, as they do on the fake backend.
+//! Tests for `prepare.rs`: SSH setup and the chat secret plan and scrub. The setup scripts run
+//! under a real `sh` and `git`, as they do on the fake backend.
 
 use std::collections::BTreeSet;
 use std::path::Path;

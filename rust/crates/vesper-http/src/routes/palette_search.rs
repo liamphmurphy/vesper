@@ -107,7 +107,7 @@ pub(super) async fn search(
     let want_semantic = q.get("semantic").is_none_or(|v| v != "false");
     // The semantic pass doesn't depend on the lexical hits until they are
     // fused, so both run at once and a keystroke waits for the slower one
-    // rather than the sum. Go skips the semantic pass when a type other than
+    // rather than the sum. The semantic pass is skipped when a type other than
     // chats is asked for, or the query is too short for message search.
     let semantic = state
         .semantic
@@ -397,8 +397,7 @@ struct AttentionTarget {
     at: DateTime<Utc>,
 }
 
-/// The palette rows for `ids` among the person's things (Go
-/// `SearchAttentionTargets`' shapes): `detail` is the hit's context line (a
+/// The palette rows for `ids` among the person's things: `detail` is the hit's context line (a
 /// chat's persona, a canvas's chat) and `at` when it last changed.
 /// Everything but agents is private to the person.
 async fn attention_targets<'e>(
@@ -484,7 +483,7 @@ enum SemanticSource {
 /// Runs every on-device semantic search the palette wants at once. They all
 /// embed the same text, which the semantic service embeds once and shares,
 /// so the cost is one embed plus parallel vector scans instead of nine
-/// embeds in a row. A failing source is left out, as Go did.
+/// embeds in a row. A failing source is left out.
 async fn semantic_matches(
     semantic: &SemanticService,
     ws: Uuid,
@@ -589,7 +588,7 @@ async fn semantic_matches(
 }
 
 /// Blends on-device semantic matches into the lexical hits with Reciprocal
-/// Rank Fusion (Go `fuseSemanticPaletteHits`): a hit both searches found is
+/// Rank Fusion: a hit both searches found is
 /// boosted, and conceptual matches lexical search missed are added, at most
 /// `per_kind` of each kind.
 fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut SearchResponse) {

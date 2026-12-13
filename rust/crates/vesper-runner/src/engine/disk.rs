@@ -1,6 +1,5 @@
 //! Copy-on-write and sparse file copies for VM disk images.
 //!
-//! Ported from `server/internal/runner/disk_darwin.go` and `disk_other.go`.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};

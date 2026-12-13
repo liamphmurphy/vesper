@@ -23,7 +23,7 @@ pub fn se_live_update_entity(event_type: String) -> String {
     extract_entity(&event_type).to_owned()
 }
 
-/// The web query key roots a hint invalidates (parity with `web/lib/live-updates.ts` `invalidatedBy`).
+/// The query key roots a hint invalidates.
 #[uniffi::export]
 pub fn se_live_update_invalidated_roots(event_type: String) -> Vec<String> {
     invalidated_roots(&event_type)

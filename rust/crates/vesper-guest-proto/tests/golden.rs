@@ -1,5 +1,5 @@
-//! Byte vectors produced by the Go package (`server/internal/guestproto`,
-//! Go encoding/json) on 2026-12-08. Each test checks that Rust encodes the
+//! Byte vectors produced by the original Go implementation
+//! (Go encoding/json) on 2026-12-08. Each test checks that Rust encodes the
 //! same bytes and decodes Go's.
 
 // Test helpers outside #[test] fns (fake guest, fixtures) assert by panicking too;

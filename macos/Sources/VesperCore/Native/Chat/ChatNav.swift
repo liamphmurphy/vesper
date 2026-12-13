@@ -2,7 +2,7 @@ import Foundation
 import VesperClient
 
 /// Chat list sidebar `NavModel` builder and command mapper.
-/// Mirrors `web/lib/native-shell/chats-model.ts` with local-day grouping (`Today`, `Yesterday`,
+/// Groups chats by local day (`Today`, `Yesterday`,
 /// `Previous 7 days`, `Older`), pinned/running/unread indicators, search, and space/persona filters.
 public enum ChatNav {
     public static let id = "chats"

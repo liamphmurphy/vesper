@@ -1,15 +1,12 @@
-//! Port of `server/internal/sheets/base_binding.go`.
-//!
 //! Live Knowledge Base bindings for worksheet tabs (`=BASE("Name")`), the
 //! sync that fills a tab from a Base query while keeping the user's extra
 //! formula columns, two-way writeback of cell edits to page frontmatter, and
 //! the compact range query behind Knowledge ```` ```sheet-range ```` embeds.
 //!
-//! Differences from Go:
-//! - `QueryJSON json.RawMessage` is a [`serde_json::Value`]; absent, `null`
-//!   and `""` all count as "not provided" where Go checks for empty bytes.
-//! - An object-valued property renders as compact JSON, where Go prints its
-//!   `fmt.Sprint` map form.
+//! Notes:
+//! - The query JSON is a [`serde_json::Value`]; absent, `null` and `""` all
+//!   count as "not provided".
+//! - An object-valued property renders as compact JSON.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -166,7 +163,7 @@ pub fn parse_base_formula(raw: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Go checks `len(strings.TrimSpace(string(raw))) == 0` on a `RawMessage`.
+/// Whether the raw JSON is present and not blank.
 fn provided(v: &Option<Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -178,7 +175,7 @@ fn provided(v: &Option<Value>) -> bool {
 const BINDING_COLUMNS: &str = "id, workspace_id, user_id, workbook_id, sheet_name, base_id, base_name, query_json, columns_json, two_way, last_synced_at, created_at, updated_at";
 
 fn binding_from_row(row: SheetBaseBinding) -> BaseBinding {
-    // Go ignores malformed columns_json and defaults an empty query to `{}`.
+    // Malformed columns_json is ignored and an empty query defaults to `{}`.
     let query_json = match row.query_json {
         Value::Null => json!({}),
         v => v,

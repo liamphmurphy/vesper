@@ -1,10 +1,9 @@
-//! Port of the sqlc queries in `server/internal/store/queries/semantic.sql` the
-//! runs and runner packages call.
+//! Queries on the semantic tables, called by the runs and runner modules.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `GetRecordingForContext` row (Go `store.GetRecordingForContextRow`).
+/// A `GetRecordingForContext` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetRecordingForContextRow {
     pub id: Uuid,
@@ -39,7 +38,7 @@ WHERE id = $1 AND workspace_id = $2"#,
     .await
 }
 
-/// A `GetMailLogForContext` row (Go `store.GetMailLogForContextRow`).
+/// A `GetMailLogForContext` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetMailLogForContextRow {
     pub id: Uuid,
@@ -81,7 +80,7 @@ WHERE l.id = $1 AND a.workspace_id = $2"#,
     .await
 }
 
-/// A `GetCalendarEventForContext` row (Go `store.GetCalendarEventForContextRow`).
+/// A `GetCalendarEventForContext` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetCalendarEventForContextRow {
     pub id: Uuid,
@@ -118,7 +117,7 @@ WHERE id = $1 AND workspace_id = $2"#,
     .await
 }
 
-/// A `GetReaderAnnotationForContext` row (Go `store.GetReaderAnnotationForContextRow`).
+/// A `GetReaderAnnotationForContext` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetReaderAnnotationForContextRow {
     pub id: Uuid,
@@ -153,7 +152,7 @@ WHERE id = $1 AND workspace_id = $2"#,
     .await
 }
 
-/// A `GetSheetWorkbookForContext` row (Go `store.GetSheetWorkbookForContextRow`).
+/// A `GetSheetWorkbookForContext` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetSheetWorkbookForContextRow {
     pub id: Uuid,

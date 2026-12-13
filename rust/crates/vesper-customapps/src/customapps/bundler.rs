@@ -1,5 +1,4 @@
-//! Custom App UI and MCP server bundler, ported from
-//! `server/internal/customapps/bundler.go`.
+//! Custom App UI and MCP server bundler.
 //!
 //! Uses an optional `esbuild` CLI binary (`ESBUILD_BIN` or `esbuild` on `PATH`)
 //! when present, with a pluggable [`AppBundler`] trait seam and a lightweight
@@ -115,7 +114,7 @@ pub fn mcp_entry_wrapper(entry: &str) -> String {
     )
 }
 
-/// Pluggable bundler seam (Go uses in-process `github.com/evanw/esbuild/pkg/api`).
+/// Pluggable bundler seam.
 pub trait AppBundler: Send + Sync {
     fn bundle_ui(
         &self,

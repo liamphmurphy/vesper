@@ -1,4 +1,4 @@
-//! Tests of `audio.go` (Go `audio_test.go`).
+//! Tests of `audio.rs`.
 
 use std::io::{Cursor, Seek, SeekFrom};
 

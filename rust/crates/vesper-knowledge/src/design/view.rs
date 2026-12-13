@@ -1,4 +1,4 @@
-//! Persona-facing design views: outline, read, describe (port of `server/internal/design/view.go`).
+//! Persona-facing design views: outline, read, describe.
 
 use std::collections::{HashMap, HashSet};
 

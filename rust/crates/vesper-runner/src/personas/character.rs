@@ -1,13 +1,11 @@
 //! A persona's animated 64×64 SVG character: the element and attribute
-//! whitelist and the rig's `data-*` vocabulary, ported from
-//! `server/internal/personas/character.go`.
+//! whitelist and the rig's `data-*` vocabulary.
 //!
-//! Go parses with `encoding/xml` in strict mode with no custom entities;
-//! this uses quick-xml with namespace resolution configured to the same
-//! effect (end tags must match, only the predefined entities and character
-//! references expand). Every message is Go's except the parser detail
-//! after "not well-formed SVG: ", which is quick-xml's (an unclosed element
-//! at the end does use Go's "XML syntax error on line N: unexpected EOF").
+//! Parsing is strict with no custom entities: quick-xml is configured so end
+//! tags must match and only the predefined entities and character references
+//! expand. The parser detail after "not well-formed SVG: " is quick-xml's
+//! (an unclosed element at the end reports "XML syntax error on line N:
+//! unexpected EOF").
 
 use std::sync::LazyLock;
 
@@ -168,7 +166,7 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("static character regex")
 }
 
-// Go's `\w` and `\s` are ASCII-only; the classes are spelled out to match.
+// `\w` and `\s` are ASCII-only; the classes are spelled out to match.
 static SVG_ID_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z_][A-Za-z0-9_.:-]*$"));
 static SVG_URL_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^url\([\t\n\f\r ]*#([A-Za-z_][A-Za-z0-9_.:-]*)[\t\n\f\r ]*\)$"));
@@ -179,7 +177,7 @@ fn char_invalid(msg: impl Into<String>) -> AppError {
     AppError::invalid("character_svg", msg)
 }
 
-/// A name as Go's `encoding/xml` reports it: the resolved namespace URL (or
+/// A name as reported by the parser: the resolved namespace URL (or
 /// the unresolved prefix) and the local part.
 struct XmlName {
     space: String,
@@ -248,7 +246,7 @@ pub fn check_character_svg(raw: &str) -> Result<String, AppError> {
             }
             Event::GeneralRef(r) => {
                 // Only character references and the five predefined entities
-                // expand, as with Go's strict decoder and no Entity map.
+                // expand, as with a strict decoder and no entity map.
                 let ch = match r.resolve_char_ref() {
                     Ok(Some(c)) => Some(c),
                     Ok(None) => None,
@@ -279,7 +277,7 @@ pub fn check_character_svg(raw: &str) -> Result<String, AppError> {
         }
     }
     if !stack.is_empty() {
-        // Go's wording, with the line the input ends on.
+        // The message names the line the input ends on.
         let line = trimmed.matches('\n').count() + 1;
         return Err(malformed(&format!(
             "XML syntax error on line {line}: unexpected EOF"
@@ -353,7 +351,7 @@ fn start_element(
     Ok(name)
 }
 
-/// The element's attributes as Go reports them: `xmlns="…"` is
+/// The element's attributes: `xmlns="…"` is
 /// `{"", "xmlns"}`, `xmlns:p="…"` is `{"xmlns", "p"}`, and a prefixed name
 /// has its namespace resolved.
 fn attributes(
@@ -428,7 +426,7 @@ fn check_root_view_box(attrs: &[(XmlName, String)]) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Go's `strconv.ParseFloat` followed by a NaN/Inf check.
+/// A float parse followed by a NaN/Inf check.
 fn parse_finite(s: &str) -> Option<f64> {
     s.parse::<f64>().ok().filter(|v| v.is_finite())
 }
@@ -702,7 +700,7 @@ mod tests {
                 format!(r#"{H}{deep_open}<rect width="1" height="1"/>{deep_close}</svg>"#),
             ),
             ("stray text", format!("{H}hello</svg>")),
-            // Beyond the Go table: entities, PIs, foreign namespaces, scripts in values.
+            // Beyond the basic table: entities, PIs, foreign namespaces, scripts in values.
             ("custom entity", format!("{H}<title>&nbsp;</title></svg>")),
             (
                 "stylesheet pi",

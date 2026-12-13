@@ -1,20 +1,18 @@
 //! Where a turn's PreToolUse hook sends each tool call, and the command that
-//! runs it (ported from `tool_hook.go`).
+//! runs it.
 //!
-//! Deliberate difference from Go: Go always writes `tool_hook.py` (or
-//! `no_tools_hook.py`) into the workspace and runs it with `python3`. Here the
-//! command comes from `Workspace::policy_hook_command`, the argv prefix of the
+//! In native mode the command comes from `Workspace::policy_hook_command`, the argv prefix of the
 //! native `vesper-harness` binary the guest agent ships (`policy-check` /
 //! `no-tools`, same stdin/stdout contract, see `crate::policy`), and no file
-//! is written. With an empty prefix the Go behavior is kept exactly: the
-//! python command, and `hook_files` returns the script for the adapter to
-//! write, so the two can be compared side by side.
+//! is written. With an empty prefix the hook falls back to python mode: the turn
+//! writes `tool_hook.py` (or `no_tools_hook.py`) into the workspace and runs it
+//! with `python3`, and `hook_files` returns the script for the adapter to write.
 
 use std::collections::BTreeMap;
 
 use super::{HarnessError, Workspace};
 
-/// The shared hook's workspace path in Go's python mode.
+/// The shared hook's workspace path in python mode.
 pub const TOOL_HOOK_PATH: &str = ".vesper-run/tool-policy.py";
 
 /// Python policy bridge (fails closed). Only written in python mode.
@@ -40,7 +38,7 @@ impl PolicyHook {
         }
     }
 
-    /// Go's python script for this hook.
+    /// The python script for this hook.
     pub fn script(self) -> &'static [u8] {
         match self {
             PolicyHook::Check => TOOL_HOOK_SCRIPT,
@@ -49,13 +47,13 @@ impl PolicyHook {
     }
 }
 
-/// POSIX single-quoting, as Go writes the python command:
+/// POSIX single-quoting, as used in the python command:
 /// `it's` → `'it'"'"'s'`.
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
-/// Go's `path.Clean`: lexical, `/`-separated.
+/// Lexical path cleaning, `/`-separated.
 fn clean_path(p: &str) -> String {
     let rooted = p.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
@@ -80,7 +78,7 @@ fn clean_path(p: &str) -> String {
     }
 }
 
-/// Go's `path.Join`: the non-empty elements joined by `/`, cleaned; "" when
+/// Joins the non-empty elements joined by `/`, cleaned; "" when
 /// every element is empty.
 fn join_path(a: &str, b: &str) -> String {
     let parts: Vec<&str> = [a, b].into_iter().filter(|s| !s.is_empty()).collect();
@@ -105,7 +103,7 @@ fn hook_path(dir: &str, rel: &str) -> Result<String, HarnessError> {
     Ok(clean_path(&format!("{cwd}/{joined}")))
 }
 
-/// The hook command and the path Go reports for it. Python mode runs the
+/// The hook command and the path reported for it. Python mode runs the
 /// script at `rel`; native mode runs `policy_hook_command` plus the hook's
 /// subcommand and reports the binary as the path.
 fn hook_command(
@@ -187,7 +185,7 @@ pub fn hook_environment_at(
     Ok(env)
 }
 
-/// The files a turn writes for its hook: Go's python script at `rel` in
+/// The files a turn writes for its hook: the python script at `rel` in
 /// python mode, nothing when the native binary runs it.
 pub fn hook_files(ws: &Workspace, rel: &str, hook: PolicyHook) -> BTreeMap<String, Vec<u8>> {
     if ws.policy_hook_command.is_empty() {

@@ -1,5 +1,5 @@
-//! Gate results, reports and the Tier 1 checks: a port of
-//! `server/internal/prgates/eval.go` without `CheckUnwiredExports` (it reads
+//! Gate results, reports and the Tier 1 checks, without
+//! `CheckUnwiredExports` (it reads
 //! a code-graph index, which isn't ported; the runner reaches it through the
 //! [`crate::engine::pr_gates::PrGateCodeGraph`] stand-in) and
 //! `ValidateYAMLWithSamples` (an MCP tool's).
@@ -52,7 +52,7 @@ fn is_zero_usize(v: &usize) -> bool {
     *v == 0
 }
 
-/// One sub-command inside a Tier 2 gate (Go `SubcommandResult`).
+/// One sub-command inside a Tier 2 gate.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubcommandResult {
     #[serde(default)]
@@ -85,7 +85,7 @@ pub struct SubcommandResult {
     pub retried: bool,
 }
 
-/// The outcome of one check-listable gate (Go `GateResult`).
+/// The outcome of one check-listable gate.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateResult {
     #[serde(default)]
@@ -153,7 +153,7 @@ pub struct GateResult {
 }
 
 /// The live progress snapshot and final receipt of a PR quality gate
-/// evaluation (Go `Report`).
+/// evaluation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     #[serde(default)]
@@ -240,7 +240,7 @@ pub struct Report {
     pub base_not_current: bool,
 }
 
-/// An in-turn run_pr_gates pass for one branch (Go `SelfCheck`).
+/// An in-turn run_pr_gates pass for one branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelfCheck {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -325,8 +325,7 @@ pub struct DiffFile {
 
 impl Report {
     /// An initial queued report listing all enabled gates in order so the UI
-    /// shows the full checklist while staging starts (Go
-    /// `NewPendingReport`).
+    /// shows the full checklist while staging starts.
     pub fn new_pending(p: &Policy, persona_name: &str, repo: &str, branch: &str) -> Report {
         let checks: Vec<GateResult> = p
             .enabled_gate_ids()
@@ -708,7 +707,7 @@ pub fn check_test_paired(cfg: &RepoConfig, files: &[DiffFile]) -> GateResult {
     res
 }
 
-/// Go's `path.Ext`.
+/// The extension of the last path element, including the dot.
 fn path_ext(p: &str) -> &str {
     let base_start = p.rfind('/').map_or(0, |i| i + 1);
     match p.rfind('.') {
@@ -753,7 +752,7 @@ fn is_production_source_file(rel: &str) -> bool {
 /// repository's forbidden patterns.
 pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateResult {
     let mut res = base_result(GATE_NO_SECRETS_AND_PATTERNS);
-    // A rule that can't compile must not go quietly unenforced (Go's RE2
+    // A rule that can't compile must not go quietly unenforced (RE2
     // accepts some patterns the regex crate rejects), so fail the gate.
     let mut custom: Vec<(&super::config::PatternRule, Regex)> = Vec::new();
     for r in &cfg.forbidden_patterns {

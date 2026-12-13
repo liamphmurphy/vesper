@@ -1,10 +1,8 @@
-//! The API error envelope: `api.Error` as written by `writeError` in
-//! `server/internal/httpapi/server.go`, and the `Error` schema in
-//! `api/openapi.yaml`.
+//! The API error envelope: the `Error` schema in `api/openapi.yaml`.
 
 use serde::{Deserialize, Serialize};
 
-/// `Error.code`: every value of the OpenAPI enum (`api.ErrorCode` in Go).
+/// `Error.code`: every value of the OpenAPI enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -34,9 +32,9 @@ impl ErrorCode {
 
 /// The JSON body of every API error response.
 ///
-/// Field order is Go's struct order (`code`, `field`, `message`), so a
-/// serialized body matches the Go server's byte for byte. `field` names the
-/// offending request field on `invalid` errors and is omitted otherwise.
+/// Field order is `code`, `field`, `message`, which keeps serialized bodies
+/// stable for existing clients. `field` names the offending request field on `invalid` errors and
+/// is omitted otherwise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub code: ErrorCode,
@@ -46,7 +44,7 @@ pub struct ErrorBody {
 }
 
 impl ErrorBody {
-    /// An error with no offending field (Go's `writeError(..., "")`).
+    /// An error with no offending field.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,

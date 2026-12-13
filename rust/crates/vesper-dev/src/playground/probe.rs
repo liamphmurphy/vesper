@@ -1,5 +1,4 @@
-//! Preview iframe probe injection and script rendering, ported from
-//! `server/internal/playground/probe.go`.
+//! Preview iframe probe injection and script rendering.
 
 use std::sync::LazyLock;
 

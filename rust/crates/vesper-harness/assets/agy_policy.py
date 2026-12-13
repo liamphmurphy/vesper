@@ -18,7 +18,7 @@ import sys
 import time
 import urllib.request
 
-# Keep in sync with antigravityTool in antigravity.go (a test runs both).
+# Keep in sync with `antigravity_tool` in src/antigravity/mod.rs (a test runs both).
 FIRST = lambda a, *keys: next((a[k] for k in keys if isinstance(a.get(k), str) and a[k]), "")
 PATH = ("AbsolutePath", "TargetFile", "file_path", "path", "Path", "DirectoryPath", "SearchPath")
 

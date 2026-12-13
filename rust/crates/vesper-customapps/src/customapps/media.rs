@@ -1,5 +1,4 @@
-//! Custom App direct video media downloader and blob storage, ported from
-//! `server/internal/customapps/media.go`.
+//! Custom App direct video media downloader and blob storage.
 
 use std::collections::HashMap;
 use std::future::Future;

@@ -1,6 +1,6 @@
-//! One invocation's turn (Go's `main`): parse the CLI it plays, run the
+//! One invocation's turn: parse the CLI it plays, run the
 //! FAKE_HARNESS_MODE script through the Vesper MCP server, and exit with
-//! Go's codes. `std::process::exit` stands in for `os.Exit` (deferred
+//! the codes a Go program would. `std::process::exit` stands in for `os.Exit` (deferred
 //! cleanup skipped); a normal return runs the [`Defer`] guards.
 
 use std::sync::{Arc, Mutex};
@@ -71,8 +71,7 @@ impl<F: FnMut()> Drop for Defer<F> {
     }
 }
 
-/// Calls Vesper's MCP tools and prints each call as the CLI would (Go's
-/// `call` closure).
+/// Calls Vesper's MCP tools and prints each call as the CLI would.
 pub struct Caller {
     mcp: Arc<Session>,
     prompt: String,
@@ -709,7 +708,7 @@ pub fn run_turn() {
             wait_session_eof = true;
         }
     }
-    // Go defers the EOF wait first, so it runs after every other deferral.
+    // The EOF wait is deferred first, so it runs after every other deferral.
     let _wait_eof = Defer(move || {
         if wait_session_eof {
             wait_eof_or_timeout(Duration::from_secs(5));

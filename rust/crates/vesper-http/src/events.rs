@@ -1,10 +1,10 @@
-//! `GET /events`: the realtime hub's SSE stream (Go's `Hub.ServeHTTP`).
+//! `GET /events`: the realtime hub's SSE stream.
 //!
-//! Go sets a 10s deadline before each write so a client that stops reading
-//! is cut off. Hyper has no per-write deadline; instead a client that stops
-//! reading stops this body being polled, its hub buffer fills, and the hub
-//! drops it as a slow subscriber, as it would in Go. Shutdown closes the hub
-//! first, so open streams don't hold graceful shutdown.
+//! A client that stops reading must be cut off. Hyper has no per-write
+//! deadline; instead a client
+//! that stops reading stops this body being polled, its hub buffer fills, and
+//! the hub drops it as a slow subscriber. Shutdown closes the hub first, so
+//! open streams don't hold graceful shutdown.
 
 use std::convert::Infallible;
 

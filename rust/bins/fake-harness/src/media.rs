@@ -1,4 +1,4 @@
-//! Video and audio renders (Go's video.go and audio.go): walk a file through
+//! Video and audio renders: walk a file through
 //! the tools' stages as a renderer would, writing the stand-in files Vesper
 //! sniffs.
 
@@ -252,7 +252,7 @@ pub fn fake_wav(rate: u32, seconds: u32) -> Vec<u8> {
     let mut data = Vec::with_capacity(n as usize * 2);
     for i in 0..n {
         let t = f64::from(i) / f64::from(rate);
-        // Same operation order as Go; the int16 conversion truncates.
+        // Keep this operation order; the int16 conversion truncates.
         let v = (0.9 * f64::from(i) / f64::from(n)
             * (2.0 * std::f64::consts::PI * 440.0 * t).sin()
             * 32767.0) as i16;

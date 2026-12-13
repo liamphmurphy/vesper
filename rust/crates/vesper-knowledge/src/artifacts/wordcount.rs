@@ -1,4 +1,4 @@
-//! Port of `server/internal/artifacts/wordcount.go`.
+//! Word counts for markdown bodies, ignoring frontmatter.
 
 use std::sync::LazyLock;
 
@@ -67,8 +67,8 @@ pub fn count_words(md: &str) -> usize {
 }
 
 fn strip_frontmatter(md: &str) -> &str {
-    // Go normalizes CRLF first and returns the normalized tail; since lines
-    // are trimmed of "\r" afterwards, slicing the original is equivalent.
+    // Lines are trimmed of "\r" afterwards, so slicing the original text is
+    // equivalent to slicing a CRLF-normalized copy.
     let norm_start = if md.starts_with("---\n") {
         4
     } else if md.starts_with("---\r\n") {

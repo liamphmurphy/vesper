@@ -2,14 +2,13 @@
 //! ([`ChatCaps`], [`chat_spec`]), starting and posting to them, queuing
 //! turns on a segment run (switching harness, model, effort and
 //! capabilities between messages, and rolling a full context over), and
-//! renaming, archiving, moving and deleting them. Port of
-//! `server/internal/runs/chat.go`.
+//! renaming, archiving, moving and deleting them.
 //!
-//! chat.go calls into sibling Go files that aren't ported yet. The parts it
-//! needs are ported as submodules declared here, each named after its Go
-//! file and saying what it leaves out: `chat_personas`, `chat_interrupt`,
-//! `chat_classifiers`, `chat_checklists`, `chat_compact` and `spaces`.
-//! Domains outside `runs` that chat.go reaches (context refs, handoff
+//! Chats depend on sibling modules that aren't fully implemented yet. The
+//! parts they need are submodules declared here, each saying what it leaves
+//! out: `chat_personas`, `chat_interrupt`, `chat_classifiers`,
+//! `chat_checklists`, `chat_compact` and `spaces`.
+//! Domains outside `runs` that chats reach (context refs, handoff
 //! canvases and git briefs, research and workflow runs, YouTube
 //! transcripts) join [`Service`] as narrow stand-in traits; only
 //! [`TranscriptPrefetcher`] is left.
@@ -67,14 +66,13 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// A `:one` query's row: none is Go's `pgx.ErrNoRows`, an internal error.
+/// A `:one` query's row: none is an internal error.
 pub(super) fn one<T>(r: sqlx::Result<Option<T>>) -> Result<T, AppError> {
     r.map_err(db)?
         .ok_or_else(|| AppError::internal(sqlx::Error::RowNotFound))
 }
 
-/// A child thread paused on its token budget (Go
-/// `CoordinatorStatePausedBudget`, `coordinator.go`, not ported yet).
+/// A child thread paused on its token budget.
 pub(super) const COORDINATOR_STATE_PAUSED_BUDGET: &str = "paused_budget";
 
 /// What a chat's persona lets it do beyond answering, loaded fresh from the
@@ -346,7 +344,7 @@ async fn custom_app_mcps_for_chat(
     Ok(rows
         .into_iter()
         .filter(|(slug, manifest)| {
-            // Go decodes tool_scope as a string; anything else reads as "".
+            // tool_scope is read as a string; anything else reads as "".
             let scope = manifest
                 .get("tool_scope")
                 .and_then(Value::as_str)
@@ -675,7 +673,7 @@ pub struct EvalTurnHandle {
 }
 
 /// Something a person attached to a chat message, stored as-is in
-/// `chat_messages.context_refs` (Go `ChatContextRef`, `chatrefs.go`).
+/// `chat_messages.context_refs`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatContextRef {
     /// artifact, section, ticket, page, canvas, recording, mail, calendar,
@@ -688,16 +686,16 @@ pub struct ChatContextRef {
     pub key: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub anchor: String,
-    /// What the person had selected in a design (kind canvas only). Go's
-    /// `canvas.Selection`, kept as JSON until the canvas domain is ported.
+    /// What the person had selected in a design (kind canvas only). Kept
+    /// as JSON until the canvas domain is ported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Value>,
 }
 
-/// The contract's `maxItems` for `context_refs` (Go `MaxChatContextRefs`).
+/// The contract's `maxItems` for `context_refs`.
 pub const MAX_CHAT_CONTEXT_REFS: usize = 20;
 
-/// A resolved reference: the text a turn is given for it (Go `ChatRefDoc`).
+/// A resolved reference: the text a turn is given for it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatRefDoc {
     pub r#ref: ChatContextRef,
@@ -707,9 +705,8 @@ pub struct ChatRefDoc {
     pub artifact_id: Option<Uuid>,
 }
 
-/// Fetches a chat message's YouTube transcripts ahead of its turn (Go
-/// `transcript.YouTube.Prefetch`); returns at once. A stand-in until the
-/// transcript domain is ported.
+/// Fetches a chat message's YouTube transcripts ahead of its turn; returns at once. A stand-in
+/// until the transcript domain is ported.
 pub trait TranscriptPrefetcher: Send + Sync {
     fn prefetch(&self, text: &str);
 }
@@ -718,8 +715,7 @@ pub trait TranscriptPrefetcher: Send + Sync {
 /// sees it in the stored message.
 const FIRST_TURN_NOTE: &str = "\n\n(Vesper: this is the first message of a new conversation. Call set_chat_title once with a concise title of 2 to 6 words that says what the person wants, then answer as usual. Don't mention the title in your reply.)";
 
-/// Asks for a research plan instead of an answer (Go `researchPlanNote`,
-/// `research.go`, not ported yet).
+/// Asks for a research plan instead of an answer.
 const RESEARCH_PLAN_NOTE: &str = "(Vesper: the person turned on Research for this message. Don't research it yet: propose a plan. Reply with one short sentence and then a fenced code block tagged research-plan. Its first line is a concise title; then one line per question, \"- Label | The question\", two to five of them, each independent enough for a separate researcher to answer alone. Only if the person asked for a report length or style, add \"Length: brief|standard|detailed|in_depth\" or \"Tone: report|explainer|essay|academic|news\" lines after the title; otherwise leave them out. The person approves it with a button and can change the length and tone there.)\n\n";
 
 /// A chat-turn message row's fixed fields.
@@ -757,7 +753,7 @@ impl Service {
         }
     }
 
-    /// Resolves a repository the person named (Go `Repositories.Resolve`)
+    /// Resolves a repository the person named
     /// through [`Service::repository_catalog`], else a catalog over the
     /// service's pool and secrets.
     async fn resolve_repository(&self, owner: Owner, raw: &str) -> Result<String, AppError> {
@@ -1148,7 +1144,7 @@ impl Service {
         Ok(out)
     }
 
-    /// Resolves a message's context refs (Go `ResolveChatRefs`).
+    /// Resolves a message's context refs.
     async fn resolve_chat_refs(
         &self,
         conn: &mut PgConnection,
@@ -1159,8 +1155,7 @@ impl Service {
         super::chatrefs::resolve_chat_refs(&self.chat_refs, conn, ws, chat, refs).await
     }
 
-    /// The chat's canvases and image prompts for a handoff (Go
-    /// `loadHandoffContext`).
+    /// The chat's canvases and image prompts for a handoff.
     pub(super) async fn load_handoff_context(
         &self,
         conn: &mut PgConnection,
@@ -1169,7 +1164,7 @@ impl Service {
         super::handoff_artifacts::load_handoff_context(conn, chat_id).await
     }
 
-    /// The chat's repositories' git state (Go `buildChatGitBrief`).
+    /// The chat's repositories' git state.
     pub(super) async fn chat_git_brief(
         &self,
         conn: &mut PgConnection,
@@ -1178,7 +1173,7 @@ impl Service {
         super::chat_compact::build_chat_git_brief(conn, chat_id).await
     }
 
-    /// Posts `input` to a locked chat (Go `postChatMessageWithRollover`):
+    /// Posts `input` to a locked chat:
     /// validates it, interrupts a running reply, routes it to a persona and
     /// queues its turn. `auto_rollover_default` is the server's
     /// `ROLLOVER_CONTEXT_TOKENS`.
@@ -1382,14 +1377,12 @@ impl Service {
         Ok((chat, msg))
     }
 
-    /// Queues a turn for the chat's current speaker (Go
-    /// `startChatTurnWithOptions`): on the current segment when it is idle
+    /// Queues a turn for the chat's current speaker: on the current segment when it is idle
     /// and its capabilities still match the speaker's, or on a fresh segment
     /// that gets the conversation so far as a handoff. `body` is the new
     /// message (the person's, or a relay's hand-over note); `relay` marks a
     /// turn one persona handed to another. `level` is the effort an
     /// automatic chat aims for this turn. The caller holds the chat lock.
-    /// (Go's project key argument is dropped: resolving ignores it.)
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_chat_turn(
         &self,
@@ -2160,7 +2153,7 @@ impl Service {
                         q::set_run_state(&mut *conn, run.id, "cancelled", None, Some(outcome))
                             .await,
                     )?;
-                    // Best effort, as in Go.
+                    // Best effort.
                     let _ = q::end_open_turn(&mut *conn, run.id, Some(143)).await;
                     q::expire_run_approvals(&mut *conn, run.id)
                         .await
@@ -2184,7 +2177,7 @@ impl Service {
 }
 
 /// Picks every repository a new chat attaches, primary first (the body of
-/// Go `startChatWithMessage`'s repository switch).
+/// the starting message's repository switch).
 async fn attached_repos(
     conn: &mut PgConnection,
     persona: Option<&Persona>,
@@ -2302,8 +2295,7 @@ async fn bind_chat_attachments(
     Ok(())
 }
 
-/// Path segments keep RFC 3986 unreserved characters and `$&+:=@` (Go
-/// `url.PathEscape`).
+/// Path segments keep RFC 3986 unreserved characters and `$&+:=@`.
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -2316,8 +2308,7 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'=')
     .remove(b'@');
 
-/// Where an artifact (or one section of it) links to (Go
-/// `links.ArtifactTarget`, `links/resolve.go`, not ported yet).
+/// Where an artifact (or one section of it) links to.
 fn artifact_target(
     id: Uuid,
     typ: &str,

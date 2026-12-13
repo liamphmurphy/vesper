@@ -1,5 +1,5 @@
 //! Deterministic offline analytical runner, Phase 3 synthesis builder, and
-//! small utility helpers ported from `server/internal/warroom/synthesis.go`.
+//! small utility helpers.
 
 use std::collections::HashSet;
 

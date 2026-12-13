@@ -1,5 +1,5 @@
-//! Ports of `server/internal/home/service_test.go`, plus a Summary test for the
-//! calendar and mail stand-ins.
+//! Tests for the Home service, including a Summary test for the calendar and
+//! mail stand-ins.
 
 use std::sync::Arc;
 
@@ -88,7 +88,7 @@ fn build_greeting_matches_lens_and_state() {
         "{g:?}"
     );
 
-    // Edge cases beyond the Go test.
+    // Edge cases.
     let calm = build_greeting(
         "Local user",
         at(2026, 12, 5, 2, 0),
@@ -378,8 +378,7 @@ async fn summary_excludes_cleared_inbox_notifications() {
     let svc = Service::new(db.pool.clone());
     let now = at(2026, 12, 6, 10, 0);
 
-    // Stands in for the Go test's demo seed + UpsertGitHubPRApproval: an
-    // approved PR is an open inbox item.
+    // An approved PR is an open inbox item.
     sqlx::query(
         "INSERT INTO github_pr_approvals (workspace_id, repository, number, title, url, approver, approved_at)
          VALUES ($1, 'acme/app', 42, 'Ship inbox check', 'https://github.com/acme/app/pull/42', 'ana', $2)",
@@ -653,7 +652,7 @@ async fn summary_loads_chats_and_pending_pushes() {
     assert_eq!(pers.counts.active_runs, 1);
     assert!(pers.active_runs.is_empty() && pers.recent_coding_chats.is_empty());
 
-    // The same query shape the Go store uses for a pending push.
+    // The same query shape the store uses for a pending push.
     sqlx::query(
         "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, repo_url, branch, title, state)
          VALUES ($1, $2, $3, $4, 'https://github.com/acme/app.git', 'feat/x', 'Ship it', 'pending')",

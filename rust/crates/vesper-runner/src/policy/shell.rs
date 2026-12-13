@@ -1,5 +1,4 @@
 //! Fail-closed POSIX shell AST classifier for tool-policy scope checks.
-//! Ported from `server/internal/runs/shellpolicy.go`.
 //!
 //! Recognizes only a small literal subset of POSIX shell (simple commands,
 //! literal single/double quotes, `;`/`\n`/`&&`/`||`/`|`, subshells `( ... )`,
@@ -79,7 +78,6 @@ pub(crate) fn parse_single_literal_call(command: &str) -> Option<SimpleCall> {
 }
 
 /// Classifies a shell command string into required scopes.
-/// Mirrors `server/internal/runs/shellpolicy.go::shellScopes`.
 pub fn shell_scopes(command: &str, depth: usize) -> Vec<String> {
     if depth > 4 {
         return execution_scopes(command);

@@ -1,5 +1,4 @@
-//! Tests for `playgrounds.rs` (port of `server/internal/runner/playgrounds_test.go`
-//! and `server/internal/runner/playgrounds_timing_test.go`).
+//! Tests for `playgrounds.rs`.
 
 use std::collections::HashMap;
 use std::io;
@@ -292,7 +291,7 @@ impl PlaygroundRig {
     }
 }
 
-// --- StepTimer unit test (Go playgrounds_timing_test.go) ---
+// --- StepTimer unit test ---
 
 #[test]
 fn step_timer_logs_each_step_and_the_whole_start() {
@@ -341,7 +340,7 @@ fn step_timer_logs_each_step_and_the_whole_start() {
     }
 }
 
-// --- Integration tests (Go playgrounds_test.go) ---
+// --- Integration tests ---
 
 #[tokio::test]
 async fn playground_starts_serves_and_stops() {

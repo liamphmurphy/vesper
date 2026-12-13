@@ -1,13 +1,12 @@
-//! Secret encryption at rest, ported from `server/internal/secrets`.
+//! Secret encryption at rest.
 //!
-//! Only [`SecretBox`] (Go `secrets.Box`) and the "no key" error are ported in
+//! Only [`SecretBox`] and the "no key" error are ported in
 //! Phase 0. The DB-backed `Service` (`Set`, `Replace`, `Reveal`, SSH key
 //! normalization) needs the store and lands with `vesper-db`.
 //!
-//! Ciphertexts are byte-compatible with Go: AES-256-GCM with a random 12-byte
+//! Ciphertexts use AES-256-GCM with a random 12-byte
 //! nonce, the 16-byte tag appended to the ciphertext, and additional data
-//! `"<workspace uuid>|workspace|<name>"`, so a value sealed by either binary
-//! opens in the other.
+//! `"<workspace uuid>|workspace|<name>"`.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -18,10 +17,10 @@ use rand::TryRng;
 use rand::rngs::{SysError, SysRng};
 use uuid::Uuid;
 
-/// AES-GCM's standard nonce length, the only one Go's `cipher.NewGCM` uses.
+/// AES-GCM's standard nonce length, the only one the cipher accepts here.
 const NONCE_LEN: usize = 12;
 
-/// Go's `base64.StdEncoding` decoder: padding required, non-zero trailing
+/// A standard-alphabet base64 decoder: padding required, non-zero trailing
 /// bits tolerated.
 const GO_STD_BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
@@ -47,7 +46,7 @@ pub enum SecretsError {
     Random(#[from] SysError),
 }
 
-/// Seals values with one AES-256-GCM key (Go `secrets.Box`).
+/// Seals values with one AES-256-GCM key.
 pub struct SecretBox {
     aead: Aes256Gcm,
 }
@@ -74,7 +73,7 @@ impl SecretBox {
         if trimmed.is_empty() {
             return Ok(None);
         }
-        // Go's decoder skips line breaks anywhere in the input.
+        // Line breaks are skipped anywhere in the input.
         let compact: String = trimmed
             .chars()
             .filter(|c| !matches!(c, '\r' | '\n'))
@@ -87,7 +86,7 @@ impl SecretBox {
     }
 
     /// Encrypts `plaintext` bound to `scope` in workspace `ws`, for tables
-    /// that hold their own ciphertext (Go `Box.Seal`).
+    /// that hold their own ciphertext.
     pub fn seal(&self, ws: Uuid, scope: &str, plaintext: &[u8]) -> Result<Sealed, SecretsError> {
         let mut nonce = [0u8; NONCE_LEN];
         SysRng.try_fill_bytes(&mut nonce)?;
@@ -110,7 +109,7 @@ impl SecretBox {
         })
     }
 
-    /// Decrypts what [`SecretBox::seal`] (or Go's `Box.Seal`) produced for
+    /// Decrypts what [`SecretBox::seal`] produced for
     /// the same workspace and scope.
     pub fn open(
         &self,
@@ -122,8 +121,7 @@ impl SecretBox {
         let err = || SecretsError::Decrypt {
             name: scope.to_owned(),
         };
-        // Go's GCM panics on a wrong-length nonce; a tampered row is a
-        // decryption failure here instead.
+        // A tampered row with a wrong-length nonce is a decryption failure.
         if nonce.len() != NONCE_LEN {
             return Err(err());
         }
@@ -170,7 +168,7 @@ mod tests {
         }
     }
 
-    // Produced by Go's secrets.Box.Seal with this key, workspace and scope.
+    // Produced by an earlier implementation with this key, workspace and scope.
     const GO_KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     const GO_WS: &str = "0192f3a4-5b6c-7d8e-9f01-23456789abcd";
     const GO_SCOPE: &str = "github:oauth";
@@ -187,7 +185,7 @@ mod tests {
 
     #[test]
     fn sealing_with_go_nonce_reproduces_go_ciphertext() {
-        // Same key, nonce, AAD and plaintext must give Go's exact bytes.
+        // Same key, nonce, AAD and plaintext must give the exact known bytes.
         let b = some_box(GO_KEY);
         let ws = Uuid::parse_str(GO_WS).unwrap_or_default();
         let aad = aad(ws, GO_SCOPE);
@@ -254,7 +252,7 @@ mod tests {
             SecretBox::new("not base64!"),
             Err(SecretsError::BadKey)
         ));
-        // Unpadded: Go's StdEncoding requires padding.
+        // Unpadded: standard base64 requires padding.
         assert!(matches!(
             SecretBox::new(GO_KEY.trim_end_matches('=')),
             Err(SecretsError::BadKey)

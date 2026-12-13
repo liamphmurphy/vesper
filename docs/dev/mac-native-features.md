@@ -2,9 +2,7 @@
 
 Epic "Native macOS features for the microVM Vesper.app" (LAZYAGENTS-240..249).
 Everything here lives in the Swift shell (`macos/`, see
-[native-mac-app.md](native-mac-app.md)); the web app and the Linux/Docker path
-are unchanged apart from the page-to-shell bridge (`web/lib/desktop-bridge.ts`,
-`web/lib/native-shell`).
+[native-mac-app.md](native-mac-app.md)).
 
 ## Where things are
 

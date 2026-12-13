@@ -1,6 +1,6 @@
 [package]
 name = "vesper-harness"
-description = "Portable execution: one contract over the claude/codex/agy/local CLIs (invocations, stream parsing, sessions) plus the native policy-check hook, ported from server/internal/harness and agentdef."
+description = "Portable execution: one contract over the claude/codex/agy/local CLIs (invocations, stream parsing, sessions) plus the native policy-check hook."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,11 +13,11 @@ workspace = true
 base64.workspace = true
 chrono.workspace = true
 # LimitReset resolves IANA zone names ("resets 9pm (America/Los_Angeles)")
-# like Go's time.LoadLocation, without relying on the guest's zoneinfo.
+# without relying on the guest's zoneinfo.
 chrono-tz = "0.10"
 futures-util.workspace = true
 # LocalSpawner signals the harness's whole process group (SIGINT/SIGKILL),
-# as the Go fake backend does with Setpgid.
+# via its own process group (setpgid).
 libc = "0.2"
 regex.workspace = true
 reqwest.workspace = true

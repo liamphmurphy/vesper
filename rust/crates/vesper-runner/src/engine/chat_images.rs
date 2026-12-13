@@ -1,15 +1,12 @@
-//! Images a chat turn generates. Port of
-//! `server/internal/runner/chat_images.go`: the generate_image jobs a
-//! non-Codex chat turn queued, each run as a one-shot step on its image
-//! engine (Codex or Antigravity, through the turn's backend), or in-process
-//! with the Gemini API; and the image_followup turn's context. Harvesting a
-//! turn's images and dropping their blobs (`harvestChatImages`,
-//! `dropImageBlobs`) live in `chat.rs` beside `finish_chat_turn`.
+//! Images a chat turn generates. The generate_image jobs a non-Codex chat turn queued, each run as
+//! a one-shot step on its image engine (Codex or Antigravity, through the turn's backend), or
+//! in-process with the Gemini API; and the image_followup turn's context. Harvesting a turn's
+//! images and dropping their blobs (`harvestChatImages`, `dropImageBlobs`) live in `chat.rs` beside
+//! `finish_chat_turn`.
 //!
-//! The Gemini API is Go's `media.Service`, not ported yet: it is reached
-//! through the [`ImageMedia`] stand-in on [`Runner::media`]. Without one a
-//! Gemini job fails with "Gemini API isn't configured on this runner", as in
-//! Go when `Runner.Media` is nil.
+//! The Gemini API (the media service) is not ported yet: it is reached through the [`ImageMedia`]
+//! stand-in on [`Runner::media`]. Without one a Gemini job fails with "Gemini API isn't configured
+//! on this runner".
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -200,7 +197,7 @@ Now reply to the person:
 - The images are already shown to the person under your last reply; don't paste file paths or image data.
 ";
 
-/// How a media provider failed, as Go's `media.ClassifyError` sorts it.
+/// How a media provider failed, as the moderation classifier sorts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaErrorKind {
     /// A safety filter refused the request (`media.ErrKindFiltered`).
@@ -221,7 +218,7 @@ pub struct MediaError {
     pub message: String,
 }
 
-/// A reference image passed inline to the provider (Go `media.ImageReference`).
+/// A reference image passed inline to the provider.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaImageReference {
     pub role: String,
@@ -229,7 +226,7 @@ pub struct MediaImageReference {
     pub content_type: String,
 }
 
-/// What to draw (Go `media.ImageRequest`).
+/// What to draw.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaImageRequest {
     pub prompt: String,
@@ -237,7 +234,7 @@ pub struct MediaImageRequest {
     pub model: String,
 }
 
-/// What the provider drew (Go `media.Image`).
+/// What the provider drew.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaImage {
     pub data: Vec<u8>,
@@ -246,7 +243,7 @@ pub struct MediaImage {
     pub model: String,
 }
 
-/// Draws one image (Go `media.ImageGenerator`).
+/// Draws one image.
 pub trait ImageGenerator: Send + Sync {
     fn generate_image<'a>(
         &'a self,
@@ -254,9 +251,8 @@ pub trait ImageGenerator: Send + Sync {
     ) -> BoxFuture<'a, Result<MediaImage, MediaError>>;
 }
 
-/// The workspace's media providers (a stand-in for Go's `media.Service`,
-/// `server/internal/media`, until it is ported): resolves the image
-/// generator for an engine.
+/// The workspace's media providers (a stand-in for the media service until
+/// it is ported): resolves the image generator for an engine.
 pub trait ImageMedia: Send + Sync {
     fn resolve_image<'a>(
         &'a self,
@@ -568,9 +564,8 @@ impl Runner {
         .await;
     }
 
-    /// Records how a job went (Go's `record` closure): the outbox files it
-    /// produced, or a short, secret-free reason that is safe to show the
-    /// person with its kind (a moderation refusal or any other error).
+    /// Records how a job went: the outbox files it produced, or a short, secret-free reason that is
+    /// safe to show the person with its kind (a moderation refusal or any other error).
     #[allow(clippy::too_many_arguments)]
     async fn record_image_job(
         &self,
@@ -1018,7 +1013,7 @@ impl Runner {
     }
 }
 
-/// Go's `cmp.Or` for two strings.
+/// The first of two strings that is not empty.
 pub(crate) fn or<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a.is_empty() { b } else { a }
 }

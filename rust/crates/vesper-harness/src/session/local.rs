@@ -1,4 +1,4 @@
-//! Spawns harness processes on this machine (the Go fake backend's job).
+//! Spawns harness processes on this machine.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -14,8 +14,7 @@ use crate::core::{HarnessError, Invocation};
 /// Starts harness processes with tokio, each in its own process group.
 #[derive(Clone, Debug)]
 pub struct LocalSpawner {
-    /// Pass this process's environment to the child under `inv.env` (Go's
-    /// fake backend does); false gives the child `inv.env` alone.
+    /// Pass this process's environment to the child under `inv.env`; false gives the child `inv.env` alone.
     pub inherit_env: bool,
 }
 
@@ -61,8 +60,7 @@ async fn write_files(root: &Path, inv: &Invocation) -> Result<(), HarnessError> 
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        // Generated files carry tokens and policy config: owner-only, as Go
-        // writes them.
+        // Generated files carry tokens and policy config: owner-only.
         let mut f = tokio::fs::OpenOptions::new()
             .write(true)
             .create(true)

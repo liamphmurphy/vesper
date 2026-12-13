@@ -1,4 +1,4 @@
-//! Post-migration Knowledge backfills ported from `server/internal/db/knowledge.go`:
+//! Post-migration Knowledge backfills:
 //!
 //! - [`backfill_knowledge`]: resumable backfill for unindexed `doc_page_redirects`
 //!   rows that populates outlines, properties/tags/aliases, search text,
@@ -95,7 +95,7 @@ struct VersionSummary {
 
 /// Resumable post-migration backfill that populates outlines, properties,
 /// tags, aliases, search text, summaries, wikilinks, and review hunks for
-/// migrated `doc_page_redirects` rows (port of Go's `backfillKnowledge`).
+/// migrated `doc_page_redirects` rows.
 pub async fn backfill_knowledge(pool: &PgPool) -> Result<()> {
     let pages = sqlx::query_as::<_, UnindexedDocPage>(
         "SELECT a.id, a.workspace_id, a.chat_session_id
@@ -302,7 +302,7 @@ pub async fn backfill_knowledge(pool: &PgPool) -> Result<()> {
 /// Recomputes the stored summary of note pages saved before `summary()`
 /// learned to skip horizontal rules and frontmatter, which left `"---"` as the
 /// preview. Selects only summaries opening with a rule so after the first run
-/// it finds nothing to write (port of Go's `backfillRuleSummaries`).
+/// it finds nothing to write.
 pub async fn backfill_rule_summaries(pool: &PgPool) -> Result<()> {
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
         "SELECT a.id, a.summary, v.body_md

@@ -1,9 +1,9 @@
-//! Port of `server/internal/runs/image_engine.go`: image engines, the backend
+//! Image engines, the backend
 //! that makes an image. A workspace chooses one ([`ENGINE_AUTO`] uses the first
 //! connected: Codex, Antigravity, then Gemini API); a persona or a workflow
 //! step may override it.
 //!
-//! Go's `Service.GeminiImageStatus` callback is
+//! The Gemini status callback is
 //! [`Service::gemini_image_status`](super::Service): without one the Gemini
 //! API reads as "isn't configured".
 
@@ -31,7 +31,7 @@ pub const ENGINE_GEMINI: &str = "gemini";
 pub const IMAGE_ENGINES: [&str; 3] = [ENGINE_CODEX, ENGINE_ANTIGRAVITY, ENGINE_GEMINI];
 
 /// Reports a workspace's Gemini API image provider readiness: its model, whether
-/// it can make images, and why not (Go `Service.GeminiImageStatus`).
+/// it can make images, and why not.
 pub type GeminiImageStatusFn =
     Arc<dyn Fn(Uuid) -> BoxFuture<'static, (String, bool, String)> + Send + Sync>;
 
@@ -99,7 +99,7 @@ pub fn pick_image_engine_with(
                 r.to_owned()
             }
         } else {
-            // The last match wins, as in Go's loop.
+            // The last match wins.
             match catalog.iter().rfind(|h| h.harness == name) {
                 None => "isn't available".to_owned(),
                 Some(h) if !h.available => format!("isn't available: {}", h.unavailable_reason),

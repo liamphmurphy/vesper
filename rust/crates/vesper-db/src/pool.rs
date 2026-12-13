@@ -1,12 +1,8 @@
-//! The Postgres pool, mirroring Go's `db.Open` (`pgxpool.ParseConfig` +
-//! `pgxpool.NewWithConfig`, then ping until reachable).
-//!
-//! The Go server sets no `AfterConnect` hook, search_path or session
-//! settings; it runs with pgxpool's defaults, which this module reproduces:
-//! max conns `max(4, NumCPU)`, min conns 0, max lifetime 1h, max idle time
-//! 30m. The `pool_*` URL parameters pgxpool understands override them and are
+//! The Postgres pool: parse the URL, build the pool, then ping until reachable.
+//! No `AfterConnect` hook, search_path or session settings are set; the pool runs with pgxpool's
+//! defaults, which this module reproduces: max conns `max(4, NumCPU)`, min conns 0, max lifetime
+//! 1h, max idle time 30m. The `pool_*` URL parameters pgxpool understands override them and are
 //! stripped before sqlx sees the URL.
-//!
 //! One unavoidable difference: sqlx always sends `TimeZone=UTC` in the
 //! startup packet, while pgx leaves the session on the server's default
 //! time zone. `timestamptz` values are instants either way; only SQL that
@@ -148,7 +144,7 @@ pub fn connect_lazy(url: &str) -> Result<PgPool> {
 
 /// Connects to Postgres, retrying every second (each ping bounded to 2s)
 /// until it answers or `wait` runs out, so the server can start before the
-/// database is ready. Go's `Open` takes the bound from its context instead.
+/// database is ready.
 pub async fn open(url: &str, wait: Duration) -> Result<PgPool> {
     let pool = connect_lazy(url)?;
     let deadline = tokio::time::Instant::now() + wait;
@@ -172,7 +168,7 @@ async fn ping(pool: &PgPool) -> Result<(), sqlx::Error> {
     pool.acquire().await?.ping().await
 }
 
-/// Parses a Go `time.ParseDuration` string ("1h30m", "90s", "250ms").
+/// Parses a Go-style duration string ("1h30m", "90s", "250ms").
 fn parse_go_duration(s: &str) -> Option<Duration> {
     if s == "0" {
         return Some(Duration::ZERO);

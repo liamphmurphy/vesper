@@ -1,6 +1,5 @@
 //! A self-contained, Unix-socket-only PostgreSQL 17 cluster for
-//! single-binary Vesper Desktop runs (zero TCP ports opened), ported from
-//! `server/internal/pgembed/pgembed.go`.
+//! single-binary Vesper Desktop runs (zero TCP ports opened).
 
 use std::fs;
 use std::io;
@@ -92,8 +91,8 @@ type ExitOutcome = Result<ExitStatus, String>;
 ///
 /// Dropping a cluster that wasn't stopped (including a cancelled
 /// [`Cluster::start`]) sends postgres SIGINT, a fast shutdown, without waiting
-/// for it: `Drop` can't await. Go has no such hook and relies on callers
-/// calling Stop; here a dropped start future would otherwise leak a postmaster.
+/// for it: `Drop` can't await. Without it callers would have to
+/// call stop; a dropped start future would otherwise leak a postmaster.
 #[derive(Debug)]
 pub struct Cluster {
     user: String,
@@ -200,7 +199,7 @@ impl Cluster {
         tokio::spawn(async move {
             let status = child.wait().await.map_err(|e| e.to_string());
             reaped_flag.store(true, Ordering::SeqCst);
-            // Like Go's cmd.Wait, report the exit only once stderr is copied.
+            // Report the exit only once stderr is copied.
             if let Some(pump) = pump {
                 let _ = pump.await;
             }
@@ -262,7 +261,7 @@ impl Cluster {
             return clean_exit(outcome);
         }
         self.signal(libc::SIGKILL);
-        // A killed postmaster isn't reported as an error, as in Go.
+        // A killed postmaster isn't reported as an error.
         let _ = self.wait_exit().await;
         Ok(())
     }
@@ -441,7 +440,7 @@ fn socket_dir(cfg: &Config) -> Result<(PathBuf, bool), PgError> {
     Ok((make_temp_dir(Path::new("/tmp"), "vesper-pg-")?, true))
 }
 
-/// Go's `os.MkdirTemp(parent, prefix+"*")`, mode 0700.
+/// Creates a uniquely named temp directory under `parent`, mode 0700.
 fn make_temp_dir(parent: &Path, prefix: &str) -> Result<PathBuf, PgError> {
     let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
     for _ in 0..10_000 {
@@ -493,8 +492,7 @@ async fn initdb(bin: &Path, cfg: &Config, share_dir: &Path) -> Result<(), PgErro
     Ok(())
 }
 
-/// Opens the stderr log for appending; a log that can't be opened is skipped,
-/// as in Go.
+/// Opens the stderr log for appending; a log that can't be opened is skipped.
 fn open_log(path: &Path) -> Option<tokio::fs::File> {
     if let Some(dir) = path.parent() {
         fs::DirBuilder::new()
@@ -573,7 +571,6 @@ fn postgres_args(cfg: &Config, sock_dir: &Path, pkg_lib_dir: &Path) -> Vec<Strin
     args
 }
 
-/// Go's `url.URL{Scheme: "postgres", User: url.User(user), Path: "/"+db}`
 /// with a sorted `host`, `port`, `sslmode` query, byte for byte.
 fn build_socket_dsn(user: &str, db_name: &str, sock_dir: &Path, port: u16) -> String {
     format!(
@@ -591,7 +588,7 @@ enum Escape {
     Query,
 }
 
-/// Go's `net/url` `escape` for the three modes the DSN uses.
+/// URL-escapes `s` for the three modes the DSN uses.
 fn escape(s: &str, mode: Escape) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
@@ -682,7 +679,7 @@ fn clean_stale_pid(data_dir: &Path) -> Result<(), PgError> {
 }
 
 /// The last ≤32 KiB of postgres's stderr: a write that would overflow it
-/// starts it over, as Go's tailBuffer does.
+/// starts it over.
 #[derive(Debug, Default)]
 struct TailBuffer {
     buf: Mutex<Vec<u8>>,
@@ -794,7 +791,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        // A deep DataDir, as in Go's test; the socket still lives under /tmp.
+        // A deep DataDir; the socket still lives under /tmp.
         let data_dir = root
             .path()
             .join("very/deep/application/support/directory/name/for/vesper/postgres");
@@ -826,7 +823,7 @@ mod tests {
 
         let sock_dir = cluster.socket_dir().to_path_buf();
         cluster.stop(STOP_GRACE).await.unwrap();
-        // A second stop is a no-op, as with Go's sync.Once.
+        // A second stop is a no-op.
         cluster.stop(STOP_GRACE).await.unwrap();
         assert!(!sock_dir.exists());
         assert!(fs::metadata(&log_path).unwrap().len() > 0);

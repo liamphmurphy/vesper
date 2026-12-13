@@ -1,5 +1,5 @@
-//! Chunked Argon2id + AES-256-GCM streaming backup encryption (`VSPBENC1`),
-//! byte-compatible with `server/internal/transfer/crypto.go`.
+//! Chunked Argon2id + AES-256-GCM streaming backup encryption (`VSPBENC1`);
+//! the archive format stays stable so existing backups decrypt.
 //!
 //! Uses `argon2` for key derivation and a self-contained, zero-unsafe FIPS-197
 //! AES-256 + NIST SP 800-38D GCM implementation so `vesper-dev` needs no extra

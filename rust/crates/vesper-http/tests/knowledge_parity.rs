@@ -1,4 +1,4 @@
-//! DB-backed HTTP tests for Go parity of the Knowledge page, import, chat-ref,
+//! DB-backed HTTP tests for the Knowledge page, import, chat-ref,
 //! create doc/design/deck and GitHub review-request routes.
 //!
 //! Process-env setup (a fake GitHub API and `SECRETS_KEY`) lives here only.
@@ -191,7 +191,7 @@ async fn call(
     }
 }
 
-/// The keys the Mac app's `KnowledgePage` decodes (Go `knowledgePage`).
+/// The keys the Mac app's `KnowledgePage` decodes.
 const PAGE_KEYS: [&str; 19] = [
     "id",
     "title",
@@ -283,7 +283,7 @@ async fn page_get_create_update_capture_use_go_fields_and_shape() {
     assert_eq!(upd["body_md"], "# Parity\nchanged");
     assert_eq!(upd["seq"], 2);
 
-    // Go rejects fields it doesn't know (the old `body`) with 422.
+    // Unknown fields are rejected (the old `body`) with 422.
     let (st, err) = call(
         &app,
         Method::PUT,

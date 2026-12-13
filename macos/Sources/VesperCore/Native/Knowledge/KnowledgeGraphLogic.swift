@@ -356,7 +356,7 @@ public enum KnowledgeGraphLogic: Sendable {
     public static let fallbackColorHex = "#5E5B6E"
     public static let unresolvedNodePrefix = "unresolved:"
 
-    /// Deterministic force layout matching `web/lib/knowledge-graph.ts`.
+    /// Deterministic force layout.
     public static func layoutGraph(
         nodes: [KnowledgeGraphInputNode],
         links: [KnowledgeGraphInputLink],

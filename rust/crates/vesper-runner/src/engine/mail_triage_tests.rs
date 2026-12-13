@@ -1,5 +1,4 @@
-//! Tests for `engine/mail_triage.rs`, ported from
-//! `server/internal/runner/mail_triage_test.go` plus extra sanitization,
+//! Tests for `engine/mail_triage.rs`: the worker flow plus sanitization,
 //! allowlist, and validation edge cases.
 
 use uuid::Uuid;

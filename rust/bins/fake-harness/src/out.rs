@@ -1,6 +1,6 @@
-//! Stdout/stderr lines and the process-wide state the Go fake keeps in
-//! package variables: which CLI it plays, its session and counters, the
-//! interrupt/steer/stdin signals goroutines share, and pending JSON-RPC
+//! Stdout/stderr lines and the process-wide state the fake keeps in
+//! statics: which CLI it plays, its session and counters, the
+//! interrupt/steer/stdin signals threads share, and pending JSON-RPC
 //! requests waiting on stdin.
 
 use std::collections::{HashMap, VecDeque};
@@ -20,7 +20,7 @@ pub enum Proto {
     AgyAcp,
 }
 
-/// What the emitters read and count (Go's package variables).
+/// What the emitters read and count.
 pub struct State {
     pub session: String,
     pub codex: bool,

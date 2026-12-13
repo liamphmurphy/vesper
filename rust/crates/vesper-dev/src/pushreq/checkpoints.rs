@@ -1,5 +1,4 @@
-//! Checkpoint containment verification and cleanup, ported from
-//! `server/internal/pushreq/checkpoints.go`.
+//! Checkpoint containment verification and cleanup.
 
 use std::collections::{HashMap, HashSet};
 

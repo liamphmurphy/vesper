@@ -1,6 +1,6 @@
 //! Host-side synthetic-DNS and vsock TCP egress proxy for NIC-less microVMs.
 //!
-//! Ported from `server/internal/runner/microvm/egress.go`. Enforces hostname-
+//! Enforces hostname-
 //! pinned outbound TCP (`198.18.0.0/15` synthetic subnet), internal service
 //! routing (`*.vesper.internal`), DNS rate limiting, HTTP Host validation on
 //! port 80, and TLS ClientHello SNI validation on port 443.
@@ -518,7 +518,7 @@ impl Egress {
     }
 
     /// The `PORT_EGRESS_DNS` and `PORT_EGRESS_TCP` vsock handlers to wire into
-    /// `VmConfig::listeners` (Go's `Egress.Listeners`). Each connection is
+    /// `VmConfig::listeners`. Each connection is
     /// served on its own task, so call this inside a Tokio runtime.
     pub fn listeners(self: &Arc<Self>) -> HashMap<u32, super::driver::VSockHandler> {
         let dns = Arc::clone(self);

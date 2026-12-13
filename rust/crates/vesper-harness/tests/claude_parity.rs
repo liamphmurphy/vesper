@@ -1,6 +1,6 @@
-//! Byte and event parity with the Go Claude Code adapter. The golden files
-//! under testdata/claude_*.json were dumped from `server/internal/harness`
-//! (ClaudeCode.NewParser, Invocation, SessionInvocation) for the same inputs.
+//! Byte and event parity of the Claude Code adapter with golden files under
+//! testdata/claude_*.json (parser, invocation and session invocation) for the
+//! same inputs.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -26,8 +26,8 @@ fn golden(name: &str) -> Value {
     serde_json::from_str(&read(&format!("testdata/{name}"))).unwrap()
 }
 
-/// Go decodes every JSON number in an event as float64 (and encodes whole
-/// floats without a fraction); compare numbers by value.
+/// The golden JSON carries every number as float64 (whole floats without a
+/// fraction); compare numbers by value.
 fn norm(v: Value) -> Value {
     match v {
         Value::Number(n) => json!(n.as_f64().unwrap()),
@@ -226,7 +226,7 @@ fn check_invocation(name: &str, got: &vesper_harness::core::Invocation, want: &V
     }
 }
 
-/// Python-hook mode (no native hook command) writes exactly Go's argv, env
+/// Python-hook mode (no native hook command) writes exactly the golden argv, env
 /// and files, byte for byte.
 #[test]
 fn invocations_match_go() {
@@ -248,7 +248,7 @@ fn invocations_match_go() {
 
 /// The documented difference (core::tool_hook): with the guest's native
 /// `vesper-harness` binary the hook command runs `policy-check` and no
-/// python script is written; everything else stays Go's.
+/// python script is written; everything else stays as golden.
 #[test]
 fn native_hook_replaces_only_the_python_bridge() {
     let bin = "/opt/vesper/bin/vesper-harness";

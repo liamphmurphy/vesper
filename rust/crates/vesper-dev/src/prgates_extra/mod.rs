@@ -1,4 +1,4 @@
-//! Port of the remaining Go-only pieces of `server/internal/prgates`:
+//! Additional PR gate pieces:
 //! - Preset catalog descriptions and [`Policy::prompt_markdown`] (`catalog.rs`)
 //! - [`validate_yaml_with_samples`] and YAML config validation (`yaml_preview.rs`)
 //! - [`check_unwired_exports`] behind a narrow [`CodeGraphIndex`] trait seam (`unwired.rs`)

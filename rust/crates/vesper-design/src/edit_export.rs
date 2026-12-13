@@ -901,7 +901,7 @@ pub fn connect_target(path: &[DesignNode]) -> Option<DesignNode> {
         .cloned()
 }
 
-// MARK: - 3-Way Merge (parity with web/lib/designs/merge.ts)
+// MARK: - 3-Way Merge
 
 pub fn merge_designs(
     base: &DesignDocument,
@@ -1059,7 +1059,7 @@ fn merge_node_list(
     Some(out)
 }
 
-// MARK: - Design Proposal Review (parity with web/lib/designs/review.ts)
+// MARK: - Design Proposal Review
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewChangeKind {

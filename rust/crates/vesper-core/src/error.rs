@@ -1,6 +1,5 @@
-//! Domain errors the HTTP layer maps to responses, ported from
-//! `server/internal/apperr` together with the mapping in
-//! `server/internal/httpapi/server.go` (`responseError`).
+//! Domain errors the HTTP layer maps to responses, together with the
+//! mapping of each error to a response.
 //!
 //! This module stays free of HTTP crates: [`AppError::response`] returns the
 //! status, code, message and field, and `vesper-http` turns that into a
@@ -19,21 +18,20 @@ const NO_SECRETS_KEY_MESSAGE: &str =
 /// client only as "internal error".
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    /// A client mistake in one input field (Go `*apperr.ValidationError`).
+    /// A client mistake in one input field.
     #[error("{field}: {message}")]
     Invalid { field: String, message: String },
-    /// The request is valid but the current state forbids it
-    /// (Go `*apperr.ConflictError`); `field` names the stale input, if any.
+    /// The request is valid but the current state forbids it;
+    /// `field` names the stale input, if any.
     #[error("{message}")]
     Conflict {
         field: Option<String>,
         message: String,
     },
-    /// The record doesn't exist (Go `apperr.ErrNotFound`).
+    /// The record doesn't exist.
     #[error("not found")]
     NotFound,
-    /// Secrets are needed but `SECRETS_KEY` isn't configured
-    /// (Go `secrets.ErrNoKey`).
+    /// Secrets are needed but `SECRETS_KEY` isn't configured.
     #[error(transparent)]
     NoSecretsKey(SecretsError),
     /// Anything else; logged, never shown to the client.
@@ -88,7 +86,7 @@ impl AppError {
         matches!(self, Self::Internal(_))
     }
 
-    /// The response Go's `responseError` writes for this error.
+    /// The response written for this error.
     pub fn response(&self) -> ErrorResponse {
         match self {
             Self::Invalid { field, .. } => ErrorResponse {
@@ -134,10 +132,9 @@ impl From<SecretsError> for AppError {
     }
 }
 
-/// Quotes `s` the way Go's `%q` verb does for ASCII, control and Unicode
-/// space characters, so error messages that embed user input read the same
-/// from Go and Rust binaries. (Go also escapes other non-graphic runes, such
-/// as format characters; those pass through here unescaped.)
+/// Quotes `s` like a `%q` verb for ASCII, control and Unicode space characters,
+/// so error messages that embed user input read the same everywhere. (Other
+/// non-graphic runes, such as format characters, pass through unescaped.)
 pub(crate) fn go_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');

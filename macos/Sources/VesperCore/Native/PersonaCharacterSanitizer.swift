@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-// MARK: - Character State & Rig Vocabulary (web/lib/persona-character.ts)
+// MARK: - Character State & Rig Vocabulary
 
 
 extension CharacterSpeed {
@@ -168,7 +168,7 @@ public enum PersonaCharacterSanitizer {
     }
 
     /// Renders a self-contained HTML document with strict CSP (`default-src 'none'; style-src 'unsafe-inline'`)
-    /// and the exact `.persona-character` keyframes from `web/app/globals.css`: the page WebKit used to
+    /// and the exact `.persona-character` keyframes from the old web CSS: the page WebKit used to
     /// animate characters in the app. `PersonaCharacterRig` draws it natively, and
     /// `PersonaCharacterWebKitParityTests` loads this page as the reference it must match.
     public static func renderHTML(

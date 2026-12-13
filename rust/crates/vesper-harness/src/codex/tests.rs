@@ -1,5 +1,5 @@
-//! Codex unit tests: invocations against Go's golden output, and the
-//! session pieces Go tests directly (hook validation, steering, deltas).
+//! Codex unit tests: invocations against golden output, and the
+//! session pieces tested directly (hook validation, steering, deltas).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -44,7 +44,7 @@ fn base_ws() -> Workspace {
     }
 }
 
-/// The cases `zz_golden_codex_test.go` dumped, in the same order.
+/// The golden cases, in the order the golden file records them.
 fn golden_cases() -> Vec<(&'static str, Workspace, Turn)> {
     use Mode::{Allowed, Denied};
     let plain = Resolved {
@@ -173,7 +173,7 @@ fn invocations_match_go() {
             want["turn_start"],
             "{name} turn/start"
         );
-        // The hook script is the exact bytes Go embeds.
+        // The hook script is the exact bytes embedded in the crate.
         let hook = if name == "no_tools" {
             NO_TOOLS_HOOK_SCRIPT
         } else {
@@ -184,7 +184,7 @@ fn invocations_match_go() {
     }
 }
 
-/// The documented difference from Go: with the guest's native hook binary,
+/// With the guest's native hook binary,
 /// the hook command runs `vesper-harness policy-check` (or `no-tools`) and
 /// no python script is written. Everything else is unchanged.
 #[test]

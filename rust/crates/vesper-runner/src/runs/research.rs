@@ -1,13 +1,11 @@
-//! Port of `server/internal/runs/research.go`: deep research. A person
+//! Deep research. A person
 //! approves a plan in a chat, Vesper starts one read-only run per question,
 //! and when they're done the chat's persona writes up their findings as a
 //! report. Vesper does the coordinating rather than a lead model, so limits
 //! hold and a job can always be stopped.
 //!
-//! The report artifact (Go `Artifacts.Create`) joins as the stand-in
+//! The report artifact joins as the stand-in
 //! [`ReportArtifacts`] on [`Service::report_artifacts`](super::Service).
-//! Go's project-key arguments (unused by `assistantSpec`'s resolve) are
-//! dropped, as in `chat.rs`.
 
 use std::sync::LazyLock;
 
@@ -55,7 +53,7 @@ const RESEARCH_MAX_FINDINGS: usize = 200;
 pub(super) const RESEARCH_FINDINGS_RUNES: usize = 150000;
 const RESEARCH_REPORT_RUNES: usize = 200000;
 
-/// Prepended to a message sent with Research on (Go `researchPlanNote`).
+/// Prepended to a message sent with Research on.
 pub const RESEARCH_PLAN_NOTE: &str = "(Vesper: the person turned on Research for this message. Don't research it yet: propose a plan. Reply with one short sentence and then a fenced code block tagged research-plan. Its first line is a concise title; then one line per question, \"- Label | The question\", two to five of them, each independent enough for a separate researcher to answer alone. Only if the person asked for a report length or style, add \"Length: brief|standard|detailed|in_depth\" or \"Tone: report|explainer|essay|academic|news\" lines after the title; otherwise leave them out. The person approves it with a button and can change the length and tone there.)\n\n";
 
 const RESEARCHER_INSTRUCTIONS: &str = "You are a researcher working for Vesper. You answer one question using the web, and report through the submit_findings tool. You have no repository and shouldn't look for one.\n\
@@ -100,8 +98,7 @@ pub struct ResearchInput {
 pub const REPORT_LENGTH_DEFAULT: &str = "standard";
 pub const REPORT_TONE_DEFAULT: &str = "report";
 
-/// How long each report length runs, for the write-up prompt (Go
-/// `reportLengths`); `None` for an unknown length.
+/// How long each report length runs, for the write-up prompt; `None` for an unknown length.
 pub fn report_length(length: &str) -> Option<&'static str> {
     Some(match length {
         "brief" => {
@@ -120,10 +117,10 @@ pub fn report_length(length: &str) -> Option<&'static str> {
     })
 }
 
-/// The report lengths, for iteration (Go ranges over `reportLengths`).
+/// The report lengths, for iteration .
 pub const REPORT_LENGTHS: [&str; 4] = ["brief", "standard", "detailed", "in_depth"];
 
-/// How each tone reads, for the write-up prompt (Go `reportTones`); `None`
+/// How each tone reads, for the write-up prompt; `None`
 /// for an unknown tone.
 pub fn report_tone(tone: &str) -> Option<&'static str> {
     Some(match tone {
@@ -146,7 +143,7 @@ pub fn report_tone(tone: &str) -> Option<&'static str> {
     })
 }
 
-/// The report tones, for iteration (Go ranges over `reportTones`).
+/// The report tones, for iteration .
 pub const REPORT_TONES: [&str; 5] = ["report", "explainer", "essay", "academic", "news"];
 
 /// Freezes what a researcher may do: the web, read-only, no repository and
@@ -249,7 +246,7 @@ impl ResearchInput {
 }
 
 /// The Personal Assistant and its definition, before a spec freezes it for
-/// one run (Go `assistantSpec`).
+/// one run.
 pub(super) async fn assistant_spec(
     conn: &mut PgConnection,
     ws: Uuid,
@@ -429,8 +426,7 @@ pub struct ResearchSource {
     pub url: String,
 }
 
-/// A task's stored findings. A null column reads as none, as Go's
-/// `json.Unmarshal` of `null` does.
+/// A task's stored findings. A null column reads as none.
 pub(super) fn parse_findings(v: &Value) -> Result<Vec<ResearchFinding>, AppError> {
     if v.is_null() {
         return Ok(Vec::new());
@@ -600,8 +596,8 @@ pub struct ReportSpace {
     pub reason: String,
 }
 
-/// Creates a report artifact for a finished research job (Go
-/// `artifacts.Service.Create` with `Type: "report"`). A stand-in until the
+/// Creates a report artifact for a finished research job (an artifact of
+/// type "report"). A stand-in until the
 /// artifacts domain is ported: without one a report can't be saved.
 pub trait ReportArtifacts: Send + Sync {
     /// Creates the report on the agent's behalf and returns the artifact's
@@ -799,7 +795,7 @@ pub(super) async fn cancel_research_runs(
         q::set_run_state(&mut *conn, *run_id, "cancelled", None, Some(reason))
             .await
             .map_err(db)?;
-        // Go ignores this error (`_ =`): so does this.
+        // This error is ignored.
         let _ = q::end_open_turn(&mut *conn, *run_id, Some(143)).await;
         runner::drop_pending_turns(&mut *conn, *run_id)
             .await
@@ -885,8 +881,7 @@ impl Service {
     }
 
     /// For a chat being deleted: nothing would read the results. Cancels the
-    /// researchers of the chat's live jobs in the caller's transaction (Go
-    /// `stopResearchForChat`).
+    /// researchers of the chat's live jobs in the caller's transaction.
     pub async fn stop_research_for_chat(
         &self,
         conn: &mut PgConnection,
@@ -932,19 +927,18 @@ impl Service {
         let mut tx = self.pool.begin().await.map_err(db)?;
         match self.advance_research_job(&mut tx, chat_id, job_id).await? {
             Advanced::Done => tx.commit().await.map_err(db),
-            // Go's errResearchWait rolls the transaction back.
+            // Waiting rolls the transaction back.
             Advanced::Wait => Ok(()),
         }
     }
 }
 
-/// Advances every active research job for callers without a [`Service`]
-/// (Go `AdvanceResearchJobs`).
+/// Advances every active research job for callers without a [`Service`].
 pub async fn advance_research_jobs(pool: &PgPool) -> Result<(), AppError> {
     Service::new(pool.clone()).advance_research_jobs().await
 }
 
-/// Joins the errors of a sweep (Go `errors.Join`): none is success, one is
+/// Joins the errors of a sweep: none is success, one is
 /// itself, more are reported together.
 pub(super) fn join_errors(mut errs: Vec<AppError>) -> Result<(), AppError> {
     match errs.len() {
@@ -962,7 +956,7 @@ pub(super) fn join_errors(mut errs: Vec<AppError>) -> Result<(), AppError> {
 /// How an advance step ended.
 enum Advanced {
     Done,
-    /// The chat can't take the turn yet (Go `errResearchWait`): the step's
+    /// The chat can't take the turn yet: the step's
     /// changes are rolled back and it's retried on the next sweep.
     Wait,
 }
@@ -1068,7 +1062,7 @@ impl Service {
             .map_err(db)?;
         // The persona that proposed the plan writes it up.
         if let Some(mid) = job.message_id
-            // Go ignores a failed lookup: the current speaker writes it up.
+            // A failed lookup is ignored: the current speaker writes it up.
             && let Ok(Some(msg)) = qc::get_chat_message(&mut *conn, mid).await
             && let Some(persona) = msg.persona_id
         {

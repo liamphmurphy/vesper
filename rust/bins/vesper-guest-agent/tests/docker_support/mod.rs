@@ -1,5 +1,4 @@
-//! A fake Docker Engine for the guard tests: the Go tests' `fakeEngine`
-//! (and the golden generator's sorted variant). It keeps labelled
+//! A fake Docker Engine for the guard tests (and the golden generator's sorted variant). It keeps labelled
 //! containers, networks and volumes, and records what reached it.
 
 #![allow(dead_code)] // each test binary uses its own part of the support code
@@ -28,7 +27,7 @@ pub struct State {
     pub execs: BTreeMap<String, String>,
     pub images: BTreeMap<String, Value>,
     /// "METHOD path?query" with the path unescaped and unversioned, as the
-    /// Go fake records it.
+    /// fake records it.
     pub seen: Vec<String>,
     /// "METHOD request-uri[ body]" as sent on the wire.
     pub wire: Vec<String>,

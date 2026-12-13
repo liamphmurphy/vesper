@@ -1,8 +1,6 @@
-//! The local/offline model harness (ported from
-//! `server/internal/harness/local.go` and the agent loop of
-//! `server/internal/localmodel`).
+//! The local/offline model harness.
 //!
-//! As in Go, a local turn is a CLI like the vendor harnesses: the runner
+//! A local turn is a CLI like the vendor harnesses: the runner
 //! executes `vesper local-harness` (see `run_cli`), which talks to the
 //! OpenAI-compatible provider and bridges the model's tool calls to Vesper's
 //! MCP endpoint with the run token, and `LocalParser` reads its JSON lines.
@@ -11,7 +9,7 @@
 //! reported as computed at $0.
 //!
 //! Provider configuration (stored providers, secrets, Local Only locks)
-//! stays server-side with `localmodel/service.go`.
+//! stays server-side.
 
 mod cli;
 mod client;

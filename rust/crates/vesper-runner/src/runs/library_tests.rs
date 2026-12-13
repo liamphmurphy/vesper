@@ -1,4 +1,4 @@
-//! Tests of `library.go` (the Go suite has none of its own).
+//! Tests of `library.rs`.
 
 use super::*;
 
@@ -63,11 +63,11 @@ fn checks_a_diagram_source() {
 
 #[test]
 fn only_the_root_is_checked() {
-    // Whatever follows the root isn't read, as in Go.
+    // Whatever follows the root isn't read.
     assert!(is_svg_document(
         br#"<?xml version="1.0"?><!-- c --><svg xmlns="http://www.w3.org/2000/svg"><oops></svg>"#
     ));
-    // An entity before the root that Go's decoder knows is fine.
+    // An entity before the root that the decoder knows is fine.
     assert!(is_svg_document(
         br#"&amp;<svg xmlns="http://www.w3.org/2000/svg"/>"#
     ));

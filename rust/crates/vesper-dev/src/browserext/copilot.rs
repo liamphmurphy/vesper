@@ -1,5 +1,4 @@
-//! Co-Pilot Browser Mode classification and database operations, ported from
-//! `server/internal/browserext/copilot.go`.
+//! Co-Pilot Browser Mode classification and database operations.
 
 use std::net::IpAddr;
 use std::sync::LazyLock;

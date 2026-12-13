@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/chat_audio.sql` the
-//! runs and runner packages call.
+//! Queries on the chat audio tables, called by the runs and runner modules.
 
 use super::models::ChatAudioJob;
 use sqlx::PgExecutor;
@@ -205,7 +204,7 @@ pub struct FinishChatAudioJobParams {
 }
 
 /// `FinishChatAudioJob` (`chat_audio.sql`): the runner stored the finished
-/// file. `None` (Go's `pgx.ErrNoRows`) when the job isn't running anymore.
+/// file. `None` when the job isn't running anymore.
 pub async fn finish_chat_audio_job<'e>(
     db: impl PgExecutor<'e>,
     p: &FinishChatAudioJobParams,

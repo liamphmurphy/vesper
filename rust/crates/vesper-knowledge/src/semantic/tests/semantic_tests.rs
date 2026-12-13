@@ -1,6 +1,7 @@
-//! Port of `TestLocalSemanticIndexSearchPrivacyAndRelated` (`semantic_test.go`).
+//! Tests for local semantic index, search, privacy and related context.
 //!
-//! Go seeds pages with `wiki.Save`; wiki is not ported yet, so pages are seeded through `crate::artifacts` and direct SQL (see `test_support::Fx::page`). The same applies to the sibling test files.
+//! Pages are seeded through `crate::artifacts` and direct SQL (see
+//! `test_support::Fx::page`). The same applies to the sibling test files.
 
 use super::super::test_support::setup;
 use super::super::*;

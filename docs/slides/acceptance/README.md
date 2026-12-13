@@ -1,6 +1,6 @@
 # Acceptance deck: all four outputs (LAZYAGENTS-124)
 
-`run.sh` renders the whole acceptance deck (`../fixtures/acceptance-deck.json`, 18 slides) with the app's own code (`web/lib/slides`) three ways:
+`run.sh` renders the whole acceptance deck (`../fixtures/acceptance-deck.json`, 18 slides) three ways:
 
 - the editor, thumbnail and presentation SVG, drawn by Chromium at 1920 × 1080 with the slide fonts;
 - the PDF export;
@@ -24,7 +24,7 @@ docs/slides/acceptance/run.sh                    # the acceptance deck → evide
 docs/slides/acceptance/run.sh deck.json out/     # any deck, e.g. a v1 one
 ```
 
-It needs node (with `web/` installed and Playwright's Chromium) and docker. It exits 1 on any failed check.
+It needs node (with Playwright's Chromium) and docker. It exits 1 on any failed check.
 
 ## Evidence (LibreOffice 7.4.7.2)
 
@@ -48,7 +48,7 @@ Line breaks, frames, colours, gradients, dashes and groups match.
 
 **Not checked here:**
 - **PowerPoint.** The sandbox has none. Someone opens `evidence/deck.pptx` in PowerPoint and checks that there's no repair prompt and that a title and a shape's text can be edited (ADR §5).
-- **Presentation mode.** It draws the same `SlideSvg` as the editor, so the editor column stands for it. `web/e2e/slides-*.spec.ts` covers presenting.
+- **Presentation mode.** It draws the same `SlideSvg` as the editor, so the editor column stands for it.
 
 ## Found and fixed here
 

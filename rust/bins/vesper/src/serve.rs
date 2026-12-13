@@ -1,4 +1,4 @@
-//! `vesper serve`, ported from `serve` in `server/cmd/vesper/main.go`:
+//! `vesper serve`:
 //! migrate, ensure blob buckets, seed the first workspace, start the realtime
 //! hub and background workers, and serve `vesper-http`'s router.
 //!
@@ -33,7 +33,7 @@ use crate::runner_node_cmd::{
 use crate::wiring;
 use crate::workers::{AppWorkers, WorkerDeps};
 
-/// Go's `hs.Shutdown` budget once a signal arrives.
+/// Shutdown budget once a signal arrives.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long serve waits for its loopback runner to finish its in-flight turns
@@ -377,7 +377,7 @@ pub(crate) async fn serve_router(
     }
 }
 
-/// Binds Go's address forms: ":8000" listens on every interface (IPv6
+/// Binds address forms: ":8000" listens on every interface (IPv6
 /// dual-stack where available, else IPv4), "host:port" on that host.
 pub(crate) async fn bind(addr: &str) -> anyhow::Result<TcpListener> {
     let Some(port) = addr.strip_prefix(':') else {

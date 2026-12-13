@@ -1,9 +1,7 @@
 //! The microVM backend's turn gate.
 //!
-//! Ported from `server/internal/runner/microvm_turngate.go`. The Go methods
-//! belong to the unported `MicroVM` type (`acquireVM`, `runningClient`), so
-//! each takes the run's guest client directly here; finding the client for a
-//! run (`MicroVM.runningClient`) stays with the backend.
+//! Each function takes the run's guest client directly; finding the client for a run
+//! (`MicroVM.runningClient`) stays with the backend.
 
 use std::collections::HashMap;
 use std::io;

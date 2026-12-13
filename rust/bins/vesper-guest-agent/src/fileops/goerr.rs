@@ -1,6 +1,6 @@
-//! Go's error strings. The host shows (and some callers match on) the agent's
-//! error text, which came from Go's `syscall.Errno`, `*os.PathError` and
-//! `os/exec` errors, so the port renders the same strings rather than Rust's
+//! Go-style error strings. The host shows (and some callers match on) the agent's
+//! error text, which follows Go's `syscall.Errno`, `*os.PathError` and
+//! `os/exec` errors, so this renders those strings rather than Rust's
 //! `io::Error` text ("No such file or directory (os error 2)").
 
 use std::fmt;

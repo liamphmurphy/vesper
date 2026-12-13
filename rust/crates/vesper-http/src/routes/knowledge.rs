@@ -1,9 +1,4 @@
 //! Phase 3b Knowledge domain HTTP routes (`vesper-knowledge`).
-//!
-//! Ported from `server/internal/httpapi/{wiki,knowledge,knowledge_assets,knowledge_bases,
-//! knowledge_imports,artifacts,canvases,designs,designs_export,mockups,docs,slides,
-//! slides_export,slide_themes,sheets,sheets_data,memories,memory_insights,semantic,home,
-//! reader_retention,highlights,link_previews}.go`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -277,7 +272,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/knowledge/search", get(search_knowledge))
         .route("/api/v1/knowledge/suggest", get(suggest_knowledge))
         .route("/api/v1/search", get(super::palette_search::search))
-        // Knowledge pages, folders, reviews, capture, templates, network (knowledge.go)
+        // Knowledge pages, folders, reviews, capture, templates, network
         .route(
             "/api/v1/knowledge/pages",
             get(list_knowledge_pages).post(create_knowledge_page),
@@ -311,14 +306,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/pages/from-canvas",
             post(create_page_from_canvas),
         )
-        // Knowledge assets, attachments, headings (knowledge_assets.go)
+        // Knowledge assets, attachments, headings
         .route("/api/v1/knowledge/assets", post(upload_knowledge_asset))
         .route("/api/v1/knowledge/assets/{id}", get(get_knowledge_asset))
         .route(
             "/api/v1/knowledge/attachments/{id}",
             patch(rename_knowledge_attachment).delete(delete_knowledge_attachment),
         )
-        // Knowledge bases (knowledge_bases.go)
+        // Knowledge bases
         .route(
             "/api/v1/knowledge/bases",
             get(list_knowledge_bases).post(create_knowledge_base),
@@ -338,7 +333,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/bases/{id}/rows",
             get(list_knowledge_base_rows),
         )
-        // Knowledge imports (knowledge_imports.go)
+        // Knowledge imports
         .route("/api/v1/knowledge/imports", post(create_knowledge_import))
         .route(
             "/api/v1/knowledge/imports/{id}/undo",
@@ -369,7 +364,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/slides/{canvasId}/assets/{assetId}",
             get(get_slide_asset),
         )
-        // Sheets (sheets.go + sheets_data.go)
+        // Sheets
         .route("/api/v1/sheets", get(list_sheets).post(create_sheet))
         .route(
             "/api/v1/sheets/{id}",
@@ -388,7 +383,7 @@ pub fn router() -> Router<AppState> {
             post(reject_sheet_proposal),
         )
         .route("/api/v1/sheets/{id}/evaluate", post(evaluate_sheet_formula))
-        // Memories (OpenAPI) + Memory insights (memory_insights.go)
+        // Memories (OpenAPI) + Memory insights
         .route(
             "/api/v1/memories",
             get(list_memories)
@@ -402,20 +397,20 @@ pub fn router() -> Router<AppState> {
             "/api/v1/memories/{id}",
             get(get_memory).patch(patch_memory).delete(delete_memory),
         )
-        // Semantic search (semantic.go)
+        // Semantic search
         .route("/api/v1/search/related", get(search_related))
         .route("/api/v1/search/workspace", get(search_workspace))
         .route("/api/v1/search/reindex", post(reindex_search))
         .route("/api/v1/search/status", get(get_search_status))
         .route("/api/v1/search/power-state", post(set_search_power_state))
-        // Home feed (home.go)
+        // Home feed
         .route("/api/v1/home/summary", get(get_home_summary))
         .route(
             "/api/v1/home/cards",
             get(list_home_cards).post(post_home_card),
         )
         .route("/api/v1/home/cards/{id}/dismiss", post(dismiss_home_card))
-        // Reader & Retention (reader_retention.go)
+        // Reader & Retention
         .route(
             "/api/v1/reader/annotations",
             get(list_reader_annotations).post(create_reader_annotation),
@@ -579,14 +574,13 @@ fn parse_csv_param(raw: Option<&String>) -> Vec<String> {
 // 1. Artifacts
 // ---------------------------------------------------------------------------
 
-/// Go `actorDirectory`: names for the people and agents that authored things.
+/// Names for the people and agents that authored things.
 struct ActorDirectory {
     users: HashMap<Uuid, (String, String, Option<String>)>,
     agents: HashMap<Uuid, (String, i32)>,
 }
 
 impl ActorDirectory {
-    /// Go `Server.directory`.
     async fn load(state: &AppState, ws: Uuid) -> Result<Self, ApiError> {
         let users = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
             "SELECT id, name, initials, avatar_color FROM users WHERE workspace_id = $1",
@@ -611,7 +605,6 @@ impl ActorDirectory {
         })
     }
 
-    /// Go `actorDirectory.actor`.
     fn actor(&self, typ: &str, id: Option<Uuid>) -> Value {
         let mut a = json!({ "type": typ, "name": "System" });
         let Some(id) = id else { return a };
@@ -640,7 +633,6 @@ impl ActorDirectory {
     }
 }
 
-/// Go `contentOf`.
 fn artifact_content_json(
     is_markdown: bool,
     content_type: &str,
@@ -700,7 +692,6 @@ async fn list_artifacts(
             Some(res.hits.into_iter().map(|h| h.id).collect())
         }
     };
-    // Go `ListArtifacts`.
     let rows = sqlx::query(
         "SELECT ar.id, ar.type, ar.title, ar.number, ar.summary, ar.author_type, ar.author_id, \
            ar.updated_at, ar.created_at, ar.path, \
@@ -725,7 +716,6 @@ async fn list_artifacts(
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list artifacts", e))?;
-    // Go `CountArtifactsByType`.
     let by_type = sqlx::query_as::<_, (String, i32)>(
         "SELECT type, count(*)::int AS n FROM artifacts \
          WHERE artifact_visible(audience, owner_user_id, $1::uuid) \
@@ -795,7 +785,7 @@ async fn list_artifacts(
     ))
 }
 
-/// Go `Server.getArtifact`: one artifact the viewer may see.
+/// One artifact the viewer may see.
 async fn visible_artifact(
     state: &AppState,
     ws: Uuid,
@@ -821,7 +811,7 @@ async fn visible_artifact(
     })
 }
 
-/// Go `Q.GetArtifactVersion`: one version of an artifact the viewer may see.
+/// One version of an artifact the viewer may see.
 async fn visible_version(
     state: &AppState,
     ws: Uuid,
@@ -850,7 +840,6 @@ async fn visible_version(
     })
 }
 
-/// Go `Server.artifactDetail`.
 async fn artifact_detail(
     state: &AppState,
     ws: Uuid,
@@ -920,7 +909,6 @@ async fn artifact_detail(
         out["suggestions"] = json!(n);
     }
     let cur = visible_version(state, ws, a.id, current).await?;
-    // Go `ListSectionsWithCitations`.
     let sections = sqlx::query(
         "SELECT s.id, s.position, s.level, s.anchor, s.heading, \
            (SELECT count(*) FROM artifact_reads r \
@@ -972,7 +960,6 @@ async fn artifact_detail(
     }
     out["body_md"] = json!(cur.body_md);
 
-    // Go `ListArtifactVersions`.
     let versions = sqlx::query(
         "SELECT id, seq, label, filename, content_type, size_bytes, note, created_by_type, \
            created_by_id, created_at, review_state, reviewed_by_user_id, reviewed_at, review_note, \
@@ -1079,7 +1066,6 @@ async fn artifact_detail(
     out["versions"] = json!(list);
     out["current_version"] = current_version;
 
-    // Go `ListArtifactReaders`.
     let readers = sqlx::query(
         "SELECT ag.id, ag.name, ag.handle, ag.color_index, count(*)::int AS reads, \
            max(r.read_at)::timestamptz AS last_read_at \
@@ -1196,7 +1182,7 @@ fn save_result_json(r: &vesper_knowledge::wiki::SaveResult) -> Value {
     })
 }
 
-/// Go `CreateArtifact`: a `multipart/form-data` form with `type`, `title`,
+/// A `multipart/form-data` form with `type`, `title`,
 /// `summary`, `version_label` and either a `body_md` field or a `file` part.
 async fn create_artifact(
     State(state): State<AppState>,
@@ -1225,13 +1211,12 @@ async fn create_artifact(
         .create(ws, &actor, input)
         .await
         .map_err(ApiError::from)?;
-    // Go re-reads the row: the service's copy predates the new version.
+    // Re-read the row: the service's copy predates the new version.
     let a = visible_artifact(&state, ws, created.id).await?;
     let d = artifact_detail(&state, ws, &a).await?;
     Ok(json_response(StatusCode::CREATED, &d))
 }
 
-/// Go `GetArtifact`.
 async fn get_artifact(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1274,7 +1259,7 @@ async fn patch_artifact(
     Ok(json_response(StatusCode::OK, &d))
 }
 
-/// Go `CreateArtifactVersion`: a `multipart/form-data` form with
+/// A `multipart/form-data` form with
 /// `version_label`, `note` and either a `body_md` field or a `file` part.
 async fn create_artifact_version(
     State(state): State<AppState>,
@@ -1308,7 +1293,7 @@ async fn create_artifact_version(
     Ok(json_response(StatusCode::CREATED, &d))
 }
 
-/// Go `contentResponse.write`: a stored version with an explicit disposition.
+/// A stored version with an explicit disposition.
 /// Files are served as attachments unless they're inert media, so an uploaded
 /// HTML or SVG file can't run script on the app's origin.
 fn content_response(
@@ -1374,7 +1359,6 @@ fn content_response(
     resp
 }
 
-/// Go `GetArtifactContent`.
 async fn get_artifact_version_content(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1455,7 +1439,7 @@ struct ReviewSnapshotReq {
     source_sha256: String,
 }
 
-/// Go `ReviewArtifactVersion`: a person's decision on a mockup's current
+/// A person's decision on a mockup's current
 /// version, through the runs service so waiting runs resume.
 async fn review_artifact_version(
     State(state): State<AppState>,
@@ -1511,7 +1495,7 @@ async fn review_artifact_version(
     Ok(json_response(StatusCode::OK, &d))
 }
 
-/// Go `GetArtifactReviewSnapshot`: the PNG a reviewer saw, scoped like the
+/// The PNG a reviewer saw, scoped like the
 /// version's content.
 async fn get_artifact_version_review_snapshot(
     State(state): State<AppState>,
@@ -1554,7 +1538,7 @@ async fn get_artifact_version_review_snapshot(
 // 2. Canvases
 // ---------------------------------------------------------------------------
 
-/// Go `myDesign`/`myDeck`/`GetMyCanvas`: one of the person's canvases, and
+/// One of the person's canvases, and
 /// only of `kind` when one is given. 404 for anyone else's.
 async fn my_canvas(
     state: &AppState,
@@ -1575,7 +1559,7 @@ async fn my_canvas(
     }
 }
 
-/// Go `myCanvasOut`: what creating a doc, design or deck answers.
+/// What creating a doc, design or deck answers.
 fn created_canvas_json(
     cv: &vesper_db::models::ChatCanvase,
     chat: &vesper_db::models::ChatSession,
@@ -1614,7 +1598,7 @@ async fn get_my_canvas(
     Ok(json_response(StatusCode::OK, &my_canvas_json(&cv)))
 }
 
-/// Go `ownChat`: the chat in the person's workspace, and only if they made it.
+/// The chat in the person's workspace, and only if they made it.
 async fn own_chat_id(
     state: &AppState,
     user: &vesper_db::identity::User,
@@ -1640,7 +1624,7 @@ async fn list_chat_canvases(
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
     let chat_id = own_chat_id(&state, user, chat_id).await?;
-    // Go `ListChatCanvases`: oldest first, each with its current version number.
+    // Oldest first, each with its current version number.
     let rows = sqlx::query(
         "SELECT c.id, c.kind, c.title, c.created_at, c.updated_at, \
          (SELECT max(v.seq) FROM chat_canvas_versions v WHERE v.canvas_id = c.id)::int AS seq \
@@ -1701,7 +1685,7 @@ async fn get_chat_canvas(
     .await
     .map_err(|e| ApiError::internal("get chat canvas", e))?
     .ok_or_else(not_found)?;
-    // Go `LatestChatCanvasVersion`, then `GetChatCanvasVersion` for ?seq=.
+    // The latest canvas version, then the one for ?seq= if given.
     let cur_seq: i32 = sqlx::query_scalar(
         "SELECT seq FROM chat_canvas_versions WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1",
     )
@@ -1720,7 +1704,7 @@ async fn get_chat_canvas(
     .await
     .map_err(|e| ApiError::internal("get canvas version", e))?
     .ok_or_else(not_found)?;
-    // Go `ListChatCanvasVersions`: newest first, without bodies.
+    // Newest first, without bodies.
     let versions: Vec<Value> = sqlx::query(
         "SELECT seq, note, author_type, created_at FROM chat_canvas_versions \
          WHERE canvas_id = $1 ORDER BY seq DESC",
@@ -1756,7 +1740,6 @@ async fn get_chat_canvas(
     ))
 }
 
-/// Go `toCanvasComment`.
 fn canvas_comment_json(r: &vesper_db::models::ChatCanvasComment) -> Value {
     json!({
         "id": r.id,
@@ -1772,7 +1755,7 @@ fn canvas_comment_json(r: &vesper_db::models::ChatCanvasComment) -> Value {
     })
 }
 
-/// Go `ownChat` plus `GetChatCanvas`: the canvas must be on one of the
+/// The canvas must be on one of the
 /// caller's chats.
 async fn own_canvas(
     state: &AppState,
@@ -1804,7 +1787,6 @@ fn canvas_actor(user: &vesper_db::identity::User) -> vesper_knowledge::canvas::A
     }
 }
 
-/// Go `ListChatCanvasComments`.
 async fn list_canvas_comments(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1851,7 +1833,6 @@ struct CreateCanvasCommentReq {
     point: Option<vesper_knowledge::canvas::Point>,
 }
 
-/// Go `CreateChatCanvasComment`.
 async fn create_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1889,7 +1870,6 @@ struct UpdateCanvasCommentReq {
     status: String,
 }
 
-/// Go `UpdateChatCanvasComment`.
 async fn update_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1913,7 +1893,7 @@ async fn update_canvas_comment(
     Ok(json_response(StatusCode::OK, &canvas_comment_json(&r)))
 }
 
-/// Go `DeleteChatCanvasComment`: only a draft can be deleted.
+/// Only a draft can be deleted.
 async fn delete_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1935,7 +1915,6 @@ async fn delete_canvas_comment(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// Go `ApplyChatCanvasComment`.
 async fn apply_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2055,7 +2034,6 @@ async fn create_chat_canvas_version(
 
 async fn list_designs(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
-    // Go `ListUserDesigns`.
     let rows = sqlx::query(
         "SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.seq, v.body, \
          (SELECT count(*) FROM design_proposals p WHERE p.canvas_id = cv.id AND p.status = 'pending')::int AS pending_proposals, \
@@ -2125,8 +2103,7 @@ async fn get_design(
     let user = acting_user(&ext)?;
     let cid = parse_uuid(&canvas_id, "canvasId")?;
     let cv = my_canvas(&state, user, cid, Some("design")).await?;
-    // Go `LatestChatCanvasVersion`, `GetDesignSettings`, `ListDesignProposals`
-    // (pending). Go also publishes a settled persona draft first; not ported here.
+    // (pending). A settled persona draft isn't published first.
     let seq: i32 = sqlx::query_scalar(
         "SELECT seq FROM chat_canvas_versions WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1",
     )
@@ -2169,7 +2146,7 @@ struct RenameCanvasReq {
     title: String,
 }
 
-/// Go `RenameDesign`/`RenameDeck`: renames one of the person's canvases of
+/// Renames one of the person's canvases of
 /// `kind` and returns it as `MyCanvas`.
 async fn rename_my_canvas(
     state: &AppState,
@@ -2433,8 +2410,8 @@ struct HighlightsQuery {
     to: Option<String>,
 }
 
-/// Go `GetHighlights`: the caller's persona reply turns grouped by recorded
-/// routing decisions (Go `HighlightsBuckets`). Never includes message text.
+/// The caller's persona reply turns grouped by recorded
+/// routing decisions. Never includes message text.
 async fn list_highlights(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2523,17 +2500,15 @@ async fn list_highlights(
     ))
 }
 
-/// How long a fetch that found nothing waits before another try (Go
-/// `linkPreviewRetry`).
+/// How long a fetch that found nothing waits before another try.
 const LINK_PREVIEW_RETRY: chrono::Duration = chrono::Duration::hours(24);
 
-/// Go `linkPreviewKey`.
 fn link_preview_key(ws: Uuid, url: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("link-previews/{ws}/{}", hex::encode(Sha256::digest(url)))
 }
 
-/// Go `linkPreview`: the stored preview, fetched the first time.
+/// The stored preview, fetched the first time.
 async fn link_preview(
     state: &AppState,
     ws: Uuid,
@@ -2593,7 +2568,7 @@ async fn link_preview(
     .map_err(db)
 }
 
-/// Go `ListLinkPreviews`: the cards for the recommend fences in one of the
+/// The cards for the recommend fences in one of the
 /// caller's replies. Only URLs in the stored reply are fetched.
 async fn list_message_link_previews(
     State(state): State<AppState>,
@@ -2663,7 +2638,7 @@ async fn list_message_link_previews(
     ))
 }
 
-/// Go `GetLinkPreviewImage`: serves the stored image, so the app never
+/// Serves the stored image, so the app never
 /// contacts the recommended site just by showing the card.
 async fn get_link_preview_image(
     State(state): State<AppState>,
@@ -2900,7 +2875,7 @@ async fn list_knowledge_pages(
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    // Mirrors GET /api/v1/knowledge/pages in server/internal/httpapi/knowledge.go.
+    // Handles GET /api/v1/knowledge/pages.
     let text = |k: &str| q.get(k).cloned().unwrap_or_default();
     let flag = |k: &str| q.get(k).is_some_and(|v| v == "true");
     let int = |k: &str| q.get(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
@@ -2942,7 +2917,7 @@ async fn query_knowledge_pages(
     Ok(json_response(StatusCode::OK, &table))
 }
 
-/// Go `knowledgePageInput`: unknown fields are rejected, as `knowledgeJSON` does.
+/// Unknown fields are rejected, as `knowledgeJSON` does.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct KnowledgePageInput {
@@ -2957,7 +2932,6 @@ struct KnowledgePageInput {
 }
 
 impl KnowledgePageInput {
-    /// Go `knowledgePageInput.save`.
     fn save(&self, mode: &str) -> WikiSave {
         let mut body = self.body_md.clone().unwrap_or_default();
         if !self.template.is_empty() {
@@ -2984,7 +2958,7 @@ impl KnowledgePageInput {
     }
 }
 
-/// Go `Server.knowledgePage`, run where `save` ran so the viewer carries over.
+/// The page detail, run where `save` ran so the viewer carries over.
 async fn page_detail(state: &AppState, ws: Uuid, id: Uuid) -> Result<Response, ApiError> {
     let pool = state.pool.clone();
     let page = kw::run_local(move || async move { kw::knowledge_page(&pool, ws, id).await })
@@ -2993,7 +2967,7 @@ async fn page_detail(state: &AppState, ws: Uuid, id: Uuid) -> Result<Response, A
     Ok(kw::no_store(&page))
 }
 
-/// Go `POST /api/v1/knowledge/pages`: creates a page, returns its detail.
+/// Creates a page, returns its detail.
 async fn create_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3010,7 +2984,7 @@ async fn create_knowledge_page(
     page_detail(&state, ws, saved.note.id).await
 }
 
-/// Go `GET /api/v1/knowledge/pages/{id}`: the page detail.
+/// The page detail.
 async fn get_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3021,7 +2995,7 @@ async fn get_knowledge_page(
     page_detail(&state, user.workspace_id, id).await
 }
 
-/// Go `PUT /api/v1/knowledge/pages/{id}`: updates a page, returns its detail.
+/// Updates a page, returns its detail.
 async fn update_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3041,7 +3015,7 @@ async fn update_knowledge_page(
     page_detail(&state, ws, id).await
 }
 
-/// Go `DELETE /api/v1/knowledge/pages/{id}`: `{"deleted": [id]}`.
+/// `{"deleted": [id]}`.
 async fn delete_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3069,7 +3043,7 @@ struct ResolveReviewReq {
     decisions: Vec<ReviewDecision>,
 }
 
-/// Go `POST /api/v1/knowledge/pages/{id}/reviews/{version}/resolve`: the page detail.
+/// The page detail.
 async fn resolve_knowledge_page_review(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3088,7 +3062,7 @@ async fn resolve_knowledge_page_review(
     page_detail(&state, ws, page_id).await
 }
 
-/// Go `POST /api/v1/knowledge/pages/{id}/restore/{version}`: the page detail.
+/// The page detail.
 async fn restore_knowledge_page_version(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3132,7 +3106,7 @@ struct DailyPageReq {
     template: String,
 }
 
-/// Go `POST /api/v1/knowledge/daily`: the page detail.
+/// The page detail.
 async fn create_daily_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let mut req: DailyPageReq = kw::decode_json(body).await?;
@@ -3147,7 +3121,6 @@ async fn create_daily_page(State(state): State<AppState>, ext: Extensions, body:
     page_detail(&state, ws, page.note.id).await
 }
 
-/// Go `wikiSafeTitle`.
 fn wiki_safe_title(s: &str) -> String {
     let mapped: String = s
         .chars()
@@ -3162,7 +3135,7 @@ fn wiki_safe_title(s: &str) -> String {
     mapped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Go `POST /api/v1/knowledge/capture`: a fleeting note in `Inbox/`.
+/// A fleeting note in `Inbox/`.
 async fn capture_knowledge_note(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3196,7 +3169,7 @@ struct FileCaptureReq {
     merge: Option<Uuid>,
 }
 
-/// Go `POST /api/v1/knowledge/pages/{id}/file`: the filed page's detail.
+/// The filed page's detail.
 async fn file_knowledge_capture(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3222,7 +3195,7 @@ struct FromCanvasReq {
     folder: String,
 }
 
-/// Go `POST /api/v1/knowledge/pages/from-canvas`: the new page's detail.
+/// The new page's detail.
 async fn create_page_from_canvas(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3240,10 +3213,9 @@ async fn create_page_from_canvas(
 
 // Knowledge assets, attachments, headings
 
-/// Go `knowledgeAssetLimit`.
 const KNOWLEDGE_ASSET_LIMIT: usize = 512 << 20;
 
-/// Go's `errors.Is(err, wiki.ErrAttachmentForbidden)` is a 403; the rest is an `AppError`.
+/// A forbidden attachment is a 403; the rest is an `AppError`.
 fn asset_err(e: vesper_knowledge::wiki::assets::AssetError) -> ApiError {
     use vesper_knowledge::wiki::assets::AssetError;
     match e {
@@ -3257,7 +3229,7 @@ fn asset_err(e: vesper_knowledge::wiki::assets::AssetError) -> ApiError {
     }
 }
 
-/// Go `POST /api/v1/knowledge/assets`: the raw body is the file; 201 with its ref.
+/// The raw body is the file; 201 with its ref.
 async fn upload_knowledge_asset(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3322,7 +3294,7 @@ async fn upload_knowledge_asset(
     ))
 }
 
-/// Go `GET /api/v1/knowledge/assets/{id}`: the file, with Go's download-safety headers.
+/// The file, with download-safety headers.
 async fn get_knowledge_asset(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3375,7 +3347,7 @@ struct RenameAttachmentReq {
     filename: String,
 }
 
-/// Go `PATCH /api/v1/knowledge/attachments/{id}`: the renamed attachment DTO.
+/// The renamed attachment DTO.
 async fn rename_knowledge_attachment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3416,7 +3388,7 @@ async fn rename_knowledge_attachment(
     )))
 }
 
-/// Go `DELETE /api/v1/knowledge/attachments/{id}`: `{"deleted": id}`.
+/// `{"deleted": id}`.
 async fn delete_knowledge_attachment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3446,7 +3418,6 @@ async fn list_knowledge_bases(State(state): State<AppState>, ext: Extensions) ->
     Ok(json_response(StatusCode::OK, &json!({ "bases": bases })))
 }
 
-/// Go `knowledgeBasePayload`.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct KnowledgeBasePayload {
@@ -3459,7 +3430,7 @@ struct KnowledgeBasePayload {
 }
 
 impl KnowledgeBasePayload {
-    /// Go `knowledgeBasePayload.toInput`: `raw` wins over `spec`.
+    /// `raw` wins over `spec`.
     fn into_input(self) -> Result<BaseInput, ApiError> {
         let spec = if !self.raw.trim().is_empty() {
             vesper_knowledge::wiki::parse_base_spec(&self.raw).map_err(ApiError::from)?
@@ -3476,7 +3447,7 @@ impl KnowledgeBasePayload {
     }
 }
 
-/// Go `POST /api/v1/knowledge/bases`: the base (200).
+/// The base (200).
 async fn create_knowledge_base(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3500,7 +3471,7 @@ struct QueryBaseReq {
     raw: String,
 }
 
-/// Go `POST /api/v1/knowledge/bases/query`: `spec` object or `raw` text.
+/// `spec` object or `raw` text.
 async fn query_knowledge_base(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3530,7 +3501,7 @@ struct PatchBaseCellsReq {
     updates: Vec<BasePropertyUpdate>,
 }
 
-/// Go `PATCH /api/v1/knowledge/bases/cells`: `{"updated": n}`.
+/// `{"updated": n}`.
 async fn patch_knowledge_base_cells(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3581,7 +3552,7 @@ async fn update_knowledge_base(
     Ok(kw::no_store(&updated))
 }
 
-/// Go `DELETE /api/v1/knowledge/bases/{id}`: `{"deleted": true, "id": id}`.
+/// `{"deleted": true, "id": id}`.
 async fn delete_knowledge_base(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3596,7 +3567,7 @@ async fn delete_knowledge_base(
     Ok(kw::no_store(&json!({ "deleted": true, "id": base_id })))
 }
 
-/// Go `GET /api/v1/knowledge/bases/{id}/rows`: the base evaluated, with its identity.
+/// The base evaluated, with its identity.
 async fn list_knowledge_base_rows(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3657,7 +3628,7 @@ async fn create_knowledge_import(
         )
         .await
         .map_err(ApiError::from)?;
-    // Go `knowledgeJob`, 202 Accepted.
+    // The job, 202 Accepted.
     Ok(kw::cached(
         StatusCode::ACCEPTED,
         &kw::knowledge_job(&job),
@@ -3676,7 +3647,7 @@ async fn undo_knowledge_import(
     wiki.undo_vault(user.workspace_id, user.id, job_id)
         .await
         .map_err(ApiError::from)?;
-    // Go answers with the job as it is now.
+    // Answers with the job as it is now.
     let job = kw::get_import(&state.pool, job_id, user.workspace_id, user.id)
         .await?
         .ok_or(vesper_core::error::AppError::NotFound)?;
@@ -3699,7 +3670,7 @@ async fn list_wiki_adrs(State(state): State<AppState>, ext: Extensions) -> Handl
     Ok(json_response(StatusCode::OK, &json!({ "adrs": adrs_json })))
 }
 
-/// Go `GetWikiPage`: the page at a path (or alias), 404 when there is none.
+/// The page at a path (or alias), 404 when there is none.
 async fn get_wiki_page_by_path(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3729,7 +3700,7 @@ async fn list_wiki_pages(
     list_knowledge_pages(State(state), ext, q).await
 }
 
-/// Go `CreateWikiPage`/`SaveWikiPage` bodies (the generated API's, which
+/// Create/save wiki page bodies (the generated API's, which
 /// also carry `tags` and `aliases`).
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -3745,8 +3716,8 @@ struct WikiPageBody {
     note: Option<String>,
 }
 
-/// Go `CreateWikiPage`: 201. A blank body starts with the page's title (a
-/// new page from a ghost link).
+/// Responds 201. A blank body starts with the page's title (a new page from a
+/// ghost link).
 async fn create_wiki_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: WikiPageBody = decode_json(body, MAX_JSON_BODY).await?;
@@ -3785,7 +3756,7 @@ async fn create_wiki_page(State(state): State<AppState>, ext: Extensions, body: 
     Ok(json_response(StatusCode::CREATED, &page))
 }
 
-/// Go `SaveWikiPage`: updates by id, 200.
+/// Updates by id, 200.
 async fn update_wiki_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3820,7 +3791,7 @@ async fn update_wiki_page(
     page_detail(&state, ws, id).await
 }
 
-/// Go `FindPatterns`: `q`, `topic`, repeated `tag`, `limit` (0 lets the
+/// `q`, `topic`, repeated `tag`, `limit` (0 lets the
 /// service pick its default).
 async fn list_wiki_patterns(
     State(state): State<AppState>,
@@ -3881,7 +3852,7 @@ async fn list_wiki_suggestions(State(state): State<AppState>, ext: Extensions) -
     ))
 }
 
-/// Go `DecideWikiSuggestion`: only `accept` or `reject`; 204 on success.
+/// Only `accept` or `reject`; 204 on success.
 async fn decide_wiki_suggestion(
     State(state): State<AppState>,
     ext: Extensions,
@@ -3908,7 +3879,7 @@ async fn decide_wiki_suggestion(
 // 7. Slides & Slide Themes
 // ---------------------------------------------------------------------------
 
-/// Go `deckCover`: the deck cut down to its first shown slide and the images
+/// The deck cut down to its first shown slide and the images
 /// that slide uses, with the deck's slide count.
 fn deck_cover(body: &str) -> (String, usize) {
     let Ok(mut d) = vesper_knowledge::deck::parse(body) else {
@@ -3938,7 +3909,6 @@ fn deck_cover(body: &str) -> (String, usize) {
 
 async fn list_slides(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
-    // Go `ListUserDecks`.
     let rows = sqlx::query(
         "SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.body \
          FROM chat_canvases cv \
@@ -4020,7 +3990,7 @@ async fn delete_slides(
     let user = acting_user(&ext)?;
     let cid = parse_uuid(&canvas_id, "canvasId")?;
     let cv = my_canvas(&state, user, cid, Some("deck")).await?;
-    // Go `DeleteDeck`: the deck's chat exists only for it.
+    // The deck's chat exists only for it.
     state
         .runs
         .delete_chat(user.workspace_id, user.id, cv.chat_id)

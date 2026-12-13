@@ -1,12 +1,11 @@
-//! Port of `server/internal/runs/learning.go`: Guided Learning. A person
+//! Guided Learning. A person
 //! gives a topic, one run drafts an outline for them to approve, then Vesper
 //! runs research, authoring and an independent review per unit. Vesper does
 //! the coordinating, as for deep research, so limits hold and a build can
 //! always be stopped.
 //!
-//! The Go structs carry `jsonschema` descriptions for the MCP tool schemas
-//! the agent sees; those belong to the tool surface (not ported with this
-//! file), so only their wire shape (`serde`) is kept here.
+//! The `jsonschema` descriptions for the MCP tool schemas the agent sees
+//! belong to the tool surface, so only the wire shape (`serde`) is kept here.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;

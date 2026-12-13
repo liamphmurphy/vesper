@@ -1,13 +1,12 @@
-//! The sqlc queries chatmodels uses: secret metadata from
-//! `server/internal/store/queries/credentials.sql` and the plan-login model
-//! listing queue from `model_listings.sql`. Each takes any Postgres executor;
+//! The queries chatmodels uses: secret metadata and the plan-login model
+//! listing queue. Each takes any Postgres executor;
 //! sqlc's `:one` "no rows" is `Ok(None)` here.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `harness_model_listings` row (Go's `store.HarnessModelListing`).
+/// A `harness_model_listings` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct HarnessModelListing {
     pub workspace_id: Uuid,

@@ -1,4 +1,4 @@
-//! Port of `server/internal/deck/paint.go`: a fill is a colour (a JSON string,
+//! A fill is a colour (a JSON string,
 //! as in v1 decks) or a two-stop linear gradient (a JSON object).
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

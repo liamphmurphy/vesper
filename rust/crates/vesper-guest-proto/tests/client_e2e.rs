@@ -1,5 +1,5 @@
 //! The client against a tiny in-process guest over tokio duplex pipes, shaped
-//! like `server/cmd/vesper-guest-agent`'s handleConn: one request frame, one
+//! like the guest agent's connection handler: one request frame, one
 //! response frame, then the op's stream.
 
 // Test helpers outside #[test] fns (fake guest, fixtures) assert by panicking too;
@@ -151,7 +151,7 @@ async fn unary_calls_use_one_connection_each() {
     let err = c.stat("/missing").await.unwrap_err();
     assert_eq!(err.to_string(), "stat /missing: no such file or directory");
 
-    // Empty batches never dial, like Go.
+    // Empty batches never dial.
     c.write_files(Vec::new()).await.unwrap();
     c.unlink_paths(Vec::new(), true).await.unwrap();
 

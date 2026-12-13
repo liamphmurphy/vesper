@@ -1,7 +1,6 @@
 //! Active usage checks through each harness CLI's control protocol: Claude's
 //! `get_usage` control request, Codex app-server's `account/rateLimits/read`
-//! and `agy -p /usage`. None sends a prompt or spends tokens. Ported from
-//! `server/internal/usage/probe.go`.
+//! and `agy -p /usage`. None sends a prompt or spends tokens.
 
 use std::ffi::{OsStr, OsString};
 use std::process::Stdio;
@@ -21,18 +20,18 @@ use super::parse::{
 /// Bounds one CLI check.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// The longest line read from a CLI, as Go's `bufio.Scanner` buffer there.
+/// The longest line read from a CLI.
 const MAX_LINE: usize = 4 << 20;
 
 /// Why a check gave no reading.
 #[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
-    /// The CLI has no plan login to read limits for (Go `ErrSignedOut`).
+    /// The CLI has no plan login to read limits for.
     /// Carries what the CLI did say, e.g. Claude's plan name, for the
     /// signed-out reading the service saves.
     #[error("harness CLI is not signed in to a plan")]
     SignedOut(Box<Snapshot>),
-    /// The CLI predates the request (Go `ErrOutdated`).
+    /// The CLI predates the request.
     #[error("harness CLI is too old to report usage")]
     Outdated,
     /// Anything else: the check failed and is retried later.
@@ -162,7 +161,7 @@ async fn probe_with_env(
             None => converse(harness, tokio::io::sink(), stdout).await,
         }
     };
-    // Go's context deadline kills the CLI, whose closed stdout ends the
+    // The deadline kills the CLI, whose closed stdout ends the
     // conversation; the result is the same "ended" error.
     let result = tokio::time::timeout(PROBE_TIMEOUT, talk)
         .await
@@ -200,7 +199,7 @@ fn probe_env(base: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsStr
     out
 }
 
-/// Newline-delimited reads that behave like Go's `bufio.Scanner` with a 4 MiB
+/// Newline-delimited reads with a 4 MiB
 /// buffer: a trailing `\r` is dropped, and a longer line ends the stream.
 struct Lines<R> {
     r: BufReader<R>,
@@ -243,7 +242,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     }
 }
 
-/// Writes one JSON value and a newline, as Go's `json.Encoder` does.
+/// Writes one JSON value and a newline.
 async fn send<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> Result<(), ProbeError> {
     let mut line = serde_json::to_vec(v).map_err(|e| ProbeError::failed(e.to_string()))?;
     line.push(b'\n');

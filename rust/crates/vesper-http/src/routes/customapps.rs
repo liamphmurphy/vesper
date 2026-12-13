@@ -1,6 +1,4 @@
 //! Phase 3b Custom Apps, DB Studio, and HTTP Client routes (`vesper-customapps` + `vesper-core::httpclient`).
-//!
-//! Ported from `server/internal/httpapi/{custom_apps,custom_apps_ws,db_studio,http_client}.go`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -2687,7 +2685,7 @@ async fn db_studio_delete_query(
 }
 
 // ---------------------------------------------------------------------------
-// HTTP Client handlers (Go `http_client.go`; logic in `httpclient.rs`)
+// HTTP Client handlers
 // ---------------------------------------------------------------------------
 
 fn http_service(state: &AppState) -> HttpClientService {
@@ -2698,7 +2696,7 @@ fn http_id(raw: &str, name: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw.trim()).map_err(|_| AppError::invalid(name, "must be a UUID").into())
 }
 
-/// Go `httpClientJSON`: the whole body, capped, required and valid JSON.
+/// The whole body, capped, required and valid JSON.
 async fn http_json<T: serde::de::DeserializeOwned>(
     body: Body,
     max_bytes: usize,
@@ -2928,7 +2926,7 @@ async fn http_delete_request(
     Ok(no_store_no_content())
 }
 
-/// Go `strconv.Atoi(r.URL.Query().Get("limit"))`, ignoring errors.
+/// The `limit` query value, ignoring parse errors.
 fn http_limit(q: &HashMap<String, String>) -> i64 {
     q.get("limit")
         .and_then(|s| s.parse::<i64>().ok())
@@ -2977,7 +2975,7 @@ async fn http_run_saved_request(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let id = http_id(&id, "id")?;
-    // Go reads the options only when the request has a body.
+    // The options are read only when the request has a body.
     let bytes = axum::body::to_bytes(body, (4 << 20) + 1)
         .await
         .map_err(|_| AppError::invalid("body", "request body too large"))?;

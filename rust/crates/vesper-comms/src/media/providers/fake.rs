@@ -1,5 +1,4 @@
 //! Deterministic, offline fake media providers for tests.
-//! Ported from `server/internal/media/providers/fake/fake.go`.
 
 use std::f64::consts::PI;
 use std::sync::{Arc, Mutex};

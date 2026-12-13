@@ -1,4 +1,4 @@
-//! Layer 3 Agent API (`server/internal/agentapi`): Streamable HTTP MCP
+//! Layer 3 Agent API: Streamable HTTP MCP
 //! (`/mcp`) and REST Agent API (`/api/v1/agent/*`), tool profiles, Code Mode,
 //! and Phase 0/1 persona tools.
 //!
@@ -151,7 +151,7 @@ impl ToolRegistry {
 
 /// Shared dependencies injected into MCP and Agent REST handlers.
 ///
-/// Mirrors Go's `agentapi.Deps`, with compile-time [`ApplicationServices`]
+/// Holds compile-time [`ApplicationServices`]
 /// shared with `vesper-http`'s `AppState`.
 #[derive(Clone)]
 pub struct Deps {

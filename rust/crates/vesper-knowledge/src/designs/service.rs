@@ -1,4 +1,4 @@
-//! Port of `server/internal/designs/designs.go`.
+//! The Designs app service: designs, their chats, versions and settings.
 
 use std::sync::Arc;
 
@@ -68,7 +68,7 @@ pub struct Service {
     pub bucket: String,
 }
 
-/// A design's switches (Go `GetDesignSettingsRow`).
+/// A design's switches.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Settings {
     pub canvas_id: Uuid,
@@ -76,7 +76,7 @@ pub struct Settings {
     pub persona_paused: bool,
 }
 
-/// Collapses whitespace and checks the length (Go `CleanTitle`).
+/// Collapses whitespace and checks the length.
 pub fn clean_title(title: &str) -> Result<String, AppError> {
     let mut title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -204,8 +204,7 @@ RETURNING {SPACE_COLUMNS}"
         Ok((cv, chat))
     }
 
-    /// Starts a design from a starter ([`design::STARTERS`]; "" is blank). The
-    /// last argument of Go's `Create` (the theme) is unused and dropped.
+    /// Starts a design from a starter ([`design::STARTERS`]; "" is blank).
     pub async fn create(
         &self,
         ws: Uuid,
@@ -381,7 +380,7 @@ RETURNING {SPACE_COLUMNS}"
 
 // ---- proposals ----
 
-/// A turn's work in progress (`drafts.go`).
+/// A turn's work in progress (see `drafts.rs`).
 pub const STATUS_DRAFT: &str = "draft";
 /// A proposal state (ADR §3.7).
 pub const STATUS_PENDING: &str = "pending";

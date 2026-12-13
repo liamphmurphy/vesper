@@ -1,4 +1,4 @@
-//! Tests of `workflow_graph.go` (Go `workflow_graph_test.go`).
+//! Tests of `workflow_graph.rs`.
 
 use std::collections::HashMap;
 
@@ -452,7 +452,7 @@ fn render_workflow_template_fills_vars() {
 
 #[test]
 fn parse_workflow_graph_reads_stored_json() {
-    // Go's nil slices (`null`) read as empty.
+    // A `null` slice reads as empty.
     let g = parse_workflow_graph(&serde_json::json!({"nodes": null, "edges": null})).unwrap();
     assert!(g.nodes.is_empty() && g.edges.is_empty());
     let err = parse_workflow_graph(&serde_json::json!("nope")).unwrap_err();
@@ -461,7 +461,7 @@ fn parse_workflow_graph_reads_stored_json() {
     let g = checked_workflow();
     let raw = serde_json::to_value(&g).unwrap();
     assert_eq!(parse_workflow_graph(&raw).unwrap(), g);
-    // Zero values stay out of the stored JSON, as Go's omitempty has it.
+    // Zero values stay out of the stored JSON.
     assert_eq!(
         serde_json::to_value(new_workflow_graph()).unwrap(),
         serde_json::json!({"nodes": [{"id": "trigger", "type": "trigger", "title": "Chat message", "x": 40.0, "y": 200.0, "config": {}}], "edges": []})

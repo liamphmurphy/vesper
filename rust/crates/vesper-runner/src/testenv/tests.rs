@@ -1,4 +1,4 @@
-//! Ports of `server/internal/testenv/testenv_test.go`.
+//! Tests of test-environment inference and validation.
 
 use std::collections::HashMap;
 
@@ -115,7 +115,7 @@ fn infer_prefers_ci_over_compose() {
     assert_eq!(r.services[0].name, "mysql");
 }
 
-// A document whose structure doesn't fit Go's struct contributes nothing.
+// A document whose structure doesn't fit the typed struct contributes nothing.
 #[test]
 fn infer_ignores_documents_of_another_shape() {
     let r = infer(&files(&[

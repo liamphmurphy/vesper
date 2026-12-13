@@ -1,5 +1,4 @@
-//! Answering the API's queued plan-login model listings. Port of
-//! `server/internal/runner/model_listings.go`.
+//! Answering the API's queued plan-login model listings.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

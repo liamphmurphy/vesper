@@ -1,10 +1,9 @@
 //! Readings of a harness's plan allowance, parsed from what each CLI reports.
-//! Ported from `server/internal/usage/usage.go`.
 //!
-//! Go's `encoding/json` leaves a field at its zero value when the JSON says
-//! `null`; serde rejects `null` for a non-`Option` field. Fields that Go
-//! decodes into plain strings, numbers or bools therefore go through
-//! [`nullable`] so a `null` reads the same as in Go.
+//! A JSON `null` should leave a field at its zero value, but serde rejects
+//! `null` for a non-`Option` field. Fields that decode into plain strings,
+//! numbers or bools therefore go through [`nullable`] so a `null` reads as
+//! the default.
 
 use std::collections::HashMap;
 
@@ -58,7 +57,7 @@ pub struct Snapshot {
 }
 
 impl Default for Snapshot {
-    /// Go's zero `Snapshot`: the zero time is 0001-01-01 UTC, not the epoch.
+    /// The zero `Snapshot`: the zero time is 0001-01-01 UTC, not the epoch.
     fn default() -> Self {
         Self::empty("", go_zero_time())
     }
@@ -77,7 +76,7 @@ impl Snapshot {
     }
 }
 
-/// Go's zero `time.Time`.
+/// The zero time (0001-01-01 UTC).
 fn go_zero_time() -> DateTime<Utc> {
     chrono::NaiveDate::from_ymd_opt(1, 1, 1)
         .and_then(|d| d.and_hms_opt(0, 0, 0))
@@ -85,7 +84,7 @@ fn go_zero_time() -> DateTime<Utc> {
         .unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
-/// Decodes `null` as the type's default, as Go does for non-pointer fields.
+/// Decodes `null` as the type's default for non-pointer fields.
 pub(super) fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -95,7 +94,7 @@ where
 }
 
 /// Keeps a present `null` as `Some(Value::Null)`, so "absent" and "null" stay
-/// apart as with Go's `json.RawMessage` (whose length is 0 only when absent).
+/// apart.
 fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
@@ -129,7 +128,7 @@ fn time_value(raw: Option<&Value>) -> Option<DateTime<Utc>> {
             if let Ok(t) = DateTime::parse_from_rfc3339(s) {
                 return Some(t.with_timezone(&Utc));
             }
-            // Go round-trips a numeric string through JSON, which rejects
+            // A numeric string round-trips through JSON, which rejects
             // NaN and infinities.
             s.parse::<f64>().ok().filter(|n| n.is_finite())?
         }
@@ -140,7 +139,7 @@ fn time_value(raw: Option<&Value>) -> Option<DateTime<Utc>> {
         return None;
     }
     let secs = if n > 1e12 { n / 1000.0 } else { n };
-    // Go's int64(n) truncates toward zero, as `as` does.
+    // Truncates toward zero, as `as` does.
     DateTime::from_timestamp(secs as i64, 0)
 }
 
@@ -286,7 +285,7 @@ pub fn parse_codex_rate_limits(result: &Value, now: DateTime<Utc>) -> Snapshot {
     struct Resp {
         #[serde(default)]
         rate_limits: Option<CodexLimits>,
-        // A `null` entry is a zero `limits` in Go, not a decode error.
+        // A `null` entry is a zero `limits`, not a decode error.
         #[serde(default, deserialize_with = "nullable")]
         rate_limits_by_limit_id: HashMap<String, Option<CodexLimits>>,
     }
@@ -463,7 +462,7 @@ fn agy_window_id(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// Unicode case-insensitive equality, close to Go's `strings.EqualFold`.
+/// Unicode case-insensitive equality, close to simple case folding.
 fn equal_fold(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -472,7 +471,7 @@ fn equal_fold(a: &str, b: &str) -> bool {
 /// accepting a `command_result` line, a `result` line, or the inner
 /// `command.data` object.
 pub fn parse_antigravity_usage(raw: &Value, now: DateTime<Utc>) -> Snapshot {
-    // `event` and `name` are unused but typed as in Go, so a malformed value
+    // `event` and `name` are unused but typed, so a malformed value
     // fails the envelope the same way.
     #[derive(Deserialize)]
     struct CommandPayload {
@@ -533,7 +532,7 @@ pub fn parse_antigravity_usage(raw: &Value, now: DateTime<Utc>) -> Snapshot {
             _ => {}
         }
     }
-    // A JSON `null` decodes into Go's zero struct without error.
+    // A JSON `null` decodes into the zero struct without error.
     let quota = if data.is_null() {
         Ok(Quota {
             plan_name: String::new(),
@@ -590,7 +589,7 @@ pub fn parse_antigravity_usage(raw: &Value, now: DateTime<Utc>) -> Snapshot {
         ])
         .to_owned();
         let mut id = agy_window_id(first_text(&[&e.id, &label]), fallback_id);
-        // As in Go, the counter is bumped under the suffixed id, so a third
+        // The counter is bumped under the suffixed id, so a third
         // duplicate gets the same suffix as the second.
         if let Some(&n) = seen_id.get(&id).filter(|n| **n > 0) {
             id = format!("{id}_{}", n + 1);
@@ -944,7 +943,7 @@ mod tests {
             used_percent: 12.0,
             resets_at: None,
         };
-        // resets_at is omitted when unknown, as Go's `omitempty` on a pointer.
+        // resets_at is omitted when unknown.
         assert_eq!(
             serde_json::to_value(&w).unwrap(),
             json!({"id":"five_hour","kind":"session","label":"Session","used_percent":12.0})

@@ -628,7 +628,7 @@ fn host_only_env_keeps_logins_and_git_credentials_out_of_the_vm() {
     assert_eq!(path_join("/workspace", "a/../b"), "/workspace/b");
 }
 
-// ---- spare VMs and warm-VM pausing (microvm_spare_test.go) ----
+// ---- spare VMs and warm-VM pausing ----
 
 fn spare_cfg(driver: Arc<MemDriver>, dir: &Path) -> MicroVmConfig {
     MicroVmConfig {

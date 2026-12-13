@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The image every managed run's turns execute in (docs/dev/plan.md §6.5): git, gh,
+# The image every managed run's turns execute in: git, gh,
 # common toolchains and both harness CLIs. Projects can extend it.
 # Nix lets a turn install any tool it needs without root (nix profile
 # install nixpkgs#protobuf).

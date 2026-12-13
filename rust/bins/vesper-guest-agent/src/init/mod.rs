@@ -1,7 +1,7 @@
-//! PID 1 duties (init_linux.go / init_other.go): the boot-time mounts and
+//! PID 1 duties: the boot-time mounts and
 //! overlay pivot, cgroup v2 limits and OOM detection for execs, the orphan
-//! reaper, process-group signals, and power-off. Off Linux they are the
-//! no-ops of init_other.go so the agent's RPCs still run (and test) on any
+//! reaper, process-group signals, and power-off. Off Linux they are
+//! no-ops so the agent's RPCs still run (and test) on any
 //! Unix host with `--listen-unix`.
 
 use std::sync::{Mutex, MutexGuard};
@@ -27,8 +27,8 @@ static SPAWN_GATE: Mutex<()> = Mutex::new(());
 /// and by the orphan reaper while it decides whether to reap a PID. As PID 1
 /// every child's parent is 1, so without the gate the reaper could see a
 /// child that exited before it was tracked and steal its exit status from
-/// the task waiting on it (Go held the tracker's own lock for the same
-/// reason).
+/// the task waiting on it (holding the tracker's own lock would do the same
+/// job).
 pub fn spawn_gate() -> MutexGuard<'static, ()> {
     // The guarded value is (), so a poisoned lock carries no broken state.
     SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner())

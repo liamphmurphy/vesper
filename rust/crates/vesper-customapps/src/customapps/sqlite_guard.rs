@@ -1,5 +1,4 @@
-//! Hardened SQLite connection authorizers and opener, ported from
-//! `server/internal/customapps/sqlite_guard.go`.
+//! Hardened SQLite connection authorizers and opener.
 //!
 //! Every connection opened via [`open_hardened_sqlite`] applies safe startup
 //! PRAGMAs, sets `SQLITE_LIMIT_ATTACHED = 0`, and then installs a
@@ -14,10 +13,10 @@ use std::path::Path;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags};
 
-/// Maximum size of a Custom App SQLite database blob (100 MiB, Go `MaxSQLiteBytes`).
+/// Maximum size of a Custom App SQLite database blob (100 MiB).
 pub const MAX_SQLITE_BYTES: usize = 100 << 20;
 
-/// Options for [`open_hardened_sqlite`] (Go `HardenedSQLiteOptions`).
+/// Options for [`open_hardened_sqlite`].
 #[derive(Debug, Clone, Default)]
 pub struct HardenedSqliteOptions {
     pub read_only: bool,

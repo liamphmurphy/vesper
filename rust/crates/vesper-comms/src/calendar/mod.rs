@@ -1,10 +1,7 @@
-//! Port of `server/internal/calendar`.
-//!
 //! Calendar sources (EventKit and CalDAV), events, reminders, approval-gated
 //! proposals, Focus state, saved places, free-slot discovery, CalDAV sync,
 //! EventKit batch ingestion, and the two-way Apple writeback outbox.
 //!
-//! Differences from the Go package:
 //! - `Service` takes a [`vesper_db::secrets::Service`] (whose `SecretBox` seals
 //!   CalDAV passwords) instead of a bare `secrets.Box`.
 //! - [`validate_caldav_url`] is async (its DNS check uses tokio).
@@ -13,8 +10,7 @@
 //!   attendees) and [`Source`] (`has_password`) are projections. JSON wire
 //!   shaping for the HTTP layer belongs to that layer.
 //! - `Service` implements the `recordings` stand-in
-//!   [`ReminderSyncer`](crate::recordings::ReminderSyncer), which the Go
-//!   `recordings` package used directly.
+//!   [`ReminderSyncer`](crate::recordings::ReminderSyncer) used by `recordings`.
 
 pub mod caldav;
 pub mod events;

@@ -1,5 +1,5 @@
-//! Serves a guard over HTTP/1.1 (Go's `http.Server` with the guard as its
-//! handler). Shared by the per-turn Unix socket and the tests, so both see
+//! Serves a guard over HTTP/1.1 with the guard as the
+//! handler. Shared by the per-turn Unix socket and the tests, so both see
 //! the same request parsing.
 
 use std::convert::Infallible;

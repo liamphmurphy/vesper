@@ -1,6 +1,5 @@
 //! Provider-agnostic traits and request/response types for image, music, video,
 //! and speech generation backends.
-//! Ported from `server/internal/media/provider.go`.
 
 use std::fmt;
 use std::sync::Arc;

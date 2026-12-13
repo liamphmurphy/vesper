@@ -102,10 +102,8 @@ pub fn epic_branch(project_key: &str, epic_id: &str) -> String {
     format!("epic/{}-{id}", project_key.to_lowercase())
 }
 
-/// The fully merged definition a run snapshots (§6.4).
+/// The fully merged definition a run snapshots.
 ///
-/// Go keeps an unexported copy of every harness's options "for
-/// re-resolution" that nothing reads; it isn't serialized, so it's dropped.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Resolved {
     #[serde(
@@ -206,7 +204,7 @@ fn min_duration(a: &str, b: &str) -> String {
     if b.is_empty() {
         return a.to_string();
     }
-    // Go ignores parse errors here (normalized inputs parse); 0 stands in.
+    // Parse errors are ignored here (normalized inputs parse); 0 stands in.
     let da = go_parse_duration(a).unwrap_or(0);
     let db = go_parse_duration(b).unwrap_or(0);
     if db < da {
@@ -223,7 +221,7 @@ fn min_positive(a: i64, b: i64) -> i64 {
     if b == 0 || a < b { a } else { b }
 }
 
-/// Merges a project override over an agent spec (docs/dev/plan.md §6.1):
+/// Merges a project override over an agent spec:
 ///   - scalars replace (harness, model);
 ///   - instructions_append and mcp_servers_add append;
 ///   - scopes merge key by key and can only tighten; wildcard denials apply
@@ -360,7 +358,7 @@ impl Resolved {
         mode_for(&m, scope).0
     }
 
-    /// A harness option's value, or "" when unset (Go's map zero value).
+    /// A harness option's value, or "" when unset.
     pub fn option(&self, key: &str) -> &str {
         self.harness_options.get(key).map_or("", String::as_str)
     }

@@ -1,7 +1,4 @@
-//! Tests for `workflow_images.rs` (Go `workflow_images_test.go`, at the
-//! runner's boundary: Go's tests drive whole workflows through the API's
-//! engine, which isn't in this crate). The step's agent run is a running
-//! run made a workflow step's.
+//! Tests for `workflow_images.rs`. The step's agent run is a running run made a workflow step's.
 
 use std::sync::Arc;
 
@@ -117,8 +114,7 @@ async fn a_step_gets_the_images_of_earlier_steps() {
     e.finish().await;
 }
 
-// Go TestWorkflowImagePipeline and TestWorkflowImageStepWithoutAnImageFails,
-// from the step's end: what it left in its outbox is stored against it, and
+// From the step's end: what it left in its outbox is stored against it, and
 // a step that left nothing fails, saying a refusal is one.
 #[tokio::test]
 async fn an_image_steps_outbox_is_stored_against_it() {
@@ -249,9 +245,8 @@ async fn gemini_step(
     (Arc::new(r), c, turn, step)
 }
 
-// Go TestWorkflowImageStepOnGeminiAPI: the step's image is made in-process
-// from its prompt and the earlier steps' images, stored against it, and the
-// turn ends cleanly.
+// The step's image is made in-process from its prompt and the earlier steps' images, stored against
+// it, and the turn ends cleanly.
 #[tokio::test]
 async fn a_gemini_step_makes_its_image_in_process() {
     let Some(e) = setup().await else { return };

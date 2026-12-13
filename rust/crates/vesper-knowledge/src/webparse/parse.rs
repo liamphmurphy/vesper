@@ -1,5 +1,5 @@
 //! SSRF-safe fetch and structured parsing for JSON, RSS/Atom feeds, CSV, HTML,
-//! and plain text, ported from `server/internal/webparse/parse.go`.
+//! and plain text.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -172,8 +172,7 @@ pub async fn fetch_and_parse(opts: &FetchOptions) -> Result<ParseResult, WebPars
 
     let resp = client.execute(req).await.map_err(map_http_err)?;
 
-    // When https_only_redirects stopped a downgrade redirect, surface it as Blocked
-    // matching Go's CheckRedirect error.
+    // When https_only_redirects stopped a downgrade redirect, surface it as Blocked.
     if !opts.allow_insecure
         && resp.status().is_redirection()
         && let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())

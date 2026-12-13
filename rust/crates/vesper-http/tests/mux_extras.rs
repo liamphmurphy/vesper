@@ -1,4 +1,4 @@
-//! DB-backed HTTP tests for the routes Go registers on the mux outside OpenAPI
+//! DB-backed HTTP tests for the routes registered on the mux outside OpenAPI
 //! (`routes/mux_extras.rs`): dock chats, automations, doctor, Mission Control
 //! and the message speech stream.
 

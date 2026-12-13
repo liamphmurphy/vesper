@@ -1,8 +1,8 @@
-//! Port of `server/internal/artifacts/mockup.go`.
+//! Mockup SVG validation: checks a mockup is well-formed SVG within the
+//! supported profile.
 //!
-//! XML is read with the in-crate [`super::xmltok`] decoder, which mirrors the
-//! parts of Go's `encoding/xml` these checks depend on. Syntax-error message
-//! text after "isn't well-formed SVG:" therefore differs from Go's.
+//! XML is read with the in-crate [`super::xmltok`] decoder, so syntax-error
+//! message text after "isn't well-formed SVG:" comes from that decoder.
 
 use std::sync::LazyLock;
 

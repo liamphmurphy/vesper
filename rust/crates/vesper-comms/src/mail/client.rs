@@ -1,6 +1,5 @@
 //! Multi-account CRUD, local folder/message cache sync, sender screener,
 //! newsletter digest and RFC 8058 unsubscribe.
-//! Ported from `server/internal/mail/client.go`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -840,7 +839,7 @@ pub struct CachedMessageInput {
     pub cc_addrs: Vec<String>,
     pub subject: String,
     pub snippet: String,
-    /// `None` is Go's zero time.
+    /// `None` is the zero time.
     pub date_utc: Option<DateTime<Utc>>,
     pub seen: bool,
     pub flagged: bool,
@@ -853,7 +852,7 @@ pub struct CachedMessageInput {
 }
 
 impl CachedMessageInput {
-    /// Mapping used by sync and polling (Go inlines the same struct literal).
+    /// Mapping used by sync and polling (sync and polling share one mapping).
     pub fn from_summary(m: &MessageSummary) -> Self {
         Self {
             uid: m.uid,
@@ -994,7 +993,7 @@ struct MessageItemRow {
     sender_decision: String,
 }
 
-/// Decodes a JSON array of strings; anything else is empty (Go `decodeStringSlice`).
+/// Decodes a JSON array of strings; anything else is empty.
 pub(crate) fn decode_string_slice(raw: &serde_json::Value) -> Vec<String> {
     serde_json::from_value::<Vec<String>>(raw.clone()).unwrap_or_default()
 }
@@ -1798,7 +1797,7 @@ fn is_zero_u16(v: &u16) -> bool {
     *v == 0
 }
 
-/// Go `isBlockedUnsubscribeIP`: loopback, private, link-local, multicast,
+/// Whether `ip` is blocked as an unsubscribe target: loopback, private, link-local, multicast,
 /// unspecified, non-global-unicast, CGNAT (100.64/10) and ULA (fc00::/7).
 pub fn is_blocked_unsubscribe_ip(ip: IpAddr) -> bool {
     let ip = match ip {
@@ -2071,7 +2070,6 @@ mod tests {
         }
     }
 
-    // Go TestProviderPresetsAndMultiAccountCRUD.
     #[tokio::test]
     async fn provider_presets_and_multi_account_crud() {
         let presets = provider_presets();
@@ -2166,7 +2164,6 @@ mod tests {
         env.db.close().await;
     }
 
-    // Go TestLocalSyncSearchFilterAndStateUpdates.
     #[tokio::test]
     async fn local_sync_search_filter_and_state_updates() {
         let Some(mut env) = setup_env(true).await else {
@@ -2340,7 +2337,6 @@ mod tests {
         env.db.close().await;
     }
 
-    // Go TestWaitingForAutoClearAndSnoozeRadar.
     #[tokio::test]
     async fn waiting_for_auto_clear_and_snooze_radar() {
         let Some(env) = setup_env(false).await else {
@@ -2531,7 +2527,6 @@ mod tests {
         env.db.close().await;
     }
 
-    // Go TestNewsletterDigestScreenerAndSSRFUnsubscribe.
     #[tokio::test]
     async fn newsletter_digest_screener_and_ssrf_unsubscribe() {
         let Some(env) = setup_env(false).await else {

@@ -1,6 +1,5 @@
 //! A hand-rolled `multipart/form-data` reader for the artifact upload routes,
-//! ported from Go's `readForm` (`server/internal/httpapi/artifacts.go`) on top
-//! of `mime/multipart`. axum's `multipart` feature is not enabled.
+//! built on `mime/multipart` parsing. axum's `multipart` feature is not enabled.
 
 use std::collections::HashMap;
 
@@ -12,7 +11,7 @@ use vesper_proto::error::ErrorCode;
 
 use crate::error::ApiError;
 
-/// Go's `maxFieldBytes`: a text field of this many bytes is refused.
+/// A text field of this many bytes is refused.
 const MAX_FIELD_BYTES: usize = MAX_MARKDOWN_BYTES + 1;
 
 /// Room for the text fields and part headers around a maximum-size file.
@@ -33,7 +32,7 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    /// Go `form.str`: a trimmed text field, `""` when absent.
+    /// A trimmed text field, `""` when absent.
     pub fn str(&self, key: &str) -> String {
         self.fields
             .get(key)
@@ -41,7 +40,7 @@ impl Form {
             .unwrap_or_default()
     }
 
-    /// Go `form.content`: the file, else the `body_md` field, else nothing.
+    /// The file, else the `body_md` field, else nothing.
     pub fn content(self) -> vesper_knowledge::artifacts::Content {
         if let Some(f) = self.file {
             let size = f.bytes.len() as i64;
@@ -70,8 +69,7 @@ fn malformed() -> ApiError {
     invalid("body", "malformed multipart form")
 }
 
-/// Go's strict handler runs `r.MultipartReader()` first; its errors are a 400
-/// `invalid` with no field.
+/// Multipart reader errors are a 400 `invalid` with no field.
 fn bad_request(msg: &str) -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
@@ -80,7 +78,7 @@ fn bad_request(msg: &str) -> ApiError {
     )
 }
 
-/// Go `mime.ParseMediaType` over a header value: the lowercased media type
+/// Parses a media-type header value: the lowercased media type
 /// and its parameters (names lowercased, quoted strings unescaped).
 fn parse_media_type(v: &str) -> (String, HashMap<String, String>) {
     let end = v.find(';').unwrap_or(v.len());
@@ -175,7 +173,7 @@ fn after_delim(raw: &[u8], at: usize) -> After {
     }
 }
 
-/// Go `Part.FileName` (the base of the `filename` parameter).
+/// The base of the `filename` parameter.
 fn base_name(name: &str) -> String {
     if name.is_empty() {
         return String::new();
@@ -187,7 +185,7 @@ fn base_name(name: &str) -> String {
     t.rsplit('/').next().unwrap_or(t).to_owned()
 }
 
-/// Go `form.sniff`: the part's type unless it is absent or octet-stream, then
+/// The part's type unless it is absent or octet-stream, then
 /// the extension's, then the bytes'.
 fn sniff(part_type: Option<&str>, filename: &str, head: &[u8]) -> String {
     if let Some(ct) = part_type
@@ -207,7 +205,7 @@ fn sniff(part_type: Option<&str>, filename: &str, head: &[u8]) -> String {
     vesper_runner::runs::files::detect_content_type(&head[..head.len().min(512)]).to_owned()
 }
 
-/// Go `readForm`: text fields (each under 2 MiB + 1) and at most one `file`
+/// Text fields (each under 2 MiB + 1) and at most one `file`
 /// part (25 MiB).
 pub(crate) async fn read_form(headers: &HeaderMap, body: Body) -> Result<Form, ApiError> {
     let boundary = boundary_of(headers)?;

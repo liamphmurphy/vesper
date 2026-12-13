@@ -1,5 +1,4 @@
-//! Authored PR approval polling and sync, ported from
-//! `server/internal/githubpr/approvals.go`.
+//! Authored PR approval polling and sync.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -265,7 +264,7 @@ mod tests {
     use super::*;
 
     // GitHub returns `null` for search nodes the token can't see and for
-    // nullable objects; Go's decoder treats them as zero values.
+    // nullable objects; they decode as zero values.
     #[test]
     fn authored_response_tolerates_null_nodes_and_objects() {
         let raw = r#"{"data":{"search":{"nodes":[

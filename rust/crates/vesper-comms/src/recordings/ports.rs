@@ -11,19 +11,19 @@ use vesper_db::models::Reminder;
 
 use super::service::Recording;
 
-/// Semantic source kinds (mirrors `server/internal/semantic/service.go`).
+/// Semantic source kinds.
 pub const KIND_PAGE: &str = "page";
 pub const KIND_RECORDING: &str = "recording";
 pub const KIND_MAIL: &str = "mail";
 pub const KIND_CALENDAR: &str = "calendar";
 
-/// Write mode for [`WikiSave`] (mirrors `server/internal/wiki/wiki.go` `ModeReplace`).
+/// Write mode for [`WikiSave`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WikiSaveMode {
     Replace,
 }
 
-/// Input to [`WikiExporter::save_as_user`] (mirrors `server/internal/wiki/wiki.go` `wiki.Save`).
+/// Input to [`WikiExporter::save_as_user`].
 #[derive(Debug, Clone)]
 pub struct WikiSave {
     pub path: String,
@@ -33,7 +33,7 @@ pub struct WikiSave {
     pub note: String,
 }
 
-/// Output of [`WikiExporter::save_as_user`] (mirrors `server/internal/wiki/wiki.go` `wiki.Result`).
+/// Output of [`WikiExporter::save_as_user`].
 #[derive(Debug, Clone)]
 pub struct WikiSaveResult {
     pub note_id: Uuid,
@@ -41,7 +41,7 @@ pub struct WikiSaveResult {
     pub created: bool,
 }
 
-/// Stand-in for `server/internal/wiki.Service.SaveAsUser`.
+/// Stand-in for the wiki service's save-as-user operation.
 pub trait WikiExporter: Send + Sync {
     fn save_as_user<'a>(
         &'a self,
@@ -51,8 +51,7 @@ pub trait WikiExporter: Send + Sync {
     ) -> BoxFuture<'a, Result<WikiSaveResult, AppError>>;
 }
 
-/// Input to [`SemanticSearcher::search_workspace`]
-/// (mirrors `server/internal/semantic/service.go` `WorkspaceSearchQuery`).
+/// Input to [`SemanticSearcher::search_workspace`].
 #[derive(Debug, Clone)]
 pub struct SemanticSearchQuery {
     pub workspace_id: Uuid,
@@ -64,8 +63,7 @@ pub struct SemanticSearchQuery {
     pub limit: usize,
 }
 
-/// One search match returned by [`SemanticSearcher::search_workspace`]
-/// (mirrors `server/internal/semantic/service.go` `semantic.Match`).
+/// One search match returned by [`SemanticSearcher::search_workspace`].
 #[derive(Debug, Clone)]
 pub struct SemanticMatch {
     pub kind: String,
@@ -76,7 +74,7 @@ pub struct SemanticMatch {
     pub score: f64,
 }
 
-/// Stand-in for `server/internal/semantic.Service.SearchWorkspace`.
+/// Stand-in for the semantic service's workspace search.
 pub trait SemanticSearcher: Send + Sync {
     fn search_workspace<'a>(
         &'a self,
@@ -84,8 +82,7 @@ pub trait SemanticSearcher: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<SemanticMatch>, AppError>>;
 }
 
-/// Filter for [`ReminderSyncer::list_reminders`]
-/// (mirrors `server/internal/calendar/reminders.go` `ReminderFilter`).
+/// Filter for [`ReminderSyncer::list_reminders`].
 #[derive(Debug, Clone, Default)]
 pub struct ReminderFilter {
     pub completed: Option<bool>,
@@ -93,8 +90,7 @@ pub struct ReminderFilter {
     pub limit: usize,
 }
 
-/// Input to [`ReminderSyncer::create_reminder`]
-/// (mirrors `server/internal/calendar/reminders.go` `CreateReminderInput`).
+/// Input to [`ReminderSyncer::create_reminder`].
 #[derive(Debug, Clone)]
 pub struct CreateReminderInput {
     pub list_name: String,
@@ -103,7 +99,7 @@ pub struct CreateReminderInput {
     pub priority: i32,
 }
 
-/// Stand-in for `server/internal/calendar.Service.{ListReminders,CreateReminder}`.
+/// Stand-in for the calendar service's reminder listing and creation.
 pub trait ReminderSyncer: Send + Sync {
     fn list_reminders<'a>(
         &'a self,
@@ -120,6 +116,5 @@ pub trait ReminderSyncer: Send + Sync {
     ) -> BoxFuture<'a, Result<Reminder, AppError>>;
 }
 
-/// Callback invoked asynchronously when a recording transitions to `ready`
-/// (mirrors `server/internal/recordings/service.go` `OnRecordingReady`).
+/// Callback invoked asynchronously when a recording transitions to `ready`.
 pub type OnRecordingReadyFn = Arc<dyn Fn(Recording) -> BoxFuture<'static, ()> + Send + Sync>;

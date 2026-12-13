@@ -1,7 +1,6 @@
-//! Ported from `server/internal/agents/{assistant,service,tokens}_test.go`.
 //! The database tests run against a migrated clone (`TEST_DATABASE_URL`)
-//! seeded with the first workspace; Go seeds the Northwind demo, which the
-//! Rust seed doesn't have yet, but none of these tests depend on it.
+//! seeded with the first workspace; the Northwind demo isn't seeded, but none
+//! of these tests depend on it.
 
 use chrono::{Duration, Utc};
 use sha2::{Digest as _, Sha256};

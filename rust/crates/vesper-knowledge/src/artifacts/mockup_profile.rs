@@ -1,10 +1,8 @@
-//! Port of `server/internal/artifacts/mockup_profile.go`.
-//!
 //! Mockup SVG profile v1 is the subset of SVG the Mac app's native renderer
 //! draws completely, so a reviewed mockup means exactly one picture. The app's
 //! `MockupSVGProfile` enforces the same rules; `testdata/mockup-svg` keeps the
 //! two in step. XML is read with the in-crate [`super::xmltok`] decoder, so the
-//! text after "isn't well-formed XML:" differs from Go's.
+//! text after "isn't well-formed XML:" comes from that decoder.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

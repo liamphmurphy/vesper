@@ -1,5 +1,4 @@
-//! Tests of `scheduled.go` (the Go suite exercises it through
-//! `httpapi/scheduled_native_chat_test.go`; these run the service directly).
+//! Tests of `scheduled.rs` (these run the service directly).
 //! The workflow engine and Custom App runtime are stand-ins.
 
 use std::sync::{Arc, Mutex};
@@ -1059,10 +1058,9 @@ async fn workflow_tasks_hand_the_run_to_the_engine() {
     assert!(r.error.contains("engine said boom"));
     assert_eq!(r.chat_id, None);
 
-    // With no override the ported engine is used, and fails exactly as Go's
-    // does: the workflow starts on its own transaction, which can't see the
-    // hidden chat this one created and hasn't committed (a Go bug, carried
-    // over; reproduced against Go's launchScheduled).
+    // With no override the default engine is used, and fails: the workflow
+    // starts on its own transaction, which can't see the hidden chat this one
+    // created and hasn't committed.
     let mut real = e.svc.clone();
     real.workflow_launcher = None;
     real.run_scheduled_task_now(e.ws, e.user, t.id)

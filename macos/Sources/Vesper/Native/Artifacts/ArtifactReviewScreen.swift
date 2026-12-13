@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 import VesperCore
 
-/// Native SwiftUI implementation of `/artifacts/:id/review` (port of
-/// `web/app/(app)/artifacts/[id]/review/review-screen.tsx`): full pan/zoom mockup canvas with
+/// Native SwiftUI implementation of `/artifacts/:id/review`: full pan/zoom mockup canvas with
 /// single, side-by-side and swipe comparison modes, pinned review comments, attached ticket
 /// acceptance criteria checklist, and Approve / Request changes workflow.
 struct ArtifactReviewScreen: View {

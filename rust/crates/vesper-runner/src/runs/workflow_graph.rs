@@ -1,10 +1,10 @@
-//! Port of `server/internal/runs/workflow_graph.go`: the workflow graph (plain
+//! The workflow graph (plain
 //! data that the editor, a persona's proposed edits and the engine all
 //! validate the same way), its validation, edit ops, layout, scheduling and
 //! template rendering.
 //!
-//! Go's `ValidImageEngine` (`image_engine.go`, not ported yet) is mirrored by
-//! the private [`valid_image_engine`] until that file lands.
+//! Image engine validation is mirrored by the private [`valid_image_engine`]
+//! until the image engine module lands.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -36,8 +36,8 @@ pub(super) const WORKFLOW_MAX_ATTEMPTS: i64 = 5;
 pub(super) const WORKFLOW_CHECK_PASSED: &str = "passed";
 pub(super) const WORKFLOW_CHECK_FAILED: &str = "failed";
 
-/// Go's `TriggerMailMatched` and `TriggerWebhook` (`automations.go`, not
-/// ported yet): the triggers whose input is untrusted.
+/// The mail-matched and webhook triggers (not ported yet): the triggers whose
+/// input is untrusted.
 const TRIGGER_MAIL_MATCHED: &str = "mail_matched";
 const TRIGGER_WEBHOOK: &str = "webhook";
 
@@ -102,12 +102,12 @@ pub const VALID_WORKFLOW_TOOL_SCOPES: [&str; 9] = [
     "connectors",
 ];
 
-/// Go's `ValidImageEngine` (`image_engine.go`): an engine or `auto`.
+/// Whether `s` is an image engine or `auto`.
 fn valid_image_engine(s: &str) -> bool {
     matches!(s, "auto" | "codex" | "antigravity" | "gemini")
 }
 
-/// Go's `strings.EqualFold`, up to simple case folding.
+/// Case-insensitive equality, up to simple case folding.
 pub(super) fn equal_fold(a: &str, b: &str) -> bool {
     a == b || a.to_lowercase() == b.to_lowercase()
 }
@@ -405,8 +405,8 @@ pub fn new_workflow_graph() -> WorkflowGraph {
     }
 }
 
-/// Reads a stored or submitted graph. Go's `json.Unmarshal` leaves the zero
-/// graph for a JSON `null`.
+/// Reads a stored or submitted graph. A JSON `null` gives the zero
+/// graph.
 pub fn parse_workflow_graph(raw: &Value) -> Result<WorkflowGraph, AppError> {
     if raw.is_null() {
         return Ok(WorkflowGraph::default());
@@ -811,7 +811,7 @@ pub fn validate_workflow(g: &WorkflowGraph) -> Vec<WorkflowIssue> {
                     && !c.condition_value.trim().is_empty()
                     && let Err(rerr) = Regex::new(&c.condition_value)
                 {
-                    // Go prints RE2's message; the regex crate words it differently.
+                    // RE2's message is printed; the regex crate words it differently.
                     issue(
                         &mut issues,
                         &n.id,
@@ -1189,7 +1189,7 @@ fn workflow_edge_matches(
     if cond.is_empty() {
         return true;
     }
-    // Go's zero-value parent has an empty type, which isn't a branch.
+    // A missing parent has an empty type, which isn't a branch.
     if parent.is_none_or(|p| p.typ != NODE_BRANCH) {
         return true;
     }

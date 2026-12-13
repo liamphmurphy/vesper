@@ -1,6 +1,5 @@
 //! How much of a harness's plan allowance is left: the session and weekly
-//! windows a Claude, Codex or Antigravity subscription has. Port of
-//! `server/internal/usage`.
+//! windows a Claude, Codex or Antigravity subscription has.
 //!
 //! Readings come from the CLIs themselves, never from their private HTTP
 //! endpoints, so the CLI keeps owning authentication and token refresh:

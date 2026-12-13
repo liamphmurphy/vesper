@@ -1,5 +1,4 @@
-//! Continuing a run in a fresh harness session (plan-step rollover). Port of
-//! `server/internal/runner/rollover.go`.
+//! Continuing a run in a fresh harness session (plan-step rollover).
 
 use serde_json::json;
 

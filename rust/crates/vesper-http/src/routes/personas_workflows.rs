@@ -1,14 +1,5 @@
 //! Personas, persona avatars & characters, persona dock, workflows,
 //! scheduled tasks, capability profiles, and heartbeat HTTP routes.
-//!
-//! Ported from:
-//! - `server/internal/httpapi/personas.go`
-//! - `server/internal/httpapi/persona_avatar.go`
-//! - `server/internal/httpapi/persona_dock.go`
-//! - `server/internal/httpapi/workflows.go`
-//! - `server/internal/httpapi/scheduled.go`
-//! - `server/internal/httpapi/capability_profiles.go`
-//! - `server/internal/httpapi/heartbeat.go`
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -766,8 +757,8 @@ fn parse_part_form_name(headers_raw: &str) -> Option<String> {
     None
 }
 
-/// Reads the single `file` part from a `multipart/form-data` body, matching
-/// Go's `readAvatar` (at most `MAX_AVATAR_BYTES`, rejecting other fields).
+/// Reads the single `file` part from a `multipart/form-data` body (at most `MAX_AVATAR_BYTES`,
+/// rejecting other fields).
 async fn read_multipart_avatar(headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
     let boundary = extract_multipart_boundary(headers).ok_or_else(|| {
         ApiError::with_field(

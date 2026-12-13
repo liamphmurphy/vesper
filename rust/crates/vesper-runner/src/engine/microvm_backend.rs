@@ -1,17 +1,13 @@
 //! The microVM sandbox backend: each Vesper run gets an isolated NIC-less Linux
 //! microVM driven through [`Driver`].
 //!
-//! Ported from `server/internal/runner/microvm_backend.go` and the `MicroVM`
-//! methods of `microvm_spare.go`, `microvm_trust.go` and
-//! `microvm_hostfolders.go`. The Go struct's exported fields are
-//! [`MicroVmConfig`]; its run, spare and VM tables are private state behind
+//! The settings are [`MicroVmConfig`]; the run, spare and VM tables are private state behind
 //! [`MicroVm`], which is cheap to clone (timers and spare boots hold a clone).
 //!
-//! Differences from Go, all forced by the Rust trait shapes:
+//! The Rust trait shapes force these choices:
 //! - [`Process::interrupt`] and [`Process::kill`] are synchronous, so they hand
 //!   the signal to a task and report success; a failed send is logged.
-//! - Go's `*MemDriver` / `Pauser` type assertions are `Driver::is_memory` and
-//!   `Vm::can_pause`.
+//! - Memory-driver and pausing checks are `Driver::is_memory` and `Vm::can_pause`.
 //! - The git upload proxy (`microvm_git.rs`, [`super::microvm_git::GitUploadProxy`])
 //!   is wired by default; [`GitProxy`] remains as an override hook for tests.
 
@@ -95,7 +91,7 @@ pub const DEFAULT_CACHE_DROP_DELAY: Duration = Duration::from_secs(60);
 pub const DEFAULT_PAUSE_SETTLE_DELAY: Duration = Duration::from_secs(2);
 const DEFAULT_CLOCK_SYNC_AFTER: Duration = Duration::from_secs(30);
 
-/// Env var that holds the SSH deploy key for a run (`prepare.go`).
+/// Env var that holds the SSH deploy key for a run.
 pub const SSH_KEY_ENV: &str = "VESPER_SSH_KEY";
 
 /// Antigravity's home, which holds its login and its conversations.
@@ -120,7 +116,7 @@ pub type SaveAuthFn =
 /// Validates a refreshed login before it's persisted.
 pub type VerifyAuthFn = Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<()>> + Send + Sync>;
 
-/// Stand-in for the git upload proxy of `microvm_git.go` (not yet ported): the
+/// Override hook for the git upload proxy of `microvm_git.rs`: the
 /// host-side fetch proxy a VM's git traffic goes through, so a deploy key or
 /// token never enters the VM. Without an implementation git credentials are
 /// not wired into VMs.
@@ -132,7 +128,7 @@ pub trait GitProxy: Send + Sync {
     fn rewrite_instead_of_env(&self, env: &mut HashMap<String, String>, from: &str);
 }
 
-/// The settings of a [`MicroVm`] (the exported fields of Go's `MicroVM`).
+/// The settings of a [`MicroVm`] (the exported fields of the VM backend).
 #[derive(Default)]
 pub struct MicroVmConfig {
     pub driver: Option<Arc<dyn Driver>>,
@@ -475,7 +471,7 @@ pub fn resolve_workspace_file(base_dir: &str, rel: &str) -> io::Result<String> {
     Ok(path_join(base_dir, &cleaned))
 }
 
-/// Go's `path.Clean` for a slash-separated path.
+/// Lexically cleans a slash-separated path.
 pub fn path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_string();
@@ -503,7 +499,7 @@ pub fn path_clean(p: &str) -> String {
     }
 }
 
-/// Go's `path.Join`.
+/// Joins slash-separated path elements and cleans the result.
 pub fn path_join(a: &str, b: &str) -> String {
     if a.is_empty() {
         return if b.is_empty() {
@@ -1931,7 +1927,7 @@ impl MicroVm {
         idle_memory_mb(self.cfg.idle_memory_mb, self.cfg.memory_mb)
     }
 
-    // ---- spare VMs (microvm_spare.go) ----
+    // ---- spare VMs ----
 
     /// Starts booting spares up to `spare_vms` without waiting for them.
     pub fn warm_spares(&self) {
@@ -2125,8 +2121,7 @@ impl MicroVm {
     }
 }
 
-/// Releases a run's VM turn when a start fails before a process owns it (Go's
-/// deferred `if !ok { releaseVM }`).
+/// Releases a run's VM turn when a start fails before a process owns it.
 struct ReleaseOnDrop {
     b: MicroVm,
     rvm: Arc<RunVm>,
@@ -2198,7 +2193,7 @@ fn is_executable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// A client for [`proxy_request`]. Like Go's `ReverseProxy` transport it never
+/// A client for [`proxy_request`]. It never
 /// follows a redirect (the caller gets the 3xx), and `use_env_proxy` says
 /// whether `HTTP_PROXY` and friends apply.
 pub(crate) fn proxy_client(use_env_proxy: bool) -> reqwest::Client {
@@ -2207,7 +2202,7 @@ pub(crate) fn proxy_client(use_env_proxy: bool) -> reqwest::Client {
     b.build().unwrap_or_default()
 }
 
-/// Forwards `req` to `upstream` (Go's `httputil.NewSingleHostReverseProxy`).
+/// Forwards `req` to `upstream`.
 pub(crate) async fn proxy_request(
     client: &reqwest::Client,
     upstream: &url::Url,

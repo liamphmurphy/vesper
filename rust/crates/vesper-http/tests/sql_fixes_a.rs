@@ -1,7 +1,7 @@
 //! DB-backed HTTP tests for routes whose SQL named columns or tables the schema
 //! doesn't have (found by preparing every query against a migrated database):
 //! artifacts, canvas comments, highlights, link previews and the runner
-//! environment. Each mirrors the Go handler it ports.
+//! environment.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -245,7 +245,7 @@ async fn artifacts_list_get_and_content_use_the_real_columns() {
     let cookie = sign_in(&app, &f).await;
     let (report, _mockup) = seed_artifacts(&f).await;
 
-    // Go `ListArtifacts`: summaries with counts for the tabs.
+    // Summaries with counts for the tabs.
     let (st, list) = call(&app, Method::GET, "/api/v1/artifacts", &cookie, None).await;
     assert_eq!(st, StatusCode::OK, "{list}");
     assert_eq!(list["counts"]["report"], 1);
@@ -280,7 +280,7 @@ async fn artifacts_list_get_and_content_use_the_real_columns() {
     .await;
     assert_eq!(found["artifacts"].as_array().unwrap().len(), 1);
 
-    // Go `GetArtifact`: the full detail.
+    // The full detail.
     let (st, a) = call(
         &app,
         Method::GET,
@@ -309,7 +309,7 @@ async fn artifacts_list_get_and_content_use_the_real_columns() {
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    // Go `GetArtifactContent`: markdown text is served from the version row.
+    // Markdown text is served from the version row.
     let vid = a["current_version"]["id"].as_str().unwrap();
     let r = send(
         &app,
@@ -519,7 +519,7 @@ async fn canvas_comments_follow_the_threaded_comment_schema() {
     assert_eq!(st, StatusCode::OK, "{list}");
     assert_eq!(list["comments"], json!([]));
 
-    // Go `CreateChatCanvasComment`: a draft anchored on "brave".
+    // A draft anchored on "brave".
     let (st, c) = call(
         &app,
         Method::POST,
@@ -561,7 +561,7 @@ async fn canvas_comments_follow_the_threaded_comment_schema() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // Go `ApplyChatCanvasComment`: replaces the passage with the suggestion.
+    // Replaces the passage with the suggestion.
     set_comment_status(&f, &id, "open").await;
     sqlx::query("UPDATE chat_canvas_comments SET suggestion = 'bold' WHERE id = $1::uuid")
         .bind(&id)
@@ -583,7 +583,6 @@ async fn canvas_comments_follow_the_threaded_comment_schema() {
     assert_eq!(after["comments"][0]["status"], "addressed");
     assert_eq!(after["comments"][0]["suggestion"], Value::Null);
 
-    // Go `UpdateChatCanvasComment`.
     let (st, r) = call(
         &app,
         Method::PATCH,
@@ -604,7 +603,7 @@ async fn canvas_comments_follow_the_threaded_comment_schema() {
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // Go `DeleteChatCanvasComment`: only a draft goes.
+    // Only a draft goes.
     let (st, _) = call(&app, Method::DELETE, &format!("{base}/{id}"), &cookie, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let (_, d) = call(
@@ -839,8 +838,8 @@ async fn runner_environment_reads_lifecycle_snapshots() {
 }
 
 // ---------------------------------------------------------------------------
-// Artifact uploads: Go's `CreateArtifact` / `CreateArtifactVersion` read a
-// `multipart/form-data` form (`readForm`).
+// Artifact uploads: `CreateArtifact` / `CreateArtifactVersion` read a
+// `multipart/form-data` form.
 // ---------------------------------------------------------------------------
 
 const BOUNDARY: &str = "vesperTestBoundary";
@@ -1022,7 +1021,7 @@ async fn artifact_create_stores_an_uploaded_file() {
         multipart_body(
             &[("type", "report"), ("title", "Blob")],
             // No extension (and no part type): only the bytes decide. A .bin
-            // name would hit the system MIME table first, as Go's would.
+            // name would hit the system MIME table first, as the real reader does.
             Some(("blob", None, b"GIF89a....")),
         ),
     )

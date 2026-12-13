@@ -1,7 +1,6 @@
-//! `chat_repositories.go` at the workspace boundary. Go's
-//! `TestChatSwitchesRepositoriesAndRecoversBothCheckouts` drives chat turns
-//! end to end (selecting repositories, cloning, pushing from the turn,
-//! recovering checkpoints); here the parts this file owns are driven
+//! `chat_repositories.rs` at the workspace boundary. A full chat turn would
+//! drive this end to end (selecting repositories, cloning, pushing from the
+//! turn, recovering checkpoints); here the parts this file owns are driven
 //! directly against two checkouts in a chat's workspace: per-repository
 //! bases, changes naming their repository, pushed branches and the setup's
 //! test environment script.

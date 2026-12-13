@@ -1,6 +1,5 @@
 //! Recognizing plan (subscription) logins stored in the harness secrets, and
-//! accepting only genuine refreshes of them, ported from
-//! `server/internal/chatmodels/subscription.go`.
+//! accepting only genuine refreshes of them.
 //!
 //! A refreshed login comes back from a container an agent could write to, so
 //! the `*_auth_refreshed` checks reject anything that isn't plausibly the
@@ -15,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE};
 use vesper_harness::gocompat::null_default;
 
-/// Go's `base64.RawURLEncoding`: no padding, lenient trailing bits.
+/// URL-safe base64: no padding, lenient trailing bits.
 const RAW_URL: GeneralPurpose = GeneralPurpose::new(
     &base64::alphabet::URL_SAFE,
     GeneralPurposeConfig::new()
@@ -24,7 +23,7 @@ const RAW_URL: GeneralPurpose = GeneralPurpose::new(
         .with_decode_allow_trailing_bits(true),
 );
 
-/// Go's `base64.StdEncoding`: padding required, lenient trailing bits.
+/// Standard base64: padding required, lenient trailing bits.
 const STD: GeneralPurpose = GeneralPurpose::new(
     &base64::alphabet::STANDARD,
     GeneralPurposeConfig::new()
@@ -94,7 +93,7 @@ pub struct ClaudeAuth {
     pub claude_ai_oauth: ClaudeAiOauth,
 }
 
-/// Parses `v` as JSON only when it looks like an object, as Go does.
+/// Parses `v` as JSON only when it looks like an object.
 fn parse_object<T: for<'de> Deserialize<'de>>(v: &str) -> Option<T> {
     if !v.trim().starts_with('{') {
         return None;
@@ -154,7 +153,7 @@ pub fn claude_auth_refreshed(current: &str, next: &str) -> bool {
     cur.scopes.iter().all(|s| n.scopes.contains(s))
 }
 
-/// Go's `strings.EqualFold` for the strings compared here.
+/// Case-insensitive (simple case folding) equality for the strings compared here.
 pub(crate) fn eq_fold(a: &str, b: &str) -> bool {
     a.chars()
         .flat_map(char::to_lowercase)
@@ -167,7 +166,7 @@ pub fn claude_plan_login(v: &str) -> bool {
     claude_oauth_token(v) || parse_claude_auth(v).is_some()
 }
 
-/// Go's zero `time.Time` (0001-01-01 UTC), what a missing or null
+/// The zero time (0001-01-01 UTC), what a missing or null
 /// `last_refresh` decodes to.
 fn go_zero_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(1, 1, 1, 0, 0, 0)
@@ -292,7 +291,7 @@ pub struct AntigravityAuth {
     pub files_b64: BTreeMap<String, String>,
 }
 
-/// Go's `path.Clean`: the shortest lexically equivalent slash path.
+/// Cleans a slash path: the shortest lexically equivalent one.
 pub(crate) fn go_path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_string();
@@ -317,7 +316,7 @@ pub(crate) fn go_path_clean(p: &str) -> String {
                 while out.len() > dotdot && out.last() != Some(&b'/') {
                     out.pop();
                 }
-                // Drop the separator too, as Go's lazybuf rewinds to it.
+                // Drop the separator too.
                 if out.len() > dotdot {
                     out.pop();
                 }

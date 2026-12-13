@@ -1,6 +1,5 @@
 //! The self-contained, strict-CSP page WebKit used to animate characters (the reference
-//! `PersonaCharacterWebKitParityTests` renders), with the exact `.persona-character` keyframes
-//! from `web/app/globals.css`.
+//! `PersonaCharacterWebKitParityTests` renders), with the exact `.persona-character` keyframes.
 
 use super::{
     SVG_NAMESPACE, ScAttr, ScCharacterState, ScSvgNode, resolve_node_style, safe_hex_color,
@@ -136,7 +135,7 @@ pub(super) fn escape_xml(s: &str) -> String {
     out
 }
 
-/// `web/app/globals.css`'s `.persona-character` rules, verbatim.
+/// The `.persona-character` rules, verbatim.
 pub(super) const CHARACTER_CSS: &str = r##".persona-character svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .persona-character[data-pc-clipped="true"] svg { overflow: hidden; }
 .persona-character svg * {

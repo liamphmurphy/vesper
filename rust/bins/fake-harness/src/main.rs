@@ -1,6 +1,5 @@
 //! Stands in for the `claude`, `codex` and `agy` CLIs in runner tests and
-//! demos without API keys, ported from `server/cmd/fake-harness` with the
-//! same observable behavior: invoked as `claude -p …` it emits Claude's
+//! demos without API keys. Invoked as `claude -p …` it emits Claude's
 //! stream-json and reads the MCP server from --mcp-config; as
 //! `codex exec [resume] … --json` (or `codex app-server`) Codex's JSONL (or
 //! JSON-RPC), reading the server from `-c mcp_servers.vesper.*` overrides; as
@@ -8,9 +7,8 @@
 //! the server from .vesper-run/agy-config.json. Whichever CLI it plays, it
 //! does real work through the Vesper MCP server.
 //!
-//! FAKE_HARNESS_MODE picks the turn's script; see the Go doc comment in
-//! server/cmd/fake-harness/main.go for every mode and FAKE_* knob, which
-//! this binary honors identically.
+//! FAKE_HARNESS_MODE picks the turn's script; the scripts in `turn.rs` and
+//! `scripts.rs` define every mode and FAKE_* knob.
 
 mod emit;
 mod gocompat;

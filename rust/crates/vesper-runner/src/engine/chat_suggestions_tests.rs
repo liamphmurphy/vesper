@@ -1,5 +1,4 @@
-//! Ports of `server/internal/runner/chat_suggestions_parse_test.go` and
-//! `server/internal/runner/chat_suggestions_test.go`.
+//! Tests for `chat_suggestions.rs`: parsing a model's reply and generating starters.
 
 use std::path::Path;
 use std::sync::Arc;

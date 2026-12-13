@@ -1,5 +1,4 @@
 //! Markdown-to-speakable prose conversion and lead splitting.
-//! Ported from `server/internal/speech/speakable.go`.
 
 use std::sync::LazyLock;
 

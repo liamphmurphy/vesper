@@ -1,5 +1,4 @@
 //! OAuth 2.0 discovery, PKCE, dynamic client registration, and token exchange for MCP connectors.
-//! Ported from `server/internal/connectors/oauth.go`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

@@ -1,9 +1,8 @@
-//! SSRF-safe outbound HTTP client, ported from `SafeTransport` and its address
-//! checks in `server/internal/usersecrets/send.go`.
+//! SSRF-safe outbound HTTP client with address checks.
 //!
 //! Every address the client dials is checked: hostnames go through
 //! [`SafeResolver`], which refuses the whole lookup when any answer is a
-//! blocked address (Go checks every resolved IP before dialing any), and IP
+//! blocked address, and IP
 //! literals, which reqwest connects to without consulting a resolver, are
 //! checked by [`SafeClient::execute`] for the first hop and by the redirect
 //! policy for every later one. Environment proxies are disabled because a
@@ -20,11 +19,11 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::{Attempt, Policy};
 use url::{Host, Url};
 
-/// Dial and TLS handshake budget (Go: `net.Dialer.Timeout`, `TLSHandshakeTimeout`).
+/// Dial and TLS handshake budget.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Whole-request budget (Go: `sendTimeout`).
+/// Whole-request budget.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(30);
-/// Redirect hops followed before the 3xx is returned as is (Go: `maxRedirects`).
+/// Redirect hops followed before the 3xx is returned as is.
 pub const MAX_REDIRECTS: usize = 5;
 
 /// A request refused before anything was sent to the blocked address. Its text
@@ -58,25 +57,24 @@ pub enum SafeHttpError {
 /// The future a [`Lookup`] returns.
 pub type LookupFuture = Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>>;
 
-/// An injectable host lookup (Go: `lookup func(ctx, host) ([]net.IP, error)`).
+/// An injectable host lookup.
 pub type Lookup = Arc<dyn Fn(String) -> LookupFuture + Send + Sync>;
 
-/// Options for [`safe_client`]. `Default` matches Go's `SafeTransport(false, nil)`
-/// used with `sendPublic`'s 30 s budget and redirect rule.
+/// Options for [`safe_client`]. `Default` is the public-internet
+/// setup with a 30 s budget and the standard redirect rule.
 #[derive(Clone)]
 pub struct SafeClientOptions {
-    /// Allow private, loopback and reserved addresses (Go: `allowLocal`).
+    /// Allow private, loopback and reserved addresses.
     pub allow_local: bool,
     pub connect_timeout: Duration,
     /// Whole-request budget; `None` leaves it to the caller.
     pub timeout: Option<Duration>,
     /// Host lookup; `None` uses the system resolver.
     pub lookup: Option<Lookup>,
-    /// Hops followed before the last 3xx is returned; 0 never follows (Go
-    /// callers use this for writes).
+    /// Hops followed before the last 3xx is returned; 0 never follows
+    /// (used for writes).
     pub max_redirects: usize,
-    /// Return a redirect to a non-https URL as is instead of following it
-    /// (Go: `sendPublic`'s `next.URL.Scheme != "https"`).
+    /// Return a redirect to a non-https URL as is instead of following it.
     pub https_only_redirects: bool,
 }
 
@@ -103,7 +101,7 @@ pub struct SafeClient {
     timeout: Option<Duration>,
 }
 
-/// Builds a [`SafeClient`] (Go: `SafeTransport` plus the `http.Client` around it).
+/// Builds a [`SafeClient`].
 pub fn safe_client(opts: SafeClientOptions) -> Result<SafeClient, SafeHttpError> {
     let resolver = SafeResolver {
         allow_local: opts.allow_local,
@@ -157,8 +155,7 @@ impl SafeClient {
     }
 }
 
-/// The [`Blocked`] buried in a reqwest error's source chain, if any (Go:
-/// `errors.As(err, &b)`).
+/// The [`Blocked`] buried in a reqwest error's source chain, if any.
 fn find_blocked(err: &(dyn std::error::Error + 'static)) -> Option<Blocked> {
     let mut cur = Some(err);
     while let Some(e) = cur {
@@ -193,7 +190,7 @@ fn redirect_action(
     max_redirects: usize,
     https_only: bool,
 ) -> reqwest::redirect::Action {
-    // `previous` starts with the original URL, like Go's `via`.
+    // `previous` starts with the original URL, like a redirect chain's earlier hops.
     if attempt.previous().len() >= max_redirects
         || (https_only && attempt.url().scheme() != "https")
     {
@@ -254,7 +251,7 @@ fn system_lookup() -> Lookup {
 }
 
 /// A host on this machine; plain http and private addresses are allowed only
-/// for these (Go: `isLocal`).
+/// for these.
 pub fn is_local(host: &str) -> bool {
     host == "localhost"
         || host == "host.docker.internal"
@@ -263,7 +260,7 @@ pub fn is_local(host: &str) -> bool {
             .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
-/// Ranges that aren't private by Go's definition but don't belong to a
+/// Ranges that aren't private by the usual definition but don't belong to a
 /// public API either: this network, CGNAT, IETF, benchmarking, reserved.
 const RESERVED_V4: [(Ipv4Addr, u8); 5] = [
     (Ipv4Addr::new(0, 0, 0, 0), 8),
@@ -293,7 +290,7 @@ fn in_v6(ip: Ipv6Addr, (net, bits): (Ipv6Addr, u8)) -> bool {
 
 /// The IPv4 address an IPv6 transition address carries: NAT64
 /// (64:ff9b::/96), 6to4 (2002::/16) and the old IPv4-compatible form (::/96).
-/// IPv4-mapped addresses are handled earlier as plain IPv4, as Go does.
+/// IPv4-mapped addresses are handled earlier as plain IPv4.
 fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let o = ip.octets();
     let tail = Ipv4Addr::new(o[12], o[13], o[14], o[15]);
@@ -314,9 +311,9 @@ fn all_zero(b: &[u8]) -> bool {
 
 /// An address a request may not reach unless its host is local: private
 /// networks, link-local (cloud metadata), reserved ranges, multicast, and
-/// IPv6 addresses that tunnel to any of those (Go: `blockedAddr`).
+/// IPv6 addresses that tunnel to any of those.
 pub fn blocked_addr(ip: IpAddr) -> bool {
-    // Go treats ::ffff:a.b.c.d as the IPv4 address it maps.
+    // ::ffff:a.b.c.d is treated as the IPv4 address it maps.
     match ip.to_canonical() {
         IpAddr::V4(v4) => blocked_v4(v4),
         IpAddr::V6(v6) => blocked_v6(v6),
@@ -344,7 +341,7 @@ fn blocked_v6(ip: Ipv6Addr) -> bool {
         || (o[0] & 0xfe) == 0xfc // private, fc00::/7
         || (o[0] == 0xfe && (o[1] & 0xc0) == 0x80) // link-local unicast, fe80::/10
         || ip.is_unspecified()
-        || o[0] == 0xff // multicast, which includes Go's link- and interface-local multicast
+        || o[0] == 0xff // multicast, which includes link- and interface-local multicast
 }
 
 #[cfg(test)]
@@ -378,7 +375,7 @@ mod tests {
             "240.0.0.1",
             "2001:0:5ef5:79fd::1",
             "64:ff9b:1::1",
-            // Beyond Go's tests, from the same rules.
+            // More cases, from the same rules.
             "127.0.0.1",
             "::ffff:127.0.0.1",
             "::ffff:169.254.169.254",
@@ -616,7 +613,7 @@ mod tests {
             .execute(get(&format!("http://127.0.0.1:{port}/")))
             .await
             .unwrap();
-        // Go stops once `via` holds maxRedirects requests: the original plus
+        // Redirects stop once the chain holds the maximum: the original plus
         // four hops are sent and the fifth 3xx comes back as is.
         assert_eq!(res.status(), 302);
         assert_eq!(hits.load(Ordering::SeqCst), MAX_REDIRECTS);

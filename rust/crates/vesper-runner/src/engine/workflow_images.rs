@@ -1,12 +1,9 @@
-//! Image steps of workflows. Port of
-//! `server/internal/runner/workflow_images.go`: the images a step receives
-//! from earlier steps, storing what an image step left in its outbox, and
-//! running a Gemini API image step in-process.
+//! Image steps of workflows. The images a step receives from earlier steps, storing what an image
+//! step left in its outbox, and running a Gemini API image step in-process.
 //!
-//! The Gemini API is reached through the [`ImageMedia`](super::chat_images::ImageMedia)
-//! stand-in on [`Runner::media`]; without one a Gemini step fails with
-//! "Gemini API isn't configured on this runner.", as in Go when
-//! `Runner.Media` is nil.
+//! The Gemini API is reached through the [`ImageMedia`](super::chat_images::ImageMedia) stand-in on
+//! [`Runner::media`]; without one a Gemini step fails with "Gemini API isn't configured on this
+//! runner.".
 
 use std::collections::HashMap;
 
@@ -42,8 +39,7 @@ use crate::store::workflows::{self as qw, CreateWorkflowStepImageParams};
 /// Holds the images a workflow step receives from earlier steps.
 pub const WORKFLOW_IMAGE_DIR: &str = ".vesper-run/workflow-images/";
 
-/// A step failure shown as the run's outcome (Go's non-empty `failure`
-/// string): its text is the message.
+/// A step failure shown as the run's outcome: its text is the message.
 fn failure(msg: impl Into<String>) -> AppError {
     AppError::internal(msg.into())
 }
@@ -269,10 +265,10 @@ impl Runner {
     }
 
     /// Records stored images against the run's step, if it is still
-    /// running, in one transaction (the closure of Go's `pgx.BeginFunc`).
+    /// running, in one transaction.
     /// The step's output becomes `note` when set, else "Generated an
     /// image." if it reported nothing. Returns whether the images were
-    /// bound (set before the output is written, as in Go) and how the
+    /// bound (set before the output is written) and how the
     /// transaction ended.
     async fn bind_workflow_images(
         &self,
@@ -476,8 +472,7 @@ impl Runner {
         self.after_turn(ctx, c.run.id, &res, "", 0, None).await;
     }
 
-    /// Finishes a Gemini workflow step's turn with `code` (Go's
-    /// `finishTurn` closure).
+    /// Finishes a Gemini workflow step's turn with `code`.
     async fn finish_gemini_workflow_turn(&self, ctx: &Ctx, c: &RunCtx, turn: &RunTurn, code: i32) {
         let usage = serde_json::to_value(Usage::default()).unwrap_or_else(|_| json!({}));
         if let Err(err) = qr::finish_turn(&self.pool, turn.id, Some(code), None, &usage).await {

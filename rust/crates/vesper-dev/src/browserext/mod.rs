@@ -1,5 +1,3 @@
-//! Port of `server/internal/browserext`.
-//!
 //! Built-in browser tab sharing policy, extension tokens, share lifecycle,
 //! and Co-Pilot Browser Mode action gating and command execution.
 

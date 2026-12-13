@@ -1,11 +1,9 @@
-//! Port of `server/internal/semantic/service.go`: the local private
-//! float16 vector index, its in-memory cache, the power-aware background
+//! Local private float16 vector index, its in-memory cache, the power-aware background
 //! indexer, and privacy-enforced search and related-context lookups.
 //!
-//! Go's `*store.Queries` is the `PgPool` here, `*slog.Logger` is `tracing`,
-//! and `context.Context` cancellation is dropping a future: the two
-//! background loops ([`Service::run_change_indexer`] in `indexer.rs`,
-//! `run_sleep_consolidator`) run
+//! Database access goes through the `PgPool`, logging through `tracing`, and
+//! cancellation is dropping a future: the two background loops ([`Service::run_change_indexer`] in
+//! `indexer.rs`, `run_sleep_consolidator`) run
 //! until the caller drops them (for example under `tokio::select!` with the
 //! shutdown signal).
 
@@ -58,8 +56,8 @@ pub const DEFAULT_LIB_MAX_CHUNKS: usize = 48;
 /// Library blobs larger than this are not read for indexing.
 const MAX_LIBRARY_BLOB_BYTES: i64 = 4 << 20;
 
-/// Reads Library item blobs locally for text/PDF semantic indexing (Go
-/// `BlobReader`). `limit` caps how many bytes are read.
+/// Reads Library item blobs locally for text/PDF semantic indexing. `limit` caps how many bytes are
+/// read.
 pub trait BlobReader: Send + Sync {
     fn read<'a>(
         &'a self,
@@ -315,8 +313,7 @@ impl IndexPass {
     }
 
     /// Drops now-surplus trailing chunks of a source that shrank, then queues
-    /// every chunk whose content hash changed (Go's per-source loops and
-    /// `enqueueChunks`).
+    /// every chunk whose content hash changed.
     pub async fn enqueue_chunks(&mut self, svc: &Service, meta: &DocMeta<'_>, chunks: &[Chunk]) {
         let prev = self
             .existing_max_chunk
@@ -1031,7 +1028,7 @@ impl Service {
         .await
     }
 
-    /// Shared body of the four per-kind searches (Go repeats it per kind).
+    /// Shared body of the four per-kind searches.
     async fn search_kind(
         &self,
         ws: Uuid,
@@ -1192,8 +1189,7 @@ impl Service {
     }
 }
 
-/// Sums the normalized-chunk vectors of the anchor item (Go's inline loops in
-/// `Related`).
+/// Sums the normalized-chunk vectors of the anchor item.
 fn sum_anchor(entries: &[Entry], q: &RelatedQuery, model: &str) -> (Vec<f32>, usize) {
     let mut anchor: Vec<f32> = Vec::new();
     let mut count = 0usize;

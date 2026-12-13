@@ -1,5 +1,5 @@
 //! GitHub REST/GraphQL client for shipping push requests and cleaning up
-//! checkpoints, ported from `server/internal/pushreq/github.go`.
+//! checkpoints.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::refs::checkpoint_refs;
 
-/// Matches Go's `url.PathEscape` (leaves `-`, `_`, `.`, `~` unescaped).
+/// Matches URL path-segment escaping (leaves `-`, `_`, `.`, `~` unescaped).
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')

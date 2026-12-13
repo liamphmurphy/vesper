@@ -1,9 +1,7 @@
 //! CardDAV contact sync (Apple Contacts / iCloud).
-//! Ported from `server/internal/mail/carddav.go`.
 //!
-//! Go used `emersion/go-webdav` + `go-vcard`; this issues the same WebDAV
-//! requests (principal discovery, address-book home set, address-book
-//! collections, `addressbook-query` REPORT) with `reqwest`, parses the
+//! This issues WebDAV requests (principal discovery, address-book home set,
+//! address-book collections, `addressbook-query` REPORT) with `reqwest`, parses the
 //! multistatus XML with `quick-xml`, and extracts `FN` / `EMAIL` from vCards
 //! with a small hand-rolled parser. The HTTP layer is behind a seam
 //! ([`DavHttp`]) so the flow can be tested with canned responses.
@@ -36,7 +34,7 @@ const MAX_RESPONSE_BYTES: usize = 32 << 20;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CardDavFetcher;
 
-/// Whether Basic Auth may be sent to `host` (Go `hostAllowed`).
+/// Whether Basic Auth may be sent to `host`.
 pub fn host_allowed(allowed_host: &str, host: &str) -> bool {
     if host.is_empty() {
         return false;

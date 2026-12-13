@@ -1,7 +1,7 @@
-//! DB-backed workspace secret storage, ported from `server/internal/secrets/secrets.go`.
+//! DB-backed workspace secret storage.
 //!
 //! Values are encrypted at rest via [`vesper_core::secrets::SecretBox`] using
-//! byte-compatible AES-256-GCM AAD (`"<workspace>|workspace|<name>"`).
+//! AES-256-GCM with AAD (`"<workspace>|workspace|<name>"`).
 
 use std::sync::{Arc, LazyLock};
 
@@ -18,7 +18,7 @@ use crate::models::Secret;
 static NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$").expect("static regex"));
 
-/// Maps well-known secret names to the scope they back (Go `secrets.DefaultGrants`).
+/// Maps well-known secret names to the scope they back.
 pub fn default_grant(name: &str) -> Option<&'static str> {
     match name {
         "git:pat" | "git:ssh" => Some("repo:write"),
@@ -49,7 +49,7 @@ pub struct SecretSummary {
     pub last_used_at: Option<DateTime<Utc>>,
 }
 
-/// DB-backed workspace secret service (Go `secrets.Service`).
+/// DB-backed workspace secret service.
 #[derive(Debug, Clone)]
 pub struct Service {
     pool: PgPool,
@@ -72,7 +72,7 @@ impl Service {
             .ok_or(AppError::NoSecretsKey(SecretsError::NoKey))
     }
 
-    /// Creates or replaces a secret's value (Go `Service.Set`).
+    /// Creates or replaces a secret's value.
     pub async fn set(&self, ws: Uuid, by: Uuid, input: SetInput) -> Result<Secret, AppError> {
         let sbox = self.require_box()?;
         let name = input.name.trim().to_ascii_lowercase();
@@ -120,7 +120,7 @@ impl Service {
         .map_err(AppError::internal)
     }
 
-    /// Rewrites an existing secret's value while keeping its scope (Go `Service.Replace`).
+    /// Rewrites an existing secret's value while keeping its scope.
     pub async fn replace<F>(&self, ws: Uuid, name: &str, update: F) -> Result<(), AppError>
     where
         F: FnOnce(&str) -> Option<String>,
@@ -157,7 +157,7 @@ impl Service {
         Ok(())
     }
 
-    /// Decrypts a secret for server-side use and updates `last_used_at` (Go `Service.Reveal`).
+    /// Decrypts a secret for server-side use and updates `last_used_at`.
     pub async fn reveal(&self, ws: Uuid, name: &str) -> Result<String, AppError> {
         let sbox = self.require_box()?;
         let row = self.find_row(ws, name).await?;

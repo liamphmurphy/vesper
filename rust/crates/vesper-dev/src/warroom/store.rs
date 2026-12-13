@@ -1,5 +1,5 @@
 //! Postgres helpers and row scanners for War Room sessions, entries, and
-//! decision ledger rows, ported from `server/internal/warroom/store.go`.
+//! decision ledger rows.
 
 use std::collections::HashMap;
 

@@ -1,4 +1,4 @@
-//! Ports of Go's `local_turn_test.go`, plus unit checks of the prompt and
+//! Tests for local turns, plus unit checks of the prompt and
 //! history helpers.
 
 use std::sync::{Arc, Mutex};

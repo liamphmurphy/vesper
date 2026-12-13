@@ -1,5 +1,4 @@
-//! Extension token minting and lookup, ported from
-//! `server/internal/browserext/tokens.go`.
+//! Extension token minting and lookup.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

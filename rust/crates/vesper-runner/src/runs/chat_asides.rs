@@ -7,7 +7,6 @@
 //! changes nothing (`ChatCaps::aside`: no shell, images, connectors or
 //! secrets, and only the read tools over MCP), so it can't race the main
 //! reply or invalidate the parent chat's warm prompt cache.
-//! Port of `server/internal/runs/chat_asides.go`.
 
 use std::fmt::Write as _;
 
@@ -494,7 +493,7 @@ impl Service {
     }
 }
 
-/// Go's `renderHandoff(hist, total, asideHistoryChars, hc, footer, "")`.
+/// Renders the aside's handoff from the chat history.
 fn render_aside(
     hist: &[HandoffMessage],
     total: usize,
@@ -850,7 +849,7 @@ struct LivePayload {
     is_error: Option<bool>,
 }
 
-/// Go's `time.Duration.Round(time.Second).String()`.
+/// A duration rounded to the second, as a string like `1m5s`.
 fn go_seconds_string(d: Duration) -> String {
     let ms = d.num_milliseconds();
     let secs = if ms >= 0 {

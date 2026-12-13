@@ -1,14 +1,13 @@
-//! Port of `server/internal/runs/mp4.go`: what Vesper reads from a finished
+//! What Vesper reads from a finished
 //! video's MP4 boxes, for the card and the Library: no decoder or ffprobe
 //! needed.
 //!
-//! Go's `io.ReaderAt` is [`ReadAt`] here: it fills the whole buffer or fails.
-//! One deliberate difference: a box whose end would overflow `i64` is refused
-//! as running past its parent (Go's offset arithmetic wraps).
+//! [`ReadAt`] fills the whole buffer or fails. A box whose end would overflow
+//! `i64` is refused as running past its parent.
 
 use std::io;
 
-/// A source readable at any offset (Go `io.ReaderAt`), implemented for byte
+/// A source readable at any offset, implemented for byte
 /// slices and files.
 pub trait ReadAt {
     /// Fills `buf` from `off`, failing when the source holds fewer bytes.
@@ -53,7 +52,7 @@ pub struct VideoInfo {
 /// Why an MP4 couldn't be read.
 #[derive(Debug, thiserror::Error)]
 pub enum Mp4Error {
-    /// The file doesn't start with an ftyp box (Go `ErrNotMP4`).
+    /// The file doesn't start with an ftyp box.
     #[error("not an MP4 file")]
     NotMp4,
     #[error("mp4: {0}")]
@@ -92,7 +91,7 @@ fn be64(b: &[u8]) -> u64 {
 }
 
 /// Lists the boxes between `start` and `end`; on failure the boxes found so
-/// far come back with the error, as in Go.
+/// far come back with the error.
 fn mp4_boxes<R: ReadAt + ?Sized>(
     r: &R,
     start: i64,
@@ -158,7 +157,7 @@ fn video_codec<R: ReadAt + ?Sized>(r: &R, m: &[Mp4Box]) -> Option<String> {
     let stsd = find_box(&st, b"stsd")?;
     // version/flags (4), entry count (4), then the first entry's size (4) and format (4).
     let f: [u8; 4] = read_at(r, stsd.start + 12).ok()?;
-    // Go's string(bytes) keeps arbitrary bytes; here they're made lossy UTF-8.
+    // Arbitrary bytes are made lossy UTF-8.
     let code = String::from_utf8_lossy(&f).into_owned();
     Some(codec_name(&code).map(str::to_owned).unwrap_or(code))
 }
@@ -184,8 +183,7 @@ pub fn read_video_info<R: ReadAt + ?Sized>(r: &R, size: i64) -> Result<VideoInfo
         } else {
             (be32(&v[12..16]) as u128, be32(&v[16..20]) as u128)
         };
-        // A zero timescale leaves the duration 0. Go multiplies in uint64 and
-        // may wrap; this saturates.
+        // A zero timescale leaves the duration 0. The multiplication saturates.
         if let Some(ms) = (dur * 1000).checked_div(scale) {
             info.duration_ms = ms.min(i64::MAX as u128) as i64;
         }

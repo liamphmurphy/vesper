@@ -1,11 +1,9 @@
-//! A coding chat's repositories. Port of
-//! `server/internal/runner/chat_repositories.go`.
+//! A coding chat's repositories.
 //!
-//! Go reads a checkout's directory from the context (`inRepository`); here
-//! it is a `git_dir` argument. `chat_test_environment_script` reads the
-//! persona's and space's Nix settings itself (the part of Go's
-//! `resolveChatVMDeps` it needs): `vm_deps.go` isn't ported, so it doesn't
-//! set the backend's nixpkgs pin as a side effect as Go's does.
+//! A checkout's directory is a `git_dir` argument. `chat_test_environment_script` reads the
+//! persona's and space's Nix settings itself (the part of the VM dependency
+//! resolution it needs), so it doesn't set the backend's nixpkgs pin as a side
+//! effect.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -36,9 +34,9 @@ use crate::store::{code_review as qcr, repositories as qrepo};
 use crate::testenv::Recipe;
 use crate::vmdeps;
 
-/// The chat's repositories for its turn's instructions, refreshed even when a
-/// harness session is resumed (Go `chatRepositoryNote`). The PR gate prompt
-/// of the speaking persona comes from `sources`; without them it's left out.
+/// The chat's repositories for its turn's instructions, refreshed even when a harness session is
+/// resumed. The PR gate prompt of the speaking persona comes from `sources`; without them it's left
+/// out.
 pub async fn chat_repository_note(
     conn: &mut PgConnection,
     sources: Option<&dyn ChatContextSources>,
@@ -301,7 +299,7 @@ impl Runner {
 
     /// Whether the speaking persona may install Nix packages, and the
     /// `nixpkgs#` packages its and the chat's space's settings preinstall
-    /// (none when it may not). The part of Go's `resolveChatVMDeps` the test
+    /// (none when it may not). The part of the VM dependency settings the test
     /// environment script reads.
     async fn chat_nix_preinstall(
         &self,

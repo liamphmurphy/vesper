@@ -1,4 +1,4 @@
-//! Port of `server/internal/msgbridge`.
+//! Messaging bridge: inbound chat-platform messages, security checks, triage and sync.
 
 pub mod bridge;
 pub mod security;

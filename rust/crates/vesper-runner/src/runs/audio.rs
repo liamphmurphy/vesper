@@ -1,13 +1,11 @@
-//! Port of `server/internal/runs/audio.go`: what the Library knows about an
+//! What the Library knows about an
 //! audio file: its type, and for the formats the server can decode, its
 //! length and the waveform its tiles draw. The server image carries no
 //! ffmpeg, so only WAV is decoded; an OGG or M4A file is stored and played but
 //! has no waveform ([`AudioInfo::peaks`] is `None`).
 //!
-//! Partial port: Go also decodes MP3 with `go-mp3`. No MP3 decoder is a
-//! dependency of this crate, so an MP3 is recognised by its header and kept
-//! with no length or waveform, exactly as Go keeps an MP3 it can't decode
-//! (`readMP3` always fails here).
+//! No MP3 decoder is a dependency of this crate, so an MP3 is recognised by
+//! its header and kept with no length or waveform (`read_mp3` always fails).
 
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -21,7 +19,7 @@ pub const MAX_AUDIO_DECODE_SECONDS: i64 = 3 * 3600;
 /// Why [`read_audio_info`] failed.
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
-    /// The file isn't one of the audio formats (Go `ErrNotAudio`).
+    /// The file isn't one of the audio formats.
     #[error("not an audio file")]
     NotAudio,
     #[error(transparent)]
@@ -83,7 +81,7 @@ pub fn audio_name_type(name: &str) -> &'static str {
 }
 
 /// Reads until `buf` is full or the reader ends; the count read and whether it
-/// stopped early (Go `io.ReadFull`).
+/// stopped early.
 fn read_full<R: Read + ?Sized>(r: &mut R, buf: &mut [u8]) -> (usize, bool) {
     let mut got = 0;
     while got < buf.len() {
@@ -107,7 +105,7 @@ pub fn read_audio_info<R: Read + Seek + ?Sized>(
     // Callers hand over a file they have just written or copied.
     r.seek(SeekFrom::Start(0))?;
     let mut head = [0u8; 16];
-    // Go ignores the read error: a short file is judged by what it holds.
+    // The read error is ignored: a short file is judged by what it holds.
     let (n, _) = read_full(r, &mut head);
     r.seek(SeekFrom::Start(0))?;
     let ct = audio_type_from_head(&head[..n]);
@@ -217,7 +215,7 @@ fn read_wav<R: Read + Seek + ?Sized>(r: &mut R, size: i64, info: &mut AudioInfo)
                 if n < 16 {
                     return Err(bad("wav: short fmt chunk"));
                 }
-                // The chunk is read in full, as Go does (a `fmt ` chunk
+                // The chunk is read in full (a `fmt ` chunk
                 // claiming gigabytes only fails once the file runs out).
                 let mut buf = Vec::new();
                 r.take(n as u64).read_to_end(&mut buf)?;
@@ -282,7 +280,7 @@ fn wav_data<R: Read + ?Sized>(
     }
     info.duration_ms = frames * 1000 / rate;
     let mut pk = PeakBuilder::new(frames);
-    // Go reads 4096 frames at a time; never more than the file holds.
+    // Reads 4096 frames at a time; never more than the file holds.
     let chunk_frames = 4096.min(frames);
     let mut buf = vec![0u8; (frame * chunk_frames) as usize];
     let (frame_u, width_u) = (frame as usize, width as usize);
@@ -328,7 +326,7 @@ fn sample_at(b: &[u8], width: usize, float: bool) -> f64 {
     }
 }
 
-/// Go decodes MP3 here; see the module docs: no decoder is available, so the
+/// MP3 isn't decoded; see the module docs: no decoder is available, so the
 /// file keeps no waveform.
 fn read_mp3() -> io::Result<()> {
     Err(bad("mp3: no decoder available"))

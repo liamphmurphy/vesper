@@ -1,8 +1,6 @@
-//! A turn's environment at the runner boundary: services started from the
-//! repository's recipe, the gate, and stopping. Go's
-//! `services_turn_test.go` drives whole coding-chat turns, which need the
-//! unported chat repository setup (`chat_repositories.go`); these tests
-//! cover the same behaviors one level down.
+//! A turn's environment at the runner boundary: services started from the repository's recipe, the
+//! gate, and stopping. Whole coding-chat turns would need the
+//! unported chat repository setup; these tests cover those behaviors one level down.
 
 use std::collections::HashMap;
 use std::io;

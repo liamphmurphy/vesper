@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/vault_conflicts.go`: the content of a vault
+//! Content of a vault
 //! note and the final-path planning done before an import writes anything.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -38,7 +38,7 @@ pub(crate) fn internal(msg: impl std::fmt::Display) -> AppError {
     AppError::internal(std::io::Error::other(msg.to_string()))
 }
 
-/// Go `parseVaultTime`.
+/// Parses a timestamp from a vault file.
 pub(crate) fn parse_vault_time(
     v: Option<&Value>,
     fallback: Option<DateTime<Utc>>,

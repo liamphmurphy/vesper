@@ -1,4 +1,4 @@
-//! `exec_start` (agent.go `handleExec`): runs a command with the caller's
+//! `exec_start`: runs a command with the caller's
 //! env, cwd, uid/gid and cgroup limits, streams its output, and takes
 //! stdin, resize and signal frames until it exits.
 
@@ -124,8 +124,7 @@ impl AgentServer {
 
         // Host -> guest stdin/resize/signal pump. It ends when the host hangs
         // up or the exec is over; either way it then kills what is left of
-        // the process group (Go's pump saw the connection close after the
-        // handler returned, and did the same).
+        // the process group.
         let exec_done = CancellationToken::new();
         tokio::spawn(pump_host_frames(
             rd,
@@ -169,8 +168,8 @@ impl AgentServer {
         }
     }
 
-    /// Builds and starts the child (Go: `exec.Command`,
-    /// `setupChildSysProcAttr`, then `Start` or `startPTY`), tracking its PID
+    /// Builds and starts the child (process attributes, then spawn or PTY
+    /// start), tracking its PID
     /// before the orphan reaper can see it exit.
     fn start_child(&self, input: &ExecReq, argv0: &str, cg_path: &str) -> Result<Started, OsError> {
         let mut env: BTreeMap<String, String> = std::env::vars_os()
@@ -271,7 +270,7 @@ impl AgentServer {
 
     /// Streams PTY output. After the child exits, it takes what the terminal
     /// still buffers and stops, even if a background process keeps the
-    /// terminal open (Go closed the master at that point).
+    /// terminal open.
     fn spawn_pty_reader<C>(
         &self,
         master: Arc<PtyMaster>,
@@ -324,7 +323,7 @@ fn stdio_from(fd: &OwnedFd) -> Result<Stdio, OsError> {
     fd.try_clone().map(Stdio::from).map_err(OsError::from)
 }
 
-/// Go's `setupChildSysProcAttr` on Linux: a new process group (or session
+/// Linux child setup: a new process group (or session
 /// with the PTY as controlling terminal), the caller's uid/gid, and the
 /// exec's cgroup joined before the program runs. Returns the open
 /// `cgroup.procs` the child writes itself into, if any.
@@ -381,7 +380,7 @@ fn configure_child(
     Ok(cgroup_procs)
 }
 
-/// Go's `setupChildSysProcAttr` on macOS (`init_darwin.go`): a new process
+/// macOS child setup: a new process
 /// group (or session when `tty` is set) and optional uid/gid, without cgroups.
 #[cfg(target_os = "macos")]
 fn configure_child(
@@ -414,7 +413,7 @@ fn configure_child(
     Ok(None)
 }
 
-/// init_other.go sets no process attributes; like `os.StartProcess` without
+/// Other hosts set no process attributes; like `os.StartProcess` without
 /// `SysProcAttr`, a missing working directory fails before forking.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn configure_child(

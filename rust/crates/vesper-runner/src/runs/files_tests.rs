@@ -3,7 +3,7 @@ use std::io::Cursor;
 use super::*;
 
 /// A stored (uncompressed) zip holding `contents of <name>` per name, the
-/// way Go's `zip.Writer` lays one out; names ending in `/` are directories.
+/// way a zip writer lays one out; names ending in `/` are directories.
 fn zip_of(names: &[String]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();

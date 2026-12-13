@@ -1,12 +1,11 @@
-//! A person's Assistant personas, ported from `server/internal/personas`
-//! (wiki: Architecture/ADR - Assistant personas).
+//! A person's Assistant personas (wiki: Architecture/ADR - Assistant personas).
 //!
 //! - [`service`]: create, edit, delete and default-swap personas
-//!   (`personas.go`), with [`store`] holding the sqlc queries they run.
+//!   with [`store`] holding the queries they run.
 //! - [`avatar`] and [`avatar_from_image`]: uploaded and generated avatars.
 //! - [`character`]: the animated SVG character whitelist.
 //! - [`repos`]: repository URLs, slugs and work branch names.
-//! - [`prgates_policy`]: the part of `server/internal/prgates` a persona
+//! - [`prgates_policy`]: the part of the PR gates policy a persona
 //!   stores.
 
 pub mod avatar;

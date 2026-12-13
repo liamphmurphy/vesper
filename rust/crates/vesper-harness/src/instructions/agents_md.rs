@@ -1,4 +1,4 @@
-//! The AGENTS.md section every harness reads (docs/dev/plan.md §6.2).
+//! The AGENTS.md section every harness reads.
 
 use crate::agentdef::{
     self, BATCH_EXPLORATION_GUIDE, HARNESS_ANTIGRAVITY, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH,

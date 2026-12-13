@@ -1,7 +1,5 @@
-//! Ports of Go's runner lifecycle tests: `runner_idle_test.go`
-//! (TestRunnerAdaptivePollIntervals, TestClassifyRunnerNotify),
-//! `runner_test.go` (TestHeartbeatAppliesAndLiftsSlotLimit),
-//! `recover_test.go` and `shutdown_test.go`.
+//! Runner lifecycle tests: adaptive poll intervals, notify classification, the heartbeat
+//! applying and lifting the slot limit, recovery and shutdown.
 
 use std::io;
 use std::sync::atomic::AtomicBool;

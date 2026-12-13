@@ -1,8 +1,7 @@
 # Native bridge protocol fixtures
 
-Example messages for the protocol between the web UI and the macOS shell
-(`web/lib/native-shell/protocol.ts`, mirrored in
-`macos/Sources/VesperCore/Bridge/Protocol.swift`).
+Example messages for the protocol between the page and the macOS shell
+(`macos/Sources/VesperCore/Bridge/Protocol.swift`).
 
 - `page-messages.json`: page → shell messages. Every entry must decode on the Swift side.
 - `native-commands.json`: shell → page commands. Every entry must pass `isNativeCommand` on the

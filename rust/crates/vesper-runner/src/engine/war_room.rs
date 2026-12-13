@@ -1,9 +1,8 @@
-//! War Room deliberation runner. Port of `server/internal/runner/war_room.go`,
-//! together with the narrow Postgres session/entry/synthesis operations from
-//! `server/internal/warroom` (`ClaimQueuedSession`, `RecoverStuckSessions`,
-//! `RunDeliberation`, `CreateSession`, `EnqueueDeliberation`, `GetSession`) so
-//! deliberations execute end-to-end against Postgres without waiting for the
-//! full `warroom` HTTP/decision-ledger service to be ported.
+//! War Room deliberation runner, together with the narrow Postgres session/entry/synthesis
+//! operations of the `warroom` package (`ClaimQueuedSession`, `RecoverStuckSessions`,
+//! `RunDeliberation`, `CreateSession`, `EnqueueDeliberation`, `GetSession`) so deliberations
+//! execute end-to-end against Postgres without waiting for the full `warroom` HTTP/decision-ledger
+//! service to be ported.
 //!
 //! Partial port note:
 //! - `war_room.updated` ephemeral SSE notifications will be emitted once
@@ -74,7 +73,7 @@ const ENTRY_SELECT_COLS: &str = "id, session_id, workspace_id, persona_id, perso
     confidence_pct, summary, body_markdown, assumptions, risks, \
     model_used, latency_ms, created_at";
 
-/// Snapshot of a persona participating in a War Room (Go `warroom.PersonaProfile`).
+/// Snapshot of a persona participating in a War Room.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaProfile {
     #[serde(default)]
@@ -97,7 +96,7 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-/// Session-scoped temporary persona input (Go `warroom.EphemeralPersonaInput`).
+/// Session-scoped temporary persona input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EphemeralPersonaInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,7 +112,7 @@ pub struct EphemeralPersonaInput {
     pub model: String,
 }
 
-/// Input to create a draft War Room session (Go `warroom.CreateSessionInput`).
+/// Input to create a draft War Room session.
 #[derive(Clone, Debug, Default)]
 pub struct CreateSessionInput {
     pub space_id: Option<Uuid>,
@@ -128,7 +127,7 @@ pub struct CreateSessionInput {
     pub ephemeral_personas: Vec<EphemeralPersonaInput>,
 }
 
-/// One candidate option in the War Room synthesis matrix (Go `warroom.TradeoffRow`).
+/// One candidate option in the War Room synthesis matrix.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeoffRow {
     #[serde(default)]
@@ -143,7 +142,7 @@ pub struct TradeoffRow {
     pub time_to_signal: String,
 }
 
-/// A minority or critical objection raised during deliberation (Go `warroom.DissentItem`).
+/// A minority or critical objection raised during deliberation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DissentItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,7 +161,7 @@ pub struct DissentItem {
     pub key_risk: String,
 }
 
-/// Structured Phase 3 synthesis stored on a War Room session (Go `warroom.Synthesis`).
+/// Structured Phase 3 synthesis stored on a War Room session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Synthesis {
     #[serde(default)]
@@ -181,7 +180,7 @@ pub struct Synthesis {
     pub summary_markdown: String,
 }
 
-/// A War Room deliberation session (Go `warroom.Session`).
+/// A War Room deliberation session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WarRoomSession {
     pub id: Uuid,
@@ -206,7 +205,7 @@ pub struct WarRoomSession {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A single blind position paper or red-team critique (Go `warroom.Entry`).
+/// A single blind position paper or red-team critique.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct WarRoomEntry {
     pub id: Uuid,
@@ -230,7 +229,7 @@ pub struct WarRoomEntry {
     pub created_at: DateTime<Utc>,
 }
 
-/// Session bundled with its resolved personas and entries (Go `warroom.SessionDetail`).
+/// Session bundled with its resolved personas and entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WarRoomSessionDetail {
     pub session: WarRoomSession,
@@ -239,10 +238,9 @@ pub struct WarRoomSessionDetail {
     pub red_team_entries: Vec<WarRoomEntry>,
 }
 
-/// Input to one persona deliberation turn (Go `warroom.PersonaPromptRequest`).
-/// In `PHASE_BLIND`, `sibling_entries`, `all_blind_entries`, and
-/// `all_red_team_entries` are strictly empty so no persona sees another's blind
-/// position paper.
+/// Input to one persona deliberation turn. In `PHASE_BLIND`, `sibling_entries`,
+/// `all_blind_entries`, and `all_red_team_entries` are strictly empty so no persona sees another's
+/// blind position paper.
 #[derive(Clone, Debug, Default)]
 pub struct PersonaPromptRequest {
     pub workspace_id: Uuid,
@@ -258,8 +256,7 @@ pub struct PersonaPromptRequest {
     pub all_red_team_entries: Vec<WarRoomEntry>,
 }
 
-/// Structured analytical output returned by a persona turn (Go
-/// `warroom.PersonaPromptResponse`).
+/// Structured analytical output returned by a persona turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaPromptResponse {
     #[serde(default)]
@@ -488,7 +485,7 @@ fn apply_session_models(
         .collect()
 }
 
-/// Creates a new draft War Room session (Go `warroom.Service.CreateSession`).
+/// Creates a new draft War Room session.
 pub async fn create_war_room_session(
     pool: &PgPool,
     ws: Uuid,
@@ -578,8 +575,7 @@ pub async fn create_war_room_session(
     Ok(sess)
 }
 
-/// Validates and queues a War Room session for runner execution (Go
-/// `warroom.Service.EnqueueDeliberation`).
+/// Validates and queues a War Room session for runner execution.
 pub async fn enqueue_war_room_deliberation(
     pool: &PgPool,
     ws: Uuid,
@@ -625,8 +621,7 @@ pub async fn enqueue_war_room_deliberation(
     get_war_room_session(pool, ws, user_id, session_id).await
 }
 
-/// Loads a War Room session with its personas and blind/red-team entries (Go
-/// `warroom.Service.GetSession`).
+/// Loads a War Room session with its personas and blind/red-team entries.
 pub async fn get_war_room_session(
     pool: &PgPool,
     ws: Uuid,

@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/persona_actions.go`: persona versions of the
+//! Persona versions of the
 //! explorer's destructive actions. Like a move, a delete or a filed capture
 //! can't wait as a suggestion, so they follow the same rule
 //! (`persona_may_move`): only pages whose persona changes apply at once,

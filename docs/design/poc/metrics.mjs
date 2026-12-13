@@ -1,6 +1,6 @@
 // Inter metrics as plain tables, so text measures the same in the browser
 // (editor) and in Node (server renderer) without a canvas or a font parser at
-// run time. Production: a build step writes web/lib/designs/inter-metrics.json
+// run time. Production: a build step writes inter-metrics.json
 // from the shipped TTFs, and a test fails when the TTFs and the table drift.
 import opentype from "opentype.js";
 import { readFileSync } from "node:fs";

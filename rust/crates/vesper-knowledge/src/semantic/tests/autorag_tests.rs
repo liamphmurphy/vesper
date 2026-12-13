@@ -1,4 +1,4 @@
-//! Ports of the DB tests of `autorag_test.go`.
+//! Database tests for Auto-RAG recall.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

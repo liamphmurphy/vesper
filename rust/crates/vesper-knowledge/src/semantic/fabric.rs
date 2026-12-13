@@ -1,10 +1,9 @@
-//! Port of `server/internal/semantic/fabric.go`: the Universal Context
-//! Fabric: recordings, mail, calendar, reader annotations and sheets joined to
+//! Universal Context Fabric: recordings, mail, calendar, reader annotations and sheets joined to
 //! the page/memory/chat/library index, per-source recall privacy settings,
 //! unified workspace search, and Space-anchored related context.
 //!
-//! Timestamps are formatted in UTC (Go formats in the server's local zone) and
-//! `fmt.Sprint` of decoded JSON values is reproduced by [`go_sprint`].
+//! Timestamps are formatted in UTC and decoded JSON values are rendered to
+//! text by [`go_sprint`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -256,7 +255,7 @@ impl Service {
     }
 
     /// Queues embeddings for recordings, mail, calendar events, reader
-    /// annotations, and sheets (Go `indexFabricSources`).
+    /// annotations, and sheets.
     pub(crate) async fn index_fabric_sources(&self, pass: &mut IndexPass) -> Result<(), AppError> {
         let ws = pass.ws;
 
@@ -859,7 +858,7 @@ fn format_ms_clock(ms: i64) -> String {
     format!("{:02}:{:02}", sec / 60, sec % 60)
 }
 
-/// Whether `t` is Go's zero `time.Time` (0001-01-01 UTC).
+/// Whether `t` is the zero time (0001-01-01 UTC).
 fn is_go_zero(t: DateTime<Utc>) -> bool {
     t.timestamp() == -62_135_596_800 && t.timestamp_subsec_nanos() == 0
 }
@@ -923,8 +922,8 @@ fn format_calendar_when(start: DateTime<Utc>, end: DateTime<Utc>, all_day: bool)
     start.format("%Y-%m-%d %H:%M").to_string()
 }
 
-/// Formats a decoded JSON value the way Go's `fmt.Sprint` formats the value
-/// `encoding/json` decodes it into (`float64`, `string`, `bool`, slices, maps).
+/// Formats a decoded JSON value as plain text, the way `fmt.Sprint` formats
+/// the decoded value (`float64`, `string`, `bool`, slices, maps).
 fn go_sprint(v: &Value) -> String {
     match v {
         Value::Null => "<nil>".to_owned(),

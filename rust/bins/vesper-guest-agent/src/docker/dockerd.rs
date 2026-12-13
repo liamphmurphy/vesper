@@ -1,5 +1,4 @@
-//! dockerd inside the Linux guest and the per-turn guard sockets
-//! (docker_linux.go).
+//! dockerd inside the Linux guest and the per-turn guard sockets.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
@@ -206,7 +205,7 @@ async fn wait_for_socket(cancel: &CancellationToken, p: &str, d: Duration) -> Re
 
 /// `startTrackedChild`: starts a daemon with its output appended to a log,
 /// tracked until it exits so the orphan reaper doesn't take its status.
-/// Go tracks under the tracker's lock as it forks; `ExecTracker` exposes no
+/// Tracking ideally happens under the tracker's lock as it forks; `ExecTracker` exposes no
 /// such lock, so a daemon dying within microseconds of starting could be
 /// reaped before it is tracked (its wait then just ends early).
 fn start_tracked_child(

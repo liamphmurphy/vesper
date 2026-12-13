@@ -1,5 +1,5 @@
-//! Knowledge folders, page controls, reviews, templates, network, assets, attachments, headings, imports and wiki export/import/citations (Go `knowledge.go`, `knowledge_assets.go`, `knowledge_imports.go`, `wiki.go`).
-//!
+//! Knowledge folders, page controls, reviews, templates, network, assets, attachments, headings,
+//! imports and wiki export/import/citations.
 //! `POST /knowledge/assets` and `POST /knowledge/imports` live in
 //! `knowledge.rs`; this router adds only their `GET` side (axum merges the
 //! method routers of one path).
@@ -33,7 +33,7 @@ use crate::{AppState, acting_user};
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 const MAX_JSON_BODY: usize = 4 << 20;
-/// Go reads at most `50<<20+1` bytes of the vault file; the form around it
+/// The vault file is read up to 50 MiB; the form around it
 /// needs a little room.
 const MAX_IMPORT_BODY: usize = (50 << 20) + (1 << 20);
 
@@ -145,7 +145,7 @@ pub(crate) fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
     })
 }
 
-/// Go's `knowledgeJSON`: one JSON object, unknown fields rejected.
+/// One JSON object, unknown fields rejected.
 pub(crate) async fn decode_json<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, ApiError> {
     let bytes = to_bytes(body, MAX_JSON_BODY).await.map_err(|_| {
         ApiError::new(
@@ -175,7 +175,7 @@ fn dbx(e: sqlx::Error) -> ApiError {
     ApiError::from(dbe(e))
 }
 
-/// A JSON response with the `Cache-Control` Go sets on it.
+/// A JSON response with its `Cache-Control` header.
 pub(crate) fn cached(
     status: StatusCode,
     value: &impl serde::Serialize,
@@ -204,7 +204,7 @@ fn trimmed(q: &HashMap<String, String>, key: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Knowledge page detail (Go `Server.knowledgePage`), returned by controls/chat
+// Knowledge page detail, returned by controls/chat
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn knowledge_page(pool: &PgPool, ws: Uuid, id: Uuid) -> Result<Value, AppError> {
@@ -334,7 +334,7 @@ struct MoveFolderReq {
     agent: bool,
 }
 
-/// Go `POST /api/v1/knowledge/folders/move`: `{"moved": [page ids]}`.
+/// `{"moved": [page ids]}`.
 async fn move_knowledge_folder(
     State(state): State<AppState>,
     ext: Extensions,
@@ -367,7 +367,7 @@ struct DeleteFolderReq {
     agent: bool,
 }
 
-/// Go `POST /api/v1/knowledge/folders/delete`: `{"deleted": [page ids]}`.
+/// `{"deleted": [page ids]}`.
 async fn delete_knowledge_folder(
     State(state): State<AppState>,
     ext: Extensions,
@@ -399,7 +399,7 @@ struct ControlsReq {
     paused: bool,
 }
 
-/// Go `PUT /api/v1/knowledge/pages/{id}/controls`: the updated page detail.
+/// The updated page detail.
 async fn set_knowledge_page_controls(
     State(state): State<AppState>,
     ext: Extensions,
@@ -439,7 +439,7 @@ struct PageChatReq {
     chat_id: Uuid,
 }
 
-/// Go `PUT /api/v1/knowledge/pages/{id}/chat`: attaches the caller's own chat
+/// Attaches the caller's own chat
 /// to the page and returns the page detail.
 async fn set_knowledge_page_chat(
     State(state): State<AppState>,
@@ -463,7 +463,7 @@ async fn set_knowledge_page_chat(
         if owner != Some(uid) {
             return Err(AppError::NotFound);
         }
-        // Go's SetPageChat: the page opens on this chat from now on, and its
+        // The page opens on this chat from now on, and its
         // dock lists it.
         sqlx::query(
             "WITH page AS (
@@ -494,7 +494,7 @@ ON CONFLICT (user_id, scope, chat_id) DO UPDATE SET attached_at = now()",
 // Reviews, templates, legacy, network
 // ---------------------------------------------------------------------------
 
-/// Go `GET /api/v1/knowledge/reviews`: `{"reviews": [...]}`, newest first (100).
+/// `{"reviews": [...]}`, newest first (100).
 async fn list_knowledge_reviews(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
     let rows = sqlx::query(
@@ -537,13 +537,13 @@ LIMIT 100",
     Ok(no_store(&json!({ "reviews": reviews })))
 }
 
-/// Go `GET /api/v1/knowledge/templates`: `{"templates": {name: body}}`.
+/// `{"templates": {name: body}}`.
 async fn list_knowledge_templates() -> Handled {
     let templates: BTreeMap<&str, &str> = TEMPLATE_SET.iter().copied().collect();
     Ok(no_store(&json!({ "templates": templates })))
 }
 
-/// Go `url.PathUnescape`: `%XX` sequences only (`+` stays), invalid escapes fail.
+/// `%XX` sequences only (`+` stays), invalid escapes fail.
 fn path_unescape(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -561,7 +561,7 @@ fn path_unescape(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Go `legacyPage`: maps `/apps/docs/<canvas id>` or `/wiki/<page path>` to the
+/// Maps `/apps/docs/<canvas id>` or `/wiki/<page path>` to the
 /// page that now holds it.
 async fn legacy_page(
     conn: &mut PgConnection,
@@ -596,7 +596,7 @@ AND artifact_visible(a.audience,a.owner_user_id,$3::uuid)",
     ))
 }
 
-/// Go `GET /api/v1/knowledge/legacy`: `{"id", "url"}` of the page an old address now is.
+/// `{"id", "url"}` of the page an old address now is.
 async fn get_knowledge_legacy(
     State(state): State<AppState>,
     ext: Extensions,
@@ -615,7 +615,7 @@ async fn get_knowledge_legacy(
     Ok(no_store(&out))
 }
 
-/// Go `GET /api/v1/knowledge/network`: `{"nodes": [...], "links": [...]}`.
+/// `{"nodes": [...], "links": [...]}`.
 async fn get_knowledge_network(
     State(state): State<AppState>,
     ext: Extensions,
@@ -664,7 +664,7 @@ LIMIT 50000",
     let mut edges = Vec::new();
     for (source, kind, target, text) in links {
         if kind == "unresolved" {
-            // Names a page that doesn't exist yet; omitted when empty, as in Go.
+            // Names a page that doesn't exist yet; omitted when empty.
             let mut e = json!({ "source": source });
             if !text.is_empty() {
                 e["unresolved"] = json!(text);
@@ -681,7 +681,7 @@ LIMIT 50000",
 // Assets, attachments, headings
 // ---------------------------------------------------------------------------
 
-/// Go `GET /api/v1/knowledge/assets`: `{"images": [{id, title, ref, content_type}]}`.
+/// `{"images": [{id, title, ref, content_type}]}`.
 async fn suggest_knowledge_images(
     State(state): State<AppState>,
     ext: Extensions,
@@ -718,7 +718,6 @@ LIMIT 12",
     Ok(private_no_store(&json!({ "images": images })))
 }
 
-/// Go `makeKnowledgeAttachmentDTO`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attachment_dto(
     id: Uuid,
@@ -746,7 +745,7 @@ pub(crate) fn attachment_dto(
     })
 }
 
-/// Go `ListKnowledgeAssetUsagesForAsset`: the pages (visible to `viewer`) that embed one asset.
+/// The pages (visible to `viewer`) that embed one asset.
 pub(crate) async fn asset_usages(
     pool: &PgPool,
     ws: Uuid,
@@ -779,7 +778,7 @@ pub(crate) fn private_no_store_json(value: &impl serde::Serialize) -> Response {
     private_no_store(value)
 }
 
-/// Go `GET /api/v1/knowledge/attachments`: `{"folder", "attachments": [...]}`.
+/// `{"folder", "attachments": [...]}`.
 async fn list_knowledge_attachments(
     State(state): State<AppState>,
     ext: Extensions,
@@ -846,7 +845,7 @@ ORDER BY a.title, a.id",
     })))
 }
 
-/// Go `GET /api/v1/knowledge/headings`: `{"headings": [...]}`.
+/// `{"headings": [...]}`.
 async fn list_knowledge_headings(
     State(state): State<AppState>,
     ext: Extensions,
@@ -902,7 +901,6 @@ LIMIT 1000",
 // Imports
 // ---------------------------------------------------------------------------
 
-/// Go `knowledgeJob`.
 pub(crate) fn knowledge_job(job: &vesper_db::models::KnowledgeImport) -> Value {
     json!({
         "id": job.id,
@@ -918,7 +916,7 @@ pub(crate) fn knowledge_job(job: &vesper_db::models::KnowledgeImport) -> Value {
     })
 }
 
-/// Go `GET /api/v1/knowledge/imports`: `{"imports": [...]}`, newest first (50).
+/// `{"imports": [...]}`, newest first (50).
 async fn list_knowledge_imports(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
     let jobs: Vec<vesper_db::models::KnowledgeImport> = sqlx::query_as(
@@ -948,7 +946,7 @@ pub(crate) async fn get_import(
         .map_err(dbx)
 }
 
-/// Go `GET /api/v1/knowledge/imports/{id}`: one job; someone else's or missing is 404.
+/// One job; someone else's or missing is 404.
 async fn get_knowledge_import(
     State(state): State<AppState>,
     ext: Extensions,
@@ -968,8 +966,8 @@ struct ConfirmImportReq {
     policy: String,
 }
 
-/// Go `POST /api/v1/knowledge/imports/{id}/confirm`: queues the commit (202).
-/// A job past `preview` (confirming twice) is 404, as in Go.
+/// Queues the commit (202).
+/// A job past `preview` (confirming twice) is 404.
 async fn confirm_knowledge_import(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1001,7 +999,7 @@ WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND state='preview' RETURNING *",
     ))
 }
 
-/// Go `POST /api/v1/knowledge/imports/{id}/cancel`: ends an unconfirmed job as
+/// Ends an unconfirmed job as
 /// undone; a confirmed one is a 409, a missing one a 404.
 async fn cancel_knowledge_import(
     State(state): State<AppState>,
@@ -1042,7 +1040,7 @@ WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND state IN('queued','preview') 
 // Wiki (OpenAPI): canvas-pages, export, import, citations
 // ---------------------------------------------------------------------------
 
-/// Go `GetCanvasPage`: `{"id", "path", "title"}` of the page a deck or design is.
+/// `{"id", "path", "title"}` of the page a deck or design is.
 async fn get_wiki_canvas_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1067,7 +1065,7 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
     ))
 }
 
-/// Go `ExportWiki`: every visible published page as a vault zip.
+/// Every visible published page as a vault zip.
 async fn export_wiki(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
     let ws = user.workspace_id;
@@ -1102,8 +1100,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// The bytes of the multipart part named `file`, as Go's `ImportWiki` reads
-/// them. `None` when the form has no such part.
+/// The bytes of the multipart part named `file`, as the import reads them.
+/// `None` when the form has no such part.
 fn multipart_file_field(headers: &HeaderMap, raw: &[u8]) -> Result<Option<Vec<u8>>, ApiError> {
     let malformed = || {
         ApiError::with_field(
@@ -1155,7 +1153,7 @@ fn multipart_file_field(headers: &HeaderMap, raw: &[u8]) -> Result<Option<Vec<u8
     Ok(None)
 }
 
-/// Go `ImportWiki`: a vault zip in the multipart `file` part; each `.md` file
+/// A vault zip in the multipart `file` part; each `.md` file
 /// creates or replaces its page. Returns `{created, updated, unchanged, skipped}`.
 async fn import_wiki(
     State(state): State<AppState>,
@@ -1179,7 +1177,7 @@ async fn import_wiki(
     Ok(json_response(StatusCode::OK, &res))
 }
 
-/// Go `GetWikiCitations`: runs and chats that read a page, from recorded reads.
+/// Runs and chats that read a page, from recorded reads.
 async fn get_wiki_citations(
     State(state): State<AppState>,
     ext: Extensions,

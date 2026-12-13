@@ -1,5 +1,4 @@
-//! Personal assistant per-person memory store, ported from
-//! `server/internal/memory`.
+//! Personal assistant per-person memory store.
 //!
 //! Every operation takes an [`Owner`] and touches only that person's entries:
 //! there is no cross-person read or write.

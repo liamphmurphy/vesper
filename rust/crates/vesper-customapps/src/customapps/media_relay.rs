@@ -1,5 +1,4 @@
-//! Local LAN byte-range media relay helpers (AirPlay / remote playback),
-//! ported from `server/internal/customapps/media_relay.go`.
+//! Local LAN byte-range media relay helpers (AirPlay / remote playback).
 
 use std::future::Future;
 use std::pin::Pin;

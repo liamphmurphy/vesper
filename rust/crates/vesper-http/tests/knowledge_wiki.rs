@@ -636,7 +636,7 @@ VALUES ($1, $2, 'k', 'Vault', 'preview') RETURNING id",
     assert_eq!(st, StatusCode::ACCEPTED, "{job}");
     assert_eq!(job["state"], "queued_commit");
     assert_eq!(job["policy"], "keep_both");
-    // Confirming twice is a 404, as in Go; canceling a confirmed one is a 409.
+    // Confirming twice is a 404; canceling a confirmed one is a 409.
     let (st, _) = call(
         &app,
         Method::POST,

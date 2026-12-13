@@ -1,5 +1,3 @@
-//! Port of `server/internal/wiki/patterns.go`.
-//!
 //! Patterns are curated, workspace-wide, atomic notes (architecture patterns,
 //! coding styles): `Patterns/<Topic>/<Title>`. Agents propose them under
 //! `Patterns/Proposed/<Title>`; an agent with `wiki:write` allowed publishes

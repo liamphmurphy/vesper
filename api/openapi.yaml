@@ -4,7 +4,7 @@ info:
   version: 0.2.0
   description: |
     REST contract for the Vesper UI and agents. This file is the source of
-    truth: `make gen` regenerates the Go server interfaces and the TypeScript client.
+    truth: the Rust and Swift API types are generated from it.
 
     There is no login for now: every request acts as the workspace's local
     user (its first user). Errors share the `Error` shape: 404 not found,

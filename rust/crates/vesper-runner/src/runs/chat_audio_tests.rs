@@ -1,4 +1,4 @@
-//! Tests of `chat_audio.go` (the Go suite has none of its own): the job
+//! Tests of `chat_audio.rs`: the job
 //! lifecycle against a database, and the music turn check.
 
 use vesper_db::testdb;

@@ -43,7 +43,7 @@ public enum ChatFenceParsers {
     }
 }
 
-// MARK: - Choices Fence (`web/lib/chat-choices.ts`)
+// MARK: - Choices Fence
 
 public typealias ChatChoicesCard = RbChoicesCard
 
@@ -80,7 +80,7 @@ extension RbChoicesCard {
     }
 }
 
-// MARK: - Recommend Fence (`web/lib/chat-recommend.ts`)
+// MARK: - Recommend Fence
 
 public typealias ChatRecommendCard = RbRecommendCard
 
@@ -442,7 +442,7 @@ public enum ChatCardDisplay {
         }
     }
 
-    // MARK: Audio & Video Cards (`web/lib/chat-audio.ts`, `web/lib/chat-video.ts`)
+    // MARK: Audio & Video Cards
 
     public static let audioStages: [ChatMediaStage] = [
         ChatMediaStage(id: "compose", label: "Compose", failed: "Composing failed", retry: "Retry composing"),

@@ -6,7 +6,7 @@ use futures_util::future::BoxFuture;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
-/// Stand-in for `server/internal/runs.Service.DeleteChat`: removes a chat and
+/// Stand-in for the runs service's chat deletion: removes a chat and
 /// its messages, cancelling a running turn first. Designs uses it to undo a
 /// copy whose images couldn't be copied. Without one, that cleanup is skipped.
 pub trait ChatDeleter: Send + Sync {

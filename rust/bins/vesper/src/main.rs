@@ -1,5 +1,4 @@
-//! Command vesper: the Rust port of the single Vesper server binary
-//! (`server/cmd/vesper`).
+//! Command vesper: the single Vesper server binary.
 //!
 //! ```text
 //! vesper serve          run migrations, ensure buckets, serve HTTP (default)
@@ -70,7 +69,7 @@ enum Command {
     Import(ImportArgs),
     /// Print a one-time link that signs a browser in.
     SignInLink {
-        /// `-code` prints only the code. Go reads the raw argument, so the
+        /// `-code` prints only the code. The raw argument is read, so the
         /// single-dash spelling is kept rather than a clap flag.
         #[arg(
             trailing_var_arg = true,
@@ -92,9 +91,9 @@ enum Command {
     Search(SearchArgs),
 }
 
-/// Go's `flag` package accepts single-dash long flags (e.g. `vesper app
+/// Single-dash long flags are accepted (e.g. `vesper app
 /// -data-dir /x -addr 127.0.0.1:8080`, as `StackLaunch` in macOS passes).
-/// Normalize those known Go flags to `--<flag>` before `clap` parses them so
+/// Normalize those known flags to `--<flag>` before `clap` parses them so
 /// both spellings work seamlessly while leaving `sign-in-link -code` and
 /// `local-harness` passthrough args untouched.
 fn normalize_go_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {

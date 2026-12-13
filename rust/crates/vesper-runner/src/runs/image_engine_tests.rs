@@ -1,4 +1,4 @@
-//! Tests of `image_engine.go` (Go `image_engine_test.go`), plus the service
+//! Tests of `image_engine.rs`, plus the service
 //! methods against a database.
 
 use std::sync::Arc;

@@ -1,18 +1,17 @@
-//! Port of the sqlc queries in `server/internal/store/queries/research.sql` the
-//! runs and runner packages call.
+//! Queries on the research tables, called by the runs and runner modules.
 
 use super::models::{ResearchJob, ResearchTask};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// Go's `store.ActiveResearchJobsRow`.
+/// A row of the `ActiveResearchJobs` query.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct ActiveResearchJobsRow {
     pub id: Uuid,
     pub chat_id: Uuid,
 }
 
-/// Go's `store.ListResearchTasksRow`: a task with its run's state, cost and
+/// A row of the `ListResearchTasks` query: a task with its run's state, cost and
 /// progress.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListResearchTasksRow {

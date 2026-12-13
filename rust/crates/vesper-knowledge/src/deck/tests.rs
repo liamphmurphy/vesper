@@ -1,5 +1,4 @@
-//! Ports of `deck_test.go`, `group_test.go`, `styles_test.go`,
-//! `starters_test.go` and `themes_test.go`.
+//! Tests for the deck schema, groups, styles, starters and themes.
 
 use serde_json::{Value, json};
 
@@ -9,7 +8,7 @@ use super::*;
 
 const FIXTURE: &str = include_str!("../../../../../docs/slides/fixtures/acceptance-deck.json");
 
-/// The shared acceptance deck, minus the PoC's local file names, in Go's
+/// The shared acceptance deck, minus the PoC's local file names, in the
 /// compact sorted-key form.
 fn fixture() -> String {
     let mut m: Value = serde_json::from_str(FIXTURE).expect("fixture json");
@@ -587,7 +586,7 @@ fn style_fields_refused() {
     }
 }
 
-// ---- group_test.go ----
+// ---- groups ----
 
 fn group_slide(d: &Deck) -> &Slide {
     let i = d
@@ -839,7 +838,7 @@ fn insert_slide_with_group_assigns_child_ids() {
     assert_ne!(g.elements[0].id, g.elements[1].id);
 }
 
-// ---- styles_test.go ----
+// ---- styles ----
 
 #[test]
 fn apply_style_maps_presets_to_properties() {
@@ -1003,7 +1002,7 @@ fn set_element_style_op() {
     }
 }
 
-// ---- starters_test.go ----
+// ---- starters ----
 
 fn text_box_paras(t: &Option<TextBox>) -> Vec<Paragraph> {
     t.as_ref().map(|t| t.paragraphs.clone()).unwrap_or_default()
@@ -1139,7 +1138,7 @@ fn research_replaces_session_recap() {
     );
 }
 
-// ---- themes_test.go ----
+// ---- themes ----
 
 /// Every built-in theme's text, heading and muted colours meet WCAG AA
 /// (4.5:1) on both its background and its surface.

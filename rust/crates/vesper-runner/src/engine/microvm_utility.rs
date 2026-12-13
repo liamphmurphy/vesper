@@ -2,15 +2,10 @@
 //! throwaway VM with only the agent image (no workspace or home disk), so
 //! `/home/node` lives on tmpfs and is wiped when the VM stops.
 //!
-//! Ported from `server/internal/runner/microvm_utility.go`. The Go methods
-//! satisfy `LoginStarter`, `ModelLister` and `UsageProber`; those interfaces
-//! live in runner-core files that aren't ported yet, so they are inherent
-//! methods here ([`MicroVm::start_login`], [`MicroVm::list_models`],
-//! [`MicroVm::probe_usage`]) and [`LoginSpec`]/[`LoginProcess`] stand in for
-//! `signin.go`'s types of the same names.
+//! These are inherent methods ([`MicroVm::start_login`], [`MicroVm::list_models`],
+//! [`MicroVm::probe_usage`]) and [`LoginSpec`]/[`LoginProcess`] stand in for the sign-in types.
 //!
-//! One deviation: Go's `ctx` deadline doesn't interrupt a CLI that never
-//! answers (its reads are plain pipes); here the converse is abandoned when the
+//! A CLI that never answers can't hold the VM up: the converse is abandoned when the
 //! deadline or `ctx` ends, so the VM is torn down on time.
 
 use std::collections::HashMap;
@@ -52,7 +47,7 @@ pub const PROBE_USAGE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const LIST_EXIT_WAIT: Duration = Duration::from_secs(5);
 const STDERR_LIMIT: usize = 64 << 10;
 
-/// Stand-in for `signin.go`'s `LoginSpec`.
+/// What a sign-in CLI needs to start.
 #[derive(Debug, Clone, Default)]
 pub struct LoginSpec {
     pub name: String,
@@ -64,7 +59,7 @@ pub struct LoginSpec {
     pub tty: bool,
 }
 
-/// Stand-in for `signin.go`'s `LoginProcess`: a sign-in CLI in a throwaway VM.
+/// A sign-in CLI in a throwaway VM.
 pub trait LoginProcess: Send + Sync {
     /// Stdout and stderr together; handed out once.
     fn take_output(&self) -> Option<ProcessReader>;
@@ -79,7 +74,7 @@ pub trait LoginProcess: Send + Sync {
     ) -> BoxFuture<'a, io::Result<Vec<u8>>>;
     fn kill(&self) -> io::Result<()>;
     fn close(&self) -> BoxFuture<'_, ()>;
-    /// Go's type assertion to `homeFilesReader`.
+    /// This process as a reader of home files, when it is one.
     fn home_files_reader(&self) -> Option<&dyn HomeFilesReader> {
         None
     }

@@ -1,13 +1,11 @@
-//! The harness contract (ported from `server/internal/harness/harness.go`
-//! and its shared helpers): what a turn is, what the runner executes, the
+//! The harness contract: what a turn is, what the runner executes, the
 //! normalized events a parser emits, and the `Harness`/`Parser` traits every
 //! adapter implements.
 //!
 //! Adapters (Claude Code, Codex, Antigravity, local) live in sibling modules
 //! of this crate and implement `Harness` (plus `session::SessionHarness` /
 //! `session::PersistentSessionHarness` for the bidirectional protocols).
-//! The name → adapter registry (Go's `For`/`ForConfigured`) belongs with them
-//! and isn't part of this module.
+//! The name → adapter registry belongs with them and isn't part of this module.
 
 mod activity;
 mod event;
@@ -64,7 +62,7 @@ pub struct Workspace {
     pub container_sandbox: bool,
     /// Argv prefix of the native policy hook (`vesper-harness`), which the
     /// guest agent ships; hook commands append `policy-check` or `no-tools`.
-    /// Empty keeps Go's behavior: the turn writes `tool_hook.py` /
+    /// Empty means the turn writes `tool_hook.py` /
     /// `no_tools_hook.py` into the workspace and runs them with python3 (see
     /// `PolicyHook`).
     pub policy_hook_command: Vec<String>,
@@ -270,7 +268,7 @@ impl Event {
     }
 }
 
-/// What one turn consumed. JSON tags and `omitempty` rules match Go's.
+/// What one turn consumed. JSON tags and `omitempty` rules are kept stable.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Usage {
@@ -326,7 +324,7 @@ impl Usage {
     }
 }
 
-/// What a parser learned by the end of a turn (Go's `harness.Result`).
+/// What a parser learned by the end of a turn.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TurnResult {
     /// Provider quota/rate limit, eligible for fallback.
@@ -335,7 +333,7 @@ pub struct TurnResult {
     pub usage: Usage,
     pub is_error: bool,
     pub error: String,
-    /// The last assistant text (Go's `Final`).
+    /// The last assistant text.
     pub final_text: String,
     /// The first assistant text, when a tool call followed it (runner-set).
     pub opening: String,
@@ -359,7 +357,7 @@ pub enum HarnessError {
     /// An adapter couldn't build its invocation or speak its protocol.
     #[error("harness: {0}")]
     Protocol(String),
-    /// Writing to a closed session stream (Go's io.ErrClosedPipe).
+    /// Writing to a closed session stream.
     #[error("io: read/write on closed pipe")]
     ClosedPipe,
     /// The running session can't accept mid-turn steering input.
@@ -389,8 +387,7 @@ pub trait Parser {
 
 /// One CLI adapter. Adapters live in sibling modules of this crate
 /// (claude, codex, antigravity, local); bidirectional ones also implement
-/// `SessionHarness` and expose it through `as_session`, which replaces Go's
-/// `h.(harness.SessionHarness)` type assertion.
+/// `SessionHarness` and expose it through `as_session`.
 pub trait Harness: Send + Sync {
     /// The `agentdef` harness name, e.g. "claude-code".
     fn name(&self) -> &'static str;

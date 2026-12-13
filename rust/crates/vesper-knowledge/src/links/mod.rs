@@ -1,13 +1,10 @@
-//! Port of `server/internal/links`.
-//!
 //! Parses, resolves and indexes `[[wikilinks]]`. It sits below artifacts and
 //! tracker, which call [`index`] whenever markdown they own is saved, so
 //! backlinks stay current wherever a link is written.
 //!
-//! Go passes a `*store.Queries` (a pool or a transaction); here the database
-//! entry points take `&mut PgConnection`, which a pooled connection or a
+//! The database entry points take `&mut PgConnection`, which a pooled connection or a
 //! `&mut **tx` of a transaction both provide. The current viewer comes from
-//! [`vesper_core::pageview`], as Go reads it from the context.
+//! [`vesper_core::pageview`].
 
 pub mod blocks;
 pub mod index;

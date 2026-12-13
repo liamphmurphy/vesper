@@ -1,4 +1,4 @@
-//! Port of `server/internal/deck/ops.go`: the ops a persona edits a deck
+//! Ops a persona edits a deck
 //! with, keyed by stable ids.
 
 use serde::Serialize;
@@ -160,8 +160,8 @@ impl Deck {
                 if s.id.is_empty() {
                     s.id = new_id("s");
                 }
-                // Go distinguishes a missing `elements` (nil: use the layout's
-                // placeholders) from an explicit empty list.
+                // A missing `elements` (use the layout's placeholders) differs from an
+                // explicit empty list.
                 if !matches!(op.value.get("elements"), Some(Value::Array(_))) {
                     s.elements = placeholders(&s.layout, "");
                 }

@@ -1,4 +1,4 @@
-//! docker_guard_test.go, case for case, against the in-memory fake engine
+//! Guard cases against the in-memory fake engine
 //! and the real HTTP server code.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -937,7 +937,7 @@ async fn build_query_allowlist() {
     assert_eq!(code, 201, "safe create params: {out:?}");
 }
 
-/// Beyond the Go tests: the per-turn cap.
+/// The per-turn cap.
 #[tokio::test]
 async fn caps_containers_per_turn() {
     let engine = FakeEngine::new();

@@ -1,14 +1,12 @@
-//! A run's code changes, read with git in its workspace. Port of
-//! `server/internal/runner/codechanges_run.go`.
+//! A run's code changes, read with git in its workspace.
 //!
 //! What a coding chat turn changed is read with git run by the runner in the
 //! workspace, so the repository's own config is untrusted: nothing may run a
 //! program from it (external diff, textconv, fsmonitor, clean filters) and
 //! the output format is pinned.
 //!
-//! Go reads the checkout's directory from the context (`gitDirectory(ctx)`,
-//! set by `inRepository`); here it is the `git_dir` argument ("" is the
-//! workspace root), as in `git_batch.rs`.
+//! A checkout's directory is the `git_dir` argument ("" is the workspace root), as in
+//! `git_batch.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -73,8 +71,7 @@ async fn read_limited(r: Option<impl AsyncRead + Unpin>, limit: usize) -> (Vec<u
     (out, cut)
 }
 
-/// Runs `body` bounded by [`CODE_CHANGES_TIMEOUT`] (Go's
-/// `context.WithTimeout`), cancelling what it started when time is up.
+/// Runs `body` bounded by [`CODE_CHANGES_TIMEOUT`], cancelling what it started when time is up.
 async fn with_timeout<T>(ctx: &Ctx, body: impl AsyncFnOnce(&Ctx) -> Option<T>) -> Option<T> {
     let tctx = ctx.child();
     let cancel = tctx.cancel.clone();
@@ -88,9 +85,8 @@ async fn with_timeout<T>(ctx: &Ctx, body: impl AsyncFnOnce(&Ctx) -> Option<T>) -
 }
 
 impl Runner {
-    /// Runs git in the run's workspace (in `git_dir`) on any backend and
-    /// returns stdout (read up to `limit`; the rest is drained), whether it
-    /// was cut, and the exit code (Go `gitCmd`).
+    /// Runs git in the run's workspace (in `git_dir`) on any backend and returns stdout (read up to
+    /// `limit`; the rest is drained), whether it was cut, and the exit code.
     pub async fn git_cmd(
         &self,
         ctx: &Ctx,
@@ -242,8 +238,7 @@ impl Runner {
         self.build_code_changes(&res, run_id, env)
     }
 
-    /// The changes a git batch read, budgeted and redacted (Go
-    /// `buildCodeChanges`).
+    /// The changes a git batch read, budgeted and redacted.
     pub fn build_code_changes(
         &self,
         res: &GitBatchResult,

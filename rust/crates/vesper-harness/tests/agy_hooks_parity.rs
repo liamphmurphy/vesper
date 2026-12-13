@@ -685,7 +685,7 @@ async fn same_launch(sc: &Scenario) -> Launched {
 }
 
 /// The config the adapter writes for a container turn (python mode, so the
-/// hook command is Go's).
+/// hook command is the python one).
 fn adapter_config(tag: &str) -> (String, String) {
     let ws = Workspace {
         dir: "/workspace".into(),

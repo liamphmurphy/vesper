@@ -1,5 +1,3 @@
-//! Port of `server/internal/warroom`.
-//!
 //! Multi-Persona Blind War Room deliberation and the Calibrated Decision Ledger
 //! backed by Postgres, with narrow `Option<Arc<dyn ...>>` stand-in traits for
 //! Knowledge notes (`DecisionNoteStore`) and Calendar reminders

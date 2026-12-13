@@ -1,9 +1,7 @@
 //! Playgrounds in their own microVMs: a run's workspace, its services and
 //! its processes, reachable through host loopback listeners.
 //!
-//! Ported from `server/internal/runner/microvm_playground.go`. The
-//! `playground` package is unported; its types are the stand-ins in
-//! [`super::sandbox_shared`].
+//! The `playground` package is unported; its types are the stand-ins in [`super::sandbox_shared`].
 //!
 //! Security invariant (unchanged): a playground VM never attaches
 //! `home.ext4`, so `/home/node` stays an empty tmpfs overlay isolated from
@@ -12,7 +10,7 @@
 //! process pointing at a host, loopback, LAN or metadata address would make the
 //! runner request it on the host network.
 //!
-//! Two small differences from Go: a log subscriber that can't keep up drops
+//! Two details: a log subscriber that can't keep up drops
 //! lines the same way, but its channel closes when the hub does rather than
 //! through a second signal; and `attach_playground_proxy` reads only an
 //! explicit non-default port from `PLAYGROUND_URL` (`url::Url` drops `:80`).

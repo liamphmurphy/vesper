@@ -1,6 +1,5 @@
 //! Audio/image header sniffing, WAV duration/peak extraction, and size limits
-//! inlined from `server/internal/runs/{audio.go,attachments.go,chat_audio.go,chat_images.go,chat_videos.go}`
-//! so `vesper-comms::media` has no dependency on `vesper-runner`.
+//! kept here so `vesper-comms::media` has no dependency on `vesper-runner`.
 
 pub const MAX_CHAT_ATTACHMENT_BYTES: usize = 25 << 20;
 pub const MAX_GENERATED_IMAGE_STORAGE_BYTES: i64 = 1 << 30;

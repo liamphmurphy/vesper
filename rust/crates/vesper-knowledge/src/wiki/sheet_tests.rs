@@ -1,4 +1,4 @@
-//! Port of `sheet_pages_test.go`.
+//! Tests for worksheet pages.
 
 use uuid::Uuid;
 use vesper_core::error::AppError;
@@ -24,7 +24,7 @@ RETURNING id",
     .expect("workbook")
 }
 
-/// Go `GetSheetPage`: id, path and title of a workbook's page.
+/// Loads the id, path and title of a workbook's page.
 async fn sheet_page(
     e: &Env,
     wb: Uuid,

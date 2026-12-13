@@ -1,4 +1,4 @@
-//! The chat MCP surface. Port of `server/internal/runs/chat_tools.go`.
+//! The chat MCP surface.
 
 use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on};
 

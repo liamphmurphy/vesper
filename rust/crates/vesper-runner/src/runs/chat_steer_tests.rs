@@ -1,5 +1,5 @@
-//! Port of `chat_steer_test.go`, plus DB tests of the steer flow that the
-//! Go suite covers through the runner.
+//! Tests of steering, plus DB tests of the steer flow the runner tests cover
+//! end to end.
 
 use uuid::Uuid;
 use vesper_core::error::AppError;

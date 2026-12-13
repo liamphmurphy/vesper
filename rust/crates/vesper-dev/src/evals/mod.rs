@@ -1,5 +1,3 @@
-//! Port of `server/internal/evals`.
-//!
 //! Agent Eval, Replay & Harness Benchmark Lab: deterministic and rubric-based
 //! assertion scoring, model cost estimation, regression comparison across runs,
 //! built-in presets, and Postgres-backed suite/run execution.

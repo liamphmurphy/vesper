@@ -1,6 +1,5 @@
 //! Google API 429 quota details (`google.rpc.QuotaFailure` / `RetryInfo`) and
 //! midnight Pacific reset calculation.
-//! Ported from `server/internal/media/providers/gemini/quota.go`.
 
 use std::time::Duration;
 

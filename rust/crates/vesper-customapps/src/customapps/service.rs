@@ -1,6 +1,5 @@
 //! Custom Apps lifecycle service (CRUD, versioning, edits, retention, SQL,
-//! capabilities, mounts, VM control, Nix profiles, MCP server calls), ported
-//! from `server/internal/customapps/service.go`.
+//! capabilities, mounts, VM control, Nix profiles, MCP server calls).
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -36,7 +35,7 @@ use crate::customapps::sqlite::{
 use crate::customapps::starters::starter_for;
 use crate::customapps::vm::{VmBackend, VmStatus};
 
-/// Custom Apps service (Go `customapps.Service`).
+/// Custom Apps service.
 #[derive(Clone)]
 pub struct Service {
     pub pool: PgPool,

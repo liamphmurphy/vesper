@@ -1,10 +1,10 @@
-//! Port of `server/internal/deck/deck.go`: the Slides deck schema (ADR:
+//! Slides deck schema (ADR:
 //! Slides deck model and export): validation, normalisation and canonical
 //! encoding. A deck is the JSON body of a canvas of kind "deck"; this module
 //! knows nothing about storage.
 //!
-//! Differences from Go: Rust strings are always valid UTF-8, so the
-//! `utf8.ValidString` checks have nothing to check; and a group's "has no
+//! Rust strings are always valid UTF-8, so there are no UTF-8 validity checks;
+//! and a group's "has no
 //! fields of its own" test compares against `Element::default()`, so an
 //! explicit empty `paragraphs: []` on a group counts as absent.
 
@@ -86,8 +86,7 @@ pub const SHAPES: &[&str] = &[
 ];
 pub const DASHES: &[&str] = &["solid", "dash", "dot", "dashDot", "longDash"];
 
-/// Serialises a number the way Go's `encoding/json` does: whole numbers
-/// without a fraction.
+/// Serialises a number as JSON does: whole numbers without a fraction.
 pub(crate) fn ser_f64<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         s.serialize_i64(v.trunc() as i64)
@@ -204,7 +203,7 @@ pub struct Crop {
 #[serde(default, deny_unknown_fields)]
 pub struct Element {
     pub id: String,
-    /// `text`, `shape`, `line`, `image` or `group` (Go `Type`).
+    /// `text`, `shape`, `line`, `image` or `group`.
     #[serde(rename = "type")]
     pub kind: String,
     pub frame: Frame,
@@ -351,7 +350,7 @@ fn round(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// Go's `%g` for the plain numbers used in messages.
+/// Formats the plain numbers used in messages (shortest form, no exponent).
 fn fmt_g(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{}", v as i64)
@@ -1026,11 +1025,11 @@ impl Deck {
     /// so the cap holds however the deck was built.
     pub fn encode(&self) -> Result<String, AppError> {
         let s = serde_json::to_string(self).map_err(AppError::internal)?;
-        // Go's encoder always escapes U+2028 and U+2029.
+        // Always escape U+2028 and U+2029.
         let s = s
             .replace('\u{2028}', "\\u2028")
             .replace('\u{2029}', "\\u2029");
-        // Go's encoder appends a newline before the cap check.
+        // The stored body ends in a newline, which counts toward the cap.
         if s.len() + 1 > MAX_BODY {
             return Err(invalid(format!(
                 "the deck is {} KB; a deck is at most {} KB (images don't count: shorten text or notes, or split the deck)",

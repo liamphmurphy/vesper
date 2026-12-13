@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-/// Pure logic for the native Chat Code Review inspector (`chat.code`), matching `web/lib/code-review.ts`.
+/// Pure logic for the native Chat Code Review inspector (`chat.code`).
 public enum ChatCodeReviewLogic {
     public enum Mode: String, CaseIterable, Sendable, Identifiable {
         case branch
@@ -95,7 +95,6 @@ public enum ChatCodeReviewLogic {
     }
 
     /// Formats pending line comments into a single review message anchored to `file:line`,
-    /// matching `web/lib/code-review.ts:reviewMessage`.
     public static func reviewMessage(comments: [LineComment], branch: String?) -> String {
         enPrCrReviewMessage(comments: comments, branch: branch)
     }

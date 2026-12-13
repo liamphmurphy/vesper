@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/learning_parts.go`: a module longer than
+//! A module longer than
 //! `LEARNING_PART_MINUTES` is built in parts. Its first scoping run plans
 //! every part and outlines the first; each later part is outlined when the
 //! learner gets near the end of what's built (or asks for it), from what
@@ -91,7 +91,7 @@ impl Service {
     /// unit built, so it's ready to approve by the time they need it. It's
     /// best effort: the person can always start it themselves.
     pub(super) async fn plan_next_part_near(&self, ws: Uuid, user: Uuid, course: Uuid, unit: i32) {
-        // Go ignores the result (`_ = s.tx(...)`): so does this.
+        // The result is ignored.
         let _ = self.plan_next_part_near_tx(ws, user, course, unit).await;
     }
 

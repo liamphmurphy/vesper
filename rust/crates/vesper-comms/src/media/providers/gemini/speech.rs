@@ -1,5 +1,4 @@
 //! Gemini TTS speech generation (blocking REST + streaming SSE).
-//! Ported from `server/internal/media/providers/gemini/speech.go`.
 
 use std::sync::Arc;
 use std::time::Duration;

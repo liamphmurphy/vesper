@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/chat_suggested_prompts.go`: the clickable
+//! The clickable
 //! follow-ups offered in the composer rail after an assistant reply settles,
 //! parsed from a ```followups fence the reply ends with.
 
@@ -225,8 +225,8 @@ fn clean_stripped_markdown(lines: &[&str]) -> String {
     collapsed[start..].join("\n")
 }
 
-/// One entry of a JSON followups block (the keys Go accepts, matched
-/// case-insensitively like `encoding/json`).
+/// One entry of a JSON followups block (keys are matched
+/// case-insensitively).
 #[derive(Default)]
 struct JsonSuggestedPrompt {
     label: String,
@@ -236,7 +236,7 @@ struct JsonSuggestedPrompt {
     prompt: String,
 }
 
-/// Go's `encoding/json` string field: case-insensitive key, null/absent is "",
+/// A JSON string field: case-insensitive key, null/absent is "",
 /// any other type is an error.
 fn json_string_field(obj: &Map<String, Value>, key: &str) -> Result<String, ()> {
     match obj.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {

@@ -1,5 +1,5 @@
-//! Ports of the Go tests of `server/internal/semantic`: `semantic_test.go`,
-//! `autorag_test.go`, `fabric_test.go` and `living_test.go`. The pure ones
+//! Database tests for semantic search: the index, Auto-RAG, the fabric and
+//! living memory. The pure ones
 //! (float16, RRF, chunking, extraction, freshness, corroboration, model
 //! download, embedders) live next to the code they test.
 

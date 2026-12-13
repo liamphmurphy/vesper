@@ -1,9 +1,8 @@
-//! The RPC server (agent.go): one request per host connection on
+//! The RPC server: one request per host connection on
 //! `PORT_RPC`, answered with one response frame and, for `read_file` and
 //! `exec_start`, the op's stream on the same connection.
 //!
-//! Every response, including error text, matches the Go agent's so the host
-//! can talk to either.
+//! Response and error text stay stable because the host matches on them.
 
 mod exec;
 #[cfg(target_os = "linux")]
@@ -69,7 +68,7 @@ pub struct AgentServer {
     desktop: Arc<DesktopManager>,
     req_seq: AtomicU64,
     shutdown: AtomicBool,
-    /// Go's server context: cancelled on SIGTERM/SIGINT.
+    /// Server context: cancelled on SIGTERM/SIGINT.
     cancel: CancellationToken,
     /// Trees whose file ops are confined (see `fileops`); tests point it at
     /// temp dirs.
@@ -262,7 +261,7 @@ impl AgentServer {
                 Err(e) => Reply::Err(e.to_string()),
             },
             gp::OP_START_DOCKERD => {
-                // Go ignores a malformed payload here and starts dockerd
+                // A malformed payload is ignored here and dockerd starts
                 // without a mirror.
                 let input = req
                     .v
@@ -424,9 +423,9 @@ impl AgentServer {
 
 /// A unary response.
 enum Reply {
-    /// OK without `v` (Go's `writeRPCOK(conn, id, nil)`).
+    /// OK without `v`.
     Empty,
-    /// OK with `v`, already encoded the way Go encodes it.
+    /// OK with `v`, already encoded.
     Json(Box<RawValue>),
     Err(String),
 }
@@ -444,14 +443,14 @@ impl Reply {
     }
 }
 
-/// The `walk_dir` response as Go encodes it: a nil slice (no entries, or no
+/// The `walk_dir` response on the wire: a nil slice (no entries, or no
 /// root) is `"entries":null`, not `[]`.
 #[derive(Serialize)]
 struct WalkDirWire<'a> {
     entries: Option<&'a [DirEntry]>,
 }
 
-/// Go's `json.Unmarshal(req.V, &in)`: a missing payload is "unexpected end
+/// Decodes the request payload: a missing payload is "unexpected end
 /// of JSON input".
 fn decode<T: DeserializeOwned + Default>(v: &Option<Box<RawValue>>) -> Result<T, String> {
     match v {
@@ -492,7 +491,7 @@ fn find_executable(file: &str) -> Result<(), OsError> {
     }
     let err = OsError::last();
     // ENOSYS: no eaccess; EPERM: seccomp in some containers. Fall back to
-    // the permission bits, as Go does.
+    // the permission bits.
     if !matches!(err.errno(), Some(libc::ENOSYS) | Some(libc::EPERM)) {
         return Err(err);
     }

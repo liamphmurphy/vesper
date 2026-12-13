@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/workflow.go`: workflows. A person draws a
+//! Workflows. A person draws a
 //! DAG, and Vesper walks it. The graph owns control flow: models work only
 //! inside enrich and agent steps, and report through
 //! `submit_workflow_output`. Gates and outputs are done by Vesper itself, on
@@ -6,11 +6,9 @@
 //!
 //! The domains a workflow writes to aren't ported yet, so they join as
 //! stand-in traits on [`WorkflowSeams`] (held by
-//! [`Service::workflow_seams`](super::Service)): [`WorkflowWiki`] (Go
-//! `wiki.Service.SaveAsUser`), [`WorkflowBlobs`] (`artifacts.Blobs.Put`), and
+//! [`Service::workflow_seams`](super::Service)): [`WorkflowWiki`], [`WorkflowBlobs`], and
 //! the ones in `workflow_actions.rs` and `workflow_images.rs`. Without one,
-//! the step that needs it fails with "isn't available to this process" (Go's
-//! nil-service reason).
+//! the step that needs it fails with "isn't available to this process".
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -88,14 +86,14 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// How a wiki page is written (Go `wiki.ModeReplace`, `wiki.ModeAppend`).
+/// How a wiki page is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WikiMode {
     Replace,
     Append,
 }
 
-/// Go's `wiki.Save`.
+/// A wiki page save.
 #[derive(Clone, Debug)]
 pub struct WikiSave {
     pub path: String,
@@ -104,7 +102,7 @@ pub struct WikiSave {
     pub note: String,
 }
 
-/// Writes a wiki page as the person (Go `wiki.Service.SaveAsUser`): an
+/// Writes a wiki page as the person: an
 /// owner-authorized terminal effect, not a model read. Returns the page's
 /// path. A stand-in until the wiki is ported.
 pub trait WorkflowWiki: Send + Sync {
@@ -117,7 +115,7 @@ pub trait WorkflowWiki: Send + Sync {
     ) -> BoxFuture<'a, Result<String, AppError>>;
 }
 
-/// Stores a blob (Go `artifacts.Blobs.Put`). A stand-in until the blob store
+/// Stores a blob. A stand-in until the blob store
 /// is ported.
 pub trait WorkflowBlobs: Send + Sync {
     fn put<'a>(
@@ -133,19 +131,19 @@ pub trait WorkflowBlobs: Send + Sync {
 /// domain is ported (see the module docs).
 #[derive(Clone, Default)]
 pub struct WorkflowSeams {
-    /// Go `WorkflowEngine.Wiki` (also reached by `export_knowledge`).
+    /// The wiki (also reached by `export_knowledge`).
     pub wiki: Option<Arc<dyn WorkflowWiki>>,
-    /// Go `WorkflowEngine.CustomApps`.
+    /// Custom apps.
     pub custom_apps: Option<Arc<dyn WorkflowCustomApps>>,
-    /// Go `WorkflowEngine.Blobs`, with `blob_bucket` as its `Bucket`.
+    /// Blob storage, with `blob_bucket` as its bucket.
     pub blobs: Option<Arc<dyn WorkflowBlobs>>,
     pub blob_bucket: String,
     pub calendar: Option<Arc<dyn WorkflowCalendar>>,
     pub mail: Option<Arc<dyn WorkflowMail>>,
     pub sheets: Option<Arc<dyn WorkflowSheets>>,
-    /// Go's `WebhookTransport` and `usersecrets.SafeTransport`.
+    /// The webhook transport (refuses private addresses at dial time).
     pub webhook: Option<Arc<dyn WebhookSender>>,
-    /// Go `WorkflowEngine.GeminiImageStatus`.
+    /// The Gemini image status check.
     pub gemini_image_status: Option<GeminiImageStatusFn>,
 }
 
@@ -169,8 +167,7 @@ impl WorkflowEngine {
 }
 
 impl Service {
-    /// The engine over this service's pool, catalog and stand-ins (Go
-    /// `workflows`).
+    /// The engine over this service's pool, catalog and stand-ins.
     pub fn workflows(&self) -> WorkflowEngine {
         let mut seams = self.workflow_seams.clone().unwrap_or_default();
         if seams.gemini_image_status.is_none() {
@@ -571,8 +568,7 @@ impl Service {
         Ok(run)
     }
 
-    /// For a chat being deleted: its runs go with it (Go
-    /// `stopWorkflowsForChat`). Runs in the caller's transaction.
+    /// For a chat being deleted: its runs go with it. Runs in the caller's transaction.
     pub async fn stop_workflows_for_chat(
         &self,
         conn: &mut PgConnection,
@@ -834,7 +830,7 @@ async fn cancel_workflow_agent_run(
     reason: &str,
 ) -> Result<(), AppError> {
     one(q::set_run_state(&mut *conn, id, "cancelled", None, Some(reason)).await)?;
-    // Go ignores this error: the run is cancelled whether or not a turn was open.
+    // This error is ignored: the run is cancelled whether or not a turn was open.
     let _ = q::end_open_turn(&mut *conn, id, Some(143)).await;
     runner::drop_pending_turns(&mut *conn, id)
         .await
@@ -923,7 +919,7 @@ impl WorkflowEngine {
                 errs.push(e);
             }
         }
-        // Go joins every error; one keeps its kind.
+        // Every error is joined; a single one keeps its kind.
         match errs.len() {
             0 => Ok(()),
             1 => Err(errs.remove(0)),
@@ -1089,7 +1085,7 @@ impl WorkflowEngine {
         qw::settle_workflow_check(&mut *conn, r.id, WORKFLOW_CHECK_FAILED, &note)
             .await
             .map_err(db)?;
-        // The step came from this graph, so the node exists (Go indexes with it).
+        // The step came from this graph, so the node exists.
         let n = g
             .nodes
             .iter()
@@ -1471,7 +1467,7 @@ impl WorkflowEngine {
                 .await
                 .map_err(db)?;
             for a in &apps {
-                // Go ignores the decode error: a bad manifest reads as no scope.
+                // The decode error is ignored: a bad manifest reads as no scope.
                 let scope = a
                     .manifest
                     .get("tool_scope")

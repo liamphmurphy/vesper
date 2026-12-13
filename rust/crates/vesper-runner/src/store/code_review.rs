@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/code_review.sql` the
-//! runs and runner packages call.
+//! Queries on the code review tables, called by the runs and runner modules.
 
 use super::models::{ChatCodeReview, PushRequest};
 use sqlx::PgExecutor;

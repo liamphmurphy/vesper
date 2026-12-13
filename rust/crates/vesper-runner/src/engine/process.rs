@@ -1,9 +1,7 @@
-//! Process capture, draining and supervision (pause, cancel, runtime
-//! limits, mid-turn steers). Port of `server/internal/runner/process.go`.
+//! Process capture, draining and supervision (pause, cancel, runtime limits, mid-turn steers).
 //!
-//! Go closes a stream whose reader is stuck past the drain timeout (the
-//! process's optional `io.Closer`); a Rust reader task owns its stream, so
-//! it's aborted instead, keeping what it had read.
+//! A reader stuck past the drain timeout is aborted (its task owns its stream), keeping what it
+//! had read.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,9 +38,8 @@ pub type LineFn = Arc<dyn Fn(&str) + Send + Sync>;
 /// Hands the supervisor the live session's protocol control, once there is one.
 pub type ControlFn = Arc<dyn Fn() -> Option<Arc<dyn SessionControl>> + Send + Sync>;
 
-/// Emits each completed line (split on \n or \r, capped) of a stream to
-/// `on_line`, serialized across streams by a shared lock (Go
-/// `lineEmitWriter`).
+/// Emits each completed line (split on \n or \r, capped) of a stream to `on_line`, serialized
+/// across streams by a shared lock.
 struct LineEmitter {
     on_line: Option<LineFn>,
     mu: Arc<Mutex<()>>,
@@ -112,8 +109,7 @@ fn spawn_capture(
     })
 }
 
-/// Reads a stream to its end into `out`, keeping the first MiB (Go's
-/// `io.Copy` into a `captureWriter`), and reports a read error.
+/// Reads a stream to its end into `out`, keeping the first MiB, and reports a read error.
 pub(crate) fn spawn_buffer(
     rd: Option<ProcessReader>,
     out: Arc<Mutex<Vec<u8>>>,
@@ -258,7 +254,7 @@ impl Supervisor {
     }
 }
 
-/// Go's `streamError`.
+/// The error a stream reader reports.
 pub fn stream_error(stream: &str, err: &str) -> String {
     format!("harness {stream}: {err}")
 }

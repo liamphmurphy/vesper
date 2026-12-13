@@ -1,8 +1,6 @@
 //! Fixtures shared by the semantic tests.
 //!
-//! The Go tests seed Knowledge pages with `wiki.Save` (the wiki package is
-//! being ported concurrently), personas with `personas.Create`, and chats with
-//! `runs.StartChat`. Here pages are created through the `crate::artifacts`
+//! Pages are created through the `crate::artifacts`
 //! service (as the person who owns them) and personas, chats and library items
 //! are inserted with SQL; the indexer only reads the resulting rows.
 
@@ -195,8 +193,7 @@ impl Fx {
 
 /// Scripted embedder mimicking a dense model's geometry in deterministic unit
 /// tests: a text embeds to the vector of the first needle it contains, else to
-/// the fourth axis. Port of Go's `scriptedAppleNLEmbedder` /
-/// `scriptedBGEEmbedder`.
+/// the fourth axis. Stands in for the Apple NL and BGE embedders.
 pub(crate) struct Scripted {
     pub model: String,
     pub doc_vectors: Vec<(&'static str, Vec<f32>)>,

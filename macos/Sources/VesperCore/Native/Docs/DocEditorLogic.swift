@@ -82,7 +82,7 @@ public enum DocEditorLogic: Sendable {
         klDocSplitMarkdownBlocks(markdown: markdown)
     }
 
-    /// Computes block-level diff segments between `base` and `head`, matching `web/lib/doc-review.ts`.
+    /// Computes block-level diff segments between `base` and `head`.
     public static func reviewSegments(base: String, head: String) -> [DocReviewSegment] {
         klDocReviewSegments(base: base, head: head).map { seg in
             switch seg {

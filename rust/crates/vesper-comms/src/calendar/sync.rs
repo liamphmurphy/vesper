@@ -1,5 +1,4 @@
 //! Calendar sources, CalDAV sync, and EventKit batch ingestion.
-//! Ported from `server/internal/calendar/sync.go`.
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgConnection;
@@ -447,7 +446,7 @@ impl Service {
     /// when Apple changed it later; otherwise Vesper's change stands and goes
     /// out in this response.
     ///
-    /// An incoming event without a `start_at` is skipped (Go stored year 1).
+    /// An incoming event without a `start_at` is skipped (rather than stored as year 1).
     pub async fn ingest_eventkit_sync(
         &self,
         ws: Uuid,

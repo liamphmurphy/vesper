@@ -11,7 +11,7 @@ into the PPTX, so the shape stays native and editable there.
 | Callouts | `wedgeRectCallout`, `wedgeRoundRectCallout` |
 | Accents | `star5`, `plus`, `donut`, `heart` |
 
-`web/lib/slides/geometry.ts` draws them for the editor, presentation,
+The native slides code (`rust/crates/client/vesper-client-scenes/src/slides/geometry.rs`) draws them for the editor, presentation,
 thumbnails and PDF from PowerPoint's `presetShapeDefinitions.xml` formulas at
 their default adjust values, and gives each its text rectangle (the inner box
 of a triangle, star or callout), so text wraps where PowerPoint wraps it. The
@@ -35,5 +35,5 @@ outline agrees (IoU ≥ 0.99; the check fails under 0.95):
 - `evidence/shapes.pptx`, `shapes.pdf`, `shapes.svg`: the outputs themselves
 
 ```sh
-docs/slides/shapes/compare.sh   # needs node (web/ installed) and docker
+docs/slides/shapes/compare.sh   # needs node and docker
 ```

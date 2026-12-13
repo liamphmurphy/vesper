@@ -1,5 +1,5 @@
-//! Tests of `workflow_actions.go` (the Go suite has none of its own for the
-//! pure helpers; the action nodes are covered in `workflow_tests.rs`).
+//! Tests of `workflow_actions.rs`'s pure helpers (the action nodes are
+//! covered in `workflow_tests.rs`).
 
 use chrono::TimeZone;
 
@@ -219,7 +219,7 @@ fn json_dot_paths() {
     );
     assert_eq!(found("no json", "a"), (String::new(), false));
     assert_eq!(found(r#"{"a": "x"}"#, ""), (String::new(), false));
-    // Go's encoder escapes markup characters.
+    // The encoder escapes markup characters.
     assert_eq!(
         found(r#"{"a": ["<&>"]}"#, "a"),
         ("[\"\\u003c\\u0026\\u003e\"]".to_owned(), true)

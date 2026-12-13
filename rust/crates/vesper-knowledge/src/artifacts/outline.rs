@@ -1,4 +1,4 @@
-//! Port of `server/internal/artifacts/outline.go`.
+//! Markdown outlines: headings, sections, slugs, plain text and summaries.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -26,8 +26,8 @@ static ATX_HEADING: LazyLock<Regex> = LazyLock::new(|| {
 static INLINE_MD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[*`~]|\[([^\]]*)\]\([^)]*\)").expect("inline markdown"));
 
-/// Extracts ATX headings (`# …`), skipping fenced code blocks. Anchors match
-/// `web/lib/slug.ts` so the UI can link to sections it renders itself.
+/// Extracts ATX headings (`# …`), skipping fenced code blocks. Anchors use the
+/// same slug rules as the UI so it can link to sections it renders itself.
 pub fn outline(md: &str) -> Vec<Section> {
     outline_lines(md).into_iter().map(|l| l.section).collect()
 }

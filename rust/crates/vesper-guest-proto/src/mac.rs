@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn clean_mac_path_matches_go() {
-        // Expectations captured from Go's CleanMacPath(p, true).
+        // Expected cleaned paths.
         let cases: &[(&str, Option<&str>)] = &[
             ("a/../b", Some("b")),
             ("./x//y/", Some("x/y")),

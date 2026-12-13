@@ -1,4 +1,4 @@
-//! Starter designs (port of `server/internal/design/starters.go`).
+//! Starter designs.
 
 use serde_json::{Map, Value, json};
 use vesper_core::error::AppError;

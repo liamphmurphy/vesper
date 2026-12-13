@@ -1,5 +1,4 @@
-//! Skills reach an agent as files in the workspace (ported from
-//! `skills.go`). Claude Code loads .claude/skills/<name>/SKILL.md natively
+//! Skills reach an agent as files in the workspace. Claude Code loads .claude/skills/<name>/SKILL.md natively
 //! (the description decides when); Codex and agy load
 //! .agents/skills/<name>/SKILL.md natively; other harnesses get the same file
 //! under .vesper-run/skills/ plus an index in AGENTS.md telling them when to

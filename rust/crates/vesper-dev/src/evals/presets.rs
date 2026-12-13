@@ -1,4 +1,4 @@
-//! Built-in eval suite presets ported from `server/internal/evals/presets.go`.
+//! Built-in eval suite presets.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

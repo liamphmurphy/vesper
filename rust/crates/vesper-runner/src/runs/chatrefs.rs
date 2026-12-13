@@ -1,10 +1,9 @@
-//! Port of `server/internal/runs/chatrefs.go`: resolving the context refs a
+//! Resolving the context refs a
 //! person attached to a chat message (canvases, documents, pages, sections,
 //! recordings, mail, calendar events, reader highlights and sheets) into the
 //! text the turn is given for each.
 //!
-//! The canvas documents (Go `canvas.SelectionDoc`, `canvas.ContextDoc`,
-//! `Selection.Check`) come through the stand-in [`CanvasRefs`] until that
+//! The canvas documents come through the stand-in [`CanvasRefs`] until that
 //! domain is ported; without one a canvas ref can't be resolved.
 
 use std::sync::Arc;
@@ -30,16 +29,13 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// The canvas documents a ref reads (Go `canvas.SelectionDoc`,
-/// `canvas.ContextDoc` and `canvas.Selection.Check`). A stand-in until the
+/// The canvas documents a ref reads. A stand-in until the
 /// canvas domain is ported.
 pub trait CanvasRefs: Send + Sync {
-    /// Validates a selection the person made in a design (Go
-    /// `Selection.Check`); the error is returned as is.
+    /// Validates a selection the person made in a design; the error is returned as is.
     fn check_selection(&self, selection: &Value) -> Result<(), AppError>;
 
-    /// The title and body of the selected part of a canvas (Go
-    /// `canvas.SelectionDoc`); `None` is Go's `pgx.ErrNoRows`.
+    /// The title and body of the selected part of a canvas; `None` when there is no such row.
     fn selection_doc<'a>(
         &'a self,
         conn: &'a mut PgConnection,
@@ -48,8 +44,8 @@ pub trait CanvasRefs: Send + Sync {
         selection: &'a Value,
     ) -> BoxFuture<'a, Result<Option<(String, String)>, AppError>>;
 
-    /// The title and body of a whole canvas (Go `canvas.ContextDoc`); `None`
-    /// is Go's `pgx.ErrNoRows`.
+    /// The title and body of a whole canvas; `None`
+    /// when there is no such row.
     fn context_doc<'a>(
         &'a self,
         conn: &'a mut PgConnection,
@@ -58,7 +54,7 @@ pub trait CanvasRefs: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<(String, String)>, AppError>>;
 }
 
-/// What resolving chat context refs (Go `ResolveChatRefs`) reads beyond
+/// What resolving chat context refs reads beyond
 /// the store; a [`super::Service`] holds one in `chat_refs`.
 #[derive(Clone, Default)]
 pub struct ChatRefs {
@@ -72,7 +68,7 @@ impl std::fmt::Debug for ChatRefs {
     }
 }
 
-/// Go's `ChatContextRef.String`.
+/// The display string of a context ref.
 pub fn ref_string(r: &ChatContextRef) -> String {
     match (&r.id, r.anchor.is_empty()) {
         (Some(id), false) => format!("{} {}#{}", r.kind, id, r.anchor),
@@ -132,7 +128,7 @@ fn id_only(r: &ChatContextRef) -> bool {
     r.selection.is_none() && r.id.is_some() && r.key.is_empty() && r.anchor.is_empty()
 }
 
-/// Go's `time.Time.Format("2006-01-02 15:04")` (in UTC).
+/// Formats a time as `YYYY-MM-DD HH:MM` (in UTC).
 fn minute(t: chrono::DateTime<chrono::Utc>) -> String {
     t.format("%Y-%m-%d %H:%M").to_string()
 }
@@ -332,8 +328,7 @@ async fn resolve_chat_ref(
                     #[serde(default)]
                     email: Option<String>,
                 }
-                // A payload that doesn't decode lists no attendees (Go
-                // ignores the error the same way).
+                // A payload that doesn't decode lists no attendees.
                 if let Ok(Some(atts)) =
                     serde_json::from_value::<Option<Vec<Attendee>>>(ev.attendees_json.clone())
                 {
@@ -407,7 +402,7 @@ async fn resolve_chat_ref(
             }
             let mut raw = sw.sheets_json.to_string().trim().to_owned();
             if raw.len() > 12000 {
-                // Go cuts at the byte; here at the character before it.
+                // Cut at the character boundary at or before the byte limit.
                 let mut cut = 12000;
                 while !raw.is_char_boundary(cut) {
                     cut -= 1;

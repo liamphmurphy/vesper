@@ -1,5 +1,3 @@
-//! Ports of `server/internal/calendar/writeback_test.go`.
-
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 

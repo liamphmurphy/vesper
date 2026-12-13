@@ -402,7 +402,7 @@ fn enforcement() {
     }
 }
 
-/// Every (scope, mode, harness) row Go prints, sentence included.
+/// Every (scope, mode, harness) row printed, sentence included.
 #[test]
 fn enforcement_matches_go_golden() {
     let mut got = String::new();
@@ -941,7 +941,7 @@ fn fallbacks_round_trip_and_validate() {
 }
 
 /// The resolved spec, the spec, the override, its change list and the
-/// capability table serialize exactly as Go marshals them.
+/// capability table serialize exactly as the golden file records them.
 #[test]
 fn json_matches_go_golden() {
     let mut s = base();
@@ -982,10 +982,10 @@ fn json_matches_go_golden() {
     assert_eq!(serde_json::to_string(&o).unwrap(), g[2]);
     assert_eq!(o.changes(), g[3..11].to_vec());
     assert_eq!(serde_json::to_string(&capabilities()).unwrap(), g[11]);
-    // Decoding Go's JSON and re-encoding it is lossless.
+    // Decoding the golden JSON and re-encoding it is lossless.
     let back: Resolved = serde_json::from_str(g[0]).unwrap();
     assert_eq!(back, r);
-    // Go writes nil slices and maps as null; they decode as empty.
+    // Nil slices and maps may be written as null; they decode as empty.
     let nulls: Resolved = serde_json::from_str(r#"{"harness":"codex","scopes":null,"setup":null,"skills":null,"harness_options":null,"mcp_servers":null,"provenance":null}"#).unwrap();
     assert!(nulls.scopes.is_empty() && nulls.skills.is_empty());
 }

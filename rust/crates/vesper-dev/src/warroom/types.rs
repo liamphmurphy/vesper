@@ -1,5 +1,5 @@
 //! Core types, constants, and narrow integration traits for the War Room &
-//! Calibrated Decision Ledger, ported from `server/internal/warroom/types.go`.
+//! Calibrated Decision Ledger.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -141,8 +141,7 @@ pub struct PersonaPromptResponse {
     pub suggested_kill_criteria: Vec<String>,
 }
 
-/// Executes one persona turn for blind, red_team, or synthesize phases
-/// (Go `warroom.PersonaRunner`).
+/// Executes one persona turn for blind, red_team, or synthesize phases.
 pub trait PersonaRunner: Send + Sync {
     fn run<'a>(
         &'a self,
@@ -150,8 +149,7 @@ pub trait PersonaRunner: Send + Sync {
     ) -> BoxFuture<'a, Result<PersonaPromptResponse, String>>;
 }
 
-/// Generates a panel of temporary personas for a decision prompt
-/// (Go `warroom.PanelSuggester`).
+/// Generates a panel of temporary personas for a decision prompt.
 pub trait PanelSuggester: Send + Sync {
     fn suggest<'a>(
         &'a self,
@@ -162,7 +160,7 @@ pub trait PanelSuggester: Send + Sync {
 }
 
 /// Input passed to [`DecisionNoteStore::create_decision_note`].
-/// Mirrors `artifacts.NewArtifact` in `server/internal/warroom/store.go:createDecisionNote`.
+/// Describes the Knowledge note created for a committed decision.
 #[derive(Clone, Debug)]
 pub struct NewDecisionNote {
     pub path: String,
@@ -172,8 +170,8 @@ pub struct NewDecisionNote {
     pub body_md: String,
 }
 
-/// Narrow stand-in trait for `server/internal/artifacts.Service.Create` called
-/// by `warroom.Service.createDecisionNote` (`server/internal/warroom/store.go`).
+/// Narrow stand-in trait for creating a Knowledge note, called when a decision
+/// is committed.
 pub trait DecisionNoteStore: Send + Sync {
     fn create_decision_note<'a>(
         &'a self,
@@ -184,7 +182,7 @@ pub trait DecisionNoteStore: Send + Sync {
 }
 
 /// Input passed to [`DecisionReminderStore::create_reminder`].
-/// Mirrors `calendar.CreateReminderInput` in `server/internal/warroom/decisions.go:CommitDecision`.
+/// Describes the Calendar reminder created when a decision is committed.
 #[derive(Clone, Debug)]
 pub struct NewDecisionReminder {
     pub list_name: String,
@@ -194,9 +192,8 @@ pub struct NewDecisionReminder {
     pub priority: i32,
 }
 
-/// Narrow stand-in trait for `server/internal/calendar.Service.{CreateReminder,CompleteReminder}`
-/// called by `warroom.Service.{CommitDecision,RecordOutcome}`
-/// (`server/internal/warroom/decisions.go`).
+/// Narrow stand-in trait for creating and completing Calendar reminders, called
+/// when a decision is committed or its outcome recorded.
 pub trait DecisionReminderStore: Send + Sync {
     fn create_reminder<'a>(
         &'a self,

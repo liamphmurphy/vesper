@@ -1,4 +1,4 @@
-//! Ports of Go's `process_hangs_test.go`, plus a check of the test
+//! Tests for hung processes, plus a check of the test
 //! harness's own process environment.
 
 use std::collections::HashMap;
@@ -122,7 +122,7 @@ async fn oversized_harness_line_fails_without_blocking_writer() {
     e.finish().await;
 }
 
-/// A process that runs until it's killed (Go's `heldProcess`).
+/// A process that runs until it's killed.
 struct HeldProcess {
     killed: CancellationToken,
 }

@@ -1,6 +1,4 @@
 //! Chat Research Jobs and Space Coordinator Threads/Budget routes.
-//!
-//! Ported from `server/internal/httpapi/{research,coordinator}.go`.
 
 use std::collections::HashMap;
 

@@ -1,5 +1,5 @@
 //! The Space Coordinator's orchestration-only spec and tool allowlist.
-//! Port of `server/internal/runs/coordinator_spec.go`; its purpose constants
+//! Its purpose constants
 //! and `IsChatPurpose` live in `runs/mod.rs`.
 
 use std::sync::LazyLock;

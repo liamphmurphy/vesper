@@ -1,7 +1,7 @@
 //! The Engine behind the guard and the reverse proxy in front of it
 //! (`httputil.ReverseProxy` with the guard's `Rewrite` and
 //! `ModifyResponse`). The engine is a trait so tests drive the guard
-//! against an in-memory fake, as the Go tests do with a `RoundTripper`.
+//! against an in-memory fake.
 
 use std::path::PathBuf;
 
@@ -34,7 +34,7 @@ pub fn empty_body() -> GuardBody {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
-/// One HTTP exchange with dockerd: Go's `http.RoundTripper`. A response that
+/// One HTTP exchange with dockerd, like an HTTP round tripper. A response that
 /// switches protocols must carry hyper's `OnUpgrade` in its extensions (as
 /// hyper's client does) for attach and exec streams to work.
 pub trait Engine: Send + Sync {

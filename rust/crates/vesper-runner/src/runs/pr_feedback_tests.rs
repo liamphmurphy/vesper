@@ -1,5 +1,5 @@
-//! Tests of `pr_feedback.go` (the Go suite exercises it through the HTTP
-//! layer; these cover the prompt and the service with its queries).
+//! Tests of `pr_feedback.rs` (the HTTP layer exercises it too; these cover
+//! the prompt and the service with its queries).
 
 use serde_json::{Value, json};
 use vesper_db::testdb;

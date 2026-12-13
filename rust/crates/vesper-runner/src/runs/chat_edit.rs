@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/chat_edit.go`: redoing or editing the
+//! Redoing or editing the
 //! person's newest message.
 
 use uuid::Uuid;

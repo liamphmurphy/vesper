@@ -1,4 +1,4 @@
-//! A local stand-in for api.github.com (Go's tests swap the HTTP transport).
+//! A local stand-in for api.github.com (tests swap the HTTP transport).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use vesper_core::httpclient::{SafeClientOptions, safe_client};
 use super::Service;
 use crate::chatmodels::SecretReader;
 
-/// Go's `tokenValue`: every secret reads as the same token.
+/// Every secret reads as the same token.
 pub struct TokenValue(pub &'static str);
 
 impl SecretReader for TokenValue {

@@ -1,5 +1,4 @@
-//! Moving a usage-limited run to another harness. Port of
-//! `server/internal/runner/fallback.go`.
+//! Moving a usage-limited run to another harness.
 
 use std::collections::HashMap;
 

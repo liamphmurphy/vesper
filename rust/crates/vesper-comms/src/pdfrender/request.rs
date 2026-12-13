@@ -1,5 +1,4 @@
 //! Request validation, CSS length parsing, and wire serialization.
-//! Ported from `server/internal/pdfrender/request.go`.
 
 use std::sync::LazyLock;
 

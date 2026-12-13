@@ -1,6 +1,5 @@
 //! Security boundaries for the Messaging Bridge: secret scrubbing, sender
 //! normalization, allowlist checks, quiet hours, and alert coalescing.
-//! Ported from `server/internal/msgbridge/security.go`.
 
 use std::sync::Mutex;
 use std::time::Duration;

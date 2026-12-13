@@ -2,7 +2,6 @@
 //! proxy, git `insteadOf` rewriting, bounded guest-to-host bundle copy, host
 //! push/checkpoint execution, and host-side bare-repo inspection.
 //!
-//! Ported from `server/internal/runner/microvm_git.go`.
 //!
 //! Security boundary:
 //! - Git credentials (`git:pat`, SSH deploy keys) stay on the host and never
@@ -76,8 +75,8 @@ pub const MAX_HOST_BUNDLE_BYTES: u64 = 256 << 20;
 /// request (64 MiB). Responses (the packfile) are streamed directly.
 const MAX_UPLOAD_PACK_REQUEST_BYTES: usize = 64 << 20;
 
-/// Implemented by backends whose isolation boundary keeps `git:pat` on the host
-/// rather than inside run VMs (Go `HostGitBackend`).
+/// Implemented by backends whose isolation boundary keeps `git:pat` on the host rather than inside
+/// run VMs.
 pub trait HostGitBackend: Send + Sync {
     fn host_git_only(&self) -> bool;
 }
@@ -919,8 +918,6 @@ fn bad_gateway_router() -> Router {
 /// Returns an HTTP router mapped at `http://git.vesper.internal` allowing
 /// read-only smart-HTTP `git-upload-pack` fetches with host-injected PAT while
 /// rejecting `git-receive-pack` pushes, path traversal, and unrelated paths.
-///
-/// Port of Go's `newGitUploadProxy`.
 pub fn new_git_upload_proxy(github_base_url: &str, token: &str) -> Router {
     new_git_upload_proxy_with_mirror(github_base_url, token, None)
 }
@@ -1208,9 +1205,8 @@ async fn forward_git_upload_parts(
     }
 }
 
-/// Appends `url.http://git.vesper.internal/github/.insteadOf` entries to
-/// `GIT_CONFIG_*` in `env` so HTTPS and SSH github.com remotes fetch through
-/// the host upload proxy (Go `rewriteGitInsteadOfEnv`).
+/// Appends `url.http://git.vesper.internal/github/.insteadOf` entries to `GIT_CONFIG_*` in `env` so
+/// HTTPS and SSH github.com remotes fetch through the host upload proxy.
 pub fn rewrite_git_instead_of_env(env: &mut HashMap<String, String>, rewrite_from: &str) {
     let mut from_https = if rewrite_from.is_empty() {
         "https://github.com/".to_string()
@@ -1242,9 +1238,8 @@ pub fn rewrite_git_instead_of_env(env: &mut HashMap<String, String>, rewrite_fro
     env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
 }
 
-/// Streams a regular file from a guest workspace to `dst_path` on the host with
-/// `0600` permissions, enforcing `limit` both before and during streaming
-/// (Go `copyGuestFileToHost`).
+/// Streams a regular file from a guest workspace to `dst_path` on the host with `0600` permissions,
+/// enforcing `limit` both before and during streaming.
 pub async fn copy_guest_file_to_host(
     ctx: &CancellationToken,
     b: &dyn Backend,
@@ -1336,9 +1331,8 @@ impl Drop for HostTempDir {
     }
 }
 
-/// Runs `push_bundle_script` on the host against `bundle_host_path`, passing
-/// `token` only via `GH_TOKEN` and redacting it from combined output and errors
-/// (Go `Runner.runHostPushBundle`).
+/// Runs `push_bundle_script` on the host against `bundle_host_path`, passing `token` only via
+/// `GH_TOKEN` and redacting it from combined output and errors.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_host_push_bundle(
     ctx: &Ctx,
@@ -1361,10 +1355,9 @@ pub async fn run_host_push_bundle(
     run_host_push_script(ctx, &script, bundle_host_path, token).await
 }
 
-/// Runs a host push shell script in `bundle_host_path`'s directory with a
-/// minimal environment (`PATH`, `HOME`, `TMPDIR`, `GH_TOKEN`), redacting
-/// `GH_TOKEN` from both the combined output and any returned error string
-/// (Go `Runner.runHostPushScript`).
+/// Runs a host push shell script in `bundle_host_path`'s directory with a minimal environment
+/// (`PATH`, `HOME`, `TMPDIR`, `GH_TOKEN`), redacting `GH_TOKEN` from both the combined output and
+/// any returned error string.
 pub async fn run_host_push_script(
     ctx: &Ctx,
     script: &str,
@@ -1420,8 +1413,8 @@ pub async fn run_host_push_script(
     }
 }
 
-/// Runs git on the host against a bare repository with hooks and global/system
-/// config disabled, returning `(stdout, cut, exit_code)` (Go `hostGitCmd`).
+/// Runs git on the host against a bare repository with hooks and global/system config disabled,
+/// returning `(stdout, cut, exit_code)`.
 pub async fn host_git_cmd(
     ctx: &Ctx,
     bare_dir: &Path,
@@ -1459,8 +1452,7 @@ pub async fn host_git_cmd(
     Ok((out, cut, 0))
 }
 
-/// Runs git on the host bare repo and returns its trimmed stdout, or `""` on
-/// failure (Go `hostGitLine`).
+/// Runs git on the host bare repo and returns its trimmed stdout, or `""` on failure.
 pub async fn host_git_line(ctx: &Ctx, bare_dir: &Path, args: &[&str]) -> String {
     match host_git_cmd(ctx, bare_dir, 0, args).await {
         Ok((out, _, 0)) => String::from_utf8_lossy(&out).trim().to_string(),
@@ -1468,8 +1460,7 @@ pub async fn host_git_line(ctx: &Ctx, bare_dir: &Path, args: &[&str]) -> String 
     }
 }
 
-/// Lists commits in `base..head` from a host bare repo, newest first
-/// (Go `hostCommitList`).
+/// Lists commits in `base.head` from a host bare repo, newest first.
 pub async fn host_commit_list(ctx: &Ctx, bare_dir: &Path, base: &str, head: &str) -> Vec<Commit> {
     if base == head {
         return Vec::new();
@@ -1495,8 +1486,8 @@ pub async fn host_commit_list(ctx: &Ctx, bare_dir: &Path, base: &str, head: &str
     }
 }
 
-/// Computes redacted display-budgeted and complete code changes between `from`
-/// and `to` in a host bare repo (Go `hostCommitChanges`).
+/// Computes redacted display-budgeted and complete code changes between `from` and `to` in a host
+/// bare repo.
 pub async fn host_commit_changes(
     ctx: &Ctx,
     bare_dir: &Path,
@@ -1556,8 +1547,7 @@ pub async fn host_commit_changes(
     Ok(redact_and_budget_code_changes(changes, env))
 }
 
-/// Joins `dir` and `suffix` with `/` separators, normalizing `""` and `"."`
-/// (Go `pathOrDot`).
+/// Joins `dir` and `suffix` with `/` separators, normalizing `""` and `"."`.
 pub fn path_or_dot(dir: &str, suffix: &str) -> String {
     if dir.is_empty() || dir == "." {
         if suffix.is_empty() {
@@ -1679,11 +1669,10 @@ impl PushGateBase for WorkspaceBaseTreeHost<'_> {
 }
 
 impl Runner {
-    /// Stages a push request from the host (Go `Runner.stageOnHost`): bundles
-    /// the branch in the guest with no credentials, copies the bundle to a
-    /// private host directory, pushes to the staging ref from the host with
-    /// `GH_TOKEN`, inspects commits/diff/PR gates on the host bare repo, and
-    /// records the staged push request.
+    /// Stages a push request from the host: bundles the branch in the guest with no credentials,
+    /// copies the bundle to a private host directory, pushes to the staging ref from the host with
+    /// `GH_TOKEN`, inspects commits/diff/PR gates on the host bare repo, and records the staged
+    /// push request.
     #[allow(clippy::too_many_arguments)]
     pub async fn stage_on_host(
         &self,
@@ -2030,11 +2019,9 @@ impl Runner {
         .map(Some)
     }
 
-    /// Saves one checkout of a coding chat to `branch` from the host
-    /// (Go `Runner.pushCheckpointOnHost`): builds the checkpoint commit and
-    /// bundle inside the guest with no credentials, copies the bundle to a
-    /// private host temp dir, and pushes from the host (injecting `token` only
-    /// for `github.com` URLs).
+    /// Saves one checkout of a coding chat to `branch` from the host: builds the checkpoint commit
+    /// and bundle inside the guest with no credentials, copies the bundle to a private host temp
+    /// dir, and pushes from the host (injecting `token` only for `github.com` URLs).
     #[allow(clippy::too_many_arguments)]
     pub async fn push_checkpoint_on_host<'a>(
         &'a self,

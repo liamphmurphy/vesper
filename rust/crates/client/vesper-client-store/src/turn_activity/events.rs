@@ -794,7 +794,7 @@ pub fn parse_narration(raw_text: &str) -> Option<TaParsedNarration> {
     })
 }
 
-/// Mirrors Go `harness.thinkingHeading` and `ChatTurnActivity.thinkingHeading`.
+/// Mirrors `ChatTurnActivity.thinkingHeading`.
 pub fn thinking_heading(text: &str) -> Option<String> {
     let mut latest: Option<String> = None;
     for raw in text.split('\n') {

@@ -1,14 +1,13 @@
-//! The sqlc queries usage readings and queued checks use, copied from
-//! `server/internal/store/queries/provider_usage.sql`,
-//! `harness_usage_checks.sql` and `credentials.sql` (`SecretVersion`).
-//! sqlc's `:one` "no rows" is `Ok(None)` here.
+//! The queries usage readings and queued checks use: provider usage, harness
+//! usage checks and credentials (`SecretVersion`). A `:one` with no rows is
+//! `Ok(None)` here.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `provider_usage` row (Go's `store.ProviderUsage`).
+/// A `provider_usage` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ProviderUsage {
     pub workspace_id: Uuid,
@@ -19,7 +18,7 @@ pub struct ProviderUsage {
     pub observed_at: DateTime<Utc>,
 }
 
-/// A `harness_usage_checks` row (Go's `store.HarnessUsageCheck`).
+/// A `harness_usage_checks` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct HarnessUsageCheck {
     pub workspace_id: Uuid,

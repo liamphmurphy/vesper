@@ -6,10 +6,10 @@
 //! pending steers from Vesper instead (PreInvocation/PostInvocation inject
 //! them as user messages, Stop continues the turn with them), so
 //! `AgyControl::steer` answers `SteerDeferred` and reports external delivery,
-//! and `interrupt` sends `session/cancel`, as Go does.
+//! and `interrupt` sends `session/cancel`.
 //!
-//! Cancellation is explicit (unlike Go, which waited for the killed process
-//! to close stdout): every read races the `CancellationToken`, and a
+//! Cancellation is explicit (it does not wait for the killed process to close
+//! stdout): every read races the `CancellationToken`, and a
 //! cancelled turn returns `HarnessError::Cancelled`. A cancelled warm session
 //! is marked dead, as its stream may still carry the abandoned turn.
 
@@ -578,7 +578,7 @@ struct Update {
     used: i64,
 }
 
-/// Go's typed decode of a string field: missing or null reads as "", any
+/// Typed decode of a string field: missing or null reads as "", any
 /// other type fails the decode.
 fn go_str<'a>(m: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     match m.get(key) {
@@ -682,7 +682,7 @@ struct PromptResult {
     usage: Option<PromptUsage>,
 }
 
-/// One ACP turn's state (Go's `agySessionState`).
+/// One ACP turn's state.
 pub(super) struct SessionState {
     model: String,
     prices: PriceTable,
@@ -1005,7 +1005,7 @@ async fn run_stream(
     cb: &SessionCallbacks,
 ) -> Result<TurnResult, HarnessError> {
     let SessionIo { mut stdin, stdout } = io;
-    // agy -p takes no input; Go ignored a failed close too.
+    // agy -p takes no input; a failed close is ignored.
     let _ = stdin.shutdown().await;
     drop(stdin);
     let mut parser = AgyParser::new(model, h.prices.clone());

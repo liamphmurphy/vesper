@@ -1,4 +1,4 @@
-//! Port of `server/internal/docs/docs.go`: the Docs app: documents the person
+//! Docs app: documents the person
 //! writes with the assistant. A document is a text canvas; one started from
 //! the app lives in its own chat in the person's Docs space, which keeps those
 //! chats out of the chat list and the Spaces menu.

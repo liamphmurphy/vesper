@@ -1,4 +1,4 @@
-//! Port of `stream_test.go`.
+//! Tests for `stream.rs`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

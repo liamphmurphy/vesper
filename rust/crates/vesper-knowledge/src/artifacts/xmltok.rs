@@ -1,10 +1,10 @@
-//! A small XML tokenizer that behaves like the parts of Go's `encoding/xml`
-//! `Decoder` that the mockup validators rely on (`Token`, `RawToken`,
-//! `InputOffset`, `Strict`, `Entity = nil`).
+//! A small streaming XML tokenizer with the parts of a decoder the mockup
+//! validators rely on (`Token`, `RawToken`, input offset, strict mode, no
+//! custom entities).
 //!
 //! It is not a general XML parser: there is no DTD support (a directive is one
 //! opaque token, which every caller rejects), no charset conversion, and
-//! syntax-error messages are worded here rather than copied from Go.
+//! syntax-error messages are worded here.
 
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ pub(crate) enum Token {
     Directive,
 }
 
-/// A syntax error, worded like Go's `XML syntax error on line N: msg`.
+/// A syntax error, worded like `XML syntax error on line N: msg`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct XmlError(pub String);
 
@@ -47,7 +47,7 @@ impl std::fmt::Display for XmlError {
 pub(crate) struct Decoder<'a> {
     src: &'a str,
     pos: usize,
-    /// Go's `Decoder.Strict`.
+    /// Strict mode: malformed input is an error.
     strict: bool,
     /// `Token` (true) translates namespaces and checks that elements nest;
     /// `RawToken` (false) does neither.
@@ -87,7 +87,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// Go's `InputOffset`: bytes consumed so far.
+    /// Bytes consumed so far.
     pub fn offset(&self) -> usize {
         self.pos
     }
@@ -499,7 +499,7 @@ fn is_xml_char(c: char) -> bool {
         || c as u32 >= 0x10000
 }
 
-/// Go's `procInst`: the quoted value of `param="…"` in a processing
+/// The quoted value of `param="…"` in a processing
 /// instruction's content.
 fn proc_inst_param<'s>(param: &str, s: &'s str) -> Option<&'s str> {
     let mut search = s;

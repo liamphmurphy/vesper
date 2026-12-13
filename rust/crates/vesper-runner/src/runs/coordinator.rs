@@ -1,10 +1,10 @@
 //! The Space Coordinator: an orchestration-only chat that spawns, steers and
 //! reviews child threads in its Space, keeps a deterministic digest of each
 //! finished turn, enforces token budgets and stages Space memory proposals
-//! for the person. Port of `server/internal/runs/coordinator.go`.
+//! for the person.
 //!
 //! The `memory` domain isn't ported yet, so saving an approved Space memory
-//! goes through [`SpaceMemorySaver`] (Go `memory.New(q).Save`), a narrow
+//! goes through [`SpaceMemorySaver`], a narrow
 //! trait taken by the one function that needs it, until memory lands.
 
 use chrono::{DateTime, Utc};
@@ -303,8 +303,7 @@ pub struct CoordinatorTurnFinishInput {
     pub branches: Vec<String>,
 }
 
-/// A Space memory written from an approved proposal (the arguments of Go
-/// `memory.Save` that `DecideSpaceMemoryProposal` sets).
+/// A Space memory written from an approved proposal (the arguments the proposal decision sets).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpaceMemoryInput {
     pub workspace_id: Uuid,
@@ -324,8 +323,7 @@ pub struct SpaceMemoryInput {
 }
 
 /// Saves a Space memory inside the caller's transaction and returns its id.
-/// A stand-in for Go `memory.New(q).Save` until the `memory` domain is
-/// ported.
+/// A stand-in until the `memory` domain is ported.
 pub trait SpaceMemorySaver: Send + Sync {
     fn save_space_memory<'a>(
         &'a self,

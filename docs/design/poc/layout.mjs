@@ -1,4 +1,4 @@
-// The shared display list (PoC of web/lib/designs/layout.ts). One function
+// The shared display list (PoC of the production layout). One function
 // turns a node of a design into flat drawing ops in page coordinates. The SVG
 // renderer (editor) and the server PNG renderer both draw these ops, so they
 // agree on every position, line break and colour.

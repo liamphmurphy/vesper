@@ -1,9 +1,9 @@
-//! The engine tests' environment: Go's `setup` (`runner_test.go`).
+//! The engine tests' environment.
 //!
 //! Each test gets its own database (seeded, with the local user), a runs
 //! service, and a [`Runner`] on the fake backend whose harness CLIs are the
 //! repository's fake harness (`rust/bins/fake-harness`), built once per
-//! test binary. Unlike Go's, the runner's MCP URL points nowhere: the HTTP
+//! test binary. The runner's MCP URL points nowhere: the HTTP
 //! API isn't part of this crate, and no ported test reaches it. The demo
 //! seed and the secrets service aren't ported, so neither is set up.
 

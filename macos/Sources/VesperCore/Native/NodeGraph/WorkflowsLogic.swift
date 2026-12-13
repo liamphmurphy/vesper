@@ -1,8 +1,7 @@
 import Foundation
 import VesperClient
 
-/// Pure Swift port of `web/lib/workflows.ts`, `web/lib/native-shell/models/workflows.ts`,
-/// and `web/lib/native-shell/models/workflow-inspector.ts`.
+/// Pure Swift workflow model and workflow inspector logic.
 public enum WorkflowsLogic {
     public static let workflowsNavId = "workflows"
     public static let paletteNavId = "workflow-palette"

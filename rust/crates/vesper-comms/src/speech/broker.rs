@@ -1,5 +1,4 @@
 //! In-flight and recently completed speech pre-synthesis broker.
-//! Ported from `server/internal/speech/broker.go`.
 
 use std::collections::HashMap;
 use std::future::Future;

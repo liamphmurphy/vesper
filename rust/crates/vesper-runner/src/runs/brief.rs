@@ -1,5 +1,4 @@
 //! Continuation brief for a fresh harness session.
-//! Port of `server/internal/runs/brief.go`.
 
 /// Renders a short continuation summary so a fresh harness session can
 /// continue a run without replaying full history.

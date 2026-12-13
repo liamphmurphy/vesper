@@ -1,12 +1,7 @@
 //! Phase 3b Comms domain HTTP routes (`vesper-comms`).
 //!
-//! Ported from `server/internal/httpapi/`:
-//! - `media.go`
-//! - `mail.go`, `mail_client.go`, `mail_compose.go`
-//! - `connectors.go` (+ `CALLBACK_PATH`)
-//! - `calendar.go`
-//! - `recordings.go`, `recordings_copilot.go`
-//! - `messaging_bridge.go`
+//! Covers media, mail (client and compose), connectors (+ `CALLBACK_PATH`),
+//! calendar, recordings (and the recording co-pilot) and the messaging bridge.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1441,7 +1436,7 @@ async fn save_mail_attachment(
         .await?;
     let invalid_file =
         |msg: &str| ApiError::with_field(StatusCode::BAD_REQUEST, ErrorCode::Invalid, msg, "file");
-    // Go `keepFile`: checks the file, describes it, stores its bytes and
+    // Checks the file, describes it, stores its bytes and
     // records the item.
     let size_bytes = i64::try_from(att.data.len()).unwrap_or(i64::MAX);
     if size_bytes <= 0 {
@@ -1480,7 +1475,7 @@ async fn save_mail_attachment(
     .chars()
     .take(vesper_runner::runs::library::MAX_LIBRARY_TITLE_RUNES)
     .collect();
-    // The handler always names a detail (Go sets it before `keepFile`).
+    // The handler always names a detail.
     let detail: String = if req.detail.trim().is_empty() {
         format!("Saved from email ({} #{uid})", folder.trim())
     } else {

@@ -1,6 +1,6 @@
 //! The text rewrites the web runs before parsing markdown, ported line for line so links come out
-//! the same: `[[wiki links]]` (web/lib/wikilinks.ts), bare ticket keys (lib/ticket-keys.ts) and
-//! citation markers (lib/chat-sources.ts) in chat, plus `$$` math marked for the parser (GFM has no
+//! the same: `[[wiki links]]`, bare ticket keys and
+//! citation markers in chat, plus `$$` math marked for the parser (GFM has no
 //! math syntax; the web uses remark-math).
 //!
 //! Offsets are byte offsets: a code span is blanked with as many spaces as it has bytes, so matches
@@ -94,7 +94,7 @@ fn each_unskipped_part(
     })
 }
 
-// MARK: Wiki links (web/lib/wikilinks.ts)
+// MARK: Wiki links
 
 static WIKI_LINK: LazyLock<Regex> = LazyLock::new(|| regex(r"(!?)\[\[([^\[\]\n]+?)\]\]"));
 
@@ -188,7 +188,7 @@ fn encode_uri_component(s: &str) -> String {
     out
 }
 
-// MARK: Chat rewrites (web/lib/ticket-keys.ts, web/lib/chat-sources.ts)
+// MARK: Chat rewrites
 
 // JavaScript's \b is ASCII-only, so the boundaries are spelled out.
 static TICKET_KEY: LazyLock<FancyRegex> =
@@ -347,7 +347,7 @@ fn mark_inline_math(line: &str) -> String {
     out + &line[last..]
 }
 
-/// The rewrite cases from web/lib/wikilinks.test.mjs, chat-sources.test.mjs and ticket-keys.
+/// The rewrite cases for wiki links, chat sources and ticket keys.
 #[cfg(test)]
 mod tests {
     use super::*;

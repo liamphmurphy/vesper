@@ -1,5 +1,5 @@
-//! Guided Learning end to end against the database (Go has no test of the
-//! course lifecycle beyond its pure logic in `learning_test.go`): every
+//! Guided Learning end to end against the database (the pure logic is tested
+//! in `learning_tests.rs`): every
 //! query the learning ports run is executed here.
 
 use std::sync::Arc;

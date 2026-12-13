@@ -1,13 +1,10 @@
-//! Port of the `Service` type from `server/internal/wiki/notes.go`.
+//! The wiki `Service`.
 //!
-//! Go's `Service.tx` runs a closure in a transaction that first takes the
-//! note-path namespace lock. Here [`Service::begin`] returns that
-//! transaction; callers use `&mut *tx` wherever Go passes `q`, then
-//! `tx.commit()`. A dropped transaction rolls back, as `pgx.BeginFunc` does
-//! on error.
+//! [`Service::begin`] returns a transaction that has first taken the
+//! note-path namespace lock; callers use `&mut *tx` for queries, then
+//! `tx.commit()`. A dropped transaction rolls back.
 //!
-//! Go's `Objects VaultObjects` override is dropped: the Rust blob store is a
-//! concrete type, so vault storage is always `artifacts.blobs` (see
+//! The blob store is a concrete type, so vault storage is always `artifacts.blobs` (see
 //! [`Service::vault_objects`]).
 
 use std::sync::Arc;
@@ -34,7 +31,7 @@ pub struct PageSavedEvent {
     pub note: String,
 }
 
-/// Go's `OnPageSaved func(ctx, PageSavedEvent)`.
+/// Hook called after a page is saved.
 pub type PageSavedHook = Arc<dyn Fn(PageSavedEvent) -> BoxFuture<'static, ()> + Send + Sync>;
 
 #[derive(Clone)]
@@ -61,7 +58,7 @@ impl Service {
         Ok(tx)
     }
 
-    /// Go `vaultObjects`: the object store and bucket for vault archives and
+    /// The object store and bucket for vault archives and
     /// assets; a conflict when none is configured.
     pub fn vault_objects(&self) -> Result<(Arc<blob::Store>, String), AppError> {
         match &self.artifacts.blobs {

@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/repositories.sql` the
-//! runs and runner packages call.
+//! Queries on the repositories tables, called by the runs and runner modules.
 
 use super::models::ChatRepository;
 use sqlx::PgExecutor;

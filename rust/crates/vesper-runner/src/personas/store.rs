@@ -1,7 +1,6 @@
-//! The sqlc queries `server/internal/personas` and `agents.GivePersona` call,
-//! from `server/internal/store/queries/personas.sql` (plus
-//! `AddRepositorySource` from `repositories.sql`), with Go's `store.Persona`
-//! row. They are public so later ports (chats, runs, the runner) reuse them.
+//! The queries the personas module and persona-giving agent code call (plus
+//! `AddRepositorySource`), with the `Persona` row. They are public so other
+//! modules (chats, runs, the runner) reuse them.
 //!
 //! Each query takes any Postgres executor (`&PgPool`, `&mut *tx`). sqlc's
 //! `:one` "no rows" is `Ok(None)` here.
@@ -10,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `personas` row (Go's `store.Persona`).
+/// A `personas` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Persona {
     pub id: Uuid,
@@ -45,10 +44,10 @@ pub struct Persona {
     pub voice_style: String,
     pub local_only: bool,
     pub suggest_followups: bool,
-    /// jsonb (Go `json.RawMessage`): a `prgates.Policy`.
+    /// jsonb: a `prgates.Policy`.
     pub pr_gates: serde_json::Value,
     pub code_mode: bool,
-    /// jsonb (Go `json.RawMessage`): a `vmdeps.PersonaConfig`.
+    /// jsonb: a `vmdeps.PersonaConfig`.
     pub vm_deps: serde_json::Value,
 }
 
@@ -156,7 +155,7 @@ pub async fn clear_default_persona<'e>(
     .map(|_| ())
 }
 
-/// CreatePersona's parameters (Go's `store.CreatePersonaParams`).
+/// CreatePersona's parameters.
 #[derive(Debug, Clone, Default)]
 pub struct CreatePersonaParams {
     pub workspace_id: Uuid,

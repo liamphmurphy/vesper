@@ -1,5 +1,4 @@
-//! Port of `server/internal/store/queries/subagent_jobs.sql` (sqlc's
-//! `server/internal/store/subagent_jobs.sql.go`): the subagent job queue a
+//! Queries on the subagent job queue a
 //! run's coordinator fills and drains.
 
 use super::models::SubagentJob;

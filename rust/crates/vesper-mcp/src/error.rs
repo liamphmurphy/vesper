@@ -50,7 +50,7 @@ impl McpError {
         Self::Internal(msg.into())
     }
 
-    /// HTTP status + Go-compatible error body for `/api/v1/agent/*` REST responses.
+    /// HTTP status + error body for `/api/v1/agent/*` REST responses.
     pub fn http_parts(&self) -> (StatusCode, ErrorBody) {
         match self {
             Self::App(err) => {

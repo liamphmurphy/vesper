@@ -1,6 +1,6 @@
-//! A goose-v3-compatible migrator over `migrations/*.sql`, ported
-//! from Go's `db.Migrate`, `db.Version`, `db.MigrateTo` and
-//! `db.LatestVersion` (goose v3.30.2's package-level API).
+//! A goose-v3-compatible migrator over `migrations/*.sql`
+//! (goose v3.30.2's package-level API: migrate, version, migrate-to and
+//! latest-version).
 //!
 //! # Compatibility with goose
 //!
@@ -11,34 +11,33 @@
 //!   `is_applied boolean`, `tstamp timestamp DEFAULT now()`), is created with
 //!   its initial `(0, true)` row the first time it's missing, and each
 //!   applied migration inserts `(version, true)` in the migration's own
-//!   transaction, as goose does. A database either server migrated is
-//!   therefore up to date for the other.
+//!   transaction, as goose does, so a database migrated by goose itself is
+//!   up to date here.
 //! - **Directives.** The migrations use exactly `-- +goose Up`, `Down`,
 //!   `StatementBegin` and `StatementEnd`; the parser also honours
 //!   `NO TRANSACTION`. `ENVSUB ON/OFF` (unused) and any unknown annotation are
 //!   errors, so a migration needing them fails here before it ships.
-//! - **Ordering.** Go doesn't pass `goose.WithAllowMissing`, so an embedded
+//! - **Ordering.** `goose.WithAllowMissing` isn't used, so an embedded
 //!   migration older than the newest applied one that was never applied is an
 //!   error, with goose's message.
 //! - **Execution.** Each statement runs over the simple query protocol (as
 //!   pgx does for an argument-less `Exec`), so a `StatementBegin` block may
 //!   hold several statements.
-//! - **Locking.** Go's package-level goose API takes no lock. This runner
+//! - **Locking.** goose's package-level API takes no lock. This runner
 //!   holds goose's session-locker advisory lock (`pg_advisory_lock(4097083626)`)
 //!   on one connection for the whole run, so a Rust API and runner starting
-//!   together can't apply a migration twice; it doesn't conflict with Go.
+//!   together can't apply a migration twice.
 //!
-//! # What Go's `Migrate` also does
+//! # What `migrate` also does
 //!
-//! - **River is dropped.** Go runs River's migrator after goose. The Rust
-//!   server doesn't use River (no jobs were ever enqueued), so this runner
-//!   neither creates nor touches the `river_*` tables; databases Go migrated
-//!   keep theirs as they are.
-//! - **Read-only role.** `vesper_ro` is synced after migrating, as in Go
+//! - **River is dropped.** The server doesn't use River (no jobs were ever
+//!   enqueued), so this runner neither creates nor touches the `river_*`
+//!   tables; databases that already have them keep them as they are.
+//! - **Read-only role.** `vesper_ro` is synced after migrating
 //!   (see `readonly.rs`).
 //! - **Knowledge backfills.** [`backfill_knowledge`] and
-//!   [`backfill_rule_summaries`] run after applying SQL migrations (as in Go's
-//!   `db.Migrate`), populating outlines, links, tags, review hunks, and
+//!   [`backfill_rule_summaries`] run after applying SQL migrations,
+//!   populating outlines, links, tags, review hunks, and
 //!   recomputing summaries that opened with horizontal rules. Both are
 //!   idempotent no-ops on a fresh or already-backfilled database.
 
@@ -65,7 +64,7 @@ pub struct EmbeddedMigration {
 /// Every migration, sorted by version.
 pub static MIGRATIONS: &[EmbeddedMigration] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
-/// The newest embedded migration (Go's `LatestVersion`).
+/// The newest embedded migration.
 pub fn latest_version() -> i64 {
     MIGRATIONS.last().map_or(0, |m| m.version)
 }
@@ -73,9 +72,9 @@ pub fn latest_version() -> i64 {
 pub use crate::knowledge_backfill::{backfill_knowledge, backfill_rule_summaries};
 
 /// Applies every pending migration, runs the idempotent Knowledge backfills,
-/// and syncs the read-only role (Go's `Migrate`, minus River).
+/// and syncs the read-only role.
 /// `database_url` is the URL the pool was opened with: the read-only role's
-/// password derives from its password, as in Go.
+/// password derives from its password.
 pub async fn migrate(pool: &PgPool, database_url: &str) -> Result<()> {
     up_to(pool, i64::MAX).await?;
     backfill_knowledge(pool)
@@ -94,7 +93,7 @@ pub async fn run(pool: &PgPool, database_url: &str) -> Result<()> {
     migrate(pool, database_url).await
 }
 
-/// Applies migrations up to and including `version` (Go's `MigrateTo`), so
+/// Applies migrations up to and including `version`, so
 /// an import can load rows into the schema they were exported from.
 pub async fn migrate_to(pool: &PgPool, version: i64) -> Result<()> {
     up_to(pool, version)
@@ -103,7 +102,7 @@ pub async fn migrate_to(pool: &PgPool, version: i64) -> Result<()> {
 }
 
 /// The newest applied migration, or 0 on a database with none, creating
-/// goose's table when missing (Go's `Version` / goose `EnsureDBVersion`).
+/// goose's table when missing.
 pub async fn version(pool: &PgPool) -> Result<i64> {
     let mut conn = pool.acquire().await?;
     ensure_db_version(&mut conn)

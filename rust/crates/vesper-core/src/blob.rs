@@ -1,6 +1,5 @@
-//! The local-directory blob store for artifacts and run logs, ported from
-//! `server/internal/blob`. The on-disk layout is Go's, so either binary can
-//! read what the other wrote:
+//! The local-directory blob store for artifacts and run logs. The on-disk
+//! layout is:
 //!
 //! ```text
 //! <dir>/.tmp/                         temp files, renamed into place
@@ -9,9 +8,8 @@
 //! ```
 //!
 //! A put writes both files under `.tmp`, then renames the blob first and the
-//! meta last, so readers and listings only see committed pairs. Go's
-//! `context.Context` checks have no counterpart: dropping a future cancels
-//! it, and an abandoned put removes its temp files.
+//! meta last, so readers and listings only see committed pairs. Dropping a
+//! future cancels it, and an abandoned put removes its temp files.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -451,7 +449,7 @@ impl Store {
         })
     }
 
-    /// Ensures a bucket/key object (including legacy Go-layout objects written
+    /// Ensures a bucket/key object (including legacy objects written
     /// before `.cas`) is indexed in `.cas`, returning its [`CasInfo`].
     pub async fn ensure_cas_for_object(
         &self,
@@ -754,8 +752,8 @@ impl Store {
         Ok(())
     }
 
-    /// Creates a new, uniquely named file in the temp directory (Go
-    /// `os.CreateTemp(tmp, prefix+"*")`, mode 0600). The guard removes it
+    /// Creates a new, uniquely named file in the temp directory
+    /// (mode 0600). The guard removes it
     /// unless disarmed.
     async fn create_temp(&self, prefix: &str) -> io::Result<(File, TempPath)> {
         let tmp = self.tmp_dir();
@@ -853,7 +851,7 @@ fn hex_sha256(key: &str) -> String {
     format_sha256(&Sha256::digest(key.as_bytes()))
 }
 
-/// Serializes like Go's `encoding/json`, which also escapes `<`, `>`, `&`,
+/// Serializes JSON, also escaping `<`, `>`, `&`,
 /// U+2028 and U+2029. Those characters only occur inside JSON strings, so
 /// replacing them after serializing is safe.
 fn go_json(meta: &LocalMeta) -> Result<String, serde_json::Error> {
@@ -912,7 +910,7 @@ mod tests {
 
     #[test]
     fn layout_matches_go() {
-        // From Go's localObjectNames("with space/ü.txt").
+        // The expected paths for "with space/ü.txt".
         let s = Store::with_dir("/root", vec![]);
         let paths = s
             .object_paths("artifacts", "with space/ü.txt")
@@ -931,7 +929,7 @@ mod tests {
 
     #[test]
     fn meta_json_matches_go() {
-        // From Go's json.Marshal(localMeta{...}) with the same fields.
+        // The expected JSON for these fields.
         let meta = LocalMeta {
             key: "a<b>&c\u{2028}\u{8}\u{c}\u{1}é\"\\".into(),
             content_type: "text/plain".into(),

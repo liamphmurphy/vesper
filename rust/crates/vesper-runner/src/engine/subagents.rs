@@ -1,6 +1,5 @@
-//! In-turn subagents: explorer and helper jobs a turn queues with
-//! run_subagent(s), run beside it in the same workspace. Port of
-//! `server/internal/runner/subagents.go`.
+//! In-turn subagents: explorer and helper jobs a turn queues with run_subagent(s), run beside it in
+//! the same workspace.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -495,7 +494,7 @@ impl Runner {
                 self.run_subagent_session(ctx, sh, run).await;
             }
         }
-        // Go's deferred calls, last first.
+        // Deferred calls, last first.
         if let Some(w) = &wt {
             self.cleanup_subagent_worktree(&ws_id(&c.run), &env.dir, job.id, w, &worktree_env)
                 .await;
@@ -621,8 +620,7 @@ impl Runner {
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let stderr_task = spawn_buffer(proc.take_stderr(), Arc::clone(&stderr));
         let observed_calls = Arc::new(AtomicI32::new(0));
-        // Events are written in order by one task, as Go writes them from
-        // the callback.
+        // Events are written in order by one task.
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
         let writer = {
             let pool = self.pool.clone();
@@ -897,7 +895,7 @@ struct SubagentRun<'a> {
 mod tests {
     use super::*;
 
-    // Port of subagent_token_test.go's TestSanitizeSubagentEnv.
+    // Sanitizing a subagent's environment.
     #[test]
     fn sanitize_subagent_env_strips_parent_tokens() {
         const PARENT_TOK: &str = "vsp_parent_live_mcp_token_abc123";

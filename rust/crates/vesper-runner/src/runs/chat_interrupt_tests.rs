@@ -1,6 +1,6 @@
-//! The runner callbacks of `chat_interrupt.go`, driven at the store level
-//! (Go covers them through the runner: `TestChatInterruptMergesStoppedReply`,
-//! `TestRecoveryDeliversMessageThatInterruptedDeadTurn`).
+//! The runner callbacks of `chat_interrupt.rs`, driven at the store level
+//! (the runner tests cover them end to end: a stopped reply merges, and
+//! recovery delivers a message that interrupted a dead turn).
 
 use vesper_db::testdb;
 

@@ -1,7 +1,6 @@
 //! Compacting a chat onto a fresh context window: the person's compaction
 //! request, the rollover thresholds, the repository git brief and the
-//! compact/fork prompt a turn needs. Port of
-//! `server/internal/runs/chat_compact.go`.
+//! compact/fork prompt a turn needs.
 
 use std::fmt::Write as _;
 
@@ -34,8 +33,7 @@ const MAX_PINNED_COMPACT_ROWS: i32 = 20;
 /// `ROLLOVER_CONTEXT_TOKENS` sets one.
 pub const DEFAULT_CHAT_AUTO_ROLLOVER_TOKENS: i64 = 160_000;
 
-/// The rows and the per-row clip of a handoff's history (Go `handoffRows`,
-/// `handoff.go`, and `handoffFetchChars`, `handoff_artifacts.go`).
+/// The rows and the per-row clip of a handoff's history .
 pub(super) const HANDOFF_ROWS: i32 = 40;
 pub(super) const HANDOFF_FETCH_CHARS: i32 = 200_000;
 
@@ -90,21 +88,21 @@ struct BriefFile {
     status: String,
 }
 
-/// The length of a JSON column as Go sees it: its encoded bytes. `[]` and
+/// The length of a JSON column: its encoded bytes. `[]` and
 /// `null` both count as empty (at most two bytes).
 fn raw_len(v: &Value) -> usize {
     serde_json::to_string(v).map_or(0, |s| s.len())
 }
 
-/// Decodes a JSON array column, treating anything else as empty (Go
-/// ignores the unmarshal error).
+/// Decodes a JSON array column, treating anything else as empty
+/// (the unmarshal error is ignored).
 fn decode_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
     serde_json::from_value(v.clone()).unwrap_or_default()
 }
 
 /// Summarizes the persisted branch, commit and changed-file state of a
 /// coding chat, so a compacted or forked prompt starts grounded in the
-/// repository state without a runner round-trip (Go `buildChatGitBrief`).
+/// repository state without a runner round-trip.
 pub(crate) async fn build_chat_git_brief(
     conn: &mut PgConnection,
     chat_id: Uuid,
@@ -197,7 +195,7 @@ impl Service {
     /// Resets the chat's harness session while keeping its run and
     /// workspace, so the next turn starts a fresh context window with the
     /// conversation compacted into it, plus an optional focus note and the
-    /// git brief (Go `CompactChat`).
+    /// git brief.
     pub async fn compact_chat(
         &self,
         ws: Uuid,

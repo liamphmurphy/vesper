@@ -1,5 +1,4 @@
-//! Tests of `learning.go`, `learning_content.go` and `learning_prompts.go`
-//! (Go `learning_test.go`).
+//! Tests of `learning.rs`, `learning_content.rs` and `learning_prompts.rs`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -216,7 +215,7 @@ fn diagram_block() -> LessonBlock {
     }
 }
 
-/// Stands in for `visuals.go`'s checks, which are ported separately: an SVG
+/// Stands in for the visual checks (in `visuals.rs`): an SVG
 /// must be closed, a chart must be JSON with a type.
 struct StubVisuals;
 

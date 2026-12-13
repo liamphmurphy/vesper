@@ -1,9 +1,7 @@
-//! The chat model catalog and selection validation, ported from
-//! `server/internal/chatmodels/chatmodels.go`.
+//! The chat model catalog and selection validation.
 //!
-//! Go threads a `context.Context` through discovery; here cancellation is
-//! dropping the future, and Go's `CurrentLoginOnly` context marker is the
-//! explicit [`PlanQuery::current_login_only`].
+//! Cancellation of discovery is dropping the future, and the current-login-only
+//! marker is the explicit [`PlanQuery::current_login_only`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,14 +30,14 @@ const DISCOVERY_FAILED: &str =
 const CLI_FAILED: &str = "Could not read models from the local CLI. Check that it is installed and signed in on the API host.";
 const NO_LOCAL_PROVIDERS: &str = "no enabled local model providers configured";
 
-/// Lists a harness's models with a key (Go `Catalog.Discover`):
+/// Lists a harness's models with a key:
 /// `(harness, key)`.
 pub type DiscoverFn = Arc<
     dyn Fn(String, String) -> BoxFuture<'static, Result<Vec<Model>, DiscoverError>> + Send + Sync,
 >;
 
-/// A plan-login listing request (Go `Catalog.PlanModels`' arguments plus
-/// its context's `CurrentLoginOnly` marker).
+/// A plan-login listing request (the arguments of `Catalog::plan_models` plus
+/// the current-login-only marker).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanQuery {
     pub ws: Uuid,
@@ -62,7 +60,7 @@ pub type PlanModelsFn =
 pub type LocalModelsFn =
     Arc<dyn Fn(Uuid) -> BoxFuture<'static, Result<Vec<Model>, AppError>> + Send + Sync>;
 
-/// The one operation the catalog needs from Go's `secrets.Service`
+/// The one operation the catalog needs from the secrets service
 /// (`Reveal`), which isn't ported yet: decrypt a workspace secret by name.
 pub trait SecretReader: Send + Sync {
     fn reveal<'a>(&'a self, ws: Uuid, name: &'a str) -> BoxFuture<'a, Result<String, AppError>>;
@@ -173,7 +171,7 @@ impl Catalog {
     /// waits on a runner, so it is safe inside a transaction: a plan login
     /// whose models aren't known yet is reported as still being checked.
     ///
-    /// `db` (Go's `q`) may be `None` when `require_key` is off.
+    /// `db` may be `None` when `require_key` is off.
     pub async fn list(
         &self,
         db: Option<&mut PgConnection>,

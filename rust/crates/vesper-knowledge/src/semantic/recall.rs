@@ -1,4 +1,4 @@
-//! Port of `server/internal/semantic/recall.go`: automatic pre-turn semantic
+//! Automatic pre-turn semantic
 //! context recall (Auto-RAG) with calibrated per-model thresholds, corpus-IDF
 //! lexical corroboration, and per-chat/global pin & mute preferences.
 
@@ -59,7 +59,7 @@ pub struct RecallQuery {
     pub space_id: Option<Uuid>,
     pub prompt: String,
     /// The memories the always-loaded index already lists. `None` disables
-    /// the memory-tail logic (Go's nil map).
+    /// the memory-tail logic.
     pub already_indexed_memory_ids: Option<HashSet<Uuid>>,
     /// Optional kind filter; empty recalls all enabled source kinds.
     pub kinds: Vec<String>,

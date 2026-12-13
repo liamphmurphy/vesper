@@ -1,5 +1,3 @@
-//! Port of `chat_suggested_prompts_test.go`.
-
 use uuid::Uuid;
 use vesper_db::testdb;
 

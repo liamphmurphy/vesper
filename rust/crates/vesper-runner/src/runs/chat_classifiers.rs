@@ -2,9 +2,8 @@
 //! against the recent conversation. A rule can change the turn's effort or
 //! add a hidden note for the persona; every firing is logged as a
 //! `chat_classified` lifecycle event, so its hit rate can be read back.
-//! Notes carry fixed text only, never the person's words. Port of
-//! `server/internal/runs/chat_classifiers.go`;
-//! Go's `startClassifiedChatTurn*` wrappers fold into
+//! Notes carry fixed text only, never the person's words.
+//! The classified-turn wrappers fold into
 //! [`Service::start_classified_chat_turn`].
 
 use std::collections::HashMap;
@@ -37,7 +36,7 @@ const MENTION_STREAK: usize = 2;
 
 const AUTO_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 
-/// Go's regexps; their `\b` and `\S` are ASCII, spelled out here.
+/// Rule regexps; their `\b` and `\S` are ASCII, spelled out here.
 macro_rules! static_regex {
     ($name:ident, $re:expr) => {
         #[allow(clippy::expect_used)]
@@ -161,7 +160,7 @@ impl TurnDecision {
     }
 }
 
-/// Go's `slices.Index(autoLevels, l)`: -1 when not a level.
+/// The index of `l` in the auto levels: -1 when not a level.
 fn level_index(l: &str) -> i64 {
     AUTO_LEVELS
         .iter()
@@ -344,7 +343,7 @@ async fn classify_chat_turn(
 
 impl Service {
     /// Starts the turn for a person's message under the rules' verdict and
-    /// logs what fired (Go `startClassifiedChatTurnWithOptions`).
+    /// logs what fired.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn start_classified_chat_turn(
         &self,

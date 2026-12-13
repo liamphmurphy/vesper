@@ -1,7 +1,7 @@
-//! Port of `server/internal/docs`: the Docs app. A document is a text canvas;
+//! Docs app. A document is a text canvas;
 //! one started from the app lives in its own chat in the person's Docs space.
 //!
-//! `docs.go` → `service.rs`. The one cross-crate call (`runs.Service.StartChat`)
+//! `service.rs` is the service. The one cross-crate call (starting a chat)
 //! goes through the [`ports::ChatStarter`] stand-in.
 
 pub mod ports;

@@ -1,8 +1,7 @@
 //! Ephemeral git worktrees for delegated helper runs.
 //!
-//! Ported from `server/internal/runner/subagent_worktree.go`: the paths, the
-//! shell scripts and the parsing of what the scripts print, and the
-//! [`Runner`] methods that run them under the workspace's worktree lock.
+//! The paths, the shell scripts and the parsing of what the scripts print, and the [`Runner`]
+//! methods that run them under the workspace's worktree lock.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -110,7 +109,7 @@ pub fn parse_prepare_output(out: &str) -> Result<Option<String>, String> {
     Ok(Some(base_sha))
 }
 
-/// The last `n` lines of `s` (`lastLines` in `runner_lifecycle.go`).
+/// The last `n` lines of `s`.
 pub fn last_lines(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.trim_end_matches('\n').split('\n').collect();
     let start = lines.len().saturating_sub(n);
@@ -335,8 +334,8 @@ pub struct SubagentWorktree {
     pub base_sha: String,
 }
 
-/// `ctx` with a deadline (Go `context.WithTimeout`): the returned context is
-/// cancelled once `d` passes; the timer stops when the guard drops.
+/// `ctx` with a deadline: the returned context is cancelled once `d` passes; the timer stops when
+/// the guard drops.
 fn with_timeout(ctx: &Ctx, d: Duration) -> (Ctx, tokio::task::AbortHandle) {
     let tctx = ctx.child();
     let cancel = tctx.cancel.clone();
@@ -398,7 +397,7 @@ impl Runner {
         }))
     }
 
-    /// Removes a helper's worktree (Go's `subagentWorktree.cleanup`).
+    /// Removes a helper's worktree.
     pub async fn cleanup_subagent_worktree(
         &self,
         ws: &str,

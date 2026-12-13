@@ -1,6 +1,5 @@
-//! Process configuration from the environment, ported from
-//! `server/internal/config`. Variable names, defaults, parsing and error
-//! messages match Go, so one environment drives either binary.
+//! Process configuration from the environment, Variable names, defaults, parsing and error
+//! messages are stable so existing environments keep working.
 //!
 //! [`Config::from_lookup`] reads through a lookup function so tests don't
 //! touch the process environment; [`Config::from_env`] is the real one.
@@ -58,7 +57,7 @@ pub struct Config {
     pub rollover_context_tokens: i64,
 }
 
-/// One model's token prices in USD per million tokens (Go `harness.Price`).
+/// One model's token prices in USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ModelPrice {
     #[serde(rename = "input_per_million")]
@@ -309,8 +308,8 @@ impl RunnerConfig {
         }
     }
 
-    /// Parses and validates the runner settings in Go's order, so the first
-    /// error reported is the same one.
+    /// Parses and validates the runner settings in a fixed order, so the first
+    /// error reported is stable.
     fn load(&mut self, env: &Env<'_>, host_cpus: usize) -> Result<(), ConfigError> {
         self.host_workspaces = env.str("RUNNER_HOST_WORKSPACES_DIR", "");
         if !self.host_workspaces.is_empty() && !Path::new(&self.host_workspaces).is_absolute() {
@@ -488,8 +487,8 @@ fn load_macos_config(env: &Env<'_>) -> Result<MacOsConfig, ConfigError> {
     }
 }
 
-/// Parses `RUNNER_MODEL_PRICES`, a JSON object of model token prices. Like
-/// Go, a `null` document means no overrides, and every model must give all
+/// Parses `RUNNER_MODEL_PRICES`, a JSON object of model token prices. A `null`
+/// document means no overrides, and every model must give all
 /// three prices as non-negative numbers.
 fn parse_model_prices(raw: &str) -> Result<HashMap<String, ModelPrice>, ConfigError> {
     let shape = || err("config: RUNNER_MODEL_PRICES must be a JSON object of model token prices");
@@ -498,7 +497,7 @@ fn parse_model_prices(raw: &str) -> Result<HashMap<String, ModelPrice>, ConfigEr
         Value::Object(entries) => entries,
         _ => return Err(shape()),
     };
-    // Go decodes the whole document before checking any entry, so a type
+    // The whole document is decoded before any entry is checked, so a type
     // error anywhere wins over a missing price.
     for entry in entries.values() {
         match entry {
@@ -611,7 +610,7 @@ fn split_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Go's `strconv.Atoi`: an optional sign and decimal digits, nothing else.
+/// An optional sign and decimal digits, nothing else.
 fn go_atoi(s: &str) -> Option<i64> {
     let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -620,7 +619,6 @@ fn go_atoi(s: &str) -> Option<i64> {
     s.parse().ok()
 }
 
-/// Go's `strconv.ParseBool`.
 fn go_parse_bool(s: &str) -> Option<bool> {
     match s {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
@@ -630,7 +628,7 @@ fn go_parse_bool(s: &str) -> Option<bool> {
 }
 
 /// Typed reads over a variable lookup, where unset and empty both mean "use
-/// the default", as in Go.
+/// the default".
 struct Env<'a>(&'a dyn Fn(&str) -> Option<String>);
 
 impl Env<'_> {

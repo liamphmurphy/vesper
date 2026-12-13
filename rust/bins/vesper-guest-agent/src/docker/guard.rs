@@ -1,4 +1,4 @@
-//! One turn's Docker API (docker_guard.go), modelled on the former host
+//! One turn's Docker API, modelled on the former host
 //! Docker backend's turn proxy. It forwards an allowlist of Engine calls to
 //! the in-guest dockerd, rebuilds every container create into a sandbox (no
 //! privileges, host namespaces, devices or mounts beyond the turn's own
@@ -10,10 +10,9 @@
 //! What it protects is the VM itself: turns run as uid 1000, and root inside
 //! the VM would let a turn tamper with what later turns in the same run see.
 //!
-//! Every decision, status and message matches the Go guard; where Go ranges
-//! over a map (query parameters, sysctls, endpoints) this port goes in sorted
-//! or document order, so with several faults in one request the one reported
-//! is stable here and random there.
+//! Where the original guard ranged over a map (query parameters, sysctls,
+//! endpoints) this one goes in sorted or document order, so with several
+//! faults in one request the one reported is stable.
 
 use std::sync::Arc;
 

@@ -1,14 +1,13 @@
-//! Port of `server/internal/localmodel`: local/offline LLM providers
+//! Local/offline LLM providers
 //! (Ollama, MLX, llama.cpp, LM Studio, OpenAI-compatible LAN servers, the
 //! Apple FoundationModels bridge), their probing and routing, and the
 //! local-only privacy locks.
 //!
-//! `client.go` (the OpenAI-compatible client and agent loop) and
-//! `mcp_bridge.go` (`vesper local-harness`, including the MCP bridge) were
-//! ported into [`vesper_harness::local`], because the local harness runs
-//! them; they're re-exported here so callers find the whole Go package in
-//! one place. `service.go`, which needs Postgres and the secrets box, lives
-//! in this module.
+//! The OpenAI-compatible client and agent loop and the MCP bridge
+//! (`vesper local-harness`) live in [`vesper_harness::local`], because the
+//! local harness runs them; they're re-exported here so callers find the
+//! whole local-model API in one place. The service, which needs Postgres and
+//! the secrets box, lives in this module.
 
 pub mod locality;
 mod service;

@@ -1,5 +1,5 @@
-//! Shared fixture for the wiki tests: the Go `setup` helper of `wiki_test.go`
-//! (the demo seed isn't ported, so ADR-012 is created here instead).
+//! Shared fixture for the wiki tests: the wiki service setup helper
+//! (it creates ADR-012, since there is no demo seed).
 
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ impl Env {
         &self.db.pool
     }
 
-    /// Go `env.save`: a shared note written by the local user.
+    /// A shared note written by the local user.
     pub async fn save(&self, path: &str, body: &str) -> super::SaveResult {
         self.svc
             .save_as_user(
@@ -46,7 +46,7 @@ impl Env {
             .unwrap_or_else(|e| panic!("save {path}: {e:?}"))
     }
 
-    /// Go `env.linksFrom`.
+    /// The links written from a page.
     pub async fn links_from(&self, id: Uuid) -> Vec<vesper_db::models::KnowledgeLink> {
         sqlx::query_as(
             "SELECT id, workspace_id, source_kind, source_id, source_version_id, target_kind, target_id, target_anchor, target_text, raw_text, snippet, position, created_at FROM knowledge_links WHERE source_kind = 'artifact' AND source_id = $1 ORDER BY position",
@@ -57,7 +57,7 @@ impl Env {
         .expect("links")
     }
 
-    /// The seeded agent with `handle` (Go `GetAgentByHandle`).
+    /// The seeded agent with `handle`.
     pub async fn agent(&self, handle: &str) -> vesper_db::models::Agent {
         sqlx::query_as("SELECT * FROM agents WHERE workspace_id = $1 AND handle = $2")
             .bind(self.ws)

@@ -1,4 +1,4 @@
-//! Port of `server/internal/home/service.go`.
+//! The Home Screen service: lenses, the inbox and the summary cards.
 
 use std::sync::Arc;
 

@@ -1,5 +1,5 @@
-//! Layer 0 of the Rust server: the JSON wire types the Go server emits today,
-//! shared by the Rust server port and `vesper-client`.
+//! Layer 0 of the Rust server: the JSON wire types the server emits,
+//! shared by the Rust server and `vesper-client`.
 //!
 //! # The Layer 0 rule
 //!
@@ -15,20 +15,20 @@
 //!
 //! # Wire compatibility
 //!
-//! Each type is a port of a Go struct and keeps its JSON byte-for-byte:
-//! field names, field order (Go's `encoding/json` writes fields in struct
+//! Each type keeps a fixed JSON shape: field names, field order (struct
 //! declaration order, which is why Rust field order here sometimes looks
 //! alphabetical), `omitempty` (mapped to `skip_serializing_if`) and enum
-//! string values. Two differences from Go's encoder are not modelled:
+//! string values. Two details are not modelled:
 //!
-//! - Go escapes `<`, `>`, `&`, U+2028 and U+2029 in strings as `\u003c`
-//!   etc.; `serde_json` writes them literally. Both decode to the same value.
-//! - Handlers that use `json.NewEncoder(w).Encode` (errors, auth status)
-//!   append a trailing `\n` after the body; that is framing, not the type.
+//! - Some encoders escape `<`, `>`, `&`, U+2028 and U+2029 in strings as
+//!   `\u003c` etc.; `serde_json` writes them literally. Both decode to the
+//!   same value.
+//! - Handlers append a trailing `\n` after the body of errors and auth
+//!   status; that is framing, not the type.
 //!
-//! Decoding is lenient where Go's is: a missing field takes its zero value
-//! (`#[serde(default)]`) and unknown fields are ignored. Go also matches field
-//! names case-insensitively on decode; serde does not.
+//! Decoding is lenient: a missing field takes its zero value
+//! (`#[serde(default)]`) and unknown fields are ignored. Field names are
+//! matched case-sensitively.
 
 pub mod auth;
 pub mod error;

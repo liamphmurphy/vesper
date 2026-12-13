@@ -1,11 +1,9 @@
-//! Port of `server/internal/wiki/folder_sync.go`: live two-way
-//! synchronization between local Markdown folders (Obsidian vaults, git
+//! Live two-way synchronization between local Markdown folders (Obsidian vaults, git
 //! `docs/` trees) and Knowledge subtrees.
 //!
-//! Go confines file access with `os.Root`. Rust's standard library has no
-//! equivalent, so every path is validated component by component and each
-//! component is checked with `symlink_metadata`, refusing symbolic links
-//! (the same policy the Go code enforces on top of `os.Root`).
+//! Rust's standard library cannot confine file access to a root, so every
+//! path is validated component by component and each component is checked
+//! with `symlink_metadata`, refusing symbolic links.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -1205,7 +1203,8 @@ impl From<std::io::Error> for SyncFsError {
     }
 }
 
-/// Go `fs.ValidPath` plus the extra rules of `cleanRelPathInRoot`.
+/// Validates a relative path (no empty, `.` or `..` components) plus the extra
+/// rules for paths inside the root.
 fn clean_rel_path_in_root(rel: &str) -> Result<&str, SyncFsError> {
     let valid = !rel.is_empty()
         && rel != "."

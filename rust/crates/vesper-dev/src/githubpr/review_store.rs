@@ -1,5 +1,4 @@
-//! Local PR review workbench persistence, ported from
-//! `server/internal/githubpr/review_store.go` and `guide_store.go`.
+//! Local PR review workbench persistence.
 
 use std::collections::HashMap;
 

@@ -101,7 +101,7 @@ pub fn track_plans(emit: EventSink) -> EventSink {
     Arc::new(move |e: Event| {
         // Sessions emit from one read loop; the lock keeps the task list
         // sound and the order of plan events intact should another task emit
-        // too. `emit` runs under it, as in Go, so it must not re-enter.
+        // too. `emit` runs under it, so it must not re-enter.
         let mut t = tracker.lock().unwrap_or_else(PoisonError::into_inner);
         t.observe(e, emit.as_ref());
     })
@@ -254,8 +254,7 @@ impl PlanTracker {
     }
 }
 
-/// Decodes a tool input as Go's json.Unmarshal would: `null` leaves the zero
-/// value, a type mismatch fails.
+/// Decodes a tool input: `null` leaves the zero value, a type mismatch fails.
 fn decode<T: Default + DeserializeOwned>(v: &Value) -> Option<T> {
     if v.is_null() {
         return Some(T::default());
@@ -592,8 +591,8 @@ mod tests {
             result("1", "{}", false),
             call("2", "set_plan", json!({"steps": []})),
             result("2", "{}", false),
-            // Go's json.Unmarshal of null leaves the zero value: also a clear,
-            // and a repeat of the empty plan.
+            // Decoding null leaves the zero value: also a clear, and a repeat of
+            // the empty plan.
             call("3", "set_plan", Value::Null),
             result("3", "{}", false),
         ]);
@@ -648,7 +647,8 @@ mod tests {
         s[1].detail = "d".into();
         let e = plan_event("codex", &s);
         // Payloads are JSON maps, so step members come out in sorted order
-        // where Go keeps PlanStep's field order; the documents are equal.
+        // where the golden file keeps PlanStep's field order; the documents are
+        // equal.
         let want: Value = serde_json::from_str(golden[3]).unwrap();
         assert_eq!(Value::Object(e.payload), want);
     }

@@ -1,8 +1,6 @@
-//! Users, browser sign-in codes and browser sessions: the sqlc queries the Go
-//! auth code uses (`server/internal/store/queries/identity.sql` and
-//! `browser_sessions.sql`), for `auth.NewSignInCode`, `RedeemSignInCode`,
-//! `NewSession`, `ValidSession`, `RevokeOtherSessions`, the owner sign-in
-//! handlers (`httpapi/owner_signin.go`) and the startup sign-in link.
+//! Users, browser sign-in codes and browser sessions: the queries behind
+//! sign-in code creation and redemption, session creation, validation and
+//! revocation, the owner sign-in handlers and the startup sign-in link.
 //!
 //! Codes and tokens arrive already hashed (SHA-256, by the caller in
 //! vesper-core); this crate stores and compares bytes and does no crypto.
@@ -13,7 +11,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `users` row (Go's `store.User`).
+/// A `users` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct User {
     pub id: Uuid,
@@ -39,7 +37,7 @@ const USER_COLUMNS: &str = "id, workspace_id, name, email, initials, role_title,
      created_at, updated_at, avatar_key, avatar_content_type, extra_emails, login, password_set_at, \
      claimed_at, onboarded_at";
 
-/// A `browser_sessions` row (Go's `store.BrowserSession`).
+/// A `browser_sessions` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct BrowserSession {
     pub token_hash: Vec<u8>,
@@ -142,8 +140,8 @@ pub async fn get_browser_session<'e>(
     .await
 }
 
-/// TouchBrowserSession: records use (Go's ValidSession calls it at most once
-/// a minute per session, best-effort).
+/// TouchBrowserSession: records use (callers touch at most once a
+/// minute per session, best-effort).
 pub async fn touch_browser_session<'e>(
     db: impl PgExecutor<'e>,
     token_hash: &[u8],

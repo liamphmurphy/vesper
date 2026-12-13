@@ -1,9 +1,7 @@
-//! Pre-turn snapshots of a chat's workspace for /rollback. Port of
-//! `server/internal/runner/turn_checkpoint.go`.
+//! Pre-turn snapshots of a chat's workspace for /rollback.
 //!
 //! The capture itself belongs to the unported `checkpoints` package; it
-//! joins through [`PreTurnCheckpoints`]. Go lazily builds a
-//! `checkpoints.Service` from the pool when none is set; here a runner
+//! joins through [`PreTurnCheckpoints`]. A runner
 //! without one captures nothing.
 
 use std::path::Path;
@@ -18,8 +16,7 @@ use crate::runs::PURPOSE_CHAT;
 use crate::store::chat as qc;
 use crate::store::models::RunTurn;
 
-/// One pre-turn capture (Go `checkpoints.CaptureRequest`, without the
-/// knowledge pages and the test-only size override the runner never sets).
+/// One pre-turn capture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptureRequest {
     pub workspace_id: Uuid,
@@ -29,7 +26,7 @@ pub struct CaptureRequest {
     pub workspace_path: String,
 }
 
-/// Captures pre-turn checkpoints (Go `checkpoints.Service.CapturePreTurn`).
+/// Captures pre-turn checkpoints.
 pub trait PreTurnCheckpoints: Send + Sync {
     fn capture_pre_turn<'a>(&'a self, req: CaptureRequest) -> BoxFuture<'a, Result<(), AppError>>;
 }

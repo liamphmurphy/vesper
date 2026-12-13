@@ -1,5 +1,4 @@
-//! Codex over `codex app-server --listen stdio://` (ported from
-//! `codex_session.go`): a JSON-RPC handshake that verifies Vesper's policy
+//! Codex over `codex app-server --listen stdio://` : a JSON-RPC handshake that verifies Vesper's policy
 //! hook is loaded before any thread starts, approvals routed through the
 //! turn's policy, streamed items, mid-turn steering and `turn/interrupt`.
 
@@ -65,7 +64,7 @@ struct RpcMessage {
     error: Option<RpcError>,
 }
 
-/// One stdout line, classified the way Go's loop does.
+/// One stdout line, classified for the read loop.
 enum Incoming<'a> {
     /// A server-initiated request (approvals, dynamic tools, user input).
     Request {
@@ -339,7 +338,7 @@ impl CodexControl {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Go's `atomic.Int64.Add(1)`: the incremented value.
+    /// The incremented request id.
     fn take_id(&self) -> i64 {
         self.next_id.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -423,9 +422,8 @@ impl CodexControl {
             self.lock().pending.remove(&id);
             return Err(e);
         }
-        // Go wraps Codex's reason into ErrSteerUnsupported; the runner only
-        // needs the kind, so the reason (method not found, turn mismatch) is
-        // dropped here.
+        // The runner only needs the kind, so Codex's reason (method not found,
+        // turn mismatch) is dropped here.
         match tokio::time::timeout(STEER_ACK_TIMEOUT, rx).await {
             Ok(Ok(None)) => Ok(()),
             Ok(Ok(Some(_))) | Ok(Err(_)) => Err(HarnessError::SteerUnsupported),
@@ -527,7 +525,7 @@ async fn handle_server_request(
     let _ = w.write_json(&reply).await;
 }
 
-/// Waits for in-flight approval handlers, as Go's WaitGroup does, unless the
+/// Waits for in-flight approval handlers unless the
 /// turn is cancelled, which abandons them.
 async fn drain(handlers: &mut JoinSet<()>, cancel: &CancellationToken) {
     loop {
@@ -1150,7 +1148,7 @@ impl PersistentSessionHarness for Codex {
 }
 
 /// The persistent handshake: initialize, hooks/list, then thread start or
-/// resume. Server requests before the thread exists go unanswered, as in Go.
+/// resume. Server requests before the thread exists go unanswered.
 async fn open_thread(
     cancel: &CancellationToken,
     reader: &mut LineReader,

@@ -1,6 +1,5 @@
 //! Dependency setup script, shared caches and environment-report parsing.
 //!
-//! Ported from `server/internal/runner/dependencies.go`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -100,8 +99,8 @@ pub fn extract_environment_reports(
 }
 
 impl Runner {
-    /// Records each environment report setup printed as a lifecycle event
-    /// and returns the log without them (Go `recordEnvironment`).
+    /// Records each environment report setup printed as a lifecycle event and returns the log
+    /// without them.
     pub async fn record_environment(
         &self,
         ctx: &Ctx,

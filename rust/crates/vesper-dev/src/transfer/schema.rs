@@ -1,5 +1,5 @@
 //! Catalog-driven Postgres schema discovery, exclusion list, and cycle-aware
-//! topological load ordering ported from `server/internal/transfer/schema.go`.
+//! topological load ordering.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

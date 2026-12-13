@@ -1,9 +1,9 @@
 //! The prompt a new harness segment gets for the first turn of a follow-up:
 //! header, bounded history, pinned artifacts, footer.
-//! Port of `server/internal/runs/handoff.go` and the pure rendering half of
-//! `handoff_artifacts.go` (`fencedBlocks`, `compactArtifacts`,
-//! `renderArtifacts`). `loadHandoffContext`, which reads canvases and image
-//! prompts from the database, ships with the chat code that calls it.
+//! Includes the pure rendering half of the handoff artifacts (fenced blocks,
+//! compact artifacts, rendered artifacts). `load_handoff_context`, which reads
+//! canvases and image prompts from the database, ships with the chat code that
+//! calls it.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;

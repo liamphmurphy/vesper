@@ -1,6 +1,5 @@
-//! The sqlc queries `server/internal/runs` and `server/internal/runner` call
-//! (`server/internal/store/queries/*.sql`), one module per query file, as
-//! runtime `sqlx` queries over any Postgres executor.
+//! The queries the runs and runner modules call, one module per query
+//! file, as runtime `sqlx` queries over any Postgres executor.
 //!
 //! Row structs shared across query files live in [`models`], generated from
 //! the migrated schema; a query with its own column list (sqlc's `…Row`
@@ -50,7 +49,7 @@ pub mod workflows;
 #[cfg(test)]
 mod tests;
 
-/// A `tsvector` column (Go's untyped `interface{}`): selected with the rest
+/// A `tsvector` column: selected with the rest
 /// of a row by sqlc's expanded column lists, but never read, so its value is
 /// discarded on decode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

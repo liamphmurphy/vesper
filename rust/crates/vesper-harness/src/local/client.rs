@@ -1,7 +1,6 @@
 //! The OpenAI-compatible client and streaming tool-calling agent loop for
 //! local/offline runtimes (Ollama, MLX, llama.cpp, LM Studio, LAN servers,
-//! the Apple FoundationModels bridge), ported from
-//! `server/internal/localmodel/client.go`.
+//! the Apple FoundationModels bridge).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -27,7 +26,7 @@ const COMPLETION_BODY_LIMIT: usize = 16 << 20;
 /// Carries the Apple FoundationModels bridge's per-launch bearer token.
 pub const APPLE_FOUNDATION_TOKEN_ENV: &str = "VESPER_APPLE_FOUNDATION_TOKEN";
 
-/// Provider kinds (the plain constants of `localmodel/service.go`).
+/// Provider kinds .
 pub const KIND_OLLAMA: &str = "ollama";
 pub const KIND_MLX: &str = "mlx";
 pub const KIND_OPENAI_COMPAT: &str = "openai_compat";
@@ -44,7 +43,7 @@ pub struct DiscoveredModel {
 }
 
 /// An OpenAI-compatible chat message. Field order and `omitempty` rules
-/// match Go's, so request bodies carry the same JSON.
+/// are kept stable, so request bodies carry the same JSON.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     #[serde(default, deserialize_with = "null_default")]
@@ -89,7 +88,7 @@ pub struct ToolFunctionSchema {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// The JSON Schema of the arguments (Go's `json.RawMessage`).
+    /// The JSON Schema of the arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Value>,
 }
@@ -171,7 +170,7 @@ pub trait ToolExecutor: Send + Sync {
 }
 
 /// An event of the agent loop, written as JSON lines by `local-harness` and
-/// read back by `LocalParser`. Tags and `omitempty` rules match Go's.
+/// read back by `LocalParser`. Tags and `omitempty` rules are kept stable.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamEvent {
     /// text_delta | tool_call | tool_result | usage | done | error (the
@@ -303,9 +302,9 @@ pub struct AgentLoopResult {
     pub max_iterations_reached: bool,
 }
 
-/// The message Go's `err.Error()` would carry: the model and the event
-/// stream see it, so the `harness:` prefix of `HarnessError::Protocol` is
-/// dropped and cancellation reads as Go's context error.
+/// The error message the model and the event stream see: the `harness:` prefix
+/// of `HarnessError::Protocol` is dropped and cancellation reads as
+/// "context canceled".
 pub fn error_message(e: &HarnessError) -> String {
     match e {
         HarnessError::Protocol(m) => m.clone(),
@@ -318,9 +317,9 @@ fn protocol(msg: impl Into<String>) -> HarnessError {
     HarnessError::Protocol(msg.into())
 }
 
-/// The scheme (as written) and lower-cased host of `raw` as Go's `url.Parse` and
-/// `URL.Hostname` split them. The url crate follows WHATWG instead, which
-/// accepts `http:///host` as host "host" where Go sees no host.
+/// The scheme (as written) and lower-cased host of `raw` as a conventional
+/// URL parser splits them. The url crate follows WHATWG instead, which accepts
+/// `http:///host` as host "host" where this sees no host.
 fn go_url_scheme_host(raw: &str) -> Result<(String, String), String> {
     let raw = raw.split('#').next().unwrap_or_default();
     let mut scheme = "";
@@ -355,7 +354,7 @@ fn go_url_scheme_host(raw: &str) -> Result<(String, String), String> {
     Ok((scheme.to_string(), host.trim().to_lowercase()))
 }
 
-/// `addr` with an IPv4-mapped IPv6 address unwrapped (Go's `Addr.Unmap`).
+/// `addr` with an IPv4-mapped IPv6 address unwrapped.
 fn unmap(addr: IpAddr) -> IpAddr {
     match addr {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(addr, IpAddr::V4),
@@ -516,8 +515,7 @@ async fn cancellable<T>(
     }
 }
 
-/// Up to `limit` bytes of the body, silently truncated like Go's
-/// `io.LimitReader`.
+/// Up to `limit` bytes of the body, silently truncated.
 async fn read_limited(
     resp: reqwest::Response,
     limit: usize,
@@ -551,7 +549,7 @@ impl Default for Client {
 }
 
 impl Client {
-    /// A client over `http`, or one with Go's 5-minute request timeout.
+    /// A client over `http`, or one with a 5-minute request timeout.
     pub fn new(http: Option<reqwest::Client>) -> Client {
         let http = http.unwrap_or_else(|| {
             reqwest::Client::builder()
@@ -650,7 +648,7 @@ impl Client {
         let (v1_base, _) = normalize_endpoints(&req.base_url);
         let endpoint = format!("{v1_base}/chat/completions");
 
-        // A map, as in Go, so the top-level keys serialize sorted.
+        // A map, so the top-level keys serialize sorted.
         let mut payload = serde_json::Map::new();
         payload.insert("model".into(), Value::from(req.model.clone()));
         payload.insert("messages".into(), serde_json::to_value(&req.messages)?);
@@ -1124,7 +1122,7 @@ impl SseAccumulator {
         if data == "[DONE]" {
             return true;
         }
-        // Unparseable chunks are skipped, as Go does.
+        // Unparseable chunks are skipped.
         let Ok(chunk) = serde_json::from_str::<SseChunk>(data) else {
             return false;
         };

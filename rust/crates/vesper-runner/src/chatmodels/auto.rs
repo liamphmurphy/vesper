@@ -1,5 +1,4 @@
-//! Automatic effort and model routing for chats, ported from
-//! `server/internal/chatmodels/auto.go`.
+//! Automatic effort and model routing for chats.
 //!
 //! A harness fixes its effort at launch, so a chat without a chosen effort
 //! gets one per turn from the message itself, before the model sees it.
@@ -20,7 +19,7 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("static chatmodels regex")
 }
 
-// Go's `\b`, `\w` and `\s` are ASCII-only; these patterns spell that out so
+// `\b`, `\w` and `\s` are kept ASCII-only; these patterns spell that out so
 // non-ASCII letters next to a keyword don't change the outcome.
 static DEEP_ASK: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -206,7 +205,7 @@ pub fn auto_effort(ws: Uuid, harness: &str, model: &str, level: &str) -> String 
     let Some(first) = efforts.first() else {
         return String::new();
     };
-    // Go's slices.Index is -1 for an unknown level or effort.
+    // An unknown level or effort ranks -1.
     let rank = |e: &str| effort_index(e).map_or(-1, |i| i as i64);
     let mut pick = first;
     for e in efforts {

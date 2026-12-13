@@ -1,13 +1,12 @@
 import Foundation
 import VesperClient
 
-/// Helpers for markdown links and fences that match the web's (web/lib/wikilinks.ts,
-/// lib/code-diff.ts). Backed by the Rust client core (`domains/knowledge/editor/markdown_source.rs`).
+/// Helpers for markdown links and fences that match the web's. Backed by the Rust client core (`domains/knowledge/editor/markdown_source.rs`).
 public enum MarkdownSource {
     public static let wikiLinkScheme = "wikilink:"
     public static let citeScheme = "cite:"
 
-    // MARK: Wiki links (web/lib/wikilinks.ts)
+    // MARK: Wiki links
 
     /// One `[[target#anchor|display]]`, as `parseWikiLinks` returns it.
     public typealias WikiRef = KeWikiRef
@@ -27,7 +26,7 @@ public enum MarkdownSource {
         keMarkdownSourceEncodeUriComponent(text: s)
     }
 
-    // MARK: Code fences (web/lib/code-diff.ts)
+    // MARK: Code fences
 
     /// Shiki's language for a fence's info string ("```ts"), or nil (plain text): `langFromFence`.
     public static func language(fromFence info: String) -> String? {

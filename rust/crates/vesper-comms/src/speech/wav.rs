@@ -1,5 +1,4 @@
 //! 16-bit mono PCM WAV parsing and encoding.
-//! Ported from `server/internal/speech/wav.go`.
 
 /// Sample rate of Gemini TTS 16-bit mono PCM when no explicit rate parameter is
 /// carried in the MIME type or WAV header.

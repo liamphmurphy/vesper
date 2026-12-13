@@ -1,4 +1,4 @@
-//! Port of `server/internal/designs/drafts.go`: a persona's turn as one draft.
+//! A persona's turn as one draft.
 //!
 //! The person sees what a persona made, not how: every `design_patch` in one
 //! chat turn goes into that turn's draft (status draft), which only the

@@ -1,7 +1,5 @@
 //! VM deps, repositories, PR gates, test environments, runner environment,
 //! codegraph explorer, and push requests routes.
-//!
-//! Ported from `server/internal/httpapi/{vm_deps,repositories,pr_gates,environment,test_environments,codegraph_explorer,push_requests}.go`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -257,7 +255,7 @@ async fn ensure_own_chat(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Repositories (`server/internal/httpapi/repositories.go`)
+// 1. Repositories
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -435,7 +433,7 @@ async fn set_chat_repository(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Runner & Environment (`server/internal/httpapi/environment.go`)
+// 2. Runner & Environment
 // ---------------------------------------------------------------------------
 
 async fn build_runner_status(state: &AppState, ws: Uuid) -> Result<Value, ApiError> {
@@ -813,7 +811,7 @@ async fn get_runner_environment(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Test Environments (`server/internal/httpapi/test_environments.go`)
+// 3. Test Environments
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -928,7 +926,7 @@ async fn delete_test_environment(
 }
 
 // ---------------------------------------------------------------------------
-// 4. PR Gates (`server/internal/httpapi/pr_gates.go`)
+// 4. PR Gates
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1141,7 +1139,7 @@ async fn get_pr_gates_catalog() -> Handled {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Push Requests & Code Review (`server/internal/httpapi/push_requests.go`)
+// 5. Push Requests & Code Review
 // ---------------------------------------------------------------------------
 
 async fn get_chat_code_review(
@@ -1475,8 +1473,7 @@ async fn decide_push_request(
     }
 
     // Shipping, recording and the coordinator sync run in their own task so a
-    // dropped HTTP client can't cancel them mid-flight (Go's
-    // context.WithoutCancel).
+    // dropped HTTP client can't cancel them mid-flight.
     let pool = state.pool.clone();
     let gh = github_client(&token);
     let handle = tokio::spawn(async move {
@@ -1727,7 +1724,7 @@ async fn set_repository_push_policy(
 }
 
 // ---------------------------------------------------------------------------
-// 6. VM Dependencies (`server/internal/httpapi/vm_deps.go`)
+// 6. VM Dependencies
 // ---------------------------------------------------------------------------
 
 async fn load_workspace_vm_deps_config(
@@ -2448,7 +2445,7 @@ async fn prune_runner_storage(
 }
 
 // ---------------------------------------------------------------------------
-// 7. CodeGraph Explorer (`server/internal/httpapi/codegraph_explorer.go`)
+// 7. CodeGraph Explorer
 // ---------------------------------------------------------------------------
 
 fn parse_bool_query(raw: Option<&str>) -> bool {

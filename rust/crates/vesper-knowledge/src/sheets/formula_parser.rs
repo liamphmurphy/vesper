@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/formula_parser.go`.
-//!
 //! Lexer, AST and recursive-descent parser for the formula language.
 
 use super::formula::Evaluator;
@@ -10,9 +8,9 @@ use super::formula_types::{
     parse_cell_ref, str_val,
 };
 
-/// How deeply formulas may nest parentheses, unary operators or calls. Go
-/// grows its stack on demand; the Rust parser and evaluator recurse on the
-/// thread stack, so pathological input is rejected instead.
+/// How deeply formulas may nest parentheses, unary operators or calls. The
+/// parser and evaluator recurse on the thread stack, so pathological input is
+/// rejected.
 pub(crate) const MAX_NESTING: usize = 64;
 
 // --- Lexer ---

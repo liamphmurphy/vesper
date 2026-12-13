@@ -1,4 +1,4 @@
-//! Port of `server/internal/semantic/f16.go`: IEEE 754 binary16 packing for
+//! IEEE 754 binary16 packing for
 //! the private vector index.
 
 use std::sync::LazyLock;
@@ -14,8 +14,8 @@ fn table(h: u16) -> f32 {
     F16_TABLE.get(usize::from(h)).copied().unwrap_or(0.0)
 }
 
-/// Converts an `f32` to IEEE 754 binary16 (Go `Float32ToFloat16`, including
-/// its saturation to the largest finite value instead of infinity).
+/// Converts an `f32` to IEEE 754 binary16 (including its saturation to the largest
+/// finite value instead of infinity).
 pub fn float32_to_float16(f: f32) -> u16 {
     let bits = f.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
@@ -148,7 +148,7 @@ pub fn dot_f16(query: &[f32], vec_f16: &[u8]) -> f32 {
     sum
 }
 
-/// Dot product of two `f32` vectors of the same length (Go `dotSlice`).
+/// Dot product of two `f32` vectors of the same length.
 pub(crate) fn dot_slice(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }

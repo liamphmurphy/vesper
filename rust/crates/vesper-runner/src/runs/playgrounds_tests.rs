@@ -1,5 +1,5 @@
-//! Tests of `playgrounds.go` (the Go suite exercises it through the HTTP and
-//! MCP layers; these cover the service and its queries directly).
+//! Tests of `playgrounds.rs` (the HTTP and MCP layers exercise it too; these
+//! cover the service and its queries directly).
 
 use std::sync::Arc;
 

@@ -1,6 +1,5 @@
-//! vesper-db: the Rust server's Postgres layer. It was ported from the
-//! Go-era `server/internal/db`, `server/internal/testdb` and the sqlc
-//! queries in `server/internal/store`; the Go server is retired.
+//! vesper-db: the Rust server's Postgres layer: connection pool,
+//! migrations, test databases and the typed queries.
 //!
 //! - [`pool`]: [`open`] sets pgxpool-style defaults and retries until the
 //!   database is reachable.
@@ -28,7 +27,7 @@ pub use migrate::{latest_version, migrate, migrate_to, version};
 pub use pool::open;
 pub use readonly::READ_ONLY_ROLE;
 
-/// A Postgres `tsvector` column (Go's untyped `interface{}`): selected with
+/// A Postgres `tsvector` column: selected with
 /// the rest of a row by sqlc's expanded column lists, but never read, so its
 /// value is discarded on decode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

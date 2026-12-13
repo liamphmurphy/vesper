@@ -3,8 +3,8 @@
 //! it is within 30 days of expiry, with a lowercase hex SHA-256 DER
 //! fingerprint the iPhone pins.
 //!
-//! Go returns a `*tls.Config` (MinVersion TLS 1.2); here the HTTP layer builds
-//! its rustls config from [`TlsMaterial`] (rustls supports only TLS 1.2+).
+//! The HTTP layer builds its rustls config from [`TlsMaterial`] (rustls
+//! supports only TLS 1.2+).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -160,8 +160,8 @@ fn build_material(cert_der: Vec<u8>, key_pkcs8_der: Vec<u8>) -> TlsMaterial {
     }
 }
 
-/// Go: `tls.LoadX509KeyPair` (which also checks the key matches the cert)
-/// plus the 30-day expiry check.
+/// Loads the certificate and key, checks the key matches the cert, and
+/// applies the 30-day expiry check.
 fn try_load_cert(cert_path: &Path, key_path: &Path, now: DateTime<Utc>) -> Option<TlsMaterial> {
     let cert_pem = fs::read_to_string(cert_path).ok()?;
     let key_pem = fs::read_to_string(key_path).ok()?;

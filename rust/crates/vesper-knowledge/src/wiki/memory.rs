@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/memory.go`: the wiki pages a run starts with.
+//! Wiki pages a run starts with.
 
 use chrono::Utc;
 use serde::Serialize;
@@ -11,7 +11,7 @@ use super::queries::get_artifact;
 use crate::artifacts::record_read;
 use crate::links::Target;
 
-/// One wiki page a run starts with (docs/dev/plan.md §12.3).
+/// One wiki page a run starts with.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ContextPage {
     pub target: Target,

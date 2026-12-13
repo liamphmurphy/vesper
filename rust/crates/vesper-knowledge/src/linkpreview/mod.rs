@@ -1,16 +1,15 @@
-//! Link preview cards, ported from `server/internal/linkpreview/linkpreview.go`
-//! (`pagetext.go` is [`pagetext`]).
+//! Link preview cards (page text extraction is [`pagetext`]).
 //!
 //! A persona chooses the URLs, so every request goes through a client that can
 //! only reach public addresses on the web ports, with bounded reads.
 //!
-//! Differences from Go: the transport is reqwest, so the dial guard is split in
-//! two: a resolver that refuses any non-public answer ([`PublicResolver`]) and a
+//! The transport is reqwest, so the dial guard is split in two: a resolver that refuses any
+//! non-public answer ([`PublicResolver`]) and a
 //! per-hop URL check ([`guard_url`]) for the port and IP literals. Redirects and
 //! the per-fetch cookie jar are handled by hand (reqwest's own redirect policy
-//! is off). `<head>` metadata is read from the parsed DOM (`scraper`) instead of
-//! Go's token stream, in document order. The video-id helper is
-//! `vesper_core::youtube::video_id` (Go `transcript.VideoID`).
+//! is off). `<head>` metadata is read from the parsed DOM (`scraper`) in document
+//! order. The video-id helper is
+//! `vesper_core::youtube::video_id`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, LazyLock};
@@ -49,7 +48,7 @@ pub(crate) const PAGE_ACCEPT: &str =
     "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const IMAGE_ACCEPT: &str = "image/webp,image/jpeg,image/png,image/gif,image/avif;q=0.8,*/*;q=0.5";
 
-/// Go `url.QueryEscape`: everything but letters, digits and `-_.~`.
+/// Query-string escaping: everything but letters, digits and `-_.~`.
 const QUERY_ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -335,7 +334,7 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
-    /// A fetcher restricted to public addresses on the web ports (Go `New`).
+    /// A fetcher restricted to public addresses on the web ports.
     pub fn new() -> Result<Self, reqwest::Error> {
         Self::build(true, "https://www.youtube.com".to_string())
     }
@@ -386,8 +385,8 @@ impl Resolve for PublicResolver {
     }
 }
 
-/// Checks a URL's port and IP-literal host before it is requested (Go
-/// `guardDial` for what DNS resolution doesn't cover).
+/// Checks a URL's port and IP-literal host before it is requested (the
+/// dial guard for what DNS resolution doesn't cover).
 pub(crate) fn guard_url(u: &Url) -> Result<(), String> {
     let port = u.port_or_known_default().unwrap_or(0);
     let ip = match u.host() {
@@ -398,7 +397,7 @@ pub(crate) fn guard_url(u: &Url) -> Result<(), String> {
     guard_addr(ip, port)
 }
 
-/// Go `guardDial` on an address about to be connected to.
+/// The dial guard on an address about to be connected to.
 pub(crate) fn guard_addr(ip: Option<IpAddr>, port: u16) -> Result<(), String> {
     if port != 80 && port != 443 {
         return Err(format!("port {port} not allowed"));
@@ -432,7 +431,7 @@ fn v6_in(ip: Ipv6Addr, net: &str, bits: u32) -> bool {
     u128::from(ip) & mask == u128::from(n) & mask
 }
 
-/// Reports whether `ip` is a public unicast address (Go `public`).
+/// Reports whether `ip` is a public unicast address.
 pub(crate) fn public(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => {
@@ -478,8 +477,8 @@ pub(crate) fn public(ip: IpAddr) -> bool {
     }
 }
 
-/// Checks a redirect target against the hop limit and [`valid`] (Go
-/// `CheckRedirect`); `via` is the number of requests already made.
+/// Checks a redirect target against the hop limit and [`valid`]; `via` is the number of requests
+/// already made.
 pub(crate) fn check_redirect(next: &str, via: usize) -> Result<(), String> {
     if via >= MAX_REDIRECTS {
         return Err("too many redirects".to_string());

@@ -1,6 +1,5 @@
 //! A turn's opening line.
 //!
-//! Ported from `server/internal/runner/opening.go`.
 
 use serde_json::{Map, Value};
 
