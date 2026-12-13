@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::blob;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{HARNESSES, caps_of, is_eval_spec};
+use vesper_harness::agentdef::is_eval_spec;
 
 use super::chat::lock_run_chat;
 use super::chat_images::{
@@ -83,16 +83,6 @@ pub const RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 /// Turns handled per pass.
 const TURN_BATCH: i64 = 16;
 
-/// The harnesses that make chat images themselves (Codex): their chats
-/// never queue jobs, and the worker never touches their runs.
-pub fn inline_image_harnesses() -> Vec<String> {
-    HARNESSES
-        .iter()
-        .filter(|h| caps_of(h).chat_inline_image_gen)
-        .map(|h| (*h).to_owned())
-        .collect()
-}
-
 /// Why a job on an engine that needs a harness process in the run's VM
 /// fails in the control plane: short and safe to show the person.
 pub fn engine_unavailable_reason(engine: &str) -> String {
@@ -114,7 +104,6 @@ pub struct ChatImageWorker {
     pub attachment_bucket: String,
     /// Bounds one Gemini request.
     pub timeout: Duration,
-    skip_harnesses: Vec<String>,
 }
 
 impl ChatImageWorker {
@@ -127,7 +116,6 @@ impl ChatImageWorker {
             attachments: None,
             attachment_bucket: String::new(),
             timeout: DEFAULT_CHAT_IMAGE_TIMEOUT,
-            skip_harnesses: inline_image_harnesses(),
         }
     }
 
@@ -179,7 +167,6 @@ impl ChatImageWorker {
     pub async fn tick(&self, cancel: &CancellationToken) -> usize {
         let turns = match qi::settled_turns_with_queued_chat_image_jobs(
             &self.pool,
-            &self.skip_harnesses,
             SETTLE_GRACE.as_secs_f64(),
             TURN_BATCH,
         )
@@ -224,7 +211,6 @@ impl ChatImageWorker {
         }
         let turns = match qi::settled_turns_awaiting_chat_image_followup(
             &self.pool,
-            &self.skip_harnesses,
             FOLLOWUP_RECOVERY_MAX_AGE.as_secs_f64(),
             TURN_BATCH * 4,
         )
@@ -612,7 +598,6 @@ impl ChatImageWorker {
         if !finished
             || !LIVE_RUN_STATES.contains(&run.state.as_str())
             || chat.current_run_id != Some(run.id)
-            || caps_of(&run.harness).chat_inline_image_gen
             || runs::spec(&run).is_ok_and(|s| is_eval_spec(&s))
         {
             return Ok(false);

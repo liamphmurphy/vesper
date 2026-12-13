@@ -276,29 +276,25 @@ pub const CONTROL_PLANE_IMAGE_SESSION: &str = "vesper-control-plane";
 /// Turns that settled on the Node Link path with image jobs still queued.
 /// A turn qualifies once its settlement wrote a reply or notice (any non-user
 /// message on the turn), or `grace_secs` after it ended when it wrote none,
-/// so the worker never races `persist_turn_completion`. Runs on harnesses in
-/// `skip_harnesses` (inline image generation) are never touched. The legacy
+/// so the worker never races `persist_turn_completion`. (Harnesses that make
+/// images inline never queue jobs: `generate_image` refuses them.) The legacy
 /// runner fails a turn's queued jobs in the same transaction that finishes
 /// it, so its turns never match.
 pub async fn settled_turns_with_queued_chat_image_jobs<'e>(
     db: impl PgExecutor<'e>,
-    skip_harnesses: &[String],
     grace_secs: f64,
     row_limit: i64,
 ) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
     sqlx::query_as(
         r#"SELECT j.run_id, j.turn_id FROM chat_image_jobs j
 JOIN run_turns t ON t.id = j.turn_id
-JOIN runs r ON r.id = j.run_id
 WHERE j.state = 'queued' AND t.status = 'done'
-  AND NOT (r.harness = ANY($1::text[]))
   AND (EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_turn_id = t.id AND m.role <> 'user')
-       OR t.ended_at < now() - make_interval(secs => $2))
+       OR t.ended_at < now() - make_interval(secs => $1))
 GROUP BY j.run_id, j.turn_id
 ORDER BY min(t.ended_at)
-LIMIT $3"#,
+LIMIT $2"#,
     )
-    .bind(skip_harnesses)
     .bind(grace_secs)
     .bind(row_limit)
     .fetch_all(db)
@@ -311,23 +307,19 @@ LIMIT $3"#,
 /// Bounded to turns that ended within `max_age_secs`.
 pub async fn settled_turns_awaiting_chat_image_followup<'e>(
     db: impl PgExecutor<'e>,
-    skip_harnesses: &[String],
     max_age_secs: f64,
     row_limit: i64,
 ) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
     sqlx::query_as(
         r#"SELECT j.run_id, j.turn_id FROM chat_image_jobs j
 JOIN run_turns t ON t.id = j.turn_id
-JOIN runs r ON r.id = j.run_id
 WHERE t.status = 'done' AND t.trigger <> 'image_followup'
-  AND t.ended_at > now() - make_interval(secs => $2)
-  AND NOT (r.harness = ANY($1::text[]))
+  AND t.ended_at > now() - make_interval(secs => $1)
 GROUP BY j.run_id, j.turn_id
 HAVING bool_and(j.state IN ('done', 'failed')) AND bool_and(j.followup_turn_id IS NULL)
-  AND bool_or(j.codex_session_id = $4)
-LIMIT $3"#,
+  AND bool_or(j.codex_session_id = $3)
+LIMIT $2"#,
     )
-    .bind(skip_harnesses)
     .bind(max_age_secs)
     .bind(row_limit)
     .bind(CONTROL_PLANE_IMAGE_SESSION)

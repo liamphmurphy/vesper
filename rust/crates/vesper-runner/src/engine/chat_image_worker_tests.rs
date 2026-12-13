@@ -347,9 +347,3 @@ async fn unsettled_and_stopped_turns() {
     assert_eq!(triggers(&e, c.run.id).await, vec!["comment"]);
     e.finish().await;
 }
-
-#[test]
-fn inline_image_harnesses_are_skipped() {
-    assert!(inline_image_harnesses().contains(&"codex".to_string()));
-    assert!(!inline_image_harnesses().contains(&"claude-code".to_string()));
-}
