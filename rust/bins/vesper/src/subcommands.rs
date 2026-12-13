@@ -1282,6 +1282,8 @@ impl MicroVmNodeTurnExecutor {
             if ctx.cancel.is_cancelled() {
                 return Err(vesper_node::NodeError::Cancelled);
             }
+            // Stage timing for a main turn's `turn_timing` event.
+            let mut timer = vesper_node::TurnTimer::start();
 
             let is_subagent =
                 sub.is_some() || ctx.lease_id.starts_with("subagent-") || ctx.spec.seq == 0;
@@ -1447,6 +1449,7 @@ impl MicroVmNodeTurnExecutor {
                 state: "workspace_ready".to_string(),
                 detail: Some(vm_ws_dir.clone()),
             });
+            timer.workspace_ready();
 
             let kind = HarnessKind::from_alias(&ctx.spec.backend)
                 .or_else(
@@ -1664,6 +1667,7 @@ impl MicroVmNodeTurnExecutor {
             argv.extend(inv.argv);
             let mut parser = adapter.new_parser(&model_str);
 
+            timer.spawn_started();
             let proc = Backend::start(
                 self.mv.as_ref(),
                 &ctx.cancel,
@@ -1684,6 +1688,7 @@ impl MicroVmNodeTurnExecutor {
             )
             .await
             .map_err(vesper_node::NodeError::Io)?;
+            timer.harness_started();
 
             let mut proc_stdin = proc.take_stdin();
             let stdout = proc.take_stdout().ok_or_else(|| {
@@ -1757,6 +1762,12 @@ impl MicroVmNodeTurnExecutor {
                                         let _ = ctx.event_tx.send(stored);
                                     }
                                     if let Some(mapped) = Self::map_mv_harness_event(&ev) {
+                                        if matches!(
+                                            mapped,
+                                            vesper_proto::runner_node::RunnerTurnEvent::TextDelta { .. }
+                                        ) {
+                                            timer.first_text();
+                                        }
                                         let _ = ctx.event_tx.send(mapped);
                                     }
                                 }
@@ -1779,6 +1790,12 @@ impl MicroVmNodeTurnExecutor {
 
             if cancelled {
                 return Err(vesper_node::NodeError::Cancelled);
+            }
+
+            // Subagent jobs have their own events; only a main turn's wait
+            // before its first text is what a person feels.
+            if !is_subagent {
+                let _ = ctx.event_tx.send(timer.run_event(&ctx.spec));
             }
 
             let parsed = parser.result();

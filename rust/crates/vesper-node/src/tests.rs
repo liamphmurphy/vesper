@@ -890,13 +890,32 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
     );
 
     let mut saw_ready = false;
+    let mut timings = Vec::new();
     while let Ok(ev) = event_rx.try_recv() {
         if matches!(ev, RunnerTurnEvent::Lifecycle { ref state, .. } if state == "workspace_ready")
         {
             saw_ready = true;
         }
+        if let RunnerTurnEvent::RunEvent {
+            event_type,
+            payload,
+        } = ev
+            && event_type == "lifecycle"
+            && payload["state"] == vesper_proto::runner_node::TURN_TIMING_STATE
+        {
+            timings.push(payload);
+        }
     }
     assert!(saw_ready);
+    assert_eq!(timings.len(), 1, "one turn_timing event per main turn");
+    let timing = &timings[0];
+    for stage in ["workspace_ms", "setup_ms", "harness_ms", "node_total_ms"] {
+        assert!(timing[stage].is_u64(), "{stage} is measured: {timing}");
+    }
+    assert!(
+        timing["node_total_ms"].as_u64() >= timing["setup_ms"].as_u64(),
+        "the stages fit inside the total: {timing}"
+    );
 
     // 2. Test reverse loopback TCP tunnel over `NodeLinkClient` + SSRF non-loopback rejection!
     let echo_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind echo");
