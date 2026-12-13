@@ -78,6 +78,8 @@ public struct StackLaunch: Sendable {
     public var rootfsUrl: String?
     /// Runs the local runner executes at once (RUNNER_MAX_CONCURRENT). The variable in the environment wins.
     public var runnerSlots: Int?
+    /// Most memory one agent VM may use, in MiB (RUNNER_MEMORY_MB). The variable in the environment wins.
+    public var runnerMemoryMb: Int?
     /// PEM or DER files of roots agent VMs trust, for a TLS-inspecting proxy (RUNNER_EXTRA_CA_FILE). The variable in the environment wins.
     public var extraCaFiles: [String]
     /// Optional TLS listen address for LAN/Tailscale companion devices (VESPER_COMPANION_ADDR), e.g. ":8443".
@@ -85,7 +87,8 @@ public struct StackLaunch: Sendable {
 
     public init(
         resources: BundledResources, dataDirectory: URL, secretsKey: String, port: Int = 8080,
-        rootfsUrl: String? = nil, runnerSlots: Int? = nil, extraCaFiles: [String] = [], companionAddr: String? = nil
+        rootfsUrl: String? = nil, runnerSlots: Int? = nil, runnerMemoryMb: Int? = nil, extraCaFiles: [String] = [],
+        companionAddr: String? = nil
     ) {
         self.resources = resources
         self.dataDirectory = dataDirectory
@@ -93,11 +96,20 @@ public struct StackLaunch: Sendable {
         self.port = port
         self.rootfsUrl = rootfsUrl
         self.runnerSlots = runnerSlots
+        self.runnerMemoryMb = runnerMemoryMb
         self.extraCaFiles = extraCaFiles
         self.companionAddr = companionAddr
     }
 
     public var address: String { "127.0.0.1:\(port)" }
+
+    /// RUNNER_MEMORY_MB for the VM memory setting: its GB, or with 0 ("automatic") a quarter of host RAM
+    /// clamped to 8–32 GB. VMs only take host RAM they touch, but each concurrent run can grow to this.
+    public static func runnerMemoryMb(settingGb: Int, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        if settingGb > 0 { return settingGb * 1024 }
+        let quarterGb = Int(physicalMemory / 4 / (1 << 30))
+        return min(max(quarterGb, 8), 32) * 1024
+    }
 
     public var arguments: [String] { ["app", "-data-dir", dataDirectory.path, "-addr", address] }
 
@@ -118,6 +130,9 @@ public struct StackLaunch: Sendable {
         }
         if let slots = runnerSlots, slots > 0, base["RUNNER_MAX_CONCURRENT"]?.trimmingCharacters(in: .whitespaces).isEmpty ?? true {
             env["RUNNER_MAX_CONCURRENT"] = String(slots)
+        }
+        if let mb = runnerMemoryMb, mb > 0, base["RUNNER_MEMORY_MB"]?.trimmingCharacters(in: .whitespaces).isEmpty ?? true {
+            env["RUNNER_MEMORY_MB"] = String(mb)
         }
         let caPaths = extraCaFiles.filter { !$0.isEmpty }
         if !caPaths.isEmpty, base["RUNNER_EXTRA_CA_FILE"]?.trimmingCharacters(in: .whitespaces).isEmpty ?? true {

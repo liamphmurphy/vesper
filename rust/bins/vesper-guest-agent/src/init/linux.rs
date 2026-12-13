@@ -109,6 +109,9 @@ pub fn bootstrap_pid1() -> Result<(), OsError> {
     mount_core_fs().map_err(|e| OsError::msg(format!("core mounts: {e}")))?;
     apply_guest_sysctls("/proc/sys");
     setup_cgroups_v2().map_err(|e| OsError::msg(format!("cgroup2 setup: {e}")))?;
+    if let Err(e) = setup_zram_swap() {
+        tracing::warn!("vesper-guest-agent: warning: zram swap: {e}");
+    }
     mount_attached_disks().map_err(|e| OsError::msg(format!("mount disks: {e}")))?;
     Ok(())
 }
@@ -240,13 +243,104 @@ fn mount_core_fs() -> Result<(), OsError> {
     // /tmp and /workspace are where turn containers may bind from (see the
     // Docker guard), and root in a container could leave a setuid or
     // file-capability binary there for the uid-1000 turn to run.
-    ensure_mount("tmpfs", "/tmp", "tmpfs", nosuid_nodev, "mode=1777", 0o1777)
-        .map_err(wrap("/tmp"))?;
+    // /tmp is RAM charged to the turn's cgroup, so it gets a quarter of the
+    // VM: a build dir left there fails with ENOSPC instead of eating the
+    // turn's memory limit (put build output on /workspace).
+    ensure_mount(
+        "tmpfs",
+        "/tmp",
+        "tmpfs",
+        nosuid_nodev,
+        TMP_MOUNT_OPTIONS,
+        0o1777,
+    )
+    .map_err(wrap("/tmp"))?;
     ensure_mount("tmpfs", "/run", "tmpfs", nosuid_nodev, "mode=0755", 0o755)
         .map_err(wrap("/run"))?;
     let host = b"vesper";
     unsafe { libc::sethostname(host.as_ptr().cast(), host.len()) };
     Ok(())
+}
+
+/// tmpfs options for /tmp; `size=` in percent is of the VM's RAM.
+const TMP_MOUNT_OPTIONS: &str = "mode=1777,size=25%";
+
+const ZRAM_SYSFS: &str = "/sys/block/zram0";
+const ZRAM_DEV: &str = "/dev/zram0";
+/// `SWAP_FLAG_PREFER` and `SWAP_FLAG_PRIO_MASK` from <sys/swap.h>.
+const SWAP_FLAG_PREFER: libc::c_int = 0x8000;
+const SWAP_FLAG_PRIO_MASK: libc::c_int = 0x7fff;
+
+/// Compressed swap in RAM so a turn's short memory peaks (rustc, the
+/// linker) slow down instead of being OOM-killed. Turns can't `swapon`
+/// (seccomp), so PID 1 sets it up before any of them start. zram only
+/// allocates as pages are swapped out, so the size is a ceiling, not a
+/// reservation. Best effort: without it, turns run with no swap as before.
+fn setup_zram_swap() -> Result<(), OsError> {
+    if std::fs::metadata(ZRAM_SYSFS).is_err() {
+        return Err(OsError::msg(format!(
+            "{ZRAM_SYSFS} missing (kernel without CONFIG_ZRAM?)"
+        )));
+    }
+    // SAFETY: an all-zero sysinfo is valid for the kernel to overwrite.
+    let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sysinfo(&mut info) } != 0 {
+        return Err(OsError::msg(format!("sysinfo: {}", OsError::last())));
+    }
+    let total: u64 = info.totalram.saturating_mul(u64::from(info.mem_unit));
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let size = zram_swap_bytes(total, page);
+    if size < 2 * page {
+        return Err(OsError::msg(format!("{total} bytes of RAM is too little")));
+    }
+    // The kernel's default compressor is lz4 too; this only pins it.
+    let _ = write_file(&gopath::join(&[ZRAM_SYSFS, "comp_algorithm"]), b"lz4");
+    write_file(
+        &gopath::join(&[ZRAM_SYSFS, "disksize"]),
+        size.to_string().as_bytes(),
+    )?;
+    let header = swap_header(page, size);
+    let dev = std::fs::OpenOptions::new()
+        .write(true)
+        .open(ZRAM_DEV)
+        .map_err(|e| OsError::path("open", ZRAM_DEV, e.into()))?;
+    dev.write_all_at(&header, 0)
+        .and_then(|()| dev.sync_all())
+        .map_err(|e| OsError::path("write", ZRAM_DEV, e.into()))?;
+    drop(dev);
+    let path = c(ZRAM_DEV)?;
+    let flags = SWAP_FLAG_PREFER | (100 & SWAP_FLAG_PRIO_MASK);
+    // SAFETY: swapon takes a NUL-terminated path and an int.
+    if unsafe { libc::syscall(libc::SYS_swapon, path.as_ptr(), flags) } != 0 {
+        return Err(OsError::msg(format!(
+            "swapon {ZRAM_DEV}: {}",
+            OsError::last()
+        )));
+    }
+    Ok(())
+}
+
+/// Half the VM's RAM, in whole pages: at the 2–3x lz4 gets on build
+/// memory, a full device costs a fifth to a quarter of the RAM.
+fn zram_swap_bytes(total_ram: u64, page: u64) -> u64 {
+    if page == 0 {
+        return 0;
+    }
+    total_ram / 2 / page * page
+}
+
+/// What `mkswap` writes: a version-1 swap header in the first page, with
+/// the `SWAPSPACE2` signature in that page's last 10 bytes (`union
+/// swap_header` in <linux/swap.h>; no bad pages, no UUID or label).
+fn swap_header(page: u64, size: u64) -> Vec<u8> {
+    let page_len = usize::try_from(page).unwrap_or(4096);
+    let mut h = vec![0u8; page_len];
+    let last_page = u32::try_from(size / page - 1).unwrap_or(u32::MAX);
+    // info.bootbits[1024], then version, last_page, nr_badpages.
+    h[1024..1028].copy_from_slice(&1u32.to_ne_bytes());
+    h[1028..1032].copy_from_slice(&last_page.to_ne_bytes());
+    h[page_len - 10..].copy_from_slice(b"SWAPSPACE2");
+    h
 }
 
 fn is_mount_point(path: &str) -> bool {
@@ -573,7 +667,9 @@ fn reap_untracked_orphans(execs: &ExecTracker) {
 }
 
 /// `applyCgroupLimits`: a fresh cgroup under /sys/fs/cgroup/turns with the
-/// exec's memory (no swap) and pids limits. Returns its path.
+/// exec's memory and pids limits. Returns its path. The exec may swap to
+/// the VM's zram (`setup_zram_swap`), whose size bounds it; without zram
+/// there is no swap to use.
 pub fn apply_cgroup_limits(
     name: &str,
     memory_bytes: i64,
@@ -586,7 +682,7 @@ pub fn apply_cgroup_limits(
             &gopath::join(&[&dir, "memory.max"]),
             memory_bytes.to_string().as_bytes(),
         );
-        let _ = write_file(&gopath::join(&[&dir, "memory.swap.max"]), b"0");
+        let _ = write_file(&gopath::join(&[&dir, "memory.swap.max"]), b"max");
     }
     if pids_limit > 0 {
         let _ = write_file(
@@ -725,6 +821,32 @@ mod tests {
             gopath::join(&["/sys/fs/cgroup/turns", &gopath::base("../../etc")]),
             "/sys/fs/cgroup/turns/etc"
         );
+    }
+
+    #[test]
+    fn zram_swap_is_half_the_ram_in_whole_pages() {
+        assert_eq!(zram_swap_bytes(8 << 30, 4096), 4 << 30);
+        assert_eq!(zram_swap_bytes(8193, 4096), 4096);
+        assert_eq!(zram_swap_bytes(4096, 4096), 0);
+        assert_eq!(zram_swap_bytes(8 << 30, 0), 0);
+    }
+
+    #[test]
+    fn swap_header_matches_mkswap_v1() {
+        let h = swap_header(4096, 4 << 30);
+        assert_eq!(h.len(), 4096);
+        assert_eq!(&h[4086..], b"SWAPSPACE2");
+        assert_eq!(u32::from_ne_bytes(h[1024..1028].try_into().unwrap()), 1);
+        // 4 GiB is 2^20 pages; last_page is the index of the last one.
+        assert_eq!(
+            u32::from_ne_bytes(h[1028..1032].try_into().unwrap()),
+            (1 << 20) - 1
+        );
+        assert!(
+            h[1032..4086].iter().all(|&b| b == 0),
+            "no bad pages, uuid or label"
+        );
+        assert!(h[..1024].iter().all(|&b| b == 0));
     }
 
     #[tokio::test]

@@ -4,5 +4,5 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-export CARGO_TARGET_DIR="${XTASK_TARGET_DIR:-${TMPDIR:-/tmp}/vesper-xtask-target}"
+export CARGO_TARGET_DIR="${XTASK_TARGET_DIR:-$repo_root/.vesper-run/xtask-target}"
 exec cargo run -q --manifest-path "$repo_root/rust/Cargo.toml" -p xtask -- lint-vendor "$@"

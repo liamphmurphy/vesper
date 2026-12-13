@@ -143,6 +143,8 @@ public final class StackController {
     public var minFreeDiskGb = 10
     /// RUNNER_MAX_CONCURRENT for the next start (the environment variable still wins). nil: leave the runner's default.
     public var runnerSlotsOverride: Int?
+    /// RUNNER_MEMORY_MB for the next start (the environment variable still wins). nil: leave the runner's default.
+    public var runnerMemoryMbOverride: Int?
     /// RUNNER_EXTRA_CA_FILE paths for the next start (the environment variable still wins). Empty: none.
     public var extraCaFilesOverride: [String] = []
     public var companionAddrOverride: String?
@@ -210,6 +212,7 @@ public final class StackController {
         autoRestart = settings.autoRestart
         minFreeDiskGb = settings.minFreeDiskGb
         runnerSlotsOverride = settings.runnerSlots
+        runnerMemoryMbOverride = StackLaunch.runnerMemoryMb(settingGb: settings.vmMemoryGb)
         extraCaFilesOverride = settings.extraCaFiles
         companionAddrOverride = settings.companionEnabled ? ":\(settings.companionPort)" : nil
         recomputeHealth()
@@ -283,7 +286,7 @@ public final class StackController {
         let launch = StackLaunch(
             resources: resources, dataDirectory: dataDirectory, secretsKey: secretsKey, port: options.port,
             rootfsUrl: rootfsUrl,
-            runnerSlots: runnerSlotsOverride, extraCaFiles: extraCaFilesOverride,
+            runnerSlots: runnerSlotsOverride, runnerMemoryMb: runnerMemoryMbOverride, extraCaFiles: extraCaFilesOverride,
             companionAddr: companionAddrOverride
         )
 
