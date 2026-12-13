@@ -66,9 +66,25 @@ pub struct Workspace {
     /// `no_tools_hook.py` into the workspace and runs them with python3 (see
     /// `PolicyHook`).
     pub policy_hook_command: Vec<String>,
+    /// How long a policy request may be held open waiting for the person's
+    /// approval, in seconds. 0 keeps today's behaviour (15 s client timeout,
+    /// 20 s hook timeout). When > 0 the policy client's HTTP timeout becomes
+    /// this value (`VESPER_POLICY_TIMEOUT_SECS`) and each harness's policy
+    /// hook timeout becomes this plus 15 s.
+    pub policy_wait_secs: u64,
 }
 
 impl Workspace {
+    /// The policy hook's timeout in seconds: `default` unless a wait is set,
+    /// then the wait plus 15 s of headroom.
+    pub fn policy_hook_timeout(&self, default: u64) -> u64 {
+        if self.policy_wait_secs > 0 {
+            self.policy_wait_secs.saturating_add(15)
+        } else {
+            default
+        }
+    }
+
     /// The token tool hooks authorize with.
     pub fn policy_token(&self) -> &str {
         if self.policy_token.is_empty() {

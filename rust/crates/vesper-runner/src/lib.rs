@@ -19,7 +19,8 @@ pub mod testenv;
 pub use vesper_core::pageview;
 pub use vesper_microvm::microvm;
 pub use vesper_runner_base::{
-    agents, auth_profiles, capprofile, chatmodels, codemode, doctor, heartbeat, ingestguard,
-    localmodel, personas, policy, prgates, repositories, schedule, store, usage, vmdeps,
+    agents, auth_profiles, capprofile, chatmodels, codemode, doctor, execution, heartbeat,
+    ingestguard, localmodel, personas, policy, prgates, repositories, schedule, store, usage,
+    vmdeps,
 };
 pub use vesper_runner_runs::runs;

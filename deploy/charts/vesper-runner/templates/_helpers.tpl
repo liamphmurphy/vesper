@@ -70,6 +70,8 @@ Name of the ServiceAccount to use.
 
 {{/*
 Resolved RUNNER_BACKEND value from runner.profile ("kvm" -> "microvm", "bwrap" -> "bwrap").
+A standalone `vesper runner` refuses RUNNER_BACKEND=microvm (microVM turns run through
+`vesper app`), so "bwrap" is the supported profile.
 */}}
 {{- define "vesper-runner.backend" -}}
 {{- if eq .Values.runner.profile "kvm" -}}

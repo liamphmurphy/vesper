@@ -75,6 +75,7 @@ struct SpaceContextInspectorView: View {
 
     private static let personasRequest = API.listPersonas()
     private static let connectorsRequest = API.listConnectors()
+    private static let hostNodesRequest = API.listHostNodes()
     private static let knowledgePagesRequest = KnowledgeAPI.listPages(includeAgent: true, limit: 200)
 
     private var spaceRequest: APIRequest<API.ChatSpace> { API.getChatSpace(spaceId: spaceId) }
@@ -117,6 +118,8 @@ struct SpaceContextInspectorView: View {
                             Divider()
                             prGatesSection(space: space, repos: repos, p: p)
                             Divider()
+                            executionSection(space: space, p: p)
+                            Divider()
                         }
                         knowledgeSection(links: links, p: p)
                         Divider()
@@ -157,6 +160,7 @@ struct SpaceContextInspectorView: View {
             context.store.load(branchesRequest)
             context.store.load(Self.personasRequest)
             context.store.load(Self.connectorsRequest)
+            context.store.load(Self.hostNodesRequest)
             if layout == .panel {
                 context.store.load(proposalsRequest)
             }
@@ -227,6 +231,12 @@ struct SpaceContextInspectorView: View {
                 prGatesAccessory(space: space, p: p)
             } content: {
                 prGatesBody(space: space, repos: repos, p: p)
+            }
+
+            panelSection("execution", title: "Execution", count: nil, p: p) {
+                EmptyView()
+            } content: {
+                executionBody(space: space, p: p)
             }
 
             panelSection("memory", title: "Memory", count: space.memoryCount + proposals.count, p: p) {
@@ -900,6 +910,133 @@ struct SpaceContextInspectorView: View {
             .buttonStyle(.plain)
             .disabled(detectingPackages)
             .help("Open a chat with a persona to inspect this Space\u{2019}s repos and propose Space Nix packages")
+        }
+    }
+
+    // MARK: - Space Execution (microVM vs. host)
+
+    private func executionSection(space: API.ChatSpace, p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("EXECUTION")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(p.tertiaryText)
+            executionBody(space: space, p: p)
+        }
+    }
+
+    private func executionBody(space: API.ChatSpace, p: NativePalette) -> some View {
+        let locked = space.hostLocked == true
+        let nodes = context.store.entry(Self.hostNodesRequest).data?.nodes ?? []
+        let defaultBackend: API.ExecutionBackend = space.defaultBackend ?? .microvm
+        let approval: API.HostApprovalMode = space.hostApprovalMode ?? .prompt
+        let nodeTag = space.hostNodeId ?? ""
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Default backend for chats")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.text)
+                    Picker("Default backend", selection: Binding(
+                        get: { defaultBackend },
+                        set: { patchSpace(API.ChatSpacePatch(defaultBackend: $0)) }
+                    )) {
+                        Label("microVM", systemImage: "shield").tag(API.ExecutionBackend.microvm)
+                        Label("Host", systemImage: "laptopcomputer").tag(API.ExecutionBackend.host)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    Text("Chats here run in an isolated microVM unless you switch one, or approve a persona\u{2019}s request. Scheduled tasks, workflows and apps always do.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Host machine")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.text)
+                    Picker("Host machine", selection: Binding(
+                        get: { nodeTag },
+                        set: { patchSpace(API.ChatSpacePatch(hostNodeId: $0)) }
+                    )) {
+                        Text("Any online host").tag("")
+                        ForEach(nodes, id: \.id) { node in
+                            Text("\(node.name) · \(node.online ? "Online" : "Offline")").tag(node.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    if nodes.isEmpty {
+                        Text("No host machines are enrolled yet.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.tertiaryText)
+                    } else if let selected = nodes.first(where: { $0.id == nodeTag }) {
+                        HostNodeStatusLabel(online: selected.online)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Tool approvals on host")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.text)
+                    HostApprovalModePicker(mode: Binding(
+                        get: { approval },
+                        set: { patchSpace(API.ChatSpacePatch(hostApprovalMode: $0)) }
+                    ))
+                    Text("Default for chats that switch to host. You can change it per chat on the approval card.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(locked)
+            .opacity(locked ? 0.45 : 1)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: Binding(
+                    get: { locked },
+                    set: { on in
+                        // Locking while the default is host also moves the default back to microVM.
+                        patchSpace(API.ChatSpacePatch(
+                            defaultBackend: on && defaultBackend == .host ? .microvm : nil,
+                            hostLocked: on
+                        ))
+                    }
+                )) {
+                    Text("Never allow host in this Space")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                Text("Locks every chat to microVM. The chat toggle is disabled and personas can\u{2019}t ask to switch.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if locked {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.secondaryText)
+                        Text("Every chat in \(space.name) runs in a microVM, whatever a persona asks.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text("Chats that were on host move back on their next turn.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+            }
         }
     }
 

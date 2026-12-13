@@ -226,6 +226,33 @@ fn native_policy_hook_replaces_the_python_script() {
 }
 
 #[test]
+fn policy_wait_extends_only_the_policy_hook_timeout() {
+    for (name, ws, turn) in golden_cases() {
+        let base = Codex::default().invocation(&ws, &turn).unwrap();
+        let waiting = Workspace {
+            policy_wait_secs: 600,
+            ..ws.clone()
+        };
+        let inv = Codex::default().invocation(&waiting, &turn).unwrap();
+        assert!(
+            !base.env.contains_key("VESPER_POLICY_TIMEOUT_SECS"),
+            "{name}"
+        );
+        let hooked = |argv: &[String]| argv.iter().any(|a| a.contains("timeout=20}"));
+        if hooked(&base.argv) {
+            assert!(!hooked(&inv.argv), "{name}");
+            assert!(
+                inv.argv.iter().any(|a| a.contains("timeout=615}")),
+                "{name}"
+            );
+        }
+        if inv.env.contains_key("VESPER_POLICY_URL") {
+            assert_eq!(inv.env["VESPER_POLICY_TIMEOUT_SECS"], "600", "{name}");
+        }
+    }
+}
+
+#[test]
 fn config_rules() {
     let ws = base_ws();
     let spec = |pairs: &[(&str, Mode)], o: &[(&str, &str)]| Resolved {

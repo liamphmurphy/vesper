@@ -35,5 +35,5 @@ runner:
     nodeKeySecretKey: "node.key"
     requireSecret: true
   runner:
-    profile: "kvm"
+    profile: "bwrap"
     slots: 4

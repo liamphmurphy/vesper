@@ -156,8 +156,9 @@ fn build_codex_config(
         // Delegation stays in the run-scoped service.
         "features.multi_agent=false".to_string(),
         format!(
-            "hooks.PreToolUse=[{{matcher=\"*\",hooks=[{{type=\"command\",command={},timeout=20}}]}}]",
-            toml_string(&command)
+            "hooks.PreToolUse=[{{matcher=\"*\",hooks=[{{type=\"command\",command={},timeout={}}}]}}]",
+            toml_string(&command),
+            ws.policy_hook_timeout(20)
         ),
         // Nobody answers prompts headless.
         format!("approval_policy={}", toml_string("never")),

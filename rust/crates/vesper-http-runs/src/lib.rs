@@ -14,6 +14,7 @@ pub use vesper_http_base::*;
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(routes::chats_runs::router())
+        .merge(routes::execution::router())
         .merge(routes::personas_workflows::router())
         .merge(routes::sessions_research::router())
         .merge(routes::canvas_actions::router())
@@ -26,6 +27,7 @@ pub fn router() -> Router<AppState> {
 pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     out.extend_from_slice(routes::chats_runs::OPENAPI_ROUTES);
+    out.extend_from_slice(routes::execution::OPENAPI_ROUTES);
     out.extend_from_slice(routes::personas_workflows::OPENAPI_ROUTES);
     out.extend_from_slice(routes::sessions_research::OPENAPI_ROUTES);
     out

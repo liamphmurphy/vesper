@@ -134,25 +134,33 @@ async fn decide_records_the_decision_once() {
 
     let ap = e
         .svc
-        .decide(e.ws, e.user, id, true, "  go on \n")
+        .decide(e.ws, e.user, id, true, "  go on \n", false)
         .await
         .unwrap();
     assert_eq!(ap.state, "approved");
     assert_eq!(ap.decision_note, "go on");
     assert_eq!(ap.decided_by_user_id, Some(e.user));
 
-    let err = e.svc.decide(e.ws, e.user, id, false, "").await.unwrap_err();
+    let err = e
+        .svc
+        .decide(e.ws, e.user, id, false, "", false)
+        .await
+        .unwrap_err();
     assert_eq!(err.to_string(), "this request was already approved");
 
     let denied = add_approval(&e, run).await;
-    let ap = e.svc.decide(e.ws, e.user, denied, false, "").await.unwrap();
+    let ap = e
+        .svc
+        .decide(e.ws, e.user, denied, false, "", false)
+        .await
+        .unwrap();
     assert_eq!(ap.state, "denied");
 
     // Only the chat's owner decides, and the chat's revision moves.
     let other = add_approval(&e, run).await;
     let err = e
         .svc
-        .decide(e.ws, Uuid::new_v4(), other, true, "")
+        .decide(e.ws, Uuid::new_v4(), other, true, "", false)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::NotFound), "{err}");
@@ -170,7 +178,7 @@ async fn decide_records_the_decision_once() {
 
     let err = e
         .svc
-        .decide(e.ws, e.user, Uuid::new_v4(), true, "")
+        .decide(e.ws, e.user, Uuid::new_v4(), true, "", false)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::NotFound), "{err}");

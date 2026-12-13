@@ -26,6 +26,7 @@ use vesper_runner::runs::attachments::{
     chat_attachment_name, chat_attachment_type, generated_image_type,
 };
 use vesper_runner::runs::audio::{audio_name_type, read_audio_info};
+use vesper_runner::runs::execution::{SpaceExecutionPatch, check_space_execution};
 use vesper_runner::runs::files::{build_file_preview, file_detail, file_type};
 use vesper_runner::runs::learning::{
     CourseInput, CourseOutline, OutlineEdit, OutlineEditUnit, studyable_units,
@@ -3062,6 +3063,11 @@ struct ChatSpaceDto {
     coordinator_max_parallel: i32,
     vm_deps: vmdeps::SpaceConfig,
     pr_gates: PrGatesPolicy,
+    default_backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_node_id: Option<String>,
+    host_locked: bool,
+    host_approval_mode: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -3226,6 +3232,10 @@ async fn to_spaces(
             coordinator_max_parallel: sp.coordinator_max_parallel,
             vm_deps,
             pr_gates,
+            default_backend: sp.default_backend,
+            host_node_id: sp.host_node_id,
+            host_locked: sp.host_locked,
+            host_approval_mode: sp.host_approval_mode,
             created_at: sp.created_at,
             updated_at: sp.updated_at,
         });
@@ -3273,6 +3283,8 @@ struct CreateChatSpaceRequest {
     vm_deps: Option<vmdeps::SpaceConfig>,
     #[serde(default)]
     pr_gates: Option<Value>,
+    #[serde(flatten)]
+    execution: SpaceExecutionPatch,
 }
 
 fn parse_space_pr_gates_input(raw: Option<Value>) -> Result<Option<Value>, ApiError> {
@@ -3333,6 +3345,14 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
         None => None,
     };
     let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
+    let exec = {
+        let mut conn = state
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| ApiError::internal("acquire", e))?;
+        check_space_execution(&mut conn, user.workspace_id, None, &req.execution).await?
+    };
     let sp = q_spaces::create_chat_space(
         &state.pool,
         &q_spaces::CreateChatSpaceParams {
@@ -3347,6 +3367,10 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
             space_memory: req.space_memory.unwrap_or(true),
             vm_deps: vm_deps_val,
             pr_gates: pr_gates_val,
+            default_backend: exec.default_backend,
+            host_node_id: exec.host_node_id.flatten(),
+            host_locked: exec.host_locked,
+            host_approval_mode: exec.host_approval_mode,
         },
     )
     .await
@@ -3387,6 +3411,8 @@ struct UpdateChatSpaceRequest {
     vm_deps: Option<vmdeps::SpaceConfig>,
     #[serde(default)]
     pr_gates: Option<Value>,
+    #[serde(flatten)]
+    execution: SpaceExecutionPatch,
 }
 
 async fn update_chat_space(
@@ -3465,6 +3491,15 @@ async fn update_chat_space(
         None => None,
     };
     let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
+    let current = own_space(&state, user.workspace_id, user.id, space_id).await?;
+    let exec = {
+        let mut conn = state
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| ApiError::internal("acquire", e))?;
+        check_space_execution(&mut conn, user.workspace_id, Some(&current), &req.execution).await?
+    };
     let sp = q_spaces::update_chat_space(
         &state.pool,
         &q_spaces::UpdateChatSpaceParams {
@@ -3481,6 +3516,10 @@ async fn update_chat_space(
             space_memory: req.space_memory,
             vm_deps: vm_deps_val,
             pr_gates: pr_gates_val,
+            default_backend: exec.default_backend,
+            host_node_id: exec.host_node_id,
+            host_locked: exec.host_locked,
+            host_approval_mode: exec.host_approval_mode,
         },
     )
     .await

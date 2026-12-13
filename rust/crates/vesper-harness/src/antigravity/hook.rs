@@ -27,8 +27,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{antigravity_tool, json_truthy};
 
-/// How long the PreToolUse hook waits for Vesper before denying.
-const POLICY_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a steer claim waits before giving up (fail open).
 const STEER_TIMEOUT: Duration = Duration::from_secs(3);
 /// The Stop hook's default wait for a background task, below its 300 s hook
@@ -76,7 +74,9 @@ impl AgyHookEnv {
             subagent_job: var("VESPER_SUBAGENT_JOB_ID"),
             acp: var("VESPER_AGY_ACP"),
             stop_wait: var("VESPER_AGY_STOP_WAIT_SECONDS"),
-            policy_timeout: POLICY_TIMEOUT,
+            policy_timeout: crate::policy::timeout_from(
+                var("VESPER_POLICY_TIMEOUT_SECS").as_deref(),
+            ),
             steer_timeout: STEER_TIMEOUT,
         }
     }

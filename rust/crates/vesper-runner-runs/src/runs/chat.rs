@@ -38,6 +38,10 @@ use super::chat_interrupt::{LAST_USER_SEQ, interrupt_note, replaced_turn_note, s
 use super::chat_personas::{chat_speaker_id, relay_limit_in, route_human_message};
 use super::chat_tools::chat_tools_for;
 use super::coordinator_spec::{coordinator_tools_for, is_coordinator_chat, space_coordinator_spec};
+use super::execution::{
+    DesiredExecution, apply_execution_options, desired_execution, resolve_chat_execution,
+    segment_matches,
+};
 use super::handoff::{
     COMPACT_LEAD, FORK_LEAD, HANDOFF_FOOTER, HandoffContext, HandoffOptions, RELAY_FOOTER,
     render_handoff_with,
@@ -49,6 +53,7 @@ use super::{
 use crate::agents::assistant::{assistant_instructions_for, ensure_assistant};
 use crate::agents::{Agent, resolve};
 use crate::chatmodels::{Catalog, Selection, auto_effort, auto_model, local_models_from_pool};
+use crate::execution::{BACKEND_HOST, SEGMENT_REASON_BACKEND_CHANGED, run_host_approval_mode};
 use crate::personas::store::{Persona, default_persona, get_persona};
 use crate::repositories::{self, Owner};
 use crate::store::chat::{
@@ -634,6 +639,22 @@ pub struct ChatMessageInput {
     /// Suppresses the auto-titling note when the chat already carries a
     /// fixed title (e.g. a scheduled task's name).
     pub(crate) skip_first_turn_note: bool,
+    /// The person wrote this message themselves (their own post, or a
+    /// follow-up they queued): only such a turn may run on host. Set by
+    /// [`ChatMessageInput::from_person`], never by a request.
+    pub(crate) person_initiated: bool,
+}
+
+impl ChatMessageInput {
+    /// Marks the message as the person's own, so its turn may run on host
+    /// when the chat is set to. Only the person's own post and their queued
+    /// follow-ups call this; anything else that posts into a chat (scheduled
+    /// firings, bridges, PR feedback, relays, workers) runs in a microVM.
+    #[must_use]
+    pub fn from_person(mut self) -> Self {
+        self.person_initiated = true;
+        self
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -660,6 +681,12 @@ pub(crate) struct ChatTurnOptions {
     pub(crate) eval: bool,
     /// Optional extra system instructions appended to `spec.instructions`.
     pub(crate) system_prompt: String,
+    /// Started by the person (their message, a follow-up they queued, or
+    /// their approving a switch): only such a turn may run on host.
+    pub(crate) person_initiated: bool,
+    /// Runs in a microVM whatever the chat's backend (the person chose to
+    /// run a turn whose host machine is offline in a microVM instead).
+    pub(crate) force_microvm: bool,
 }
 
 /// Inputs for running a single Eval Lab case as a hidden `purpose = 'chat'` turn.
@@ -943,6 +970,7 @@ impl Service {
             code_mode_override: input.code_mode,
             eval: true,
             system_prompt: input.system_prompt,
+            ..ChatTurnOptions::default()
         };
         let (chat, run, turn) = self
             .start_chat_turn(
@@ -1347,6 +1375,7 @@ impl Service {
         let opts = ChatTurnOptions {
             fresh_context: input.fresh_context,
             skip_first_turn_note: input.skip_first_turn_note,
+            person_initiated: input.person_initiated,
             ..ChatTurnOptions::default()
         };
         let (chat, run, turn) = if input.research {
@@ -1396,6 +1425,15 @@ impl Service {
     /// message (the person's, or a relay's hand-over note); `relay` marks a
     /// turn one persona handed to another. `level` is the effort an
     /// automatic chat aims for this turn. The caller holds the chat lock.
+    ///
+    /// The turn runs on host only when `opts.person_initiated` and the chat
+    /// resolves to host ([`super::execution::desired_execution`]); otherwise
+    /// in a microVM. An idle segment on the other backend (or another host
+    /// machine) ends first, so the new one gets the conversation as a
+    /// handoff. Turns started straight on an existing run with
+    /// `store::runs::start_turn` (resume, approval, image_followup,
+    /// pr_gate_remediation) don't come through here: they continue work on
+    /// that run and keep its isolation.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_chat_turn(
         &self,
@@ -1459,6 +1497,12 @@ impl Service {
         } else {
             PURPOSE_CHAT
         };
+        // A Space Coordinator only orchestrates: it never runs on host.
+        let exec = desired_execution(
+            &resolve_chat_execution(conn, &chat).await?,
+            opts.person_initiated,
+            opts.force_microvm || coord_chat,
+        );
         let build_spec = |base: &Resolved, caps: &ChatCaps| {
             if coord_chat {
                 space_coordinator_spec(base, caps)
@@ -1542,6 +1586,7 @@ impl Service {
                     }
                 }
             }
+            let backend_changed = !segment_matches(&run.resolved_spec, &exec);
             if changed {
                 one(q::set_run_state(
                     &mut *conn,
@@ -1556,6 +1601,26 @@ impl Service {
                     run.id,
                     "lifecycle",
                     json!({"state": "chat_segment_ended", "reason": "capabilities_changed", "harness": chat.harness}),
+                )
+                .await
+                .map_err(db)?;
+                fresh = true;
+            } else if backend_changed {
+                // Host and microVM segments never share a session or a
+                // workspace: the next one starts fresh with a handoff.
+                one(q::set_run_state(
+                    &mut *conn,
+                    run.id,
+                    "completed",
+                    None,
+                    Some("Chat execution backend changed."),
+                )
+                .await)?;
+                event(
+                    conn,
+                    run.id,
+                    "lifecycle",
+                    json!({"state": "chat_segment_ended", "reason": SEGMENT_REASON_BACKEND_CHANGED, "harness": chat.harness, "isolation": exec.isolation}),
                 )
                 .await
                 .map_err(db)?;
@@ -1581,6 +1646,19 @@ impl Service {
                     .await
                     .map_err(db)?;
                 run.model = chat.model.clone();
+            }
+            if !fresh
+                && exec.isolation == BACKEND_HOST
+                && run_host_approval_mode(&run.resolved_spec) != exec.approval_mode
+            {
+                // Same host machine: the approval mode applies in place.
+                let mut have = spec(&run).map_err(AppError::internal)?;
+                apply_execution_options(&mut have, &exec);
+                let raw = serde_json::to_value(&have).map_err(AppError::internal)?;
+                q::set_run_spec(&mut *conn, &raw, run.id)
+                    .await
+                    .map_err(db)?;
+                run.resolved_spec = raw;
             }
             if !fresh {
                 // Same harness: the next turn's invocation picks up the new effort.
@@ -1686,6 +1764,7 @@ impl Service {
                     relay,
                     handoff_chars,
                     opts,
+                    &exec,
                     build_spec,
                     tools_for,
                 )
@@ -1726,6 +1805,7 @@ impl Service {
         relay: bool,
         handoff_chars: usize,
         opts: ChatTurnOptions,
+        exec: &DesiredExecution,
         build_spec: impl Fn(&Resolved, &ChatCaps) -> Resolved,
         tools_for: impl Fn(&Resolved) -> Vec<String>,
     ) -> Result<Run, AppError> {
@@ -1757,6 +1837,8 @@ impl Service {
             spec.harness_options
                 .insert("effort".to_owned(), effort.to_owned());
         }
+        // Where the segment runs, frozen in its spec (nothing for microVM).
+        apply_execution_options(&mut spec, exec);
         let raw = serde_json::to_value(&spec).map_err(AppError::internal)?;
         let run = one(q::create_run(
             &mut *conn,

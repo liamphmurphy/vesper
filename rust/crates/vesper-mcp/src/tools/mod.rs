@@ -187,7 +187,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "list_turn_checkpoints", "propose_skill", "list_skill_proposals",
     "list_skill_mining_jobs", "trigger_skill_mining", "get_pr_gate_config",
     "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
-    "propose_pr_gate_settings", "run_script", "search_tools", "list_space_threads",
+    "propose_pr_gate_settings", "propose_execution_backend", "run_script", "search_tools", "list_space_threads",
     "read_thread_digest", "spawn_space_thread", "steer_space_thread",
     "update_space_thread_state", "propose_space_memory", "request_packages",
     "list_installed_packages", "propose_space_packages",

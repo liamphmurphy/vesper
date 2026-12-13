@@ -26,6 +26,7 @@ use vesper_harness::agentdef::{Mode as ScopeMode, caps_of};
 use vesper_harness::core::Usage as HarnessUsage;
 use vesper_proto::error::ErrorCode;
 use vesper_runner::agents::store as agent_store;
+use vesper_runner::execution::BACKEND_MICROVM;
 use vesper_runner::personas::avatar::{
     AvatarCheckError, MAX_AVATAR_BYTES, avatar_key, avatar_too_large, check_avatar,
 };
@@ -460,6 +461,9 @@ pub struct ChatSessionDto {
     state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     current_run_id: Option<Uuid>,
+    execution_backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend_override: Option<String>,
     archived: bool,
     revision: i32,
     message_count: i32,
@@ -1489,6 +1493,8 @@ pub async fn to_chats(
     // Spaces & coordinator map
     let mut spaces: HashMap<Uuid, ChatSpaceRefDto> = HashMap::new();
     let mut coord_by_space: HashMap<Uuid, Uuid> = HashMap::new();
+    // Space execution defaults: (default backend, locked to microVM).
+    let mut space_exec: HashMap<Uuid, (String, bool)> = HashMap::new();
     if !space_ids.is_empty() {
         let source_counts: HashMap<Uuid, i32> = stats
             .into_iter()
@@ -1498,6 +1504,7 @@ pub async fn to_chats(
             if let Some(cid) = sp.coordinator_chat_id {
                 coord_by_space.insert(sp.id, cid);
             }
+            space_exec.insert(sp.id, (sp.default_backend.clone(), sp.host_locked));
             spaces.insert(
                 sp.id,
                 ChatSpaceRefDto {
@@ -1654,6 +1661,16 @@ pub async fn to_chats(
             .then(|| reasons.get(&c.id).cloned())
             .flatten();
 
+        let (space_default, space_locked) = c
+            .space_id
+            .and_then(|sid| space_exec.get(&sid).cloned())
+            .unwrap_or_else(|| (BACKEND_MICROVM.to_owned(), false));
+        let execution_backend = if space_locked || is_coordinator == Some(true) {
+            BACKEND_MICROVM.to_owned()
+        } else {
+            c.backend_override.clone().unwrap_or(space_default)
+        };
+
         out.push(ChatSessionDto {
             id: c.id,
             title: c.title.clone(),
@@ -1667,6 +1684,8 @@ pub async fn to_chats(
             auto_model: c.auto_model.then_some(true),
             state: c.state.clone(),
             current_run_id: c.current_run_id,
+            execution_backend,
+            backend_override: c.backend_override.clone(),
             archived: c.archived,
             revision: c.revision,
             message_count: msg_count,
@@ -2559,7 +2578,8 @@ async fn create_chat(State(state): State<AppState>, ext: Extensions, body: Bytes
         space_id: b.space_id,
         commit_email: b.commit_email.unwrap_or_default(),
         connector_ids: None,
-        message: b.message.map(Into::into),
+        // The person's own first message: its turn may run on host.
+        message: b.message.map(|m| ChatMessageInput::from(m).from_person()),
     };
     let chat = state
         .runs
@@ -2742,9 +2762,11 @@ async fn post_chat_message(
     let u = acting_user(&ext)?;
     let id = parse_uuid(&id, "id")?;
     let req: NewChatMessageReq = parse_json(&body)?;
+    let input: ChatMessageInput = req.into();
+    // The person's own message: its turn may run on host.
     let msg = state
         .runs
-        .post_chat_message(u.workspace_id, u.id, id, req.into())
+        .post_chat_message(u.workspace_id, u.id, id, input.from_person())
         .await
         .map_err(ApiError::from)?;
     let c = own_chat(&state.pool, u, id).await?;
@@ -4310,6 +4332,9 @@ async fn get_turn_log(
 #[derive(Deserialize, Default)]
 struct DecideApprovalReq {
     note: Option<String>,
+    /// Approve this tool call for the rest of the chat on host.
+    #[serde(default)]
+    allow_in_chat: bool,
 }
 
 async fn decide_approval(
@@ -4327,7 +4352,14 @@ async fn decide_approval(
     let note = req.note.as_deref().unwrap_or("");
     let ap = state
         .runs
-        .decide(u.workspace_id, u.id, id, decision == "approve", note)
+        .decide(
+            u.workspace_id,
+            u.id,
+            id,
+            decision == "approve",
+            note,
+            req.allow_in_chat,
+        )
         .await
         .map_err(ApiError::from)?;
     if let Some(chat_id) = ap.chat_id

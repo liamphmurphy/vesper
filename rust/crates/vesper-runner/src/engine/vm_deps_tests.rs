@@ -711,6 +711,10 @@ async fn chat_test_environment_script_includes_space_packages_without_repo() {
             space_memory: true,
             vm_deps: Some(space_cfg),
             pr_gates: None,
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
         },
     )
     .await
@@ -795,6 +799,10 @@ async fn ensure_chat_nix_packages_reconciles_missing_live_profile_packages() {
             space_memory: true,
             vm_deps: Some(json!({ "nix_packages": ["cargo", "rustc"] })),
             pr_gates: None,
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
         },
     )
     .await

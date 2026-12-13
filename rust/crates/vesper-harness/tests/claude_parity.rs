@@ -246,6 +246,44 @@ fn invocations_match_go() {
     }
 }
 
+/// `policy_wait_secs` sets the policy env and the hook timeout (wait + 15)
+/// only when positive; the default stays 20.
+#[test]
+fn policy_wait_extends_the_hook_timeout() {
+    let mut hooked = 0;
+    for c in cases() {
+        let timeout = |ws: &Workspace| {
+            let inv = ClaudeCode::default().invocation(ws, &c.turn).unwrap();
+            let settings = inv
+                .files
+                .iter()
+                .find(|(k, _)| k.ends_with("claude-settings.json"))
+                .map(|(_, v)| serde_json::from_slice::<Value>(v).unwrap())
+                .unwrap();
+            (
+                settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"].clone(),
+                inv.env.get("VESPER_POLICY_TIMEOUT_SECS").cloned(),
+            )
+        };
+        let (base, base_env) = timeout(&c.ws);
+        let ws = Workspace {
+            policy_wait_secs: 600,
+            ..c.ws.clone()
+        };
+        let (waiting, waiting_env) = timeout(&ws);
+        assert_eq!(base_env, None, "{}", c.name);
+        if base.is_null() {
+            assert!(waiting.is_null(), "{}", c.name);
+            continue;
+        }
+        hooked += 1;
+        assert_eq!(base, json!(20), "{}", c.name);
+        assert_eq!(waiting, json!(615), "{}", c.name);
+        assert_eq!(waiting_env.as_deref(), Some("600"), "{}", c.name);
+    }
+    assert!(hooked > 0);
+}
+
 /// The documented difference (core::tool_hook): with the guest's native
 /// `vesper-harness` binary the hook command runs `policy-check` and no
 /// python script is written; everything else stays as golden.

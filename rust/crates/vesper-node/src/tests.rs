@@ -2229,6 +2229,7 @@ async fn subagent_turn_job_forwards_tool_events_and_counts_tool_calls() {
             binary_overrides: BTreeMap::new(),
             custom_command: None,
             sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
         },
         None,
     );
@@ -2479,6 +2480,7 @@ fn command_executor(data_dir: &std::path::Path, script: &str) -> ProcessTurnExec
             binary_overrides: BTreeMap::new(),
             custom_command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
             sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
         },
         None,
     )
@@ -2578,6 +2580,7 @@ async fn harness_config_is_private_and_login_files_never_follow_repo_symlinks() 
             binary_overrides: BTreeMap::from([("claude".to_string(), fake_claude)]),
             custom_command: None,
             sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
         },
         None,
     );
@@ -2907,4 +2910,34 @@ fn materialize_for_workspace_never_writes_login_files_into_workspace() {
             .all(|p| !p.starts_with(&ws_dir) || p.ends_with(".vesper-run/auth/profile.json")),
         "only non-login files may be tracked in the workspace"
     );
+}
+
+#[test]
+fn isolation_mismatch_rejects_cross_isolation_turns() {
+    use crate::link::isolation_mismatch;
+    // Host node: refuses empty and explicit microvm specs, accepts host.
+    let host_vs_empty = isolation_mismatch("host", "").expect("host node rejects empty spec");
+    assert!(host_vs_empty.contains("runs host"), "{host_vs_empty}");
+    assert!(host_vs_empty.contains("needs microvm"), "{host_vs_empty}");
+    assert!(isolation_mismatch("host", "microvm").is_some());
+    assert!(isolation_mismatch("host", "host").is_none());
+    // Microvm node: refuses host specs, accepts empty and microvm.
+    let vm_vs_host = isolation_mismatch("microvm", "host").expect("microvm node rejects host");
+    assert!(vm_vs_host.contains("runs microvm"), "{vm_vs_host}");
+    assert!(isolation_mismatch("microvm", "").is_none());
+    assert!(isolation_mismatch("microvm", "microvm").is_none());
+    assert!(isolation_mismatch("", "").is_none());
+    // Config default is microvm.
+    assert_eq!(
+        NodeLinkConfig::new("http://x", "tok", "n").isolation,
+        "microvm"
+    );
+}
+
+#[test]
+fn process_executor_config_extra_env_defaults_empty_and_builds() {
+    let cfg = ProcessTurnExecutorConfig::from_env("/tmp/x");
+    assert!(cfg.extra_env.is_empty());
+    let cfg = cfg.with_extra_env(BTreeMap::from([("PATH".into(), "/a:/b".into())]));
+    assert_eq!(cfg.extra_env.get("PATH").map(String::as_str), Some("/a:/b"));
 }

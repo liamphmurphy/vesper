@@ -148,6 +148,9 @@ pub struct ProcessTurnExecutorConfig {
     pub custom_command: Option<Vec<String>>,
     /// Host sandbox mode (`Process` or Linux `Bwrap`).
     pub sandbox_mode: NodeSandboxMode,
+    /// Extra environment for every harness/command child, applied after the
+    /// inherited env and before spec/adapter env (e.g. a login-shell `PATH`).
+    pub extra_env: BTreeMap<String, String>,
 }
 
 impl ProcessTurnExecutorConfig {
@@ -174,7 +177,14 @@ impl ProcessTurnExecutorConfig {
             binary_overrides,
             custom_command: None,
             sandbox_mode: NodeSandboxMode::from_env(),
+            extra_env: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_extra_env(mut self, env: BTreeMap<String, String>) -> Self {
+        self.extra_env = env;
+        self
     }
 
     #[must_use]
@@ -384,7 +394,10 @@ impl ProcessTurnExecutor {
             redactor = redactor.file_content(c);
         }
 
-        let mut launch_env = launch_env_base.clone();
+        // Node-level extras (e.g. a host node's login-shell PATH) sit under
+        // the credentials, spec and adapter env, which override them.
+        let mut launch_env = self.cfg.extra_env.clone();
+        launch_env.extend(launch_env_base.clone());
         launch_env.insert("VESPER_TURN_ID".to_string(), spec.turn_id.clone());
         launch_env.insert("VESPER_RUN_ID".to_string(), spec.run_id.clone());
         // The prompt always goes in a 0600 file in this turn's private
@@ -446,6 +459,7 @@ impl ProcessTurnExecutor {
                     .to_string(),
                 container_sandbox: true,
                 policy_hook_command: Vec::new(),
+                policy_wait_secs: spec.approval_wait_secs,
             };
 
             let resolved_scopes = spec
@@ -1247,7 +1261,9 @@ impl ProcessTurnExecutor {
             if argv.len() > 1 {
                 cmd.args(&argv[1..]);
             }
-            configure_agent_command(&mut cmd, &payload.env);
+            let mut check_env = self.cfg.extra_env.clone();
+            check_env.extend(payload.env.clone());
+            configure_agent_command(&mut cmd, &check_env);
             cmd.current_dir(&repo_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())

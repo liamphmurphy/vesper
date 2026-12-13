@@ -148,6 +148,8 @@ COPY --from=builder /out/vesper /usr/local/bin/vesper
 COPY deploy/docker/vesper-runner-entrypoint.sh /usr/local/bin/vesper-runner-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/vesper /usr/local/bin/vesper-runner-entrypoint.sh
 
+# `auto` runs turns in rootless bwrap (installed above). A standalone runner cannot run
+# microVMs yet (`vesper runner` refuses microvm); `host` runs turns unsandboxed.
 ENV RUNNER_BACKEND=auto \
     RUNNER_DATA_DIR=/var/lib/vesper-runner \
     VESPER_VIRTIOFSD_BIN=/usr/libexec/virtiofsd \

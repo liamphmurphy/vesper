@@ -261,6 +261,25 @@ fn invocations_match_go() {
     }
 }
 
+/// The policy timeout env appears only with a positive `policy_wait_secs`
+/// (the launcher turns it into the hook timeout).
+#[test]
+fn policy_wait_sets_the_timeout_env_only_when_positive() {
+    let h = Antigravity::default();
+    let mut with_urls = 0;
+    for mut c in cases() {
+        let base = h.invocation(&c.ws, &c.turn).unwrap();
+        assert!(!base.env.contains_key("VESPER_POLICY_TIMEOUT_SECS"));
+        c.ws.policy_wait_secs = 600;
+        let inv = h.invocation(&c.ws, &c.turn).unwrap();
+        if base.env.contains_key("VESPER_POLICY_URL") {
+            with_urls += 1;
+            assert_eq!(inv.env["VESPER_POLICY_TIMEOUT_SECS"], "600");
+        }
+    }
+    assert!(with_urls > 0);
+}
+
 const BIN: &str = "/opt/vesper/bin/vesper-harness";
 
 /// Native mode is the python-mode invocation with the documented substitutions only:

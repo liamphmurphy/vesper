@@ -6,6 +6,7 @@ Vesper Execution Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .
    - Control Plane: {{ .Values.controlPlane.serverUrl }} (outbound WS /api/v1/runner-nodes/ws + CAS HTTP)
    - Inbound Ports: None (zero Kubernetes Service, outbound-only NetworkPolicy={{ .Values.networkPolicy.enabled }})
    {{- if eq .Values.runner.profile "kvm" }}
+   - WARNING:       a standalone `vesper runner` cannot run microVMs yet and exits with RUNNER_BACKEND=microvm; use runner.profile=bwrap.
    - KVM Device:    {{ .Values.runner.kvm.devicePluginResource }}: {{ int .Values.runner.kvm.deviceCount }}
    {{- else }}
    - Bubblewrap:    Rootless user namespaces (`RUNNER_BACKEND=bwrap`). Ensure worker nodes permit unprivileged userns (`kernel.unprivileged_userns_clone=1` / AppArmor userns profile) and `CLONE_NEWUSER` under your node seccomp policy.

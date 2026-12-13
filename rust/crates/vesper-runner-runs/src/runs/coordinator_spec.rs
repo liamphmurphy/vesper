@@ -47,6 +47,7 @@ const COORDINATOR_EXCLUDED_CHAT_TOOLS: &[&str] = &[
     "infer_repo_gates",
     "run_pr_gates",
     "propose_pr_gate_settings",
+    "propose_execution_backend",
     "request_packages",
     "start_video",
     "update_video",

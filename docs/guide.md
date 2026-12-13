@@ -417,7 +417,7 @@ needs nix), with data in `.dev/pgdata`.
 
 ```sh
 make dev               # local Postgres + Rust API on :8000 on the host
-make runner            # optional: an enrolled zero-DB runner node on the host (vesper runner connect)
+make runner            # optional: an enrolled zero-DB runner node on the host (RUNNER_BACKEND=auto|bwrap|host; vesper runner connect)
 make build-rust-server # build release Rust server binaries (vesper, fake-harness)
 make test-rust         # run Rust workspace tests
 make mac-app           # auto-rebuild stale VM images, build Vesper.app, install to /Applications
@@ -425,9 +425,11 @@ make help              # everything else
 ```
 
 Blobs live under `BLOB_DIR` (default `.lazyagents/blobs`, one subdirectory per
-bucket). Agents run only in microVMs (`RUNNER_BACKEND=microvm`, the default):
+bucket). Agents run in microVMs by default (`RUNNER_BACKEND=microvm`):
 each turn gets its own VM with memory and process limits (`RUNNER_MEMORY_MB`,
-`RUNNER_PIDS_LIMIT`) and no mounts from your machine.
+`RUNNER_PIDS_LIMIT`) and no mounts from your machine. The one exception is a
+chat you set to run on your own machine; see
+[Running chats on your own machine (host)](#running-chats-on-your-own-machine-host).
 
 Headless Linux (CI, agent playgrounds, single-box installs) runs just
 `vesper serve` against `DATABASE_URL`. With `RUNNER_BACKEND` set to `fake`
@@ -440,7 +442,32 @@ harnesses (see the playground config in `AGENTS.md`). Its turns reach the API at
 `RUNNER_DATA_DIR/loopback-node`. With `RUNNER_BACKEND`
 unset, serve is a pure control plane and turns go to enrolled `vesper runner`
 nodes, which never hold `DATABASE_URL` or `SECRETS_KEY`. `microvm` is refused in
-serve: use `vesper app` or an enrolled `vesper runner` for microVMs.
+serve: use `vesper app` for microVMs. A standalone `vesper runner` cannot run
+microVMs yet and refuses to start with `RUNNER_BACKEND` unset or `microvm`; set
+`RUNNER_BACKEND=bwrap` (Linux sandbox; `auto` picks it when `bwrap` is on `PATH`)
+or `host` (unsandboxed, see below). `fake` is for tests and needs
+`RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN`.
+
+### Running chats on your own machine (host)
+
+Chats run in a microVM by default. A chat can instead run its turns directly on
+your machine ("host"), with your files, login and installed tools:
+
+- A Space can default its chats to host, a chat can switch from its header, and a
+  persona can ask on an approval card.
+- A Space can be locked to never allow host.
+- Only turns started by your own messages run on host. Work outside chats
+  (scheduled tasks, workflows, triggers, custom apps, playgrounds) always runs in
+  a microVM.
+- Host turns get no Docker, services or Nix.
+- In prompt mode, tool calls that change things wait for your approval, with
+  "Allow in this chat" to stop asking for the rest of the chat.
+- `vesper app` runs a host node named "This Mac" (workspaces under
+  `<data dir>/host-node`, two turns at a time). It finds `claude`, `codex` and
+  `agy` through your login shell's `PATH`; `RUNNER_CLAUDE_BIN`, `RUNNER_CODEX_BIN`
+  and `RUNNER_ANTIGRAVITY_BIN` override. Set `VESPER_HOST_RUNNER=0` to turn it off.
+- `vesper runner` with `RUNNER_BACKEND=host` (also at `enroll`) enrolls another
+  machine as a host node. It advertises `host` and receives only host turns.
 
 ### Test environments
 
