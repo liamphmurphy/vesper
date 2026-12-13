@@ -17,5 +17,8 @@
 	<true/>
 	<key>com.apple.security.personal-information.location</key>
 	<true/>
+	<!-- Interactive (ISO-installed) VMs run in-process on VZVirtualMachineView. -->
+	<key>com.apple.security.virtualization</key>
+	<true/>
 </dict>
 </plist>

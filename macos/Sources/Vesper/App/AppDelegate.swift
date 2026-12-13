@@ -118,6 +118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             vlog("quit: cancelled for active runs")
             return false
         }
+        guard await VirtualMachineLibrary.shared.prepareToQuit() else {
+            vlog("quit: cancelled for running virtual machines")
+            return false
+        }
         app.saveSessionNow()
         app.aux.cleanupQuickLook()
         AppleFoundationBridge.shared.stop()
