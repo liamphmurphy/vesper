@@ -7741,6 +7741,7 @@ dependencies = [
  "vesper-harness",
  "vesper-proto",
  "vesper-realtime",
+ "vesper-search",
  "webpki-roots 1.0.12",
 ]
 
@@ -7987,6 +7988,7 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
+ "vesper-search",
  "zip",
 ]
 
@@ -8031,6 +8033,7 @@ dependencies = [
  "vesper-harness",
  "vesper-proto",
  "vesper-realtime",
+ "vesper-search",
  "zip",
 ]
 
@@ -8086,6 +8089,7 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
+ "vesper-search",
 ]
 
 [[package]]
@@ -8196,6 +8200,7 @@ dependencies = [
  "vesper-harness",
  "vesper-proto",
  "vesper-realtime",
+ "vesper-search",
  "zip",
 ]
 
