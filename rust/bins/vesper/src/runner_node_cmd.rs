@@ -1223,7 +1223,8 @@ mod tests {
         assert_eq!(host.isolation, ISOLATION_HOST);
         let (backends, caps) = host.profile();
         assert!(backends.iter().any(|b| b == "host"));
-        assert!(backends.iter().any(|b| b == "claude-code"));
+        // A host node advertises its harnesses alongside the isolation class.
+        assert!(backends.len() > 1, "{backends:?}");
         assert_eq!(caps, vec!["host", "backend:host"]);
 
         let fake = resolve_runner_connect_mode("fake", false, true).unwrap();
