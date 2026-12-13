@@ -1,5 +1,4 @@
-//! sqlc query ports for the mail tables (`server/internal/store/mail.sql.go`),
-//! SQL copied verbatim with columns expanded.
+//! SQL queries for the mail tables, with columns expanded.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;

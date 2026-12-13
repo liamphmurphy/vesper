@@ -1,5 +1,5 @@
 //! Friction-based background skill mining queue, prompt builder, and response
-//! parser ported from `server/internal/skillproposals/mining.go`.
+//! parser.
 
 use std::time::Duration;
 

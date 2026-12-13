@@ -1,4 +1,4 @@
-//! Sign-in links and the sign-in page (Go's `httpapi/signin.go`).
+//! Sign-in links and the sign-in page.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -21,7 +21,7 @@ static SIGN_IN_PAGE_HTML: &[u8] = include_bytes!("../assets/signin_page.html");
 /// Spends a sign-in link's code on a session cookie and sends the browser
 /// into the app. A bad link lands on the sign-in page instead.
 pub(crate) async fn sign_in(State(s): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
-    // Go's r.URL.Query().Get("code"): the first value, decoded.
+    // The first `code` query value, decoded.
     let code = uri
         .query()
         .and_then(|q| {

@@ -1,7 +1,5 @@
-//! The `vesper_ro` role DB Studio and agents' read-only queries use, ported
-//! from Go's `server/internal/db/readonly.go` (`syncReadOnlyRole`), which
-//! `Migrate` runs after the migrations. Keep the allowlist in step with Go's
-//! `readOnlyAllowedTables` until the Go server is retired.
+//! The `vesper_ro` role DB Studio and agents' read-only queries use. It is synced
+//! after the migrations run.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -204,7 +202,7 @@ fn excluded_columns(table: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The role's password, derived from the admin password so password-auth
-/// clusters work without a stored credential (Go's `readOnlyRolePassword`).
+/// clusters work without a stored credential.
 pub(crate) fn read_only_role_password(admin_password: &str) -> String {
     if admin_password.is_empty() {
         return String::new();
@@ -424,7 +422,7 @@ mod tests {
     #[test]
     fn password_matches_go_derivation() {
         assert_eq!(read_only_role_password(""), "");
-        // sha256("vesper-readonly-role-v1:secret")[:24], as Go derives it.
+        // sha256("vesper-readonly-role-v1:secret")[:24].
         assert_eq!(
             read_only_role_password("secret"),
             "vro_013979e24c40a20dbeab90cec78df37bf106039e30949597"

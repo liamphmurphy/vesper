@@ -1,8 +1,7 @@
-//! Claude Code over its bidirectional stream-json stdio protocol (ported
-//! from `claude_session.go`): an `initialize` control request registers a
-//! PreToolUse hook callback, user messages go in on stdin, and every
-//! `hook_callback` / `can_use_tool` control request is answered from the
-//! turn's in-process policy.
+//! Claude Code over its bidirectional stream-json stdio protocol: an
+//! `initialize` control request registers a PreToolUse hook callback, user
+//! messages go in on stdin, and every `hook_callback` / `can_use_tool` control
+//! request is answered from the turn's in-process policy.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -69,8 +68,8 @@ impl Envelope {
         serde_json::from_slice(line).ok()
     }
 
-    /// The line's type even when other fields don't decode (Go reads it from
-    /// a partially filled envelope).
+    /// The line's type even when other fields don't decode (read from a
+    /// partially filled envelope).
     fn line_type(env: Option<&Envelope>, line: &[u8]) -> String {
         match env {
             Some(e) => e.kind.clone(),
@@ -268,7 +267,7 @@ fn writer_and_control(stdin: BoxedWriter, cb: &SessionCallbacks) -> (Writer, Arc
     (w, ctrl)
 }
 
-/// Waits for every control-request task; Go's `wg.Wait`.
+/// Waits for every control-request task.
 async fn drain(tasks: &mut JoinSet<()>) {
     while tasks.join_next().await.is_some() {}
 }

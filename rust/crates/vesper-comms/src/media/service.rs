@@ -1,6 +1,5 @@
 //! Encrypted media provider configs, workspace capability defaults, and
 //! provider resolution.
-//! Ported from `server/internal/media/service.go`.
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Messages sent from the Go host to `vesper-sandbox` over stdin (one JSON object per line).
+/// Messages sent from the host to `vesper-sandbox` over stdin (one JSON object per line).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMsg {
@@ -23,7 +23,7 @@ pub enum HostMsg {
     },
 }
 
-/// Messages sent from `vesper-sandbox` to the Go host over stdout (one JSON object per line).
+/// Messages sent from `vesper-sandbox` to the host over stdout (one JSON object per line).
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SandboxMsg<'a> {

@@ -1,12 +1,11 @@
-//! Port of the sqlc queries in `server/internal/store/queries/chat_canvases.sql` the
-//! runs and runner packages call.
+//! Queries on the chat canvases tables, called by the runs and runner modules.
 
 use super::models::ChatCanvasVersion;
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `ListChatCanvases` row (Go `store.ListChatCanvasesRow`).
+/// A `ListChatCanvases` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListChatCanvasesRow {
     pub id: Uuid,

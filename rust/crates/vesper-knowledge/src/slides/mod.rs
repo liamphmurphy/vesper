@@ -1,16 +1,14 @@
-//! Port of `server/internal/slides`: the Slides app (ADR: Slides deck model and
-//! export): decks the person builds and presents with a persona. A deck is a
-//! canvas of kind "deck" in its own chat in the person's Slides space, like a
+//! Slides app (ADR: Slides deck model and export): decks the person builds and presents with a
+//! persona. A deck is a canvas of kind "deck" in its own chat in the person's Slides space, like a
 //! Docs document; its images are `deck_assets` rows over content-addressed
 //! blobs.
 //!
-//! `slides.go` → `service.rs`. `runs.Service.StartChat` goes through the
+//! `service.rs` is the service. Starting a chat goes through the
 //! [`ChatStarter`](crate::docs::ports::ChatStarter) stand-in; without one,
 //! starting a deck is refused.
 //!
-//! Differences from Go: `ReadAsset` reads the PNG/JPEG header by hand
-//! (Go's `image.DecodeConfig`), and [`sweep_blobs`] takes a `stop` flag where
-//! Go takes a cancellable context (Rust cancels by dropping the future).
+//! `ReadAsset` reads the PNG/JPEG header by hand, and [`sweep_blobs`] takes a
+//! `stop` flag (cancelling otherwise means dropping the future).
 
 pub mod service;
 

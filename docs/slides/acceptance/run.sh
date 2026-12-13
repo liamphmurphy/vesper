@@ -2,7 +2,7 @@
 # Renders a deck (default: the acceptance deck) with the app's own code in the
 # editor's SVG, the PDF and the PPTX, opens the PPTX in LibreOffice (in a
 # container) and checks all of them (check.py). Writes evidence/ beside this
-# script, or into the directory given second. Needs node (web/ installed, with
+# script, or into the directory given second. Needs node (with
 # Playwright's Chromium) and docker.
 #   docs/slides/acceptance/run.sh [deck.json] [evidence-dir]
 set -euo pipefail

@@ -1,4 +1,4 @@
-//! Design components and token inspection (port of `server/internal/design/library.go`).
+//! Design components and token inspection.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

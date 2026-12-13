@@ -4,7 +4,7 @@ import Foundation
 import os
 import VesperClient
 
-// MARK: - Slide Display List & Layout Engine (parity with web/lib/slides/layout.ts)
+// MARK: - Slide Display List & Layout Engine
 
 public typealias SlideRotation = SlRotation
 
@@ -309,7 +309,7 @@ public enum SlideArrangeLogic: Sendable {
     }
 }
 
-// MARK: - Slides Review Diff & 3-Way Merge (parity with web/lib/slides/review.ts)
+// MARK: - Slides Review Diff & 3-Way Merge
 
 public typealias SlideReviewChange = SlDeckReviewChange
 

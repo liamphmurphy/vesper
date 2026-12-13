@@ -1,8 +1,7 @@
 //! Preset shape geometry (all 21 shapes), SVG path serialization, image crop/cover math,
 //! and arrange/align/distribute/snap/group/editing transforms.
 //!
-//! Parity with `web/lib/slides/geometry.ts`, `arrange.ts`, `group.ts`, and
-//! `macos/Sources/VesperCore/Native/Slides/`.
+//! Kept in step with `macos/Sources/VesperCore/Native/Slides/`.
 
 use std::collections::{HashMap, HashSet};
 

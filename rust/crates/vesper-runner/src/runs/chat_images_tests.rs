@@ -1,4 +1,4 @@
-//! Tests of `chat_images.go` (the Go suite has none of its own): queueing a
+//! Tests of `chat_images.rs`: queueing a
 //! generate_image request and the checks in front of it, against a database.
 
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/chat_fork.go`: branching a conversation at
+//! Branching a conversation at
 //! a message into an independent chat. Forking an aside (a thread, a live
 //! aside or a second opinion) promotes it into a full top-level chat: the
 //! parent's conversation up to where the aside was asked, a divider, then the
@@ -29,7 +29,7 @@ pub struct ForkChatInput {
     pub branch_name: String,
 }
 
-/// A `chat_repositories` row (Go `store.ChatRepository`).
+/// A `chat_repositories` row.
 #[derive(sqlx::FromRow)]
 struct ChatRepository {
     repo_url: String,

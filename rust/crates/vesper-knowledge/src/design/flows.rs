@@ -1,4 +1,4 @@
-//! Prototype flows graph and Mermaid export (port of `server/internal/design/flows.go`).
+//! Prototype flows graph and Mermaid export.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

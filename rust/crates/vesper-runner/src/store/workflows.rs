@@ -1,12 +1,11 @@
-//! Port of the sqlc queries in `server/internal/store/queries/workflows.sql` the
-//! runs and runner packages call.
+//! Queries on the workflows tables, called by the runs and runner modules.
 
 use super::models::{Workflow, WorkflowProposal, WorkflowRun, WorkflowStep};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// Go's `store.ActiveWorkflowRunsRow`.
+/// A row of the `ActiveWorkflowRuns` query.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct ActiveWorkflowRunsRow {
     pub id: Uuid,
@@ -235,7 +234,7 @@ pub async fn get_workflow_run<'e>(
         .await
 }
 
-/// Go's `store.LatestWorkflowStepsRow`: a step with the state of its agent run.
+/// A row of the `LatestWorkflowSteps` query: a step with the state of its agent run.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct LatestWorkflowStepsRow {
     pub id: Uuid,
@@ -282,7 +281,7 @@ pub async fn list_published_workflows<'e>(
         .await
 }
 
-/// Go's `store.ListWorkflowRunImagesRow`: an image with the node and attempt
+/// A row of the `ListWorkflowRunImages` query: an image with the node and attempt
 /// that made it.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListWorkflowRunImagesRow {

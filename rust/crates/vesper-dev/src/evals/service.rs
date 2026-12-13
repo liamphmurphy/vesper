@@ -1,5 +1,4 @@
-//! Postgres-backed eval suite, chat capture, benchmark runner, and comparison
-//! service ported from `server/internal/evals/service.go`.
+//! Postgres-backed eval suite, chat capture, benchmark runner, and comparison service.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -95,7 +94,7 @@ pub struct ExecResponse {
     pub model: String,
 }
 
-/// Runs a single eval case against a target harness/model (Go `evals.CaseExecutor`).
+/// Runs a single eval case against a target harness/model.
 pub trait CaseExecutor: Send + Sync {
     fn execute<'a>(
         &'a self,

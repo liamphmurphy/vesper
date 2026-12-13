@@ -1,4 +1,4 @@
-//! Ports of `wiki_test.go` and `resolve_nested_test.go`.
+//! Wiki service tests, including nested-link resolution.
 
 use std::collections::HashMap;
 

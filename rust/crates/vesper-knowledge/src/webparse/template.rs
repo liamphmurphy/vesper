@@ -1,5 +1,4 @@
-//! URL template validation, placeholder substitution, and token-boundary checks,
-//! ported from `server/internal/webparse/template.go`.
+//! URL template validation, placeholder substitution, and token-boundary checks.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

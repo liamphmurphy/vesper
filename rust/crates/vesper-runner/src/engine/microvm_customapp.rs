@@ -1,15 +1,12 @@
 //! Custom App microVMs: one isolated Linux VM per app, with read-only host
 //! mounts, idle pause, idle stop and LRU eviction.
 //!
-//! Ported from `server/internal/runner/microvm_customapp.go`. The
-//! `customapps` package is not ported, so [`VmAppSpec`], [`VmExecRequest`],
-//! [`VmFileWrite`], [`VmStatus`], [`VmProcess`] and the [`VmBackend`] trait
-//! stand in for `customapps.VMAppSpec`, `VMExecRequest`, `VMFileWrite`,
-//! `VMStatus`, `VMProcess` and `VMBackend`; the real types replace them when
-//! that package lands. Go's `customAppVM.slug` is only ever written, so it is
-//! not kept.
+//! The `customapps` package is not ported, so [`VmAppSpec`], [`VmExecRequest`], [`VmFileWrite`],
+//! [`VmStatus`], [`VmProcess`] and the [`VmBackend`] trait stand in for `customapps.VMAppSpec`,
+//! `VMExecRequest`, `VMFileWrite`, `VMStatus`, `VMProcess` and `VMBackend`; the real types replace
+//! them when that package lands.
 //!
-//! Go ports of timers (`time.AfterFunc`) are spawned tasks aborted through
+//! Timers are spawned tasks aborted through
 //! [`stop_timer`]. A timer that fires clears its own slot before it acts, so
 //! the stop it triggers never aborts itself.
 //!
@@ -112,8 +109,8 @@ pub trait VmProcess: Send + Sync {
     fn take_stdout(&self) -> Option<ProcessReader>;
     fn take_stderr(&self) -> Option<ProcessReader>;
     fn kill(&self, grace: Duration) -> BoxFuture<'_, io::Result<()>>;
-    /// The exit code, with an error when the process ended abnormally (as in
-    /// Go, the code is reported alongside it).
+    /// The exit code, with an error when the process ended abnormally (the code is
+    /// reported alongside it).
     fn wait(&self) -> BoxFuture<'_, (i32, io::Result<()>)>;
     /// Releases the VM lease; calling it again does nothing.
     fn close(&self) -> BoxFuture<'_, io::Result<()>>;
@@ -184,7 +181,7 @@ pub(crate) struct CustomAppVm {
 struct AppVmState {
     vm: Option<Arc<dyn Vm>>,
     egress: Option<Arc<Egress>>,
-    /// Go's `vmGen`: a timer acts only on the VM that armed it.
+    /// The VM generation: a timer acts only on the VM that armed it.
     generation: u64,
     active_calls: usize,
     mount_hash: String,
@@ -255,7 +252,7 @@ fn resolve_custom_app_mounts(mounts: &Mounts) -> io::Result<(Vec<VirtioFsSpec>, 
     let home = host_home();
     let mut h = Sha256::new();
     let mut shares = Vec::with_capacity(mounts.len());
-    // A BTreeMap iterates in the sorted order Go sorts the names into.
+    // A BTreeMap iterates in sorted name order.
     for (name, raw) in mounts {
         let raw = raw.trim();
         if raw.is_empty() {

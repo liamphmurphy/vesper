@@ -1,7 +1,5 @@
-//! Port of `TestCompactChatManualAndAutoRollover`,
-//! `TestCompactPreservesPinnedMessagesAndDefaultAutoRollover` and
-//! `TestWorkspaceDefaultAutoRolloverPrecedenceAndBehavior`
-//! (`chat_compact_fork_test.go`), plus the git brief's limits.
+//! Tests of manual and automatic compaction (rollover), pinned messages and
+//! the workspace default auto-rollover precedence, plus the git brief's limits.
 
 use serde_json::json;
 use vesper_db::testdb;

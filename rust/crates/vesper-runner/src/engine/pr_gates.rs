@@ -1,4 +1,4 @@
-//! PR quality gates: a port of `server/internal/runner/pr_gates.go`.
+//! PR quality gates.
 //!
 //! The in-turn gate worker (`infer_repo_gates` and `run_pr_gates` jobs),
 //! gate execution (`execute_pr_gates`: Tier 1 checks, Tier 2 commands in the
@@ -9,13 +9,10 @@
 //!
 //! Two pieces reach domains that aren't ported yet through stand-ins on
 //! [`Runner`]; without one the piece is off:
-//! - [`Runner::pr_gate_code_graph`] (Go `resolveCodeGraphIndex`,
-//!   `BlastRadius` and `prgates.CheckUnwiredExports`): without it
-//!   `no_unwired_exports` is skipped as Go skips it when the index can't be
-//!   built, and tests get no `VESPER_AFFECTED_TEST_FILES`;
-//! - [`Runner::draft_pr_backup`] (Go `pushreq`, `gitToken` and
-//!   `pushBranchObjectsForDraftBackup`): without it no draft PR is opened
-//!   before Tier 2, which Go also treats as best-effort.
+//! - [`Runner::pr_gate_code_graph`]: without it `no_unwired_exports` is skipped, as it is when
+//!   the index can't be built, and tests get no `VESPER_AFFECTED_TEST_FILES`;
+//! - [`Runner::draft_pr_backup`]: without it no draft PR is opened before Tier 2, which is
+//!   best-effort anyway.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,14 +98,14 @@ pub(crate) const PR_GATE_MAX_FILE_BYTES: usize = 65536;
 const PR_GATE_MAX_TOTAL_BYTES: usize = 512 * 1024;
 const PR_GATE_HISTORY_MAX_ENTRIES: usize = 512;
 
-/// Go's `commitRe`: a full lowercase hex object name.
+/// Whether `s` is a full lowercase hex object name.
 fn is_commit(s: &str) -> bool {
     (40..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Go's `inRepository`: "." is the workspace root.
+/// A repository directory argument: "." is the workspace root.
 fn in_repository(dir: &str) -> &str {
     if dir == "." { "" } else { dir }
 }
@@ -123,7 +120,7 @@ pub(crate) fn is_generated_rules_file(path: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Go's `time.RFC3339Nano` in UTC: the fraction drops trailing zeros (and
+/// An RFC 3339 timestamp with nanoseconds in UTC: the fraction drops trailing zeros (and
 /// vanishes when zero).
 fn rfc3339_nano(t: DateTime<Utc>) -> String {
     let base = t.to_rfc3339_opts(SecondsFormat::Nanos, true);
@@ -141,8 +138,7 @@ fn rfc3339_nano(t: DateTime<Utc>) -> String {
     }
 }
 
-/// Decodes a job's params as Go does: absent or `null` params leave the
-/// zero value (Go only unmarshals non-empty params and `null` is a no-op).
+/// Decodes a job's params: absent or `null` params leave the zero value.
 fn decode_job_params<T: Default + serde::de::DeserializeOwned>(
     v: &serde_json::Value,
 ) -> Result<T, serde_json::Error> {
@@ -181,10 +177,9 @@ struct Tier2Entries {
     self_checks: HashMap<String, SelfCheckRecord>,
 }
 
-/// Passing Tier 2 results of in-turn run_pr_gates executions, so push
-/// staging at the end of the same turn can reuse them when the same clean
-/// commit and resolved commands are verified. Scoped to one turn through
-/// [`RunCtx::pr_gate_cache`] (Go `prGateTier2Cache`).
+/// Passing Tier 2 results of in-turn run_pr_gates executions, so push staging at the end of the
+/// same turn can reuse them when the same clean commit and resolved commands are verified. Scoped
+/// to one turn through [`RunCtx::pr_gate_cache`].
 #[derive(Default)]
 pub struct PrGateTier2Cache {
     inner: Mutex<Tier2Entries>,
@@ -223,9 +218,8 @@ impl PrGateTier2Cache {
     }
 }
 
-/// One passing Tier 2 verification command, so same-turn staging and later
-/// remediation turns can reuse commands whose `when_changed` inputs did not
-/// change (Go `cachedPRGateCmd`).
+/// One passing Tier 2 verification command, so same-turn staging and later remediation turns can
+/// reuse commands whose `when_changed` inputs did not change.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CachedPrGateCmd {
     pub head_sha: String,
@@ -246,8 +240,8 @@ struct CommandEntries {
     entries: HashMap<String, CachedPrGateCmd>,
 }
 
-/// The runner's cross-turn per-command cache, bounded to the newest
-/// [`PR_GATE_HISTORY_MAX_ENTRIES`] keys (Go `prGateCommandCache`).
+/// The runner's cross-turn per-command cache, bounded to the newest [`PR_GATE_HISTORY_MAX_ENTRIES`]
+/// keys.
 #[derive(Default)]
 pub struct PrGateCommandCache {
     inner: Mutex<CommandEntries>,
@@ -278,7 +272,7 @@ impl PrGateCommandCache {
     }
 }
 
-/// The cross-turn cache key of one command (Go `prGateSingleCommandKey`).
+/// The cross-turn cache key of one command.
 pub fn pr_gate_single_command_key(
     ws_key: &str,
     dir: &str,
@@ -326,7 +320,7 @@ pub fn short_gate_sha(sha: &str) -> &str {
     sha.get(..8).filter(|_| sha.len() > 8).unwrap_or(sha)
 }
 
-/// The same-turn cache key of a command gate (Go `prGateTier2CommandKey`).
+/// The same-turn cache key of a command gate.
 pub fn pr_gate_tier2_command_key(
     dir: &str,
     base_sha: &str,
@@ -364,8 +358,7 @@ pub fn pr_gate_tier2_command_key(
     .unwrap_or_default()
 }
 
-/// The same-turn cache key of `no_unwired_exports` (Go
-/// `prGateTier2UnwiredKey`).
+/// The same-turn cache key of `no_unwired_exports`.
 pub fn pr_gate_tier2_unwired_key(
     dir: &str,
     base_sha: &str,
@@ -421,15 +414,15 @@ pub fn reused_tier2_result(cached: &GateResult) -> GateResult {
 // ---------------------------------------------------------------------------
 // Stand-ins for unported domains
 
-/// A code-graph index's answers PR gates need (Go `*codegraph.Index`).
+/// A code-graph index's answers PR gates need.
 pub trait PrGateCodeGraphIndex: Send + Sync {
-    /// Go `BlastRadius(BlastRadiusRequest{ChangedFiles, MaxDepth}).AffectedTests`.
+    /// The tests a blast-radius query over `changed_files` to `max_depth` affects.
     fn affected_tests(&self, changed_files: &[String], max_depth: i64) -> Vec<String>;
-    /// Go `prgates.CheckUnwiredExports(idx, cfg, files)`.
+    /// Checks `files` for exports nothing wires up, under `cfg`.
     fn check_unwired_exports(&self, cfg: &RepoConfig, files: &[DiffFile]) -> GateResult;
 }
 
-/// Go's `resolveCodeGraphIndex` for PR gates: the commit-cached code-graph
+/// Resolves the index for PR gates: the commit-cached code-graph
 /// index of `dir` in workspace `ws_key`. A stand-in until codegraph is
 /// ported.
 pub trait PrGateCodeGraph: Send + Sync {
@@ -478,7 +471,7 @@ pub struct DraftPr {
     pub state: String,
 }
 
-/// Go's `backupDraftPRBeforeTier2` up to `pushreq.EnsureDraftPR`: pushes the
+/// Backs up the draft PR before Tier 2: pushes the
 /// branch's committed objects through the token-isolated bundle path (in a
 /// turn) and opens or fast-forwards a draft PR. `None` when it couldn't
 /// (logged, never failing the gates). A stand-in until `pushreq` and the
@@ -493,8 +486,7 @@ pub trait DraftPrBackup: Send + Sync {
     ) -> BoxFuture<'a, Option<DraftPr>>;
 }
 
-/// Where push staging reads the base commit's files (Go's `readBaseFile`
-/// and `listBasePaths` arguments of `evaluatePushGates`).
+/// Where push staging reads the base commit's files.
 pub trait PushGateBase: Send + Sync {
     /// A file at the base commit; `None` when it can't be read.
     fn read_base_file<'a>(
@@ -510,8 +502,7 @@ pub trait PushGateBase: Send + Sync {
     }
 }
 
-/// The files a gate execution reads (Go `prGateExecInput`'s
-/// `ReadBaseFile`, `ListBaseFiles` and `ReadWorkdirFile`; nil reads none).
+/// The files a gate execution reads.
 trait GateFiles: Send + Sync {
     fn read_base_file<'a>(
         &'a self,
@@ -531,7 +522,7 @@ trait GateFiles: Send + Sync {
 // ---------------------------------------------------------------------------
 // Job params
 
-/// Go `agentapi.PRGateInferJobParams`.
+/// A p r gate infer job params.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PrGateInferJobParams {
     #[serde(default)]
@@ -542,7 +533,7 @@ pub struct PrGateInferJobParams {
     pub user_id: String,
 }
 
-/// Go `agentapi.PRGateRunJobParams`.
+/// A p r gate run job params.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PrGateRunJobParams {
     #[serde(default)]
@@ -565,7 +556,7 @@ pub struct PrGateRunJobParams {
     pub user_id: String,
 }
 
-/// One gate execution's inputs (Go `prGateExecInput`).
+/// One gate execution's inputs.
 struct PrGateExecInput<'a> {
     run_id: Uuid,
     chat_id: Uuid,
@@ -778,7 +769,7 @@ impl Runner {
             .await
     }
 
-    /// `git <args>` in `dir`'s first output line, or "" (Go `gitLine`).
+    /// `git <args>` in `dir`'s first output line, or "".
     async fn gate_git_line(&self, ctx: &Ctx, run_id: Uuid, dir: &str, args: &[&str]) -> String {
         match self
             .git_cmd(
@@ -982,11 +973,10 @@ impl Runner {
         .await
     }
 
-    /// Runs the speaker persona's PR quality gates during push staging (Go
-    /// `evaluatePushGates`). `None` when no gate is enabled and neither
-    /// internal storage, a `.vesper/gates.yaml` change nor a workflow change
-    /// needs a report. `workflows_changed` is staging's own finding that a
-    /// commit touches `.github/workflows/` (the diff is checked too).
+    /// Runs the speaker persona's PR quality gates during push staging. `None` when no gate is
+    /// enabled and neither internal storage, a `.vesper/gates.yaml` change nor a workflow change
+    /// needs a report. `workflows_changed` is staging's own finding that a commit touches
+    /// `.github/workflows/` (the diff is checked too).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn evaluate_push_gates(
         &self,
@@ -1225,8 +1215,7 @@ struct ReportState {
     last_staging_push_update: Option<Instant>,
 }
 
-/// One gate execution's shared state (the closures of Go's
-/// `executePRGates`).
+/// One gate execution's shared state.
 struct GateRun<'a> {
     r: &'a Runner,
     ctx: &'a Ctx,
@@ -1754,9 +1743,7 @@ pub(crate) struct CachedLookup {
 /// Exclusive execution guard for a single Tier 2 lane across concurrent gates.
 pub(crate) struct LaneGuard(#[allow(dead_code)] Option<tokio::sync::OwnedMutexGuard<()>>);
 
-/// What [`Runner::run_gate_commands`] calls back into (Go's
-/// `lookupCmd`, `recordCmdPass`, `waitLane`, `doneLane` and `onProgress`
-/// arguments; the defaults are Go's nil).
+/// What [`Runner::run_gate_commands`] calls back into.
 pub(crate) trait GateCommandHooks: Send + Sync {
     fn lookup<'a>(&'a self, _cmd: &'a CommandSpec) -> BoxFuture<'a, Option<CachedLookup>> {
         Box::pin(async { None })
@@ -3283,7 +3270,7 @@ print(json.dumps(files, separators=(',', ':')), flush=True)
         Some(raw.into_iter().map(|(k, v)| (k, v.into_bytes())).collect())
     }
 
-    /// Go `consecutivePRGateRemediations` on the runner's pool.
+    /// Consecutive PR gate remediation turns, read on the runner's pool.
     pub async fn consecutive_pr_gate_remediations(
         &self,
         ctx: &Ctx,
@@ -4107,7 +4094,7 @@ pub struct PrGateRemediation {
     pub max_attempts: i32,
 }
 
-/// Go's `planPRGateRemediation`: whether a pending push request staged this
+/// Whether a pending push request staged this
 /// turn should start a bounded automatic remediation turn, respecting
 /// persona settings, tamper protection and coordinator token budgets.
 pub async fn plan_pr_gate_remediation(

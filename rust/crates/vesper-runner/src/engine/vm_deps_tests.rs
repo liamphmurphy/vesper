@@ -1,5 +1,4 @@
-//! Behaviour tests for `vm_deps.rs` (ported from
-//! `server/internal/runner/vm_deps_test.go`).
+//! Behaviour tests for `vm_deps.rs`.
 
 use std::collections::HashMap;
 use std::future::Future;

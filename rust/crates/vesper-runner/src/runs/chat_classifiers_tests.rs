@@ -1,5 +1,5 @@
-//! Ports of `chat_classifiers_test.go`'s rule tests; the DB test
-//! (`TestChatClassifierLogsFiring`) is in `chat_tests.rs`.
+//! Tests of the classifier rules; the DB test of a firing being logged is in
+//! `chat_tests.rs`.
 
 use super::*;
 

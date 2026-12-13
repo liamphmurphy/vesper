@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/vault_plan.go`: validating a vault archive
+//! Validating a vault archive
 //! and planning what an import will do, plus link rewriting.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -185,7 +185,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Go `path.Dir`.
+/// The directory part of a slash-separated path.
 pub(crate) fn go_path_dir(p: &str) -> String {
     match p.rfind('/') {
         None => ".".to_owned(),
@@ -196,7 +196,7 @@ pub(crate) fn go_path_dir(p: &str) -> String {
     }
 }
 
-/// Go `path.Clean`.
+/// Cleans a slash-separated path (collapses `.`, `..` and repeated slashes).
 pub(crate) fn go_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_owned();

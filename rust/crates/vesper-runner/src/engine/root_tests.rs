@@ -8,7 +8,7 @@ fn is_escape(e: &io::Error) -> bool {
     e.to_string().contains(ESCAPES)
 }
 
-/// Go's `makefs`: lays out `entries` under `<tmp>/ROOT` and returns both.
+/// Lays out `entries` under `<tmp>/ROOT` and returns both.
 ///
 /// - "d/": directory d
 /// - "f": file f with contents f
@@ -35,7 +35,7 @@ fn makefs(entries: &[&str]) -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
-/// One case of Go's `rootTestCases` (its Unix expectations).
+/// One root test case (its Unix expectations).
 struct Case {
     name: &'static str,
     fs: &'static [&'static str],
@@ -284,7 +284,7 @@ fn run_cases(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Go's `errEndsTest`: `Some` when the case ends here (an expected error, or
+/// `Some` when the case ends here (an expected error, or
 /// a mismatch), `None` when the check should go on.
 fn ends<T>(res: &io::Result<T>, want_error: bool) -> Option<Result<(), String>> {
     match (res, want_error) {
@@ -400,7 +400,7 @@ fn go_cases_mkdir() {
 
 #[test]
 fn go_cases_mkdir_all() {
-    // Go skips this one too: mkdir_all creates the missing directory.
+    // This one is skipped too: mkdir_all creates the missing directory.
     run_cases(
         "mkdir_all",
         &["directory does not exist"],

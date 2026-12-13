@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/formula_lookup.go`.
-//!
 //! Helpers shared by the built-in functions: number collection, value
 //! comparison, criteria matching, IRR, and the lookup functions.
 

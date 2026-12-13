@@ -1,5 +1,4 @@
-//! Built-in Custom App starter templates, ported from
-//! `server/internal/customapps/starters.go`.
+//! Built-in Custom App starter templates.
 
 use std::collections::HashMap;
 

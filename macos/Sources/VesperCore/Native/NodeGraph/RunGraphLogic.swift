@@ -1,14 +1,14 @@
 import Foundation
 import VesperClient
 
-/// Pure Swift port of `web/lib/run-graph.ts` and `web/lib/run-graph-layout.ts`.
+/// Pure Swift run-graph model and layout.
 /// Builds a DAG of turns, human gates, errors, delegated runs, and outcome from `API.RunDetail`,
 /// lays it out into columns/branches, and exports both `NodeGraphDocument` and `ELKGraph`.
 public enum RunGraphLogic {
     public static let groupThreshold = 12
     public static let minGroup = 3
 
-    // Layout geometry matching `web/app/(app)/runs/[id]/run-graph-view.tsx`.
+    // Layout geometry.
     public static let columnStep: Double = 168
     public static let nodeWidth: Double = 148
     public static let nodeHeight: Double = 54

@@ -597,7 +597,7 @@ public enum DesignMetrics: Sendable {
         return metrics
     }
 
-    /// Width in design px of `text` in Inter at a weight and size (matches `web/lib/designs/measure.ts`).
+    /// Width in design px of `text` in Inter at a weight and size (matches the Rust measure in `rust/crates/vesper-design`).
     public static func measure(text: String, weight: Int, italic: Bool, size: Double) -> Double {
         dsMeasureText(text: text, weight: Int32(weight), italic: italic, size: size)
     }

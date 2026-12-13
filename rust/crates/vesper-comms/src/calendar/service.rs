@@ -1,5 +1,4 @@
 //! Calendar service type, shared constants, and domain input/output types.
-//! Ported from `server/internal/calendar/service.go`.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -31,7 +30,7 @@ pub struct Service {
     /// Seals CalDAV passwords; without a key, storing or reading one fails
     /// with `NoSecretsKey`.
     pub secrets: vesper_db::secrets::Service,
-    /// Client for CalDAV requests (Go `HTTPClient`); `None` builds a default
+    /// Client for CalDAV requests; `None` builds a default
     /// one per request. Redirects are always followed by the CalDAV client
     /// itself so credentials stay scoped to the CalDAV host.
     pub http_client: Option<reqwest::Client>,
@@ -116,7 +115,7 @@ pub struct Event {
 }
 
 impl Event {
-    /// Builds an event from its row; undecodable attendees read as none (Go `scanEvent`).
+    /// Builds an event from its row; undecodable attendees read as none.
     pub fn from_row(row: CalendarEvent) -> Self {
         let attendees = serde_json::from_value::<Vec<Attendee>>(row.attendees_json)
             .ok()

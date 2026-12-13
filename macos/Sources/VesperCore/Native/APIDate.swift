@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-/// The API's timestamps: RFC 3339, with or without fractional seconds (Go writes both).
+/// The API's timestamps: RFC 3339, with or without fractional seconds (the server writes both).
 /// Backed by the Rust core (`shell/nav/api_date.rs`).
 public enum APIDate {
     nonisolated(unsafe) private static let fractional: ISO8601DateFormatter = {
@@ -18,7 +18,7 @@ public enum APIDate {
 
     private static let lock = NSLock()
 
-    /// Nil for an empty or unparsable string. Go may write nanoseconds; ISO8601DateFormatter takes
+    /// Nil for an empty or unparsable string. The server may write nanoseconds; ISO8601DateFormatter takes
     /// at most milliseconds, so longer fractions are trimmed first.
     public static func parse(_ string: String?) -> Date? {
         guard let string, !string.isEmpty else { return nil }
@@ -27,7 +27,7 @@ public enum APIDate {
         return lock.withLock { fractional.date(from: trimmed) ?? whole.date(from: trimmed) }
     }
 
-    /// The exact shape Go writes, `2006-01-02T15:04:05[.fff…](Z|±07:00)`, parsed in Rust.
+    /// The exact shape the server writes, `2006-01-02T15:04:05[.fff…](Z|±07:00)`, parsed in Rust.
     static func parseRFC3339(_ string: String) -> Date? {
         shNavParseRfc3339(input: string).map { Date(timeIntervalSince1970: $0) }
     }

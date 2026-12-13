@@ -60,7 +60,7 @@ fn classify_into(info: &mut NetworkInfo, addrs: impl IntoIterator<Item = Ipv4Add
             list.push(s);
         }
     }
-    // Go sorts the dotted strings lexically (slices.Sort), not numerically.
+    // Sort the dotted strings lexically, not numerically.
     info.lan_addresses.sort();
     info.tailscale_addresses.sort();
 }
@@ -88,8 +88,7 @@ fn hostname() -> String {
         .into_owned()
 }
 
-/// IPv4 addresses of interfaces that are up and not loopback (Go:
-/// `net.Interfaces` + `FlagUp`/`FlagLoopback`).
+/// IPv4 addresses of interfaces that are up and not loopback.
 fn up_ipv4_addresses() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();

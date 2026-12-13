@@ -1,4 +1,4 @@
-//! Native Database Studio service, ported from `server/internal/dbstudio/service.go`.
+//! Native Database Studio service.
 //!
 //! Supports Vesper's built-in read-only Postgres (`vesper:local`, always
 //! authenticated as `vesper_ro`), auto-discovered Custom App SQLite databases
@@ -36,7 +36,7 @@ use crate::dbstudio::types::{
     SOURCE_CUSTOM_APP, SOURCE_SAVED, SaveQueryInput, SavedQuery, SchemaGraph, TableSchema,
 };
 
-/// Native Database Studio service (Go `dbstudio.Service`).
+/// Native Database Studio service.
 #[derive(Clone)]
 pub struct Service {
     pub pool: PgPool,

@@ -1,4 +1,4 @@
-//! Tests of `mockups.go` (the Go suite has none of its own; the artifacts
+//! Tests of `mockups.rs` (the artifacts
 //! package's tests cover the helpers reproduced here): the pin helpers, and
 //! creating and reviewing a chat's mockups against a database with a fake
 //! artifact store.

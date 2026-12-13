@@ -1,5 +1,4 @@
-//! Reference images attached to a chat. Port of
-//! `server/internal/runner/chat_references.go`.
+//! Reference images attached to a chat.
 //!
 //! Reference images (the persona's and the person's likeness, chosen in the
 //! Library) are delivered into a chat's workspace for the model that makes
@@ -30,7 +29,7 @@ pub const REFERENCE_DIR: &str = ".vesper-run/references/";
 /// The roles in the order they are delivered.
 pub const REFERENCE_ROLES: [&str; 2] = [REFERENCE_PERSONA, REFERENCE_PERSON];
 
-/// Names a reference file by its stored type (Go `referenceExts`).
+/// Names a reference file by its stored type.
 pub fn reference_ext(content_type: &str) -> &'static str {
     match content_type {
         "image/png" => ".png",
@@ -189,8 +188,7 @@ pub async fn load_chat_references_from(
     out
 }
 
-/// The chat's reference items by role (Go's `ChatSessionForRun` then
-/// `runs.ChatReferences`).
+/// The chat's reference items by role.
 async fn chat_reference_items(
     pool: &PgPool,
     run_id: Uuid,
@@ -204,9 +202,8 @@ async fn chat_reference_items(
 }
 
 impl Runner {
-    /// Reads a chat attachment's bytes, at most one more than an attachment
-    /// may hold (Go `readAttachment`, `prepare.go`). A missing object is
-    /// [`AppError::NotFound`].
+    /// Reads a chat attachment's bytes, at most one more than an attachment may hold. A missing
+    /// object is [`AppError::NotFound`].
     pub(crate) async fn read_attachment(&self, key: &str) -> Result<Vec<u8>, AppError> {
         let Some(store) = &self.attachments else {
             return Err(AppError::internal("runner: no attachment storage"));
@@ -234,8 +231,8 @@ impl Runner {
     /// What a chat turn gets of the reference images when its persona can
     /// make images: a Codex chat has them delivered, with a note naming the
     /// files; any other chat is told which references generate_image can
-    /// use. Failures only leave the references out (`None` is Go's nil
-    /// files and "" prompt).
+    /// use. Failures only leave the references out (`None` is no files
+    /// and an empty prompt).
     pub async fn chat_turn_references(
         &self,
         _ctx: &Ctx,

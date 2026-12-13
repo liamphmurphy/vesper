@@ -1,5 +1,4 @@
-//! Agent identities and their versioned definitions (docs/dev/plan.md §6.1),
-//! ported from `server/internal/agents/service.go`. The merge rules live in
+//! Agent identities and their versioned definitions. The merge rules live in
 //! [`vesper_harness::agentdef`].
 
 use std::collections::BTreeMap;
@@ -15,7 +14,7 @@ use super::assistant::KIND_ASSISTANT;
 use super::store::{self, Agent, AgentDefinitionVersion};
 use crate::personas::store as persona_store;
 
-/// The agent service (Go `agents.Service`).
+/// The agent service.
 #[derive(Debug, Clone)]
 pub struct Service {
     pub pool: PgPool,
@@ -117,7 +116,7 @@ pub async fn write_version(
             specialty: id.specialty.clone(),
             color_index: id.color_index,
             model: spec.model.clone(),
-            // Go's int32() conversion; normalize bounds max_concurrency.
+            // `as i32` conversion; normalize bounds max_concurrency.
             max_concurrency: spec.max_concurrency as i32,
             current_definition_version_id: Some(v.id),
         },
@@ -230,8 +229,7 @@ pub async fn current_spec(
     Ok((spec, Some(v)))
 }
 
-/// Resolves the agent's current definition. (Go's unused workspace and
-/// project key arguments are dropped.)
+/// Resolves the agent's current definition.
 pub async fn resolve(conn: &mut PgConnection, a: &Agent) -> Result<Resolved, AppError> {
     let (spec, _) = current_spec(conn, a).await?;
     Ok(agentdef::resolve(&spec, None))

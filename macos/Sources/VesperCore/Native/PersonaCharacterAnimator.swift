@@ -144,7 +144,7 @@ struct CharacterMotionSpec: Equatable, Sendable {
 }
 
 extension CharacterMotion {
-    /// The keyframes, durations and easing of `.persona-character` in `web/app/globals.css`
+    /// The keyframes, durations and easing of `.persona-character` web CSS
     /// (mirrored by `PersonaCharacterSanitizer.characterCSS`), as data. `nil` for `none`.
     var spec: CharacterMotionSpec? {
         scCharMotionSpec(motionRaw: rawValue).map(CharacterMotionSpec.init)

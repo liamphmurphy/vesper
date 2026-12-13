@@ -1,15 +1,14 @@
-//! Port of `server/internal/runs/scheduled.go`: scheduled tasks. A task runs
+//! Scheduled tasks. A task runs
 //! a prompt, a published workflow or a Custom App MCP tool on a recurring
 //! schedule; each run's outcome lands in the person's Inbox.
 //!
 //! Two domains that aren't ported join as stand-ins on
-//! [`Service`](super::Service): [`CustomAppMcp`] (Go `customapps.Service`) and
-//! [`WorkflowLauncher`](super::automations::WorkflowLauncher) (Go
-//! `StartWorkflow`). Without a Custom App implementation, Custom App tasks
-//! can't be created (no slug resolves) and a due one fails with "Custom app
+//! [`Service`](super::Service): [`CustomAppMcp`] and
+//! [`WorkflowLauncher`](super::automations::WorkflowLauncher). Without a Custom App implementation,
+//! Custom App tasks can't be created (no slug resolves) and a due one fails with "Custom app
 //! unavailable"; without a launcher, workflow runs fail to start.
 //!
-//! Go's request `context.Context` has no counterpart: the due-task loop takes
+//! The due-task loop takes
 //! a [`CancellationToken`] instead, and the Custom App tool call is bounded
 //! with a timeout.
 
@@ -58,8 +57,7 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// A Custom App with an MCP server (Go `customapps.MCPServerApp`, the fields
-/// scheduled tasks read).
+/// A Custom App with an MCP server (the fields scheduled tasks read).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct McpServerApp {
     pub id: Uuid,
@@ -70,14 +68,14 @@ pub struct McpServerApp {
     pub bundle_mcp_js: String,
 }
 
-/// The Custom App operations scheduled tasks call (Go `customapps.ValidSlug`,
-/// `Service.GetMCPServerByID` and `Service.CallMCPTool` with a
-/// non-interactive `MCPCallContext`). A stand-in until that domain is ported.
+/// The Custom App operations scheduled tasks call (slug validation, looking up
+/// an MCP server and calling an MCP tool non-interactively). A stand-in until
+/// that domain is ported.
 pub trait CustomAppMcp: Send + Sync {
-    /// Go `customapps.ValidSlug`: the trimmed slug, or an invalid error.
+    /// Validates a slug: the trimmed slug, or an invalid error.
     fn valid_slug(&self, slug: &str) -> Result<String, AppError>;
 
-    /// Go `GetMCPServerByID`; not found is [`AppError::not_found`].
+    /// Looks up an MCP server by ID; not found is [`AppError::not_found`].
     fn get_mcp_server_by_id(
         &self,
         ws: Uuid,
@@ -85,7 +83,7 @@ pub trait CustomAppMcp: Send + Sync {
         id: Uuid,
     ) -> BoxFuture<'_, Result<McpServerApp, AppError>>;
 
-    /// Go `CallMCPTool`, run non-interactively; returns the tool's result.
+    /// Calls an MCP tool non-interactively; returns the tool's result.
     fn call_mcp_tool<'a>(
         &'a self,
         app: &'a McpServerApp,
@@ -217,7 +215,7 @@ impl Service {
                     .map_err(db)?
                     .filter(|a| !a.bundle_mcp_js.trim().is_empty())
                     .ok_or_else(custom_app_slug_error)?;
-                // Go ignores an unmarshal error: no tools then.
+                // An unmarshal error is ignored: no tools then.
                 let tools: Vec<Value> =
                     serde_json::from_value(app.mcp_tools.clone()).unwrap_or_default();
                 let tool_name = input.custom_app_tool.trim().to_owned();
@@ -540,9 +538,8 @@ impl Service {
             .await?;
         let mut workflow_run = None;
         if t.kind == "workflow" {
-            // Go starts the workflow on its own pool connection while this
-            // transaction still holds the uncommitted chat (flagged in the
-            // port report).
+            // The workflow starts on its own pool connection while this
+            // transaction still holds the uncommitted chat.
             let launcher = self.launcher();
             let workflow_id = t
                 .workflow_id
@@ -686,7 +683,7 @@ impl Service {
         }
         if let Err(e) = self.launch_scheduled(t, run).await {
             tracing::warn!(task = %t.id, err = %e, "scheduled task didn't start");
-            // Go ignores a failure to record the failure.
+            // A failure to record the failure is ignored.
             let _ = qt::finish_scheduled_run(
                 &self.pool,
                 &FinishScheduledRunParams {
@@ -792,8 +789,7 @@ impl Service {
         }
     }
 
-    /// Records a Custom App run's outcome. Go ignores a failure to record it
-    /// (and uses a context that outlives the request).
+    /// Records a Custom App run's outcome. A failure to record it is ignored.
     async fn finish_custom_app_run(
         &self,
         id: Uuid,
@@ -1089,7 +1085,7 @@ impl Service {
 }
 
 /// Completes the chat's current run, if any is still live, and detaches it so
-/// the next message starts a fresh segment (Go `endChatSegment`; `chat.rs`
+/// the next message starts a fresh segment (`chat.rs`
 /// keeps its copy private). The caller holds the chat lock.
 async fn end_chat_segment(
     conn: &mut PgConnection,

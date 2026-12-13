@@ -1,5 +1,5 @@
 //! JSON encoding that matches Go's `encoding/json` byte for byte for the
-//! shapes this protocol uses, so frames written here equal the Go host's.
+//! shapes this protocol uses, so frames stay stable across both ends.
 //!
 //! Go differs from serde_json's defaults in two ways that matter:
 //! - `json.Marshal` escapes `<`, `>`, `&`, U+2028 and U+2029 inside strings.

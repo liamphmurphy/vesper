@@ -1,12 +1,12 @@
 //! Guest file operations behind the `write_files`, `stat`, `read_file`,
-//! `walk_dir` and `unlink_paths` RPCs (agent.go, fileops_unix.go).
+//! `walk_dir` and `unlink_paths` RPCs.
 //!
 //! The agent runs as root; turns run as uid 1000 and can write to the
 //! [`GUEST_WRITABLE_ROOTS`]. Operations on paths inside those trees never
 //! follow a symlink out of them: writes walk the path with `O_NOFOLLOW`
 //! ([`open_file_no_follow_under_root`]) and reads/unlinks resolve it with a
-//! port of Go's `os.Root` ([`root::Root`]). Errors are Go's error values so
-//! the host sees the text it saw from the Go agent.
+//! port of Go's `os.Root` ([`root::Root`]). Errors carry Go-style error text
+//! because the host matches on it.
 
 pub mod goerr;
 pub mod gopath;
@@ -28,7 +28,7 @@ use root::Root;
 /// redirect writes, chowns, reads or unlinks onto system files (e.g. /etc).
 pub const GUEST_WRITABLE_ROOTS: &[&str] = &["/workspace", "/home/node", "/tmp"];
 
-/// Go's `confinedRootFor`: the writable root containing `abs_path` and the
+/// The writable root containing `abs_path` and the
 /// path relative to it ("." for the root itself).
 pub fn confined_root_for(roots: &[String], abs_path: &str) -> Option<(String, String)> {
     let clean = gopath::clean(abs_path);
@@ -49,7 +49,7 @@ pub fn confined_root_for(roots: &[String], abs_path: &str) -> Option<(String, St
     None
 }
 
-/// Go's `syscallMode`: the permission bits plus Go's setuid/setgid/sticky
+/// The permission bits plus Go's setuid/setgid/sticky
 /// flags. Unix's own 0o7000 bits in a Go `FileMode` are not mode bits.
 #[allow(clippy::unnecessary_cast)] // mode_t is u16 on macOS.
 pub fn syscall_mode(mode: u32) -> libc::mode_t {
@@ -127,7 +127,7 @@ pub fn os_remove(path: &str) -> Result<(), OsError> {
     Err(OsError::path("remove", path, OsError::Errno(e)))
 }
 
-/// `os.RemoveAll` (removeall_at.go).
+/// `os.RemoveAll`: removes a path and everything under it.
 pub fn os_remove_all(path: &str) -> Result<(), OsError> {
     if path.is_empty() {
         return Ok(());
@@ -163,7 +163,7 @@ pub fn os_remove_all(path: &str) -> Result<(), OsError> {
     })
 }
 
-/// Go's os `splitPath` (path_unix.go).
+/// Splits a path into its parent directory and final element.
 fn split_path(path: &str) -> (String, String) {
     let mut path = path;
     let mut dirname = ".";
@@ -187,11 +187,11 @@ fn split_path(path: &str) -> (String, String) {
     (dirname.to_owned(), basename.to_owned())
 }
 
-/// Go's `openFileNoFollowUnderRoot` (fileops_unix.go): walks `rel` under
+/// Walks `rel` under
 /// `root_dir` one component at a time with `O_NOFOLLOW|O_DIRECTORY`,
 /// creating missing parents (chowning only directories it created), then
 /// opens the leaf with `O_NOFOLLOW`. Any symlink component fails with ELOOP.
-/// Returns the descriptor and Go's name for it.
+/// Returns the descriptor and the name Go reports for it.
 pub fn open_file_no_follow_under_root(
     root_dir: &str,
     rel: &str,
@@ -245,7 +245,7 @@ pub fn open_file_no_follow_under_root(
                 if let Ok(fd) = &opened
                     && (uid > 0 || gid > 0)
                 {
-                    // Best effort, as in Go: the write still lands.
+                    // Best effort: the write still lands.
                     let _ = sys::fchown(fd.as_raw_fd(), uid, gid);
                 }
                 opened
@@ -270,7 +270,7 @@ pub fn open_file_no_follow_under_root(
     Ok((fd, gopath::join(&[root_dir, rel])))
 }
 
-/// Go's `writeGuestFileConfined`.
+/// Writes one file confined to the writable roots.
 fn write_guest_file_confined(
     root_dir: &str,
     rel: &str,
@@ -298,7 +298,7 @@ fn write_guest_file_confined(
     sys::close(OwnedFd::from(f)).map_err(|e| OsError::path("close", name, OsError::Errno(e)))
 }
 
-/// Go's `mkdirAllChown`: creates the missing ancestors of `dir`, chowning
+/// Creates the missing ancestors of `dir`, chowning
 /// each one it creates.
 fn mkdir_all_chown(dir: &str, mode: libc::mode_t, uid: i64, gid: i64) -> Result<(), OsError> {
     let clean = gopath::clean(dir);
@@ -327,7 +327,7 @@ fn mkdir_all_chown(dir: &str, mode: libc::mode_t, uid: i64, gid: i64) -> Result<
     Ok(())
 }
 
-/// Go's `writeGuestFiles`.
+/// Writes every requested file.
 pub fn write_guest_files(roots: &[String], files: &[FileWrite]) -> Result<(), OsError> {
     for fw in files {
         if fw.path.is_empty() || !gopath::is_abs(&fw.path) {
@@ -353,7 +353,7 @@ pub fn write_guest_files(roots: &[String], files: &[FileWrite]) -> Result<(), Os
         let mut f = File::from(fd);
         f.write_all(&fw.data)
             .map_err(|e| OsError::path("write", fw.path.clone(), e.into()))?;
-        // Best effort outside the writable roots, as in Go.
+        // Best effort outside the writable roots.
         let _ = sys::fchmod(f.as_raw_fd(), syscall_mode(mode));
         if fw.uid > 0 || fw.gid > 0 {
             let _ = sys::fchown(f.as_raw_fd(), fw.uid, fw.gid);
@@ -364,7 +364,7 @@ pub fn write_guest_files(roots: &[String], files: &[FileWrite]) -> Result<(), Os
     Ok(())
 }
 
-/// Go's `statGuestFile`: any error reads as "does not exist".
+/// Any error reads as "does not exist".
 pub fn stat_guest_file(p: &str) -> StatResp {
     match std::fs::metadata(p) {
         Err(_) => StatResp::default(),
@@ -383,7 +383,7 @@ pub fn stat_guest_file(p: &str) -> StatResp {
 /// ~/.nix-profile is legitimately a symlink chain into /nix/store.
 const NIX_PROFILE_MANIFEST: &str = "/home/node/.nix-profile/manifest.json";
 
-/// Go's `openGuestFileForRead`. Returns the file and its name for later
+/// Opens a guest file for reading. Returns the file and its name for later
 /// read/seek errors.
 pub fn open_guest_file_for_read(roots: &[String], p: &str) -> Result<(File, String), OsError> {
     let clean = gopath::clean(p);
@@ -424,8 +424,8 @@ pub fn open_guest_file_for_read(roots: &[String], p: &str) -> Result<(File, Stri
     Ok((File::from(fd), clean))
 }
 
-/// Go's `walkGuestDir` (`filepath.WalkDir` with every error skipped).
-/// `Ok(None)` is Go's nil slice: the root does not exist.
+/// Walks a directory (`filepath.WalkDir` semantics with every error skipped).
+/// `Ok(None)` is a nil slice: the root does not exist.
 pub fn walk_guest_dir(root: &str, max_depth: i64) -> Result<Option<Vec<DirEntry>>, OsError> {
     match os_stat(root) {
         Ok(_) => {}
@@ -485,7 +485,7 @@ fn walk_dir(dir: &str, clean_root: &str, max_depth: i64, out: &mut Vec<DirEntry>
     }
 }
 
-/// Go's `unlinkGuestPaths`: removes every path, reporting the first error.
+/// Removes every path, reporting the first error.
 pub fn unlink_guest_paths(
     roots: &[String],
     paths: &[String],

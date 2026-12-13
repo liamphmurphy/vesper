@@ -1,5 +1,4 @@
-//! Pre-materialized per-app Nix profile management inside microVMs, ported
-//! from `server/internal/customapps/nix_profile.go`.
+//! Pre-materialized per-app Nix profile management inside microVMs.
 
 use std::collections::HashSet;
 use std::time::Duration;

@@ -4,7 +4,7 @@ import VesperClient
 import ActivityKit
 #endif
 
-/// Static per-run attributes mirrored by Go's `push.LiveActivityAttributes`.
+/// Static per-run attributes mirrored by the server's APNs payload (`rust/crates/vesper-realtime/src/push`).
 /// Timestamps are Unix epoch seconds so ActivityKit's default `JSONDecoder`
 /// never mismatches Apple's 2001 reference date.
 public typealias AgentRunLiveActivityAttributesPayload = CcCompLiveActivityAttributes
@@ -84,7 +84,7 @@ extension CcCompLiveActivityAttributes: Codable {
     }
 }
 
-/// Dynamic run progress state mirrored by Go's `push.LiveActivityContentState` and
+/// Dynamic run progress state mirrored by the server's APNs payload (`rust/crates/vesper-realtime/src/push`) and
 /// decoded directly by ActivityKit from APNs `content-state` JSON.
 public typealias AgentRunLiveActivityState = CcCompLiveActivityState
 

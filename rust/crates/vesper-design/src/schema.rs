@@ -1,5 +1,4 @@
 //! Designs schema models, canonical JSON encoding, rounding, hex normalization, and ID generation.
-//! Parity with `server/internal/design/schema.go` and `web/lib/designs/schema.ts`.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

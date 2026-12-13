@@ -1,4 +1,5 @@
-//! Ports of `server/internal/linkpreview/linkpreview_test.go`.
+//! Tests for link previews: the public-address guard, redirects and metadata
+//! extraction.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

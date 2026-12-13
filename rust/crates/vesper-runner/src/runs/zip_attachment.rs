@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/zip_attachment.go`: zip attachments. A person
+//! Zip attachments. A person
 //! can attach an archive to a chat message and the assistant reads the files
 //! inside. The server unpacks it (the assistant never runs unzip on untrusted
 //! bytes) under limits that keep a small upload from filling the workspace or
@@ -7,13 +7,12 @@
 //! `IsZipName` and `ChatAttachmentZipType` live in `attachments`, where
 //! `chat_upload_type` needs them; they are re-exported here.
 //!
-//! Go's `archive/zip` is the `zip` crate. Entry names, modes and declared
+//! Zip reading uses the `zip` crate. Entry names, modes and declared
 //! sizes come from the central directory without touching the data; the bytes
 //! are read through a hard cap whatever the header claims. One deliberate
 //! difference: the crate keys entries by raw name, so an archive that repeats
-//! a raw name can't be told apart entry by entry and is refused outright (Go
-//! keeps the first and reports the rest as "duplicate name"). Names that only
-//! collide once cleaned (`a/b` and `./a/b`) still skip as "duplicate name".
+//! a raw name can't be told apart entry by entry and is refused outright. Names that
+//! only collide once cleaned (`a/b` and `./a/b`) still skip as "duplicate name".
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek};
@@ -86,17 +85,17 @@ pub fn validate_zip<R: Read + Seek>(r: R) -> Result<(), AppError> {
     Err(AppError::invalid("file", "the zip has no files in it"))
 }
 
-/// Go's `FileInfo().IsDir()`: a trailing slash or a directory mode.
+/// Whether an entry is a directory: a trailing slash or a directory mode.
 fn entry_is_dir(name: &[u8], mode: Option<u32>) -> bool {
     name.ends_with(b"/") || mode.is_some_and(|m| m & S_IFMT == S_IFDIR)
 }
 
-/// Go's `Mode().IsRegular()`: no file type bits (or the regular-file bit).
+/// Whether an entry is a regular file: no file type bits (or the regular-file bit).
 fn entry_is_regular(mode: Option<u32>) -> bool {
     mode.is_none_or(|m| matches!(m & S_IFMT, 0 | S_IFREG))
 }
 
-/// Go's `strings.ToValidUTF8(s, "?")`: each run of invalid bytes becomes one `?`.
+/// Replaces invalid UTF-8: each run of invalid bytes becomes one `?`.
 fn to_valid_utf8(raw: &[u8]) -> String {
     let mut out = String::new();
     let mut after_invalid = false;

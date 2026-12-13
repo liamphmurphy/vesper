@@ -1,5 +1,5 @@
 //! Time-zone-aware recurring task schedules (daily, weekly, monthly, 5-field
-//! cron). Ported from `server/internal/runs/schedule.go`.
+//! cron).
 
 use std::collections::HashSet;
 
@@ -96,7 +96,7 @@ impl Schedule {
 fn clock_of(at: &str) -> Result<(u32, u32), AppError> {
     let t = NaiveTime::parse_from_str(at, "%H:%M")
         .map_err(|_| AppError::invalid("at_time", "use a 24-hour time like 08:30"))?;
-    // Ensure strict HH:MM format (5 bytes) like Go's time.Parse("15:04", at).
+    // Ensure strict HH:MM format (5 bytes).
     if at.len() != 5 {
         return Err(AppError::invalid(
             "at_time",
@@ -118,8 +118,8 @@ fn last_day_of_month(year: i32, month: u32) -> u32 {
         .unwrap_or(28)
 }
 
-/// Resolves a wall-clock date+time in `tz`, matching Go's `time.Date` behavior
-/// around DST gaps/overlaps (earliest for ambiguous, shifted forward on spring
+/// Resolves a wall-clock date+time in `tz`, handling
+/// DST gaps/overlaps (earliest for ambiguous, shifted forward on spring
 /// forward gaps).
 fn local_wall_time(tz: Tz, date: NaiveDate, hour: u32, minute: u32) -> DateTime<Tz> {
     let naive = date.and_hms_opt(hour, minute, 0).unwrap_or_default();
@@ -127,7 +127,7 @@ fn local_wall_time(tz: Tz, date: NaiveDate, hour: u32, minute: u32) -> DateTime<
         chrono::LocalResult::Single(dt) => dt,
         chrono::LocalResult::Ambiguous(first, _) => first,
         chrono::LocalResult::None => {
-            // Spring-forward gap: advance by 1 hour (matches Go's wall clock shift).
+            // Spring-forward gap: advance by 1 hour.
             let shifted = naive + Duration::hours(1);
             tz.from_local_datetime(&shifted)
                 .earliest()

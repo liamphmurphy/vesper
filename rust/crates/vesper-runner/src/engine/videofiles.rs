@@ -1,13 +1,11 @@
 //! Reading a chat video job's files out of a run's workspace.
 //!
-//! Ported from `server/internal/runner/videofiles.go`. A renderer reports
-//! through files in the job's directory; the runner reads them while the turn
-//! runs, so they are untrusted like the outbox: only regular files, never
-//! through a link, within fixed size limits. [`Fake`] reads them on the host
-//! through a [`Root`]; a start-only backend (the microVM) runs
-//! [`video_files_script`] and gets the changed files back as a tar stream.
+//! A renderer reports through files in the job's directory; the runner reads them while the turn
+//! runs, so they are untrusted like the outbox: only regular files, never through a link, within
+//! fixed size limits. [`Fake`] reads them on the host through a [`Root`]; a start-only backend (the
+//! microVM) runs [`video_files_script`] and gets the changed files back as a tar stream.
 //!
-//! Go reads that stream with `archive/tar`; there is no tar crate in this
+//! There is no tar crate in this
 //! workspace, so [`parse_video_files_tar`] reads the ustar, GNU long-name and
 //! pax `path` headers `tar -cf -` can emit and fails closed on anything else.
 

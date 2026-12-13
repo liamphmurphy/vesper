@@ -1,5 +1,4 @@
-//! Ports of Go's `warm_session_test.go`, `warm_session_open_test.go` and
-//! `warm_session_integration_test.go`.
+//! Tests for warm sessions: unit, opening and integration.
 
 use std::collections::HashMap;
 use std::io;
@@ -43,13 +42,13 @@ impl PersistentSession for StubSession {
     fn close(&mut self) -> BoxFuture<'_, Result<(), HarnessError>> {
         self.alive.store(false, Ordering::SeqCst);
         self.closed.store(true, Ordering::SeqCst);
-        // Closing stdin ends the process (Go's stubStdinCloser).
+        // Closing stdin ends the process.
         self.proc_done.cancel();
         Box::pin(async { Ok(()) })
     }
 }
 
-/// A process that exits once its session closes (Go `stubWarmProc`).
+/// A process that exits once its session closes.
 struct StubProc {
     done: CancellationToken,
 }
@@ -666,8 +665,8 @@ fn stopping_a_chat_stops_a_session_that_never_opens() {
     });
 }
 
-// A stderr line longer than Go's 4 MiB scanner buffer ends the tail, as
-// Go's scanner does, and the rest of the stream is drained.
+// A stderr line longer than the 4 MiB scanner buffer ends the tail,
+// and the rest of the stream is drained.
 #[tokio::test]
 async fn an_overlong_stderr_line_ends_the_tail() {
     let mut input = b"[early]\n".to_vec();

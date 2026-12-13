@@ -1,9 +1,8 @@
-//! Port of `server/internal/canvas/comments.go`: versions, comment threads,
+//! Versions, comment threads,
 //! their anchors across versions, and the context documents a turn is given.
 //!
-//! `html.UnescapeString` (used to build an element's label) is replaced by
-//! [`html_unescape`], which knows the common named entities and numeric
-//! references rather than the full HTML5 table.
+//! An element's label is built with [`html_unescape`], which knows the common
+//! named entities and numeric references rather than the full HTML5 table.
 
 use std::fmt::Write as _;
 
@@ -803,7 +802,7 @@ fn excerpt(body: &str, a: &Anchor) -> String {
     out.to_owned()
 }
 
-/// Go's `%q` for a string.
+/// Quotes a string with escapes.
 pub(crate) fn go_quote(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
@@ -831,7 +830,7 @@ pub(crate) fn go_quote(s: &str) -> String {
     o
 }
 
-/// Go's `%g` for the plain numbers used in context documents.
+/// Formats the plain numbers used in context documents (shortest form, no exponent).
 fn fmt_g(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e21 {
         format!("{}", v as i64)

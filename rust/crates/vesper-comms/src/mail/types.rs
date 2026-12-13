@@ -1,10 +1,8 @@
 //! Shared mail types, constants, and the IMAP / CardDAV client traits.
-//! Ported from `server/internal/mail/types.go`.
 //!
-//! Go returned plain `error`s (wrapped with `%w`); the port returns
-//! [`AppError`] everywhere: validation failures keep their `Invalid` /
-//! `Conflict` / `NotFound` shape and anything else is `AppError::Internal`
-//! carrying the same message text Go formatted.
+//! Errors are [`AppError`] everywhere: validation failures keep their
+//! `Invalid` / `Conflict` / `NotFound` shape and anything else is `AppError::Internal`
+//! carrying the formatted message text.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -16,7 +14,7 @@ use vesper_core::error::AppError;
 /// Result alias used across the mail module.
 pub type Result<T> = std::result::Result<T, AppError>;
 
-/// Builds an `AppError::Internal` from a message (Go `fmt.Errorf`).
+/// Builds an `AppError::Internal` from a message.
 pub fn internal(msg: impl Into<String>) -> AppError {
     AppError::internal(msg.into())
 }
@@ -72,7 +70,7 @@ pub struct MessageSummary {
     pub has_attachments: bool,
     pub raw_size: i64,
     pub snippet: String,
-    /// `None` is Go's zero `time.Time`.
+    /// `None` is the zero time.
     pub received_at: Option<DateTime<Utc>>,
 }
 
@@ -133,9 +131,9 @@ impl std::fmt::Debug for AccountCredentials {
     }
 }
 
-/// Abstracts IMAP operations so `Service` is testable without a live server
-/// (Go `mail.Client`). Methods take `&self`; implementations hold their
-/// connection behind interior mutability.
+/// Abstracts IMAP operations so `Service` is testable without a live server.
+/// Methods take `&self`; implementations hold their connection behind
+/// interior mutability.
 pub trait Client: Send + Sync {
     fn close(&self) -> BoxFuture<'_, ()>;
     fn test_connection(&self) -> BoxFuture<'_, Result<()>>;
@@ -167,8 +165,7 @@ pub trait Client: Send + Sync {
     ) -> BoxFuture<'a, Result<bool>>;
     fn fetch_message<'a>(&'a self, folder: &'a str, uid: u32) -> BoxFuture<'a, Result<Vec<u8>>>;
     fn append_draft<'a>(&'a self, folder: &'a str, raw: &'a [u8]) -> BoxFuture<'a, Result<u32>>;
-    /// Go's optional `SyncClient` type assertion: `Some` when the client can
-    /// also sync whole folders and set flags.
+    /// `Some` when the client can also sync whole folders and set flags.
     fn as_sync(&self) -> Option<&dyn SyncClient> {
         None
     }
@@ -190,7 +187,7 @@ pub trait SyncClient: Send + Sync {
     ) -> BoxFuture<'a, Result<()>>;
 }
 
-/// Opens authenticated IMAP connections (Go `Service.NewIMAP`).
+/// Opens authenticated IMAP connections.
 pub trait ImapDialer: Send + Sync {
     fn dial<'a>(&'a self, creds: &'a AccountCredentials) -> BoxFuture<'a, Result<Arc<dyn Client>>>;
 }

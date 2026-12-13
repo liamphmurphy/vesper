@@ -29,7 +29,7 @@ public struct KnowledgeEmbedDimensions: Sendable, Equatable, Hashable {
     }
 }
 
-/// Parsed target of a `[[link]]` or `![[embed]]` matching `web/lib/wikilinks.ts` and `web/lib/knowledge-editor.ts`.
+/// Parsed target of a `[[link]]` or `![[embed]]`.
 extension KnowledgeWikiTarget {
     var keTarget: KeWikiTarget {
         KeWikiTarget(

@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/chat_steer.go`: mid-turn steering of a
+//! Mid-turn steering of a
 //! running chat reply, optionally anchored to a diff file and line range.
 
 use std::fmt::Write as _;
@@ -41,7 +41,7 @@ pub struct SteerAnchor {
     pub hunk_context: String,
 }
 
-/// Go's `path.Clean`: the shortest equivalent slash-separated path.
+/// Cleans a path: the shortest equivalent slash-separated path.
 fn clean_path(p: &str) -> String {
     if p.is_empty() {
         return ".".to_owned();
@@ -334,8 +334,7 @@ impl Service {
     /// delivered, and records `chat_steered` lifecycle events so hooks and
     /// MCP tool responses provide identical provenance to native stdio
     /// steering. Returns the claims and their formatted text joined for one
-    /// delivery. (Go also returned the partial claims alongside an error;
-    /// here an error carries none.)
+    /// delivery. (An error carries no partial claims.)
     pub async fn claim_pending_chat_steers(
         &self,
         run_id: Uuid,

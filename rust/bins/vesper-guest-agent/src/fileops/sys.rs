@@ -1,6 +1,5 @@
 //! Thin `*at` syscall wrappers. Errors are the raw errno so callers can build
-//! Go's error values from them; every call retries on EINTR as Go's
-//! `ignoringEINTR` does.
+//! Go-style error values from them; every call retries on EINTR.
 
 use std::ffi::{CString, OsString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};

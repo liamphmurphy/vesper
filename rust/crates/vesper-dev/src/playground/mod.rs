@@ -1,5 +1,3 @@
-//! Port of `server/internal/playground`.
-//!
 //! Playground specs, validation, longest-prefix routing, Preview iframe probe
 //! injection, and the reverse-proxy/OpenAPI/logs gateway.
 

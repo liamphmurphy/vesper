@@ -1,6 +1,6 @@
 //! Tool-policy evaluation (scope classification, image outbox rules, WebFetch
 //! allowlisting, write target extraction, and Postgres-backed live approval
-//! checks). Ported from `server/internal/runs/{toolpolicy,webfetch}.go`.
+//! checks).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -381,8 +381,7 @@ pub fn search_result_links(query: &str, output: &str) -> Vec<String> {
     out
 }
 
-/// Canonicalizes a JSON value (sorted object keys, compact encoding) to match
-/// Go's `json.Marshal` key-sorted comparison for exact approval matching.
+/// Canonicalizes a JSON value (sorted object keys, compact encoding) for exact approval matching.
 pub fn canonical_json_bytes(val: &Value) -> Vec<u8> {
     fn sort_value(v: &Value) -> Value {
         match v {

@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/adrs.go`: the ADR index. ADR documents and
+//! ADR index. ADR documents and
 //! wiki pages titled "ADR …" with the state parsed from their Status line.
 
 use std::sync::LazyLock;

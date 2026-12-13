@@ -1,4 +1,4 @@
-//! Port of `server/internal/mail`.
+//! Mail: IMAP sync, SMTP sending, CardDAV contacts, Mail Butler triage and the radar.
 
 pub mod address;
 pub mod carddav;

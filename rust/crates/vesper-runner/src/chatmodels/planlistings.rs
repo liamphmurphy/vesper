@@ -1,5 +1,4 @@
-//! Listing a plan login's models through a runner, ported from
-//! `server/internal/chatmodels/planlistings.go`.
+//! Listing a plan login's models through a runner.
 //!
 //! The API queues a request in `harness_model_listings`; a runner answers by
 //! running the harness CLI in a throwaway container. Results are cached per
@@ -19,7 +18,7 @@ use super::catalog::{PlanModelsFn, PlanQuery};
 use super::store::{self, HarnessModelListing};
 use super::{DiscoverError, LISTING_UNAVAILABLE_MESSAGE, Model, key_secret};
 
-/// Lists plan-login models through a runner (Go `QueuedListings`). Zero
+/// Lists plan-login models through a runner. Zero
 /// durations take the defaults: wait 20s, TTL 6h, poll 250ms, failure
 /// backoff 1m.
 #[derive(Clone, Debug)]
@@ -52,7 +51,7 @@ fn elapsed(t: DateTime<Utc>) -> chrono::Duration {
     Utc::now().signed_duration_since(t)
 }
 
-/// Whether at least `d` has passed since `t` (Go: `!(now().Sub(t) < d)`).
+/// Whether at least `d` has passed since `t`.
 fn older_than(t: DateTime<Utc>, d: Duration) -> bool {
     elapsed(t) >= to_chrono(d)
 }

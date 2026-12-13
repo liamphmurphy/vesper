@@ -1,4 +1,4 @@
-//! Port of `server/internal/chatmodels`: the catalog of harnesses and models
+//! The catalog of harnesses and models
 //! a chat can use, how each harness's models are discovered (provider API,
 //! the harness CLI, or a runner for plan logins), validation of a chat's
 //! harness/model/effort selection, automatic effort and model routing, and
@@ -50,9 +50,9 @@ pub const SECRET_CLAUDE_AUTH: &str = "harness:anthropic";
 /// Secret name for Codex OAuth/API credentials.
 pub const SECRET_CODEX_AUTH: &str = "harness:openai";
 
-/// The API-key secret each harness authenticates with headless (Go
-/// `KeySecret`); the runner injects the same secrets. Antigravity's is a
-/// native login bundle from `agy acp --login`. Empty for other harnesses.
+/// The API-key secret each harness authenticates with headless; the runner injects the same
+/// secrets. Antigravity's is a native login bundle from `agy acp --login`. Empty for other
+/// harnesses.
 pub fn key_secret(harness: &str) -> &'static str {
     match harness {
         HARNESS_CLAUDE_CODE => SECRET_CLAUDE_AUTH,
@@ -62,7 +62,7 @@ pub fn key_secret(harness: &str) -> &'static str {
     }
 }
 
-/// A harness's display name (Go `labels`).
+/// A harness's display name.
 pub(crate) fn label(harness: &str) -> &'static str {
     match harness {
         HARNESS_CLAUDE_CODE => "Claude Code",
@@ -102,7 +102,7 @@ pub(crate) fn known_efforts<S: AsRef<str>>(levels: &[S]) -> Vec<String> {
 /// A model a harness offers.
 ///
 /// Its JSON (the `harness_model_listings.models` column, written by the
-/// runner) uses Go's untagged field names; Go reads keys case-insensitively,
+/// runner) uses untagged field names; keys are read case-insensitively,
 /// so the lower-case spellings are accepted too.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
@@ -170,7 +170,7 @@ pub(crate) const LISTING_UNAVAILABLE_MESSAGE: &str =
 /// fixed, public-safe text, never provider or CLI output.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DiscoverError {
-    /// No runner has listed a plan login's models yet (Go `ErrStillChecking`).
+    /// No runner has listed a plan login's models yet.
     #[error("{}", STILL_CHECKING_MESSAGE)]
     StillChecking,
     #[error("{0}")]

@@ -74,7 +74,7 @@ impl ActivityTracker {
     }
 
     /// Whether the heartbeat interval has passed (always true before the
-    /// first emit, like Go's zero time).
+    /// first emit).
     fn heartbeat_due(&self, now: Instant) -> bool {
         self.since_last_emit(now)
             .is_none_or(|d| d >= ACTIVITY_HEARTBEAT_EVERY)

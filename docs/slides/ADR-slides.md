@@ -71,9 +71,9 @@ AssetRef  { mime: "image/png"|"image/jpeg", w, h, alt }   // pixel size; the byt
 - every `asset` present in `assets`, and every `assets` key owned by this deck;
 - caps: 200 slides, 100 elements per slide, 5 000 characters per text element, 512 KB body (the existing canvas cap).
 
-The web app mirrors the types in `web/lib/slides/schema.ts`, so the editor never sends something the server would refuse.
+The native app mirrors the types in `rust/crates/client/vesper-client-scenes/src/slides/schema.rs`, so the editor never sends something the server would refuse.
 
-**Schema versioning.** `schema` is an integer. Upgrades are pure functions `vN → vN+1` in Go, applied when a deck is read and persisted on its next save. Readers refuse a `schema` newer than they know, so old clients don't silently drop fields.
+**Schema versioning.** `schema` is an integer. Upgrades are pure functions `vN → vN+1` in Rust, applied when a deck is read and persisted on its next save. Readers refuse a `schema` newer than they know, so old clients don't silently drop fields.
 
 ### 3.2 Stable IDs
 
@@ -183,11 +183,11 @@ The web app mirrors the types in `web/lib/slides/schema.ts`, so the editor never
 
 ### 3.8 Shared rendering and export
 
-- **One module renders everything.** `web/lib/slides/` holds the schema types, normalize, `layoutSlide` (the deck becomes a display list of rects, ellipses, lines, clipped images and positioned text pieces), and the renderers:
+- **One module renders everything.** `rust/crates/client/vesper-client-scenes/src/slides/` holds the schema types, normalize, `layoutSlide` (the deck becomes a display list of rects, ellipses, lines, clipped images and positioned text pieces), and the renderers:
   - `<SlideSvg>` (React): editor canvas, thumbnails, review, presentation;
   - `toPdf(deck)`: jsPDF, lazy-loaded;
   - `toPptx(deck)`: pptxgenjs, lazy-loaded. It maps elements to native objects and reuses the layout constants, not the display list.
-- All export runs in the browser, like DOCX today. The Go server doesn't need a renderer, a headless browser or fonts.
+- All export runs in the browser, like DOCX today. The server doesn't need a renderer, a headless browser or fonts.
 - **Fonts:** the Liberation TTFs ship in `web/public/fonts/slides/` (same origin), are loaded with `FontFace` before layout, and are embedded (subset) in the PDF.
 - **Presentation:** `/apps/slides/{id}/present`.
   - It uses the Fullscreen API, and degrades to a full-window view when fullscreen is refused.
@@ -210,7 +210,7 @@ The web app mirrors the types in `web/lib/slides/schema.ts`, so the editor never
 |---|---|---|---|---|---|
 | Browser print of a print page (what Docs does) | none | browser | browser | **The print dialog, not a file.** Page size and margins depend on the browser; Safari and Firefox handle `@page` size differently. | Rejected: no direct download, and page size isn't reliable |
 | Server-side headless Chromium (`page.pdf`) | Chromium (BSD/various) | A ~300 MB browser in the API image, plus sandboxing, memory and concurrency limits | system or bundled | Direct download | Rejected: heavy runtime and ops burden, for output we can produce client-side |
-| Server-side Go PDF (gofpdf: archived; others: AGPL or commercial) | — | Go | Embedding is possible | Direct download | Rejected: a second layout engine in Go would drift from the editor; licences are awkward |
+| Server-side PDF in Go (gofpdf: archived; others: AGPL or commercial) | — | Go | Embedding is possible | Direct download | Rejected: a second layout engine in Go would drift from the editor; licences are awkward |
 | **Client-side jsPDF from the shared display list** | jsPDF 4.2.1 (MIT); no other runtime dep | Browser, lazy-loaded (~110 KB gzip) | Liberation TTFs embedded as subsets | **Blob → `<a download="Title.pdf">`: a direct download, no dialog** | **Chosen** |
 | svg2pdf.js on top of jsPDF (MIT) | +1 dependency | browser | as above | as above | Not needed. The display list drives jsPDF directly, which the PoC shows is simpler and exact. |
 
@@ -229,7 +229,7 @@ The menu item says "Downloads a PDF", not "Opens the print dialog". The button s
 |---|---|---|---|
 | **pptxgenjs, client-side** | MIT, 4.0.1, no runtime deps | Native `p:sp` text boxes with runs, `prstGeom` shapes, `p:pic` with `a:srcRect` crop, notes slides | **Chosen.** Same pattern as the `docx` export. |
 | Hand-written OOXML | — | full control | Rejected for v1: pptxgenjs already writes valid OOXML for everything in the matrix |
-| python-pptx or Go OOXML on the server | MIT / various | full | Rejected: adds a server-side renderer and duplicates layout knowledge |
+| python-pptx or a server-side OOXML library on the server | MIT / various | full | Rejected: adds a server-side renderer and duplicates layout knowledge |
 | Rasterise each slide to an image | — | **none** | **Forbidden as the default** (ticket requirement). Not used even as a fallback for supported features. |
 
 **Mapping:**
@@ -418,7 +418,7 @@ v1 rows come from the first Slides epic; rows marked ² came with the second ("s
   - The server stays renderer-free, and Docs' persistence, chat and review semantics carry over.
   - Stable IDs give per-element merge, review and undo.
 - **Costs:**
-  - We own a schema with validation (Go) and types (TS) that must stay in sync. A shared JSON fixture and round-trip tests in both languages guard this.
+  - We own a schema with validation (Rust) and types (Swift) that must stay in sync. A shared JSON fixture and round-trip tests in both languages guard this.
   - Three client additions: jsPDF (~110 KB gzip), pptxgenjs (~160 KB gzip) and the Liberation fonts (12 TTFs, ~1.6 MB, cached). All are lazy-loaded except the fonts the editor needs.
   - A migration that a person must apply.
 - **Risks to watch:**
@@ -437,12 +437,12 @@ Liam approved this ADR and the mockups, then asked for the implementation in the
     - the `deck_assets` table, keyed `(canvas_id, asset id)`, so a duplicate copies rows without rewriting the deck JSON.
   - `rust/crates/vesper-knowledge/src/deck` validates and normalises decks and applies persona ops.
   - `rust/crates/vesper-knowledge/src/slides` holds the space, create, duplicate, rename and image checks.
-  - `httpapi/slides.go` serves `GET/POST /slides`, `PATCH/DELETE /slides/{id}`, `POST /slides/{id}/duplicate` and `POST/GET /slides/{id}/assets[/{assetId}]`.
+  - The slides routes in `rust/crates/vesper-http` serve `GET/POST /slides`, `PATCH/DELETE /slides/{id}`, `POST /slides/{id}/duplicate` and `POST/GET /slides/{id}/assets[/{assetId}]`.
   - Review reuses `POST /docs/{id}/reviewed`, which works for any canvas, so the neutral alias in §6 wasn't needed.
   - Comments on a deck are refused with a clear error, as deferred.
   - Agents can't `canvas_create` a deck; decks start in the Slides app.
 - **Web.**
-  - `web/lib/slides`: the schema, shared layout, fonts, SVG renderer, review and merge, and PDF/PPTX export.
+  - `rust/crates/client/vesper-client-scenes/src/slides`: the schema, shared layout, fonts, SVG renderer, review and merge, and PDF/PPTX export.
   - Screens: deck list at `/apps/slides`, editor at `/apps/slides/{id}`, presentation at `/present/slides/{id}`. The presentation sits outside the app shell, like the print pages.
 - **Fonts.** The bundle is the upstream Liberation 2.1.5 TTFs (OFL) under `web/public/fonts/slides`, 4.2 MB for 12 faces. Each face loads only when it's used.
 - **SVG rendering.** Every slide is drawn with `text-rendering: geometricPrecision`. Hinted SVG text draws up to 2.5% narrower than the canvas measures at small scales, which opened gaps between words and made thumbnails overlap. Unhinted, the editor, thumbnails, presentation and PDF agree to within about 0.5%.

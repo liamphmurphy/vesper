@@ -1,16 +1,14 @@
-//! Fans out commit notifications to `/events` subscribers (port of
-//! `server/internal/realtime/hub.go`). Clients always refetch on connect:
-//! NOTIFY is deliberately an invalidation hint, not a durable log.
+//! Fans out commit notifications to `/events` subscribers. Clients always
+//! refetch on connect: NOTIFY is deliberately an invalidation hint, not a durable log.
 //!
 //! Persisted changes reach the hub through Postgres: row triggers run
 //! `pg_notify('vesper_changes', json)` and [`Hub::run`] LISTENs on that
 //! channel, forwarding each payload verbatim. [`Hub::publish`] and
-//! [`Hub::publish_ephemeral`] fan out in-process only (no NOTIFY), exactly as
-//! Go's `Publish`/`PublishEphemeral` do.
+//! [`Hub::publish_ephemeral`] fan out in-process only (no NOTIFY).
 //!
 //! HTTP lives in `vesper-http`: [`Hub::subscribe`] returns a stream of
-//! already-framed SSE chunks matching Go's `ServeHTTP` byte for byte, and
-//! [`SSE_HEADERS`] / [`SHUTTING_DOWN_BODY`] carry the response metadata. Go's
+//! already-framed SSE chunks, and
+//! [`SSE_HEADERS`] / [`SHUTTING_DOWN_BODY`] carry the response metadata. The
 //! per-write 10s deadline ([`SSE_WRITE_TIMEOUT`]) is the HTTP layer's job.
 
 use std::collections::HashMap;
@@ -35,12 +33,12 @@ pub const CLIENT_BUFFER_SIZE: usize = 256;
 pub const EPHEMERAL_BUFFER_CEILING: usize = CLIENT_BUFFER_SIZE * 3 / 4;
 /// Interval between `: heartbeat` comments on an idle stream.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(45);
-/// Go sets this write deadline before every SSE write.
+/// The write deadline set before every SSE write.
 pub const SSE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Delay between listener reconnect attempts.
 pub const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
-/// Response headers Go's `ServeHTTP` sets on an event stream.
+/// Response headers set on an event stream.
 pub const SSE_HEADERS: [(&str, &str); 3] = [
     ("Content-Type", "text/event-stream"),
     ("Cache-Control", "no-cache, no-transform"),
@@ -55,7 +53,7 @@ pub use vesper_proto::events::RESET_FRAME as INITIAL_FRAME;
 /// The payload published on (re)connect so clients refetch everything.
 pub use vesper_proto::events::{HEARTBEAT_FRAME, RESET_PAYLOAD};
 
-/// Frames one payload as an SSE `data:` event, as Go's `ServeHTTP` writes it.
+/// Frames one payload as an SSE `data:` event.
 pub fn frame_sse(payload: &str) -> String {
     format!("data: {payload}\n\n")
 }
@@ -119,7 +117,7 @@ impl Hub {
 
     /// Marshals a durable hint payload and fans it out to every subscriber,
     /// disconnecting slow subscribers so they reconnect and refetch cleanly.
-    /// A payload that fails to serialize is dropped, as in Go.
+    /// A payload that fails to serialize is dropped.
     pub fn publish<T: Serialize + ?Sized>(&self, payload: &T) {
         if let Ok(message) = crate::to_go_json(payload) {
             self.publish_raw(message);
@@ -340,7 +338,7 @@ mod tests {
 
     #[test]
     fn run_event_push_passes_payload_through() {
-        // Go's json.Marshal HTML-escapes inside RawMessage too (verified with go1.x).
+        // HTML-sensitive characters are escaped inside the raw payload too.
         let ev = RunEventPush {
             r#type: vesper_proto::events::RUN_EVENT_TYPE.into(),
             ids: vec!["r".into()],

@@ -1,10 +1,8 @@
-//! An avatar made from an image the server already holds, ported from
-//! `server/internal/personas/avatar_from_image.go`.
+//! An avatar made from an image the server already holds.
 //!
-//! Go scales with `x/image/draw`'s Catmull-Rom kernel; this uses the `image`
-//! crate's Catmull-Rom filter, so the crop, output size, white background,
-//! format (baseline JPEG, quality 90) and limits match but the pixels may
-//! differ slightly.
+//! Scaling uses the `image` crate's Catmull-Rom filter. The crop, output
+//! size, white background, format (baseline JPEG, quality 90) and limits are
+//! fixed, but the pixels depend on that filter.
 
 use std::io::Cursor;
 
@@ -62,7 +60,7 @@ pub fn avatar_from_image(src: &[u8]) -> Result<(Vec<u8>, &'static str), AvatarCh
     let side = edge.min(AVATAR_SIDE);
     let crop = img.crop_imm(x0, y0, edge, edge).to_rgba8();
     let scaled = image::imageops::resize(&crop, side, side, FilterType::CatmullRom);
-    // Composite over white (Go draws white, then scales with draw.Over).
+    // Composite over white (draw white, then scale over it).
     let on_white = RgbImage::from_fn(side, side, |x, y| {
         let p = scaled.get_pixel(x, y).0;
         let a = u32::from(p[3]);

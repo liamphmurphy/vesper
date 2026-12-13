@@ -1,8 +1,7 @@
-//! Ported from `harness/local_test.go`, `localmodel/client_test.go` and
-//! `localmodel/mcp_bridge_test.go`, plus parity against
-//! `testdata/local_golden_*.json`: what Go's `RunCLI` sent to a scripted
-//! model and MCP stub (the same script `golden_stub` serves here), what it
-//! printed, and what its parser made of that output.
+//! Local harness, client and MCP bridge tests, plus golden checks against
+//! `testdata/local_golden_*.json`: what `RunCLI` sent to a scripted model and
+//! MCP stub (the same script `golden_stub` serves here), what it printed, and
+//! what its parser made of that output.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,7 +24,7 @@ use crate::core::EventType;
 struct Recorded {
     method: String,
     path: String,
-    /// The headers Go's golden test records, under their canonical names.
+    /// The headers the golden test records, under their canonical names.
     headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
@@ -177,7 +176,7 @@ fn stdout_events(out: &[u8]) -> Vec<StreamEvent> {
         .collect()
 }
 
-// ---- harness/local_test.go ---------------------------------------------
+// ---- harness ------------------------------------------------------------
 
 #[test]
 fn invocation() {
@@ -340,7 +339,7 @@ fn parser() {
     assert_eq!(res.error, "connection refused");
 }
 
-// ---- localmodel/client_test.go -----------------------------------------
+// ---- client -------------------------------------------------------------
 
 #[test]
 fn validate_local_base_url_cases() {
@@ -651,7 +650,7 @@ fn loopback_url_and_effective_api_key() {
     }
 }
 
-// ---- localmodel/mcp_bridge_test.go -------------------------------------
+// ---- MCP bridge ---------------------------------------------------------
 
 #[tokio::test]
 async fn run_cli_end_to_end() {
@@ -728,9 +727,9 @@ fn read_only_tools() {
     }
 }
 
-// ---- parity with Go's RunCLI and parser --------------------------------
+// ---- golden checks of RunCLI and the parser -----------------------------
 
-/// The model and MCP stubs of Go's golden test, reply for reply.
+/// The model and MCP stubs of the golden test, reply for reply.
 async fn golden_stub(
     legacy: bool,
 ) -> (
@@ -789,7 +788,7 @@ async fn golden_stub(
     (mcp, llm)
 }
 
-/// JSON with every number as f64, so Go's `0` and Rust's `0.0` compare
+/// JSON with every number as f64, so the golden `0` and Rust's `0.0` compare
 /// equal.
 fn norm(v: &Value) -> Value {
     match v {
@@ -800,7 +799,7 @@ fn norm(v: &Value) -> Value {
     }
 }
 
-/// Requests as the golden file records them. go-sdk's standalone GET
+/// Requests as the golden file records them. The standalone GET
 /// stream is left out: this client doesn't open one (see `mcp.rs`).
 fn requests(recorded: &[Recorded]) -> Vec<Value> {
     recorded
@@ -808,7 +807,7 @@ fn requests(recorded: &[Recorded]) -> Vec<Value> {
         .filter(|r| r.method != "GET")
         .map(|r| {
             let mut headers = r.headers.clone();
-            // reqwest adds `Accept: */*` to a request without one; Go's
+            // reqwest adds `Accept: */*` to a request without one; the golden
             // body-less DELETE carries none. Servers ignore it either way.
             if r.method == "DELETE" && headers.get("Accept").map(String::as_str) == Some("*/*") {
                 headers.remove("Accept");
@@ -878,7 +877,7 @@ async fn check_golden(legacy: bool, golden: &str) {
         .collect();
     assert_eq!(lines, want_lines, "stdout");
 
-    // The parser over the same stream, bracketed as the Go golden does.
+    // The parser over the same stream, bracketed as the golden does.
     let mut p = LocalHarness::default().new_parser("fallback-model");
     let mut events = Vec::new();
     let stdout = String::from_utf8_lossy(&out).into_owned();

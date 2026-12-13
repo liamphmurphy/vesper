@@ -121,7 +121,7 @@ public enum RunFilesLogic {
         }
     }
 
-    // MARK: - Language Detection (`web/lib/code-diff.ts`)
+    // MARK: - Language Detection
 
     /// Shiki language id for a file path, or nil when plain text.
     public static func language(forPath path: String) -> String? {

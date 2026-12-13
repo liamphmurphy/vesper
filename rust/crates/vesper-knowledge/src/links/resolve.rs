@@ -1,4 +1,4 @@
-//! Port of `server/internal/links/resolve.go`.
+//! Resolving parsed links to artifacts, sections and agents.
 
 use std::sync::LazyLock;
 
@@ -65,7 +65,7 @@ pub fn note_href(path: &str) -> String {
     format!("/wiki/{}", segs.join("/"))
 }
 
-/// Go's `url.PathEscape`: everything but unreserved characters and
+/// Path-segment escaping: everything but unreserved characters and
 /// `$&+=:@` is escaped.
 const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'-')
@@ -166,7 +166,7 @@ pub async fn resolve(
         return Ok(agent.map_or(ghost, |a| agent_target(&a)));
     }
     if let Some(m) = ADR_ID.captures(target) {
-        // Go's Atoi saturates on overflow, then the int32 conversion wraps.
+        // Saturate on overflow, then wrap into an i32.
         let n = m[1].parse::<i64>().unwrap_or(i64::MAX) as i32;
         let sql = format!(
             "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_visible(audience, owner_user_id, $3::uuid) \

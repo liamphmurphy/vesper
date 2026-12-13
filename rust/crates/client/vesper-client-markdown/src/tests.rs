@@ -1,5 +1,5 @@
 //! The parser against the web's: every fixture in protocol/markdown must parse to the remark tree
-//! web/scripts/markdown-fixtures.mjs wrote into protocol/markdown/expected (its `ast`).
+//! recorded in protocol/markdown/expected (its `ast`).
 
 use std::path::PathBuf;
 

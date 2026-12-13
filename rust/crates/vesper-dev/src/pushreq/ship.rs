@@ -1,5 +1,4 @@
-//! Push request shipping and database recording, ported from
-//! `server/internal/pushreq/ship.go`.
+//! Push request shipping and database recording.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;

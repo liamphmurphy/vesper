@@ -1,6 +1,6 @@
 //! Hands workspace secrets to the parts of Vesper that authenticate a
-//! harness, as Go's `vesper app`, `serve` and `runner` hand `secrets.Service`
-//! to `runs.Service`, the runner, and the microVM backend's login savers.
+//! harness: the secrets service goes to the runs service, the runner, and the
+//! microVM backend's login savers.
 //!
 //! Without them the chat catalog lists models with each harness CLI on the
 //! host (so Claude vanishes from the picker when the host has no `claude`),
@@ -32,7 +32,7 @@ pub(crate) struct WorkspaceSecrets(SecretsService);
 
 impl WorkspaceSecrets {
     /// Without a `secret_box` every reveal fails as "no secrets key", which
-    /// the catalog reports and the runner skips, as Go does.
+    /// the catalog reports and the runner skips.
     pub(crate) fn new(pool: PgPool, secret_box: Option<Arc<SecretBox>>) -> Arc<Self> {
         Arc::new(Self(SecretsService::new(pool, secret_box)))
     }
@@ -64,7 +64,7 @@ impl SecretStorer for WorkspaceSecrets {
 }
 
 /// Gives the API's runs service (chat model catalog and selection) the
-/// workspace secrets. `isolated` (Go `config.IsolatesBackend`): runs happen
+/// workspace secrets. `isolated`: runs happen
 /// in microVMs, so a harness needs its stored key and a plan login's models
 /// are listed by a runner rather than a CLI on this host.
 pub(crate) fn configure_runs(
@@ -80,13 +80,13 @@ pub(crate) fn configure_runs(
 }
 
 /// Gives a runner the secrets it injects into runs and the store a sign-in
-/// saves its login to (Go `Runner.Secrets` and `Runner.StoreSecret`).
+/// saves its login to.
 pub(crate) fn configure_runner(runner: &mut Runner, secrets: &Arc<WorkspaceSecrets>) {
     runner.secrets = Some(Arc::clone(secrets) as Arc<dyn SecretReader>);
     runner.store_secret = Some(Arc::clone(secrets) as Arc<dyn SecretStorer>);
 }
 
-/// Saves logins a VM refreshed back to the workspace (Go `buildAuthSavers`).
+/// Saves logins a VM refreshed back to the workspace.
 /// A refresh token is single-use, so an unsaved rotation signs the harness
 /// out on the next run.
 pub(crate) fn configure_auth_savers(cfg: &mut MicroVmConfig, secrets: &Arc<WorkspaceSecrets>) {

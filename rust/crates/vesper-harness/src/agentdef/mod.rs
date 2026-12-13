@@ -1,9 +1,7 @@
-//! What an agent is, independent of any harness (docs/dev/plan.md §6.1): the
-//! versioned definition, per-project overrides, the merge that resolves them,
-//! and how strongly each scope can be enforced (§6.3). Ported from
-//! `server/internal/agentdef`; every JSON field name and `omitempty` rule
-//! matches the Go struct tags because definitions and resolved specs are
-//! stored as jsonb that both servers read.
+//! What an agent is, independent of any harness: the versioned definition,
+//! per-project overrides, the merge that resolves them, and how strongly each
+//! scope can be enforced. Every JSON field name and `omitempty` rule is kept
+//! stable because definitions and resolved specs are stored as jsonb.
 
 mod enforce;
 mod resolve;
@@ -26,7 +24,7 @@ use crate::gocompat::{
 
 /// A scope's permission. Modes are ordered: a project may only move a scope
 /// rightwards (tighten), never leftwards. Unknown strings survive decoding as
-/// `Invalid` so `normalize` can reject them with Go's message instead of a
+/// `Invalid` so `normalize` can reject them with a clear message instead of a
 /// serde error.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -157,7 +155,7 @@ pub const IMAGE_HARNESSES: [&str; 2] = [HARNESS_CODEX, HARNESS_ANTIGRAVITY];
 /// An optional runaway guard (no spend caps in v1). Zero = unset.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
-    /// A Go duration, e.g. "2h".
+    /// A duration string, e.g. "2h".
     #[serde(
         default,
         skip_serializing_if = "String::is_empty",
@@ -270,10 +268,10 @@ pub const MAX_SKILLS: usize = 30;
 pub const MAX_SKILL_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_SKILL_DESCRIPTION: usize = 1024;
 
-/// What wiki context a run gets (docs/dev/plan.md §12.3). Inject levels
+/// What wiki context a run gets. Inject levels
 /// default to selective previews. Legacy full-page modes are cumulative:
 /// index → linked → search. `inject` stays a string so `normalize` reports an
-/// unknown level with Go's message.
+/// unknown level.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     #[serde(default, deserialize_with = "null_default")]

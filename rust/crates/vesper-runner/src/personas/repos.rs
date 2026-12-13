@@ -1,5 +1,5 @@
 //! Repository URLs a coding persona may clone, persona slugs and work branch
-//! names, ported from `server/internal/personas/repos.go`.
+//! names.
 
 use std::sync::LazyLock;
 

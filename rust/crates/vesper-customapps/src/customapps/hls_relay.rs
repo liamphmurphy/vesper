@@ -1,6 +1,5 @@
 //! Ephemeral LAN HLS & local media relay for Custom Apps (AirPlay / remote
-//! playback), ported from `server/internal/customapps/hls_relay.go` and
-//! `server/internal/customapps/media_relay.go`.
+//! playback).
 
 use std::collections::HashMap;
 use std::future::Future;

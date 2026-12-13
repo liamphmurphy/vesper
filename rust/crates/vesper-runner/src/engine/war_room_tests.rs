@@ -1,4 +1,4 @@
-//! Ports of `server/internal/runner/war_room_test.go`, plus unit checks of
+//! Tests for the War Room runner, plus unit checks of
 //! model-spec parsing, prompt building, and response parsing.
 
 use std::sync::{Arc, Mutex};

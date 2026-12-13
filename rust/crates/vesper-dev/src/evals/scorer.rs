@@ -1,6 +1,5 @@
 //! Deterministic and rubric-based assertion scoring, model cost estimation,
-//! and regression comparison across runs, ported from
-//! `server/internal/evals/scorer.go`.
+//! and regression comparison across runs.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -110,7 +109,7 @@ pub struct JudgeOutcome {
     pub detail: String,
 }
 
-/// Evaluates an output against a rubric assertion (Go `evals.JudgeFunc`).
+/// Evaluates an output against a rubric assertion.
 pub trait RubricJudge: Send + Sync {
     fn judge<'a>(
         &'a self,

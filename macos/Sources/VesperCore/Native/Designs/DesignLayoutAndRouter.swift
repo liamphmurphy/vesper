@@ -15,7 +15,7 @@ func dsDecodeJSON<T: Decodable>(_ type: T.Type, from json: String) -> T? {
     try? JSONDecoder().decode(type, from: Data(json.utf8))
 }
 
-// MARK: - Orthogonal Connector Router (exact port of web/lib/designs/route.ts)
+// MARK: - Orthogonal Connector Router
 
 public typealias DesignBox = DsBox
 
@@ -83,7 +83,7 @@ public enum DesignConnectorRouter: Sendable {
     }
 }
 
-// MARK: - Design Display List & Layout Engine (exact port of web/lib/designs/layout.ts)
+// MARK: - Design Display List & Layout Engine
 
 public typealias DesignDrawOp = DsDrawOp
 public typealias DesignLaidNode = DsLaidNode

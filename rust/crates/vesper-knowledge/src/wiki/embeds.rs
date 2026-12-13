@@ -1,4 +1,4 @@
-//! Port of `server/internal/wiki/embeds.go`: resolving `![[embed]]` links in a
+//! Resolving `![[embed]]` links in a
 //! page body to the content they show.
 
 use serde::Serialize;

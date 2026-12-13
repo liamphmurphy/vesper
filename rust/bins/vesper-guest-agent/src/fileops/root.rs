@@ -6,8 +6,8 @@
 //! component at a time with `O_NOFOLLOW`, follows a symlink only by
 //! re-resolving its target inside the root, and fails with "path escapes
 //! from parent" when a target (absolute or via `..`) leaves the root. The
-//! resolution and error values are ported step for step so the host sees the
-//! same results and error text as from the Go agent.
+//! resolution and error values are ported step for step so the host sees
+//! stable results and error text.
 
 use std::fs::File;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use super::goerr::OsError;
 use super::sys;
 
-/// Go's `rootMaxSymlinks`.
+/// The most symlinks followed in one resolution.
 const MAX_SYMLINKS: usize = 8;
 
 pub fn path_escapes() -> OsError {
@@ -57,7 +57,7 @@ impl Root {
         })
     }
 
-    /// Go's `joinPath(root.Name(), name)`: the name an opened file reports.
+    /// The name an opened file reports.
     pub fn join_name(&self, name: &str) -> String {
         if self.name.ends_with('/') {
             format!("{}{name}", self.name)
@@ -112,7 +112,7 @@ impl Root {
         }
     }
 
-    /// Go's `doInRoot` with no flags: resolves every component of `name` but
+    /// Resolves every component of `name` but
     /// the last beneath the root, then runs `f` on (parent dir, last name).
     fn do_in_root<T>(
         &self,
@@ -213,7 +213,7 @@ impl Root {
     }
 }
 
-/// Go's `splitPathInRoot`.
+/// Splits a path inside a root into its parent and final element.
 fn split_path_in_root(
     s: &str,
     prefix: &[String],
@@ -261,7 +261,7 @@ fn is_no_follow_err(e: sys::Errno) -> bool {
     e == libc::ELOOP || e == libc::EMLINK
 }
 
-/// Go's `checkSymlink`: the link's target if `name` is a symlink, else the
+/// The link's target if `name` is a symlink, else the
 /// original error.
 fn check_symlink(parent: RawFd, name: &str, orig: sys::Errno) -> StepErr {
     match sys::readlinkat(parent, name) {
@@ -270,7 +270,7 @@ fn check_symlink(parent: RawFd, name: &str, orig: sys::Errno) -> StepErr {
     }
 }
 
-/// Go's `rootOpenDir`.
+/// Opens a directory inside the root.
 fn root_open_dir(parent: RawFd, name: &str) -> Result<OwnedFd, StepErr> {
     sys::openat(
         parent,
@@ -289,7 +289,7 @@ fn root_open_dir(parent: RawFd, name: &str) -> Result<OwnedFd, StepErr> {
     })
 }
 
-/// Go's `removeat`: unlink, else rmdir, reporting the more useful error.
+/// Unlink, else rmdir, reporting the more useful error.
 fn removeat(fd: RawFd, name: &str) -> Result<(), sys::Errno> {
     let e = match sys::unlinkat(fd, name, 0) {
         Ok(()) => return Ok(()),
@@ -302,12 +302,12 @@ fn removeat(fd: RawFd, name: &str) -> Result<(), sys::Errno> {
     }
 }
 
-/// Go's `endsWithDot`.
+/// Whether the path ends in a `.` or `..` element.
 pub fn ends_with_dot(path: &str) -> bool {
     path == "." || path.ends_with("/.")
 }
 
-/// Go's `removeAllFrom`: removes `base` in `parent` and, without following
+/// Removes `base` in `parent` and, without following
 /// symlinks, everything beneath it.
 pub fn remove_all_from(parent: RawFd, base: &str) -> Result<(), OsError> {
     let u_err = match sys::unlinkat(parent, base, 0) {

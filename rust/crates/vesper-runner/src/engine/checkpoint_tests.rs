@@ -1,4 +1,4 @@
-//! Ports of the checkpoint parts of Go's `timeouts_test.go`, plus the
+//! Tests for the checkpoint timeouts, plus the
 //! checkpoint script against real git and the chat checkpoint at the
 //! database boundary.
 

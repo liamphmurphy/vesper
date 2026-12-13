@@ -1,4 +1,4 @@
-//! Code Mode tools (`run_script`, `search_tools`) — `agentapi/codemode.go`.
+//! Code Mode tools (`run_script`, `search_tools`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -421,7 +421,7 @@ async fn search_tools_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 }
 
 /// Renders a tool as a TypeScript-style call signature plus parameter descriptions
-/// (`agentapi/codemode.go::scriptSignature`).
+///.
 pub fn script_signature(name: &str, schema: &Value) -> (String, Option<BTreeMap<String, String>>) {
     let props = schema.get("properties").and_then(Value::as_object);
     let required: HashSet<&str> = schema

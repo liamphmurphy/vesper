@@ -10,9 +10,8 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_db::models::ChatSession;
 
-/// The inputs of `runs.ChatInput` that Docs uses (`server/internal/runs/chat.go`).
-/// Every other field keeps the chat's defaults. Add fields here only as a
-/// caller needs them.
+/// The chat-creation inputs that Docs uses. Every other field keeps the chat's defaults. Add fields
+/// here only as a caller needs them.
 #[derive(Debug, Clone, Default)]
 pub struct StartChatInput {
     pub title: String,
@@ -20,7 +19,7 @@ pub struct StartChatInput {
     pub space_id: Option<Uuid>,
 }
 
-/// Stand-in for `server/internal/runs.Service.StartChat`: creates an idle chat
+/// Stand-in for the runs service's chat start: creates an idle chat
 /// for `user` in workspace `ws` and returns its session row.
 pub trait ChatStarter: Send + Sync {
     fn start_chat<'a>(

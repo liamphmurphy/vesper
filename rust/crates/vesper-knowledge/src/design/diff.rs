@@ -1,4 +1,4 @@
-//! Net diff between two designs (port of `server/internal/design/diff.go`).
+//! Net diff between two designs.
 
 use std::collections::{HashMap, HashSet};
 

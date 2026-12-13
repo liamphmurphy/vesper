@@ -1,4 +1,4 @@
-//! Claude Code (ported from `claude.go` and `claude_session.go`): runs
+//! Claude Code: runs
 //! `claude -p --output-format stream-json` (checked against Claude Code
 //! 2.1.316). Instructions come from AGENTS.md, MCP from a generated
 //! `--mcp-config`, tool rules from scopes. Headless turns authorize tools
@@ -298,7 +298,7 @@ fn args(xs: &[&str]) -> Vec<String> {
 
 impl ClaudeCode {
     /// The command, env and files for driving Claude Code over its
-    /// bidirectional stream-json stdio protocol (Go's `SessionInvocation`).
+    /// bidirectional stream-json stdio protocol.
     fn stdio_invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
         let c = build_config(ws, t, false)?;
         let mut argv = args(&[
@@ -425,17 +425,17 @@ pub(crate) fn user_message(prompt: &str, images: &[&InlineImage]) -> Value {
 
 // ---- stream-json parsing ----
 //
-// The wire structs mirror Go's: a field of the wrong type fails the whole
-// decode (so the line is skipped, as `json.Unmarshal` errors), while `null`
+// The wire structs are strict: a field of the wrong type fails the whole
+// decode (so the line is skipped), while `null`
 // decodes to the zero value and unknown fields are ignored.
 
-/// Keeps a field's raw JSON (Go's `json.RawMessage`): `None` when absent,
-/// `Some(Value::Null)` for an explicit null, which Go decodes differently.
+/// Keeps a field's raw JSON: `None` when absent,
+/// `Some(Value::Null)` for an explicit null.
 fn raw<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
-/// Go's `json.Unmarshal(raw, &v)` for a struct: `null` is the zero value,
+/// Decodes a struct from raw JSON: `null` is the zero value,
 /// anything that isn't the struct's shape is an error (`None`).
 fn go_unmarshal<T: serde::de::DeserializeOwned + Default>(raw: Option<&Value>) -> Option<T> {
     match raw? {
@@ -980,8 +980,8 @@ fn block_text(raw: Option<&Value>) -> String {
                 .join("\n"),
             Err(_) => v.to_string(),
         },
-        // Go returns the raw bytes; the CLI writes compact JSON, which
-        // re-encoding reproduces except for object key order.
+        // The CLI writes compact JSON, which re-encoding reproduces except
+        // for object key order.
         Some(v) => v.to_string(),
     }
 }

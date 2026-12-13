@@ -2,7 +2,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Exit code emitted by [`CappedAllocator`] when a script exceeds its heap limit.
-/// The parent Go process maps this exit code to `codemode.StatusLimitExceeded`.
+/// The host process maps this exit code to `codemode.StatusLimitExceeded`.
 pub const OOM_EXIT_CODE: i32 = 42;
 
 /// Global counting allocator backed by the system allocator.
@@ -11,7 +11,7 @@ pub const OOM_EXIT_CODE: i32 = 42;
 /// (used during startup before the sandbox records its baseline). Once
 /// [`arm_memory_limit`] is called, any allocation that would push live bytes
 /// past `limit_bytes` terminates the sandbox child immediately via `libc::_exit`
-/// (async-signal-safe, zero allocations) so the parent Go daemon is never
+/// (async-signal-safe, zero allocations) so the parent daemon is never
 /// threatened by runaway script allocations.
 pub struct CappedAllocator {
     allocated: AtomicUsize,

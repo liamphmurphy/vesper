@@ -1,6 +1,5 @@
 //! Google Gemini media provider adapter (Nano Banana images, Lyria 3 music,
 //! Gemini Omni video, and Gemini TTS persona voices) over REST/SSE via `reqwest`.
-//! Ported from `server/internal/media/providers/gemini/gemini.go`.
 
 pub mod image;
 pub mod quota;

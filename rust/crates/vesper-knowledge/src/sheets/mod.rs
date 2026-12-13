@@ -1,4 +1,5 @@
-//! Port of `server/internal/sheets`.
+//! Native Sheets: workbooks, the formula engine, Knowledge Base bindings,
+//! charts and pivots, and data feeds.
 
 mod base_binding;
 mod charts_pivot;

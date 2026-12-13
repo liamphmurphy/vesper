@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/library.go`: the Library keeps a person's
+//! The Library keeps a person's
 //! assistant-chat keepsakes for good: every image a persona generates is added
 //! when its reply is stored, and an SVG diagram when the person saves it.
 
@@ -46,8 +46,8 @@ pub fn check_library_diagram(source: &str) -> Result<Vec<u8>, AppError> {
 }
 
 /// Whether the first element is an `<svg>` in SVG's namespace. Only the root
-/// is checked, for the reason [`check_library_diagram`] gives. Like Go's
-/// `RawToken`, the tokens before the root aren't checked against each other;
+/// is checked, for the reason [`check_library_diagram`] gives. The
+/// tokens before the root aren't checked against each other;
 /// a syntax error before it is "no".
 pub fn is_svg_document(svg: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(svg) else {
@@ -64,7 +64,7 @@ pub fn is_svg_document(svg: &[u8]) -> bool {
                 if e.local_name().as_ref() != "svg" {
                     return false;
                 }
-                // Go doesn't refuse a repeated attribute here.
+                // A repeated attribute isn't refused here.
                 for a in e.attributes().with_checks(false) {
                     let Ok(a) = a else {
                         return false;
@@ -82,7 +82,7 @@ pub fn is_svg_document(svg: &[u8]) -> bool {
             }
             Event::GeneralRef(r) => {
                 // Only character references and the five predefined entities
-                // expand, as with Go's strict decoder and no Entity map.
+                // expand, as with a strict decoder and no entity map.
                 let known = match r.resolve_char_ref() {
                     Ok(Some(_)) => true,
                     Ok(None) => ["lt", "gt", "amp", "apos", "quot"].contains(&r.as_ref()),

@@ -1,6 +1,3 @@
-//! Port of `server/internal/store/queries/chat_spaces.sql` (sqlc's
-//! `server/internal/store/chat_spaces.sql.go`).
-//!
 //! Chat spaces. Every query is scoped to one person: (workspace_id, user_id)
 //! or a space id already checked to be theirs.
 
@@ -12,14 +9,14 @@ use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// Go's `store.ChatLastRepliesRow`.
+/// A row of the `ChatLastReplies` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatLastRepliesRow {
     pub session_id: Uuid,
     pub body: String,
 }
 
-/// Go's `store.ChatSpaceStatsRow`.
+/// A row of the `ChatSpaceStats` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatSpaceStatsRow {
     pub id: Uuid,
@@ -32,7 +29,7 @@ pub struct ChatSpaceStatsRow {
     pub last_activity_at: DateTime<Utc>,
 }
 
-/// Go's `store.GetChatSpaceTaskRow` / `store.ListChatSpaceTasksRow`: a task
+/// A row of the `GetChatSpaceTask` and `ListChatSpaceTasks` queries: a task
 /// with the title of its linked chat.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatSpaceTaskRow {
@@ -48,7 +45,7 @@ pub struct ChatSpaceTaskRow {
     pub chat_title: Option<String>,
 }
 
-/// Go's `store.GetMyCanvasRow`.
+/// A row of the `GetMyCanvas` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetMyCanvasRow {
     pub id: Uuid,
@@ -60,7 +57,7 @@ pub struct GetMyCanvasRow {
     pub chat_title: String,
 }
 
-/// Go's `store.GetUserCanvasRow`.
+/// A row of the `GetUserCanvas` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct GetUserCanvasRow {
     pub id: Uuid,
@@ -69,7 +66,7 @@ pub struct GetUserCanvasRow {
     pub body: String,
 }
 
-/// Go's `store.ListAllChatSpaceCodeReviewsRow`.
+/// A row of the `ListAllChatSpaceCodeReviews` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListAllChatSpaceCodeReviewsRow {
     pub chat_id: Uuid,
@@ -84,7 +81,7 @@ pub struct ListAllChatSpaceCodeReviewsRow {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Go's `store.ListAllChatSpacePushRequestsRow`.
+/// A row of the `ListAllChatSpacePushRequests` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListAllChatSpacePushRequestsRow {
     pub id: Uuid,
@@ -104,7 +101,7 @@ pub struct ListAllChatSpacePushRequestsRow {
     pub decided_at: Option<DateTime<Utc>>,
 }
 
-/// Go's `store.ListChatSpaceCodeReviewsRow`.
+/// A row of the `ListChatSpaceCodeReviews` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListChatSpaceCodeReviewsRow {
     pub chat_id: Uuid,
@@ -118,7 +115,7 @@ pub struct ListChatSpaceCodeReviewsRow {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Go's `store.ListChatSpacePushRequestsRow`.
+/// A row of the `ListChatSpacePushRequests` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListChatSpacePushRequestsRow {
     pub id: Uuid,
@@ -137,7 +134,7 @@ pub struct ListChatSpacePushRequestsRow {
     pub decided_at: Option<DateTime<Utc>>,
 }
 
-/// Go's `store.ListUserCanvasesRow`.
+/// A row of the `ListUserCanvases` query.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListUserCanvasesRow {
     pub id: Uuid,
@@ -148,7 +145,7 @@ pub struct ListUserCanvasesRow {
     pub chat_title: String,
 }
 
-/// Go's `store.AddChatSpaceKnowledgeLinkParams`.
+/// Parameters of the `AddChatSpaceKnowledgeLink` query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AddChatSpaceKnowledgeLinkParams {
     pub space_id: Uuid,
@@ -340,7 +337,7 @@ GROUP BY p.folder",
     Ok(rows.into_iter().collect())
 }
 
-/// Go's `store.CreateAppSpaceParams`.
+/// Parameters of the `CreateAppSpace` query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateAppSpaceParams {
     pub workspace_id: Uuid,
@@ -375,7 +372,7 @@ RETURNING id, workspace_id, user_id, name, description, color, instructions, per
     .await
 }
 
-/// Go's `store.CreateChatSpaceParams`.
+/// Parameters of the `CreateChatSpace` query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateChatSpaceParams {
     pub workspace_id: Uuid,
@@ -418,7 +415,7 @@ RETURNING id, workspace_id, user_id, name, description, color, instructions, per
     .await
 }
 
-/// Go's `store.CreateChatSpaceSourceParams`.
+/// Parameters of the `CreateChatSpaceSource` query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateChatSpaceSourceParams {
     pub space_id: Uuid,
@@ -481,7 +478,7 @@ RETURNING id, space_id, title, notes, done, chat_id, position, created_at, updat
     .await
 }
 
-/// Go's `store.CreateResearchSpaceSourceParams`.
+/// Parameters of the `CreateResearchSpaceSource` query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateResearchSpaceSourceParams {
     pub space_id: Uuid,
@@ -1095,7 +1092,7 @@ RETURNING id, workspace_id, user_id, name, description, color, instructions, per
     .await
 }
 
-/// Go's `store.UpdateChatSpaceParams`. `None` keeps a field's value.
+/// Parameters of the `UpdateChatSpace` query. `None` keeps a field's value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateChatSpaceParams {
     pub name: Option<String>,
@@ -1194,7 +1191,7 @@ RETURNING id, space_id, repo_url, read_only, created_at",
     .await
 }
 
-/// Go's `store.UpdateChatSpaceTaskParams`. `None` keeps a field's value.
+/// Parameters of the `UpdateChatSpaceTask` query. `None` keeps a field's value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateChatSpaceTaskParams {
     pub title: Option<String>,

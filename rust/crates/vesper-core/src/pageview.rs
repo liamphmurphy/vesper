@@ -1,9 +1,8 @@
-//! Port of `server/internal/pageview`: the trusted knowledge viewer carried
+//! The trusted knowledge viewer carried
 //! across service boundaries. Only request authentication and chat ownership
 //! lookups may supply a user id.
 //!
-//! Go keeps the [`Viewer`] in a `context.Context`; here it is a tokio
-//! task-local, set for the duration of a future by [`with`], [`person`],
+//! The [`Viewer`] is a tokio task-local, set for the duration of a future by [`with`], [`person`],
 //! [`include_agents`] or [`run`], and read with [`from`].
 
 use std::future::Future;

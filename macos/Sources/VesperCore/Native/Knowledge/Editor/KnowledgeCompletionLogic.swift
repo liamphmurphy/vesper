@@ -3,7 +3,7 @@ import VesperClient
 
 // MARK: - Trigger & Candidate Models
 
-/// Kind of completion triggered at the caret, porting and extending `web/lib/knowledge-completion.ts`.
+/// Kind of completion triggered at the caret.
 public enum KnowledgeCompletionTriggerKind: Sendable, Equatable, Hashable {
     /// `[[query` — page link completion.
     case page
@@ -171,7 +171,7 @@ public struct KnowledgeCompletionInsertion: Sendable, Equatable, Hashable {
 
 // MARK: - Completion Logic
 
-/// Rust-backed port of `web/lib/knowledge-completion.ts` for `[[`, `![[`, and `#` triggers
+/// Rust-backed completion for `[[`, `![[`, and `#` triggers
 /// (`domains/knowledge/editor/completion.rs`).
 public enum KnowledgeCompletionLogic: Sendable {
     /// Detects an active `[[`, `![[`, or `#` completion trigger at `caretUTF16` (collapsed selection).
@@ -223,7 +223,7 @@ public enum KnowledgeCompletionLogic: Sendable {
 
 // MARK: - Completion Popup Session State
 
-/// Pure state machine for keyboard navigation and Escape dismissal (mirrors `Completion` in `web/lib/knowledge-completion.ts`).
+/// Pure state machine for keyboard navigation and Escape dismissal.
 public struct KnowledgeCompletionSession: Sendable, Equatable {
     public var trigger: KnowledgeCompletionTrigger?
     public var candidates: [KnowledgeCompletionCandidate]

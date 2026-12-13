@@ -1,4 +1,4 @@
-//! Raw JSON member lookup (Go's `json.RawMessage` fields). Codex's MCP tool
+//! Raw JSON member lookup. Codex's MCP tool
 //! results are shown to the person verbatim, exactly the bytes Codex sent,
 //! and their size feeds the output tally; re-serializing a parsed `Value`
 //! would reorder keys and change whitespace. The crate's serde_json has no
@@ -42,8 +42,7 @@ fn value_end(b: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-/// The raw bytes of member `key` of the JSON object `obj` (the last one, as
-/// Go keeps the last duplicate); `None` when it is absent or `obj` isn't an
+/// The raw bytes of member `key` of the JSON object `obj` (the last duplicate wins); `None` when it is absent or `obj` isn't an
 /// object.
 pub(super) fn field<'a>(obj: &'a [u8], key: &str) -> Option<&'a [u8]> {
     let mut i = skip_ws(obj, 0);

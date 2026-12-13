@@ -1,4 +1,4 @@
-//! Markdown as the web renders it (`web/components/domain/markdown.tsx`): GFM blocks and inlines,
+//! Markdown as Vesper renders it: GFM blocks and inlines,
 //! `$$` math, and footnotes gathered at the end numbered by first reference. Wiki links, ticket
 //! keys and citations come out as links with the `wikilink:` and `cite:` schemes.
 //!

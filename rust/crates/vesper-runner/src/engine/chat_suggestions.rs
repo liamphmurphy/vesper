@@ -1,10 +1,9 @@
-//! Conversation starters: four per person, generated in the background so an
-//! empty chat can show them without waiting on a model. Port of
-//! `server/internal/runner/chat_suggestions.go`.
+//! Conversation starters: four per person, generated in the background so an empty chat can show
+//! them without waiting on a model.
 //!
 //! Reads person-owned memories directly from Postgres via
 //! [`crate::store::chat_suggestions::list_user_memories_for_suggestions`]
-//! (the narrow equivalent of Go's `memory.New(q).Find` with `ScopeOwn`).
+//! (the narrow equivalent of the memory service's own-scope `Find`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -52,8 +51,7 @@ const CHAT_SUGGESTION_PROMPT_SIZE: usize = 600;
 /// Small on purpose: the job is four short lines.
 const CHAT_SUGGESTION_CLAUDE_MODEL: &str = "haiku-5.5";
 
-/// The icons a suggestion may use, for the prompt and for checking what comes
-/// back (Go `api.ChatSuggestionIcon*`).
+/// The icons a suggestion may use, for the prompt and for checking what comes back.
 pub const CHAT_SUGGESTION_ICONS: [&str; 14] = [
     "msg", "terminal", "edit", "wiki", "agents", "search", "graph", "bulb", "dice", "gamepad",
     "compass", "dumbbell", "film", "gear",
@@ -66,8 +64,7 @@ const CHAT_SUGGESTION_SKIPPED_TYPES: [&str; 3] = ["life", "person", "moment"];
 const CHAT_SUGGESTION_INSTRUCTIONS: &str =
     "Answer with the JSON the prompt asks for and nothing else. You have no tools.\n";
 
-/// One conversation starter stored in `chat_suggestions.items` (Go
-/// `api.ChatSuggestion`).
+/// One conversation starter stored in `chat_suggestions.items`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSuggestion {
     #[serde(default)]

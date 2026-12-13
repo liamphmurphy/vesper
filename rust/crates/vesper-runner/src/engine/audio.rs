@@ -1,5 +1,4 @@
-//! Chat audio a coding chat renders. Port of
-//! `server/internal/runner/audio.go`.
+//! Chat audio a coding chat renders.
 //!
 //! Chat audio rides the video sync's ticker (`videos.rs`): a coding chat's
 //! audio renderer reports one progress file per job, and a finished file is
@@ -8,9 +7,8 @@
 //! when the turn finishes. The sync's per-job stamps (`videoSync.stamps`) are
 //! the caller's [`AudioStamps`].
 //!
-//! Go copies the file to a temporary file because the decoder seeks; this
-//! port reads it into memory (it is at most [`AUDIO_MAX_OUTPUT_BYTES`]) and
-//! seeks there.
+//! The decoder seeks, so the file is read into memory (it is at most
+//! [`AUDIO_MAX_OUTPUT_BYTES`]) and seeked there.
 
 use std::collections::HashMap;
 use std::io::{Cursor, ErrorKind};
@@ -52,7 +50,7 @@ pub struct AudioProgress {
     pub note: String,
 }
 
-/// Decodes a progress.json as Go's `json.Unmarshal` does: `null` leaves a
+/// Decodes a progress.json leniently: `null` leaves a
 /// field at its zero value and invalid UTF-8 becomes U+FFFD. `None` when it
 /// isn't a JSON object of that shape (say, half-written).
 pub fn parse_audio_progress(data: &[u8]) -> Option<AudioProgress> {
@@ -81,7 +79,7 @@ pub fn clean_audio_progress(mut p: AudioProgress) -> AudioProgress {
     p
 }
 
-/// Go `unsafeFilename` (`videos.go`).
+/// Replaces characters that are unsafe in a filename.
 static UNSAFE_FILENAME: LazyLock<Regex> = LazyLock::new(|| {
     // The pattern is a constant, so compiling it cannot fail.
     #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -112,9 +110,8 @@ pub fn audio_filename(title: &str, out: &str) -> String {
 }
 
 impl Runner {
-    /// Copies the progress of each running audio job and, for one the agent
-    /// finished, stores its file. `final_pass` is the pass after the turn
-    /// ended (Go `videoSync.tickAudio`).
+    /// Copies the progress of each running audio job and, for one the agent finished, stores its
+    /// file. `final_pass` is the pass after the turn ended.
     pub async fn tick_audio(
         &self,
         ctx: &Ctx,
@@ -222,8 +219,7 @@ impl Runner {
             error_log: String::new(),
             id: job.id,
         };
-        // A job that isn't running anymore has nothing to fail (Go's
-        // ignored pgx.ErrNoRows).
+        // A job that isn't running anymore has nothing to fail.
         if let Err(err) = qa::fail_chat_audio_job(&self.pool, &p).await {
             tracing::warn!(audio = %job.id, %err, "fail chat audio");
         }

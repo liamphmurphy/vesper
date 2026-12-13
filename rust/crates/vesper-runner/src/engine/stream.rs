@@ -1,5 +1,4 @@
-//! Live chat token deltas and incremental run events over /events. Port of
-//! `server/internal/runner/stream.go`.
+//! Live chat token deltas and incremental run events over /events.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -11,8 +10,7 @@ use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunE
 
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 
-/// Fans out ephemeral in-memory frames to SSE clients (Go
-/// `EventPublisher`; `vesper_realtime::Hub` implements it in-process).
+/// Fans out ephemeral in-memory frames to SSE clients.
 pub trait EventPublisher: Send + Sync {
     fn publish_chat_delta(&self, ev: &ChatDeltaEvent);
     fn publish_run_event(&self, ev: &RunEventPush);
@@ -45,7 +43,7 @@ struct Inner {
     chat_id: String,
     run_id: String,
     turn_id: String,
-    // Shared like Go's map: a value the turn learns later (a local model
+    // Shared: a value the turn learns later (a local model
     // provider's API key) is redacted from every later delta.
     sensitive: RwLock<HashMap<String, String>>,
     wait: Duration,
@@ -60,7 +58,7 @@ struct Inner {
 pub struct ChatDeltaStreamer(Arc<Inner>);
 
 impl ChatDeltaStreamer {
-    /// `None` without a publisher or a chat, as Go's nil streamer.
+    /// `None` without a publisher or a chat.
     pub fn new(
         publisher: Option<Arc<dyn EventPublisher>>,
         chat_id: Uuid,
@@ -130,7 +128,7 @@ impl ChatDeltaStreamer {
         }
     }
 
-    /// Redacts `value` from every later delta, as Go's streamer does once
+    /// Redacts `value` from every later delta once
     /// the turn adds it to the shared sensitive map.
     pub fn add_sensitive(&self, name: &str, value: &str) {
         self.0
@@ -272,8 +270,7 @@ impl ChatDeltaStreamer {
     }
 }
 
-/// `Option<ChatDeltaStreamer>` methods that do nothing on `None`, as Go's
-/// nil-receiver methods do.
+/// `Option<ChatDeltaStreamer>` methods that do nothing on `None`.
 pub trait OptStreamer {
     fn push(&self, delta: &str);
     fn reset(&self);

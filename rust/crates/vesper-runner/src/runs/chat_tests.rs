@@ -1,7 +1,5 @@
-//! Ports of `chat_test.go`, `chat_refresh_test.go`, `chat_caps_db_test.go`,
-//! `chat_title_test.go`, `chat_custom_apps_test.go`,
-//! `chat_personas_test.go`, `chat_checklists_test.go` and
-//! `chat_classifiers_test.go`'s `TestChatClassifierLogsFiring`.
+//! Tests of chats: capabilities, refresh, titles, custom apps, personas,
+//! checklists and the logging of classifier firings.
 
 use std::collections::BTreeMap;
 

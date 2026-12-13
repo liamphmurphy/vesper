@@ -1,5 +1,4 @@
 //! Music generation job runner (`chat_audio_jobs` + blob store + Library).
-//! Ported from `server/internal/media/music.go`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};

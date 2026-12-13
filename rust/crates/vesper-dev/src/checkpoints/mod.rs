@@ -1,5 +1,3 @@
-//! Port of `server/internal/checkpoints`.
-//!
 //! Pre-turn workspace checkpoints (git tree snapshots with zero stash
 //! pollution, non-git folder snapshots with size cap, and knowledge-only
 //! fallbacks) plus rollback preview and execution.

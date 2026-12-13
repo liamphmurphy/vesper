@@ -24,7 +24,7 @@ pub enum ShNavShortAgoFormat {
     MonthDay,
 }
 
-/// Strict RFC 3339 fast-path parser matching Go's `2006-01-02T15:04:05[.fff...](Z|±07:00)`.
+/// Strict RFC 3339 fast-path parser for `2006-01-02T15:04:05[.fff...](Z|±07:00)`.
 /// Fractions are truncated to milliseconds. Lowercase separators or other layouts return `None`.
 #[uniffi::export]
 pub fn sh_nav_parse_rfc3339(input: String) -> Option<f64> {

@@ -1,5 +1,4 @@
-//! Always-loaded persona memory context and markdown rendering, ported from
-//! `server/internal/memory/persona.go`.
+//! Always-loaded persona memory context and markdown rendering.
 
 use std::fmt::Write as _;
 

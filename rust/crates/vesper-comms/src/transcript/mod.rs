@@ -1,5 +1,3 @@
-//! Port of `server/internal/transcript`.
-//!
 //! Fetches the captions of a YouTube video so a chat can follow along with what
 //! the person is watching.
 

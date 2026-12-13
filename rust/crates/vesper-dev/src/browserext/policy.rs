@@ -1,5 +1,4 @@
-//! Browser sharing policy, URL checks, and untrusted framing, ported from
-//! `server/internal/browserext/policy.go`.
+//! Browser sharing policy, URL checks, and untrusted framing.
 
 use url::Url;
 

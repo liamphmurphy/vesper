@@ -1,8 +1,8 @@
 import Foundation
 import VesperClient
 
-// Mirrors `characterStateForStatus` in `web/lib/persona-character.ts`, so a persona acts out the
-// same thing in the native chat as on the web.
+// Maps a run status to a character state, so a persona acts out the
+// same thing in the native chat as it did on the web.
 extension CharacterState {
     /// The live character state for a running chat turn whose current scene is `kind`.
     /// Stopping freezes the character; a turn waiting on the person's approval asks for them

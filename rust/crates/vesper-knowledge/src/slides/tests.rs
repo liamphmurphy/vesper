@@ -1,4 +1,4 @@
-//! Port of `slides_test.go`.
+//! Slides service tests.
 
 use std::io::Cursor;
 use std::sync::Mutex;

@@ -126,7 +126,7 @@ struct ShortError {
     short_error: String,
 }
 
-/// Reads one stream-json turn (Go's `agyParser`).
+/// Reads one stream-json turn.
 pub struct AgyParser {
     model: String,
     prices: PriceTable,

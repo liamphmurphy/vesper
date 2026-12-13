@@ -212,7 +212,6 @@ Vesper is currently a single-user **native Apple Silicon macOS application**. Al
 - **[macOS app](macos/README.md)**: building, signing, and running the native app; [architecture and contracts](docs/dev/native-mac-app.md); [native macOS features](docs/dev/mac-native-features.md).
 - **[MicroVM architecture](docs/dev/microvm-architecture.md)**: Apple Virtualization isolation, sandboxing, and memory lifecycle.
 - **[Example skills](examples/skills/)**: starter playbooks for your personas.
-- **[Project plan](docs/dev/plan.md)**: architecture and implementation details.
 - **[Design system](docs/design-system/DESIGN.md)**: Vesper's shell, typography, and palette references.
 
 Have an idea or found something that could work better? [Open an issue](https://github.com/liamphmurphy/Vesper/issues).

@@ -48,13 +48,11 @@ use super::driver::{ByteStream, GuestClient, VSockHandler, VmDialer};
 /// Default boot timeout when [`VmConfig::boot_timeout`] is zero.
 pub const DEFAULT_BOOT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Per-attempt timeout for the guest-agent readiness `Ping` RPC, matching
-/// `driver_darwin.go`'s `waitReady`.
+/// Per-attempt timeout for the guest-agent readiness `Ping` RPC.
 #[cfg(unix)]
 const PING_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Backoff between guest-agent readiness `Ping` retries, matching
-/// `driver_darwin.go`'s `waitReady`.
+/// Backoff between guest-agent readiness `Ping` retries.
 #[cfg(unix)]
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -880,7 +878,7 @@ impl VzVm {
     }
 
     /// Polls the guest agent's `Ping` RPC over `PORT_RPC` until it succeeds or
-    /// `deadline` expires, matching `driver_darwin.go`'s `waitReady`.
+    /// `deadline` expires.
     ///
     /// `vesper-vz`'s `start` RPC only waits up to 1.5 s for the guest's
     /// `PORT_READY` knock; slower cold or spare boots return from `start`

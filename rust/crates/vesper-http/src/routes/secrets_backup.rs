@@ -1,8 +1,4 @@
 //! API Secrets and Instance Export / Backup Encryption routes.
-//!
-//! Ported from `server/internal/httpapi/user_secrets.go`,
-//! `server/internal/httpapi/instance_export.go`, and
-//! `server/internal/usersecrets/{usersecrets,oauth,send}.go`.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -76,7 +72,7 @@ const MIN_BACKUP_PASSWORD_LEN: usize = 8;
 const MAX_BACKUP_PASSWORD_LEN: usize = 256;
 const JSON_BODY_LIMIT: usize = 64 * 1024;
 
-/// Where sign-in providers return the browser (Go `connectors.CallbackPath`).
+/// Where sign-in providers return the browser.
 const OAUTH_CALLBACK_PATH: &str = "/api/v1/connector-oauth/callback";
 
 const RESERVED_HEADERS: &[&str] = &[
@@ -238,7 +234,7 @@ fn blob_store_from_env() -> blob::Store {
 }
 
 // ---------------------------------------------------------------------------
-// Validation helpers (Go `usersecrets`)
+// Validation helpers
 // ---------------------------------------------------------------------------
 
 fn valid_name(name: &str) -> Result<String, ApiError> {

@@ -4,7 +4,7 @@ import XCTest
 
 /// The native renderer against the web's: each fixture in protocol/markdown/fixtures goes through
 /// `MarkdownParser` and `CodeHighlighter`, and AST snapshots must match what
-/// web/scripts/markdown-fixtures.mjs wrote into protocol/markdown/expected.
+/// the web renderer wrote into protocol/markdown/expected.
 final class MarkdownSnapshotTests: XCTestCase {
     static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

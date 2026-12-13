@@ -48,7 +48,7 @@ pub fn parse_p8_private_key(pem_text: &str) -> Result<SigningKey, PushError> {
     Ok(SigningKey::from(secret))
 }
 
-/// Distinguishes Go's "not ECDSA" / "not P-256" errors from a parse failure.
+/// Distinguishes "not ECDSA" / "not P-256" errors from a parse failure.
 fn classify_key_error(der: &[u8], err: &p256::pkcs8::Error) -> PushError {
     use p256::pkcs8::der::Decode;
     use p256::pkcs8::{ObjectIdentifier, PrivateKeyInfoRef};
@@ -404,8 +404,8 @@ struct JwtClaims<'a> {
 }
 
 /// Builds an RFC 7515 ES256 JWT (64-byte raw R||S signature) for APNs. p256
-/// signs deterministically (RFC 6979) where Go's ecdsa.Sign is randomized;
-/// both verify identically.
+/// signs deterministically (RFC 6979); the signature verifies the same as a
+/// randomized one.
 fn sign_es256_jwt(
     key_id: &str,
     team_id: &str,

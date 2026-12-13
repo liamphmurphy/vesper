@@ -1,5 +1,4 @@
-//! Catalog descriptions, presets, and `PromptMarkdown` rendering ported from
-//! `server/internal/prgates/policy.go`.
+//! Catalog descriptions, presets, and `PromptMarkdown` rendering.
 
 use serde::{Deserialize, Serialize};
 
@@ -215,7 +214,7 @@ pub fn preset_policy(preset: &str) -> Policy {
 }
 
 /// Returns all supported check-listable gates and built-in presets with
-/// descriptions (Go `prgates.Catalog`).
+/// descriptions.
 pub fn catalog() -> CatalogData {
     CatalogData {
         gates: vec![
@@ -378,7 +377,7 @@ impl Policy {
     }
 
     /// Renders the active PR quality gates for injection into a coding turn's
-    /// Repositories section (Go `Policy.PromptMarkdown`).
+    /// Repositories section.
     pub fn prompt_markdown(
         &self,
         persona_name: &str,

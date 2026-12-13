@@ -1,11 +1,11 @@
-//! Port of `server/internal/wiki`: the team wiki and agent memory. Notes
+//! Team wiki and agent memory. Notes
 //! (artifacts of type `note` addressed by path), saving and renaming them,
 //! agent write permissions and suggestions, backlinks, the link graph,
 //! knowledge search and the memory a run starts with; vault import/export,
 //! assets, folder sync and bases.
 //!
-//! One Rust file per Go file. Go's `*store.Queries` becomes
-//! `&mut PgConnection`; the viewer comes from [`vesper_core::pageview`].
+//! Functions that run in the caller's transaction take `&mut PgConnection`;
+//! the viewer comes from [`vesper_core::pageview`].
 
 pub mod adrs;
 pub mod assets;

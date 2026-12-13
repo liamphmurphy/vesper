@@ -1,5 +1,4 @@
 //! Deterministic 0-LLM-token inbound triage command parser and Crockford Base32 code generator.
-//! Ported from `server/internal/msgbridge/triage.go`.
 
 use std::time::Duration;
 
@@ -202,7 +201,7 @@ pub(crate) fn parse_snooze_duration(s: &str) -> Option<Duration> {
     parse_go_duration(&lower)
 }
 
-/// Parses simple Go-style durations (`30m`, `2h`, `1h30m`, `90s`).
+/// Parses simple durations (`30m`, `2h`, `1h30m`, `90s`).
 fn parse_go_duration(s: &str) -> Option<Duration> {
     if s.is_empty() {
         return None;

@@ -1,4 +1,4 @@
-//! `GET /api/v1/health` (Go's `Server.GetHealth`).
+//! `GET /api/v1/health`.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -17,7 +17,7 @@ use vesper_proto::health::{Health, HealthCheck, HealthStatus};
 use crate::AppState;
 use crate::error::json_response;
 
-/// The whole probe's budget, shared by every check (Go's 2s context).
+/// The whole probe's budget, shared by every check.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Anything the health endpoint can check. The error is shown to callers.
@@ -49,7 +49,7 @@ pub(crate) async fn health(State(s): State<AppState>) -> Response {
         let start = Instant::now();
         let result = match tokio::time::timeout_at(deadline, p.ping()).await {
             Ok(r) => r,
-            // What Go's ping reports when the shared context runs out.
+            // What the ping reports when the shared context runs out.
             Err(_) => Err("context deadline exceeded".to_owned()),
         };
         let ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);

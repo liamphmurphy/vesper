@@ -1,10 +1,8 @@
-//! Port of `server/internal/deck/styles.go`.
-//!
 //! A [`Style`] is a named bundle of theme colour tokens applied to a shape or
 //! a line. Styles are applied, not referenced: the element keeps the
 //! resulting fill, stroke, strokeWidth, dash and run colours (and loses any
 //! opacity), so it recolours with the theme because the values are theme
-//! names. `web/lib/slides/styles.ts` has the same table; keep the two in step.
+//! names. The native Slides app has the same table; keep the two in step.
 
 use super::paint::Paint;
 use super::schema::Element;

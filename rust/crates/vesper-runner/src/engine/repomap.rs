@@ -1,5 +1,4 @@
-//! The repository map a ticket run's agents read. Port of
-//! `server/internal/runner/repomap.go`.
+//! The repository map a ticket run's agents read.
 //!
 //! A repo map is a short, generated overview of a ticket run's repository at
 //! its base commit (the default branch, or the epic branch for a stacked
@@ -12,10 +11,9 @@
 //! same base reuse one, and a moved base is a different commit and so a
 //! different map. Every map names its commit and when it was generated.
 //!
-//! Go's `repoMapFile` has no caller (setup records the base commit, but
-//! nothing delivers the map); [`Runner::repo_map_file`] is ported for when
-//! one does. Where Go cuts a long description inside a UTF-8 character, this
-//! cuts at the character before.
+//! Nothing delivers the map yet (setup records the base commit);
+//! [`Runner::repo_map_file`] is here for when something does. A long description is cut at a
+//! UTF-8 character boundary.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
@@ -60,13 +58,13 @@ const MAP_TREE: &str = "@@@ tree";
 const MAP_DOC: &str = "@@@ godoc";
 const MAP_FILE: &str = "@@@ file ";
 
-/// Go's `path.Dir`.
+/// The directory part of a slash-separated path.
 fn go_dir(p: &str) -> String {
     let i = p.rfind('/').map_or(0, |i| i + 1);
     go_path_clean(&p[..i])
 }
 
-/// Go's `path.Base`.
+/// The last element of a slash-separated path.
 fn go_base(p: &str) -> &str {
     if p.is_empty() {
         return ".";
@@ -203,7 +201,7 @@ fn prefix(s: &str, n: usize) -> &str {
     &s[..n]
 }
 
-/// A JSON object's field as Go's `encoding/json` finds it: the exact key,
+/// A JSON object's field: the exact key,
 /// else one that matches without case.
 fn go_field<'a>(obj: &'a Value, name: &str) -> Option<&'a Value> {
     let m = obj.as_object()?;
@@ -214,7 +212,7 @@ fn go_field<'a>(obj: &'a Value, name: &str) -> Option<&'a Value> {
     })
 }
 
-/// A package.json's description, when it decodes as Go's struct would.
+/// A package.json's description, when it decodes into the expected shape.
 fn package_description(body: &str) -> Option<String> {
     let v: Value = serde_json::from_str(body).ok()?;
     match go_field(&v, "Description") {
@@ -224,7 +222,7 @@ fn package_description(body: &str) -> Option<String> {
     }
 }
 
-/// A package.json's scripts, when it decodes as Go's struct would.
+/// A package.json's scripts, when it decodes into the expected shape.
 fn package_scripts(body: &str) -> Option<Vec<String>> {
     let v: Value = serde_json::from_str(body).ok()?;
     match go_field(&v, "Scripts") {
@@ -623,7 +621,7 @@ impl Runner {
                 None | Some(Value::Null) => Some(String::new()),
                 Some(_) => None,
             };
-            // A payload that doesn't decode as Go's struct is skipped.
+            // A payload that doesn't decode into the expected shape is skipped.
             let (Some(state), Some(c), Some(r)) = (s("State"), s("Commit"), s("Ref")) else {
                 continue;
             };

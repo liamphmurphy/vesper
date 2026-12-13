@@ -1,9 +1,8 @@
-//! Port of `server/internal/semantic/rrf.go`: Reciprocal Rank Fusion plus the
+//! Reciprocal Rank Fusion plus the
 //! heading-aware and chat-turn-aware chunkers.
 //!
-//! Go slices strings at byte offsets and may split a UTF-8 sequence; here every
-//! cut moves to the nearest character boundary so the chunks stay valid
-//! strings (an ASCII text chunks exactly as in Go).
+//! Every cut moves to the nearest character boundary so the chunks stay valid
+//! UTF-8 strings (an ASCII text is cut at exactly the requested byte offsets).
 
 use std::cmp::Ordering;
 
@@ -33,7 +32,7 @@ pub struct FusedId {
     pub semantic_score: f64,
 }
 
-/// Compares two floats the way Go's `cmp.Compare` does (NaN sorts first).
+/// Compares two floats with NaN sorting first.
 pub(crate) fn cmp_f64(a: f64, b: f64) -> Ordering {
     match (a.is_nan(), b.is_nan()) {
         (true, true) => Ordering::Equal,

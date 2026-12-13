@@ -1,12 +1,9 @@
 //! Docker inside a run's microVM: the per-turn Docker API (guarded by the
 //! guest) and the services a run's spec declares.
 //!
-//! Ported from `server/internal/runner/microvm_docker.go`. Requests to the
-//! guest's dockerd travel over a [`DockerTransport`] (Go's `http.Client` with a
-//! vsock dialer), so tests can stand in for it. `ServiceBackend` and
-//! `serviceNotice` live in the unported `services.go`; [`ServiceBackend`] and
-//! [`ServiceNotice`] here stand in for them, with the context-carried notice
-//! hook passed as an argument.
+//! Requests to the guest's dockerd travel over a [`DockerTransport`], so tests can stand in for it.
+//! [`ServiceBackend`] and [`ServiceNotice`] here stand in for the service types of `services.rs`,
+//! with the notice hook passed as an argument.
 
 use crate::microvm::Vm;
 use std::collections::BTreeMap;
@@ -37,7 +34,7 @@ const MAX_JSON_RESPONSE: usize = 4 << 20;
 const MAX_PULL_RESPONSE: usize = 1 << 20;
 
 /// What a service start tells the turn it surprised the person with
-/// (stand-in for `serviceNotice` in `services.go`).
+/// (stand-in for the service notice of `services.rs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceNotice {
     pub kind: String,
@@ -45,11 +42,11 @@ pub struct ServiceNotice {
     pub detail: String,
 }
 
-/// Receives [`ServiceNotice`]s (Go carries this in the context).
+/// Receives [`ServiceNotice`]s.
 pub type ServiceNoticeFn = Arc<dyn Fn(ServiceNotice) + Send + Sync>;
 
 /// Starts the services a run's spec declares next to one turn (stand-in for
-/// `ServiceBackend` in `services.go`).
+/// the service backend of `services.rs`).
 pub trait ServiceBackend: Send + Sync {
     /// Starts `services` on a new network named for `key` and waits until each
     /// is ready. The turn joins the returned network; the stop function removes
@@ -244,7 +241,7 @@ fn query_escape(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-/// Go's `url.PathEscape`: everything but unreserved and `$&+=:@`.
+/// Percent-escapes a path segment: everything but unreserved and `$&+=:@`.
 const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')

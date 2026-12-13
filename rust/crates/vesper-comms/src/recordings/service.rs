@@ -1,6 +1,5 @@
 //! Meeting recording CRUD, audio blob storage, transcript segment merging,
 //! full-text transcript search, and Markdown export.
-//! Ported from `server/internal/recordings/service.go`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

@@ -1,7 +1,5 @@
-//! Port of `server/internal/runner/codegraph_worker_test.go`, plus unit tests
-//! for path normalization, porcelain/status parsing, `git cat-file --batch`
-//! parsing, framed file parsing, ripgrep argument construction, and LRU cache
-//! behavior.
+//! plus unit tests for path normalization, porcelain/status parsing, `git cat-file --batch`
+//! parsing, framed file parsing, ripgrep argument construction, and LRU cache behavior.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -251,7 +249,7 @@ impl CodeGraphIndex for TestCodeGraphIndex {
 }
 
 // ---------------------------------------------------------------------------
-// Sandboxed backend wrappers (Go `execFallbackBackend` / `countingExecBackend`)
+// Sandboxed backend wrappers
 
 /// Wraps [`Fake`] while reporting `isolates() == true` so
 /// `resolve_code_graph_index` and `run_code_graph_grep` exercise the sandboxed
@@ -391,7 +389,7 @@ fn assert_has_def(idx: &dyn CodeGraphIndex, sym: &str, want: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// Ported tests from `server/internal/runner/codegraph_worker_test.go`
+// Worker behaviour tests
 
 #[tokio::test]
 async fn code_graph_worker_dirty_cold_start_caches_clean_head() {

@@ -1,12 +1,12 @@
-//! Port of `server/internal/wiki/assets.go`: Knowledge assets (attachments):
+//! Knowledge assets (attachments):
 //! content-addressed uploads, rename, delete, the orphan sweeper, content
 //! type sniffing and reading bounded bytes back.
 //!
-//! Go's sentinel errors (`ErrAssetTooLarge`, `ErrAssetNoFile`,
-//! `ErrAttachmentForbidden`) are the variants of [`AssetError`]; everything
-//! else is an [`AppError`]. `http.DetectContentType` has no shared Rust port
-//! this crate can use, so the `sniff` module below is a private copy of the
-//! one in `vesper-runner` (`runs/files.rs`).
+//! The expected failures (too large, no file, attachment forbidden) are the
+//! variants of [`AssetError`]; everything else is an [`AppError`]. Content
+//! type sniffing has no shared implementation this crate can use, so the
+//! `sniff` module below is a private copy of the one in `vesper-runner`
+//! (`runs/files.rs`).
 
 use sqlx::{PgConnection, PgPool};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -26,7 +26,7 @@ pub const PERSONA_ASSET_LIMIT: i64 = 25 << 20;
 /// organized.
 pub const ATTACHMENT_FOLDER: &str = "attachments";
 
-/// Go's sentinel errors for asset reads and edits.
+/// The expected errors for asset reads and edits.
 #[derive(Debug, thiserror::Error)]
 pub enum AssetError {
     /// A Knowledge asset or Library item exceeds the caller's byte limit.
@@ -553,7 +553,7 @@ async fn read_bounded_object(
     Ok(data)
 }
 
-/// Go `path.Base`.
+/// The last element of a slash-separated path.
 fn go_path_base(p: &str) -> String {
     if p.is_empty() {
         return ".".to_owned();
@@ -565,7 +565,7 @@ fn go_path_base(p: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).to_owned()
 }
 
-/// Go `path.Ext`.
+/// The file extension of a slash-separated path, including the dot.
 fn go_path_ext(p: &str) -> &str {
     for (i, c) in p.char_indices().rev() {
         if c == '/' {
@@ -627,8 +627,8 @@ pub fn attachment_filename_target(target: &str) -> String {
 
 /// Sniffs a Knowledge asset's MIME type from its leading bytes, preserving SVG
 /// detection for `.svg` files and recognizing common container formats that
-/// `http.DetectContentType` leaves as octet-stream.
-/// Go `http.DetectContentType` on the first 512 bytes.
+/// the standard sniffing algorithm leaves as octet-stream. Only the first 512
+/// bytes are inspected.
 pub(crate) fn sniff_content_type(head: &[u8]) -> String {
     sniff::detect_content_type(&head[..head.len().min(512)]).to_owned()
 }
@@ -709,8 +709,8 @@ pub fn detect_asset_content_type(filename: &str, head: &[u8]) -> String {
     .to_owned()
 }
 
-/// Go's `net/http.DetectContentType` (net/http/sniff.go): a private copy of
-/// the table in `vesper-runner`'s `runs/files.rs`.
+/// Content type sniffing: a private copy of the table in `vesper-runner`'s
+/// `runs/files.rs`.
 mod sniff {
 
     enum Sig {
@@ -891,7 +891,7 @@ mod sniff {
         }
     }
 
-    /// Go's `http.DetectContentType`: the WHATWG sniffing algorithm over at most
+    /// The WHATWG sniffing algorithm over at most
     /// the first 512 bytes, falling back to `application/octet-stream`.
     pub(super) fn detect_content_type(data: &[u8]) -> &'static str {
         let data = &data[..data.len().min(512)];

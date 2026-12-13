@@ -1,7 +1,5 @@
 //! Architecture graph, transitive blast-radius, dead-symbol scanner, and
 //! file-grouped symbol tree analysis.
-//!
-//! Port of `server/internal/codegraph/analysis.go`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -36,7 +34,7 @@ const DEFAULT_DEAD_LIMIT: usize = 100;
 const MAX_DEAD_LIMIT: usize = 500;
 const MAX_SAMPLE_FILES: usize = 5;
 
-/// A package/module directory in the architecture graph (Go `codegraph.PackageNode`).
+/// A package/module directory in the architecture graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageNode {
     pub id: String,
@@ -53,7 +51,7 @@ pub struct PackageNode {
     pub sample_files: Vec<String>,
 }
 
-/// Directed dependency between two package directories (Go `codegraph.PackageEdge`).
+/// Directed dependency between two package directories.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageEdge {
     pub from: String,
@@ -63,7 +61,7 @@ pub struct PackageEdge {
     pub in_cycle: bool,
 }
 
-/// Directed package dependency graph and Tarjan SCC cycles (Go `codegraph.PackageGraphResult`).
+/// Directed package dependency graph and Tarjan SCC cycles.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageGraphResult {
     pub commit: String,
@@ -75,7 +73,7 @@ pub struct PackageGraphResult {
     pub cycles: Vec<Vec<String>>,
 }
 
-/// Configures a transitive reverse-reference impact analysis (Go `codegraph.BlastRadiusRequest`).
+/// Configures a transitive reverse-reference impact analysis.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlastRadiusRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -88,7 +86,7 @@ pub struct BlastRadiusRequest {
     pub max_depth: usize,
 }
 
-/// Summarizes how a file is impacted by a change (Go `codegraph.BlastImpactFile`).
+/// Summarizes how a file is impacted by a change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlastImpactFile {
     pub path: String,
@@ -99,7 +97,7 @@ pub struct BlastImpactFile {
     pub reference_count: usize,
 }
 
-/// A single caller or referencing symbol in the impact wave (Go `codegraph.BlastImpactSymbol`).
+/// A single caller or referencing symbol in the impact wave.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlastImpactSymbol {
     pub symbol: String,
@@ -112,7 +110,7 @@ pub struct BlastImpactSymbol {
     pub kind: String,
 }
 
-/// Direct and transitive callers, affected files, tests, and risk score (Go `codegraph.BlastRadiusResult`).
+/// Direct and transitive callers, affected files, tests, and risk score.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlastRadiusResult {
     pub commit: String,
@@ -129,7 +127,7 @@ pub struct BlastRadiusResult {
     pub risk_level: String,
 }
 
-/// Configures dead-code detection (Go `codegraph.DeadSymbolsRequest`).
+/// Configures dead-code detection.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadSymbolsRequest {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -142,7 +140,7 @@ pub struct DeadSymbolsRequest {
     pub limit: usize,
 }
 
-/// An exported symbol with zero external references (Go `codegraph.DeadSymbol`).
+/// An exported symbol with zero external references.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadSymbol {
     pub symbol: String,
@@ -156,7 +154,7 @@ pub struct DeadSymbol {
     pub signature: String,
 }
 
-/// Dead-code scan results (Go `codegraph.DeadSymbolsResult`).
+/// Dead-code scan results.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadSymbolsResult {
     pub commit: String,
@@ -164,7 +162,7 @@ pub struct DeadSymbolsResult {
     pub symbols: Vec<DeadSymbol>,
 }
 
-/// Groups references to a symbol by referencing file (Go `codegraph.SymbolCallerGroup`).
+/// Groups references to a symbol by referencing file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolCallerGroup {
     pub file: String,
@@ -172,7 +170,7 @@ pub struct SymbolCallerGroup {
     pub references: Vec<Reference>,
 }
 
-/// Resolved definitions + file-grouped callers (Go `codegraph.SymbolTreeResult`).
+/// Resolved definitions + file-grouped callers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolTreeResult {
     pub commit: String,
@@ -195,7 +193,7 @@ fn is_false(v: &bool) -> bool {
 impl Index {
     /// Computes the directory-level dependency graph for files matching `path_prefix`,
     /// combining direct import resolution (Go/TS/JS/Swift) with cross-package symbol
-    /// references and Tarjan's SCC cycle detection (Go `Index.PackageGraph`).
+    /// references and Tarjan's SCC cycle detection.
     pub fn package_graph(&self, path_prefix: &str) -> PackageGraphResult {
         let mut res = PackageGraphResult {
             commit: self.commit.clone(),
@@ -425,7 +423,7 @@ impl Index {
     }
 
     /// Runs a multi-hop BFS over reverse references starting from symbols in
-    /// `req.changed_files` and/or `req.symbol` (+ `req.container`) (Go `Index.BlastRadius`).
+    /// `req.changed_files` and/or `req.symbol` (+ `req.container`).
     pub fn blast_radius(&self, req: &BlastRadiusRequest) -> BlastRadiusResult {
         let max_depth = clamp_limit(req.max_depth, DEFAULT_BLAST_MAX_DEPTH, MAX_BLAST_MAX_DEPTH);
         let mut res = BlastRadiusResult {
@@ -702,7 +700,7 @@ impl Index {
 
     /// Finds exported non-package symbols with zero references outside their own
     /// file+line, excluding entrypoints, interface/protocol methods, and (by default)
-    /// test files (Go `Index.DeadSymbols`).
+    /// test files.
     pub fn dead_symbols(&self, req: &DeadSymbolsRequest) -> DeadSymbolsResult {
         let mut res = DeadSymbolsResult {
             commit: self.commit.clone(),
@@ -781,7 +779,7 @@ impl Index {
     }
 
     /// Resolves definitions, members, implementers, and file-grouped callers
-    /// for a symbol (Go `Index.SymbolTree`).
+    /// for a symbol.
     pub fn symbol_tree(&self, symbol: &str, container: &str, path_hint: &str) -> SymbolTreeResult {
         let trimmed_sym = symbol.trim().to_string();
         let trimmed_cont = container.trim().to_string();

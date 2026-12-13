@@ -1,5 +1,4 @@
-//! Custom App microVM backend trait and telemetry types, ported from
-//! `server/internal/customapps/vm.go`.
+//! Custom App microVM backend trait and telemetry types.
 
 use std::collections::HashMap;
 use std::future::Future;

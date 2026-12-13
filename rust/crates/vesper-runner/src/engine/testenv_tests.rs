@@ -1,4 +1,4 @@
-//! Ports of Go's `testenv_test.go`, plus the recipe's storage at the
+//! Tests for test environments, plus the recipe's storage at the
 //! database boundary.
 
 use std::collections::HashMap;

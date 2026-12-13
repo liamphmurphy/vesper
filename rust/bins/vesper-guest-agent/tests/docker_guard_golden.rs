@@ -1,8 +1,8 @@
 //! Differential test: replays the request table in
 //! `testdata/docker_guard_golden.json` through the Rust guard and requires
 //! the status, body, Builder-Version header and every request forwarded to
-//! the engine to match what the Go guard produced for the same table (the
-//! file is the Go guard's own output, generated once with the same fake
+//! the engine to match what the original (Go) guard produced for the same table (the
+//! file is that guard's own output, generated once with the same fake
 //! engine, temp-dir layout and request bytes).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

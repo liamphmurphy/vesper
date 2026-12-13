@@ -1,10 +1,9 @@
-//! Port of `server/internal/semantic/embedder.go`: local text embedders.
+//! Local text embedders.
 //!
-//! Go's optional `QueryEmbedder` and `io.Closer` interfaces, and the
-//! `*SwappableEmbedder` type assertion in the service, become defaulted
-//! methods of [`Embedder`] ([`Embedder::embed_query`], [`Embedder::close`],
-//! [`Embedder::as_swappable`]). Go's `context.Context` cancellation is dropping the
-//! returned future.
+//! Optional capabilities (query-side embedding, closing, in-place swapping)
+//! are defaulted methods of [`Embedder`] ([`Embedder::embed_query`],
+//! [`Embedder::close`], [`Embedder::as_swappable`]). Cancellation is dropping
+//! the returned future.
 //!
 //! Character classes (`unicode.IsLetter`/`IsDigit`/`IsLower`/`IsUpper`) map to
 //! the nearest `char` methods; they agree on ASCII and differ only on rare
@@ -31,7 +30,7 @@ pub trait Embedder: Send + Sync {
     fn dim(&self) -> usize;
     fn embed<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, AppError>>;
 
-    /// Go `QueryEmbedder`: asymmetric retrieval models (BGE, Snowflake
+    /// Asymmetric retrieval models (BGE, Snowflake
     /// Arctic-Embed) prepend an instruction prefix to search queries while
     /// encoding indexed passages without one. `None` means the embedder
     /// doesn't distinguish queries from passages.
@@ -42,12 +41,12 @@ pub trait Embedder: Send + Sync {
         None
     }
 
-    /// Go `io.Closer`: releases any underlying local process.
+    /// Releases any underlying local process.
     fn close(&self) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async { Ok(()) })
     }
 
-    /// Go's `*SwappableEmbedder` type assertion: `Some` for an embedder that
+    /// `Some` for an embedder that
     /// can be upgraded in place.
     fn as_swappable(&self) -> Option<&SwappableEmbedder> {
         None
@@ -311,7 +310,7 @@ fn add_hashed_feature(vec: &mut [f32], key: &[u8], weight: f32) {
     vec[(h2 % n) as usize] += sign2 * weight * 0.5;
 }
 
-/// 64-bit FNV-1a (Go `hash/fnv.New64a`).
+/// 64-bit FNV-1a.
 fn fnv64a(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in data {
@@ -349,7 +348,7 @@ pub(crate) fn tokenize_semantic(text: &str) -> Vec<String> {
     out
 }
 
-#[allow(clippy::if_same_then_else)] // mirrors the Go suffix ladder branch for branch
+#[allow(clippy::if_same_then_else)] // the suffix ladder is kept branch for branch
 pub(crate) fn light_stem(w: &str) -> String {
     if w.len() <= 3 {
         return w.to_owned();
@@ -715,9 +714,8 @@ const CONCEPT_GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Word (and stem) -> the concept buckets it belongs to. Go builds this from
-/// a map with random iteration order; groups are visited in a fixed order
-/// here, which changes only the float summation order of the hashed features.
+/// Word (and stem) -> the concept buckets it belongs to. Groups are visited in
+/// a fixed order, which affects only the float summation order of the hashed features.
 pub(crate) static CONCEPT_INDEX: LazyLock<HashMap<String, Vec<&'static str>>> =
     LazyLock::new(|| {
         let mut idx: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();

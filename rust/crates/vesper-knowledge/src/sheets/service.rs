@@ -1,10 +1,7 @@
-//! Port of `server/internal/sheets/service.go`.
-//!
 //! Persistence, mutations, CSV I/O, formula evaluation and agent edit
 //! proposals for Native Sheets workbooks.
 //!
-//! Go passes a `querier` that is a pool or a transaction; here functions that
-//! run inside the caller's transaction take `&mut PgConnection` (`&mut *tx`).
+//! Functions that run inside the caller's transaction take `&mut PgConnection` (`&mut *tx`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -40,9 +37,9 @@ pub struct Service {
     pub pool: PgPool,
     /// Needed by Base bindings; they report a conflict without it.
     pub wiki: Option<wiki::Service>,
-    /// Stand-in for Go's `HTTPClient *httpclient.Service`; see [`SavedRequestRunner`].
+    /// Stand-in for the HTTP Client service; see [`SavedRequestRunner`].
     pub http_client: Option<Arc<dyn SavedRequestRunner>>,
-    /// Stand-in for Go's `LocalCategorizer` func field; see [`LocalCategorizer`].
+    /// Stand-in for the local categorizer; see [`LocalCategorizer`].
     pub local_categorizer: Option<Arc<dyn LocalCategorizer>>,
 }
 
@@ -487,7 +484,7 @@ pub fn compute_cell_diffs(before: &[Sheet], after: &[Sheet]) -> Vec<CellDiff> {
         if let Some(a) = as_ {
             refs.extend(a.cells.keys().cloned());
         }
-        // Go sorts the refs as strings; a BTreeSet<String> does too.
+        // Refs sort as strings; a BTreeSet<String> does too.
         for r in refs {
             let bc = bs.and_then(|s| s.cells.get(&r));
             let ac = as_.and_then(|s| s.cells.get(&r));
@@ -602,7 +599,7 @@ pub(crate) fn sheets_value(sheets: &[Sheet]) -> Result<serde_json::Value, AppErr
     serde_json::to_value(sheets).map_err(json_err)
 }
 
-/// Go `loadWorkbook`: a workbook the user owns, optionally locked for update.
+/// Loads a workbook the user owns, optionally locked for update.
 pub(crate) async fn load_workbook(
     conn: &mut PgConnection,
     ws: Uuid,
@@ -695,7 +692,7 @@ impl Service {
         Ok(rows
             .into_iter()
             .map(|row| {
-                // Go ignores a malformed sheets_json here.
+                // A malformed sheets_json is ignored here.
                 let sheets: Vec<Sheet> =
                     serde_json::from_value(row.sheets_json).unwrap_or_default();
                 WorkbookSummary {
@@ -1084,7 +1081,7 @@ RETURNING {PROPOSAL_COLUMNS}"
         Ok(rows
             .into_iter()
             .map(|row| {
-                // Go ignores malformed ops here.
+                // Malformed ops are ignored here.
                 let ops = decode_ops(&row.ops_json).unwrap_or_default();
                 let mut p = Proposal::with_ops(row, ops);
                 if p.status == "pending"
@@ -1149,7 +1146,7 @@ async fn decide_proposal(
     proposal_id: Uuid,
     status: &str,
 ) -> Result<DateTime<Utc>, AppError> {
-    // `status` is one of two literals below; Go inlines them in the SQL.
+    // `status` is one of two literals below, inlined in the SQL.
     let sql = if status == "applied" {
         "UPDATE sheet_proposals SET status = 'applied', decided_at = now() WHERE id = $1 RETURNING decided_at"
     } else {

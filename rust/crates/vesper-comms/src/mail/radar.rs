@@ -1,5 +1,5 @@
 //! Waiting-For / Snooze radar: durable follow-up trackers, reply detection,
-//! and thread-key helpers. Ported from `server/internal/mail/radar.go`.
+//! and thread-key helpers.
 
 use std::collections::HashSet;
 
@@ -80,7 +80,7 @@ pub struct CreateFollowupInput {
     pub account_id: Option<Uuid>,
     #[serde(default)]
     pub kind: String,
-    /// `None` is Go's zero time (rejected).
+    /// `None` is the zero time (rejected).
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -268,8 +268,7 @@ impl Service {
         Ok(f)
     }
 
-    /// Best-effort `snoozed_until` update on cached messages (errors ignored,
-    /// as in Go).
+    /// Best-effort `snoozed_until` update on cached messages (errors ignored).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn apply_message_snooze(
         &self,

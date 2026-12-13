@@ -1,4 +1,4 @@
-//! Port of `server/internal/artifacts/review_pins.go`.
+//! Review pins: comments anchored to a point on a mockup version.
 
 use serde::{Deserialize, Serialize};
 use vesper_core::error::AppError;

@@ -1,14 +1,13 @@
 //! Phase 3b Comms domain MCP tools (`vesper-comms`).
 //!
-//! Ports all `vesper-comms`-backed Agent API / MCP tools from Go
-//! `server/internal/agentapi/`:
-//! - Mail (`mail.go`, `mail_client.go`, `mail_compose.go`)
-//! - Calendar, Saved Places & Reminders (`calendar.go`)
-//! - Connectors (`connectors.go`: `propose_connector`; `list_connectors` is already registered in `chat.rs`)
-//! - Recordings & Live Meeting Co-Pilot (`recordings.go`, `recordings_copilot.go`)
-//! - Media, Audio, Video, PDF & YouTube Transcripts (`audio.go`, `videos.go`, `pdf.go`, `transcript.go`;
-//!   `generate_image` is already registered in `chat.rs`)
-//! - Messaging Bridges & Notifications (`messaging_bridge.go`: `list_messaging_bridges` and
+//! All `vesper-comms`-backed Agent API / MCP tools:
+//! - Mail
+//! - Calendar, Saved Places & Reminders
+//! - Connectors (`propose_connector`; `list_connectors` is already registered in `chat.rs`)
+//! - Recordings & Live Meeting Co-Pilot
+//! - Media, Audio, Video, PDF & YouTube Transcripts
+//!   (`generate_image` is already registered in `chat.rs`)
+//! - Messaging Bridges & Notifications (`list_messaging_bridges` and
 //!   `send_channel_notification`, replacing the Phase 3a stub in `chat.rs`)
 
 use std::collections::{BTreeMap, HashMap};
@@ -224,7 +223,7 @@ async fn keep_chat_file_with_detail(
 }
 
 // ===========================================================================
-// Mail tools (`mail.go`, `mail_client.go`, `mail_compose.go`)
+// Mail tools
 // ===========================================================================
 
 fn register_mail(reg: &mut ToolRegistry) {
@@ -1499,7 +1498,7 @@ async fn mail_propose_unsubscribe(ctx: ToolContext, args: Value) -> Result<Value
 }
 
 // ===========================================================================
-// Calendar, Saved Places & Reminders (`calendar.go`)
+// Calendar, Saved Places & Reminders
 // ===========================================================================
 
 fn register_calendar(reg: &mut ToolRegistry) {
@@ -2338,7 +2337,7 @@ async fn complete_reminder(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 }
 
 // ===========================================================================
-// Connectors (`connectors.go` — `list_connectors` is registered in `chat.rs`)
+// Connectors (`list_connectors` is registered in `chat.rs`)
 // ===========================================================================
 
 const MAX_BUNDLE_FILES: usize = 50;
@@ -2947,7 +2946,7 @@ async fn propose_mcp_service(ctx: ToolContext, args: Value) -> Result<Value, Mcp
 }
 
 // ===========================================================================
-// Recordings & Live Meeting Co-Pilot (`recordings.go`, `recordings_copilot.go`)
+// Recordings & Live Meeting Co-Pilot
 // ===========================================================================
 
 fn register_recordings(reg: &mut ToolRegistry) {
@@ -3466,7 +3465,7 @@ async fn extract_meeting_commitments(ctx: ToolContext, args: Value) -> Result<Va
 
 // ===========================================================================
 // Media, Audio, Video, PDF & YouTube Transcripts
-// (`audio.go`, `videos.go`, `pdf.go`, `transcript.go`)
+//
 // ===========================================================================
 
 fn register_media_and_pdf(reg: &mut ToolRegistry) {
@@ -4519,7 +4518,7 @@ async fn get_video_transcript(ctx: ToolContext, args: Value) -> Result<Value, Mc
 }
 
 // ===========================================================================
-// Messaging Bridges & Notifications (`messaging_bridge.go`)
+// Messaging Bridges & Notifications
 // ===========================================================================
 
 fn register_msgbridge(reg: &mut ToolRegistry) {

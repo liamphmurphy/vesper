@@ -232,8 +232,6 @@ appear under **Sources**. Replies arrive when a turn finishes. **Stop** cancels
 the current turn; **Save to wiki** and **Save as artifact** preserve a reply.
 Chats use a scratch workspace and read-only context tools.
 
-Verification status and known gaps are recorded in
-[`docs/dev/verification/LAZYAGENTS-14-report.md`](dev/verification/LAZYAGENTS-14-report.md).
 The real Claude Code → Codex smoke is still pending API/runner mode alignment and
 a chat-capable runner; automated fake-harness coverage does not establish provider parity.
 
@@ -459,7 +457,7 @@ default capabilities, `no-new-privileges` and the turn's memory and process
 limits; published ports listen only on the turn network's gateway, which turns
 reach as `$TESTCONTAINERS_HOST_OVERRIDE` and your LAN doesn't. A turn sees and
 acts on only what it created, and all of it is removed when the turn ends.
-`docker compose` works too. Binds under `/workspace` (compose's `./server`)
+`docker compose` works too. Binds under `/workspace`
 become mounts of the run's own checkout at that path; any other host path is
 refused, and with host-folder workspaces a symlink out of the checkout is too.
 Builds use the classic builder (`DOCKER_BUILDKIT=0` in turns): `RUN` steps run
@@ -545,10 +543,8 @@ is how the fake knows to speak agy). It needs
 no provider keys, and shares download caches under `$RUNNER_DATA_DIR/cache`.
 Set the same `RUNNER_BACKEND` on the API and its runners.
 
-See the
-[runtime refresh procedure](dev/verification/LAZYAGENTS-14-runtime-evidence.md#coordinated-refresh-procedure)
-before replacing existing runners with active work. `make dev` replaces API/web
-listeners; use it only during a coordinated maintenance window.
+Coordinate before replacing existing runners that have active work. `make dev` replaces the API
+listener; use it only during a coordinated maintenance window.
 
 Rust integration tests need a Postgres they can create databases on:
 

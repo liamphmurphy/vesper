@@ -1,5 +1,4 @@
-//! Failed-gate remediation prompts: a port of
-//! `server/internal/prgates/remediation.go`.
+//! Failed-gate remediation prompts.
 
 use std::fmt::Write as _;
 

@@ -1,4 +1,4 @@
-//! Port of `server/internal/artifacts/properties.go`.
+//! Native frontmatter properties of a page.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;

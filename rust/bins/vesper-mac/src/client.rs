@@ -1,5 +1,4 @@
-//! Linux-guest client for the host macOS build sandbox broker API (`mac.vesper.internal`),
-//! ported from `server/internal/macclient/macclient.go`.
+//! Linux-guest client for the host macOS build sandbox broker API (`mac.vesper.internal`).
 
 use std::fmt;
 use std::fs::{self, File};
@@ -31,7 +30,7 @@ pub const INTERNAL_MAC_HOST: &str = "mac.vesper.internal";
 /// Returned when the host has no macOS sandbox configured (HTTP 404).
 pub const ERR_NOT_ENABLED_MSG: &str = "macOS builds aren't enabled on this Vesper (host sandbox-exec is disabled or unavailable; see docs/dev/microvm-architecture.md)";
 
-/// Go's `fs.ModeSymlink` bit (`1 << (32 - 1 - 4)`).
+/// The `fs.ModeSymlink` bit (`1 << (32 - 1 - 4)`).
 const GO_MODE_SYMLINK: u32 = 1 << 27;
 
 #[derive(Debug)]

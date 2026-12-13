@@ -1,7 +1,5 @@
 //! Host-side CodeGraph index, analysis, native [`CodeGraphEngine`], and
 //! [`Explorer`] backed in-process by `vesper-codegraph`.
-//!
-//! Port of `server/internal/codegraph/`.
 
 pub mod analysis;
 pub mod explorer;

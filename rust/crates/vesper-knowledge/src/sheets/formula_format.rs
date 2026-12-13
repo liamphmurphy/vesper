@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/formula_format.go`.
-//!
 //! Display formatting, CSV import/export and sheet id generation.
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate};
@@ -275,7 +273,7 @@ pub fn import_csv(name: &str, csv_text: &str) -> Result<Sheet, String> {
     })
 }
 
-/// Go `encoding/csv` `fieldNeedsQuotes`.
+/// Whether a CSV field must be quoted.
 fn csv_field_needs_quotes(field: &str) -> bool {
     if field.is_empty() {
         return false;
@@ -347,7 +345,7 @@ pub(crate) fn new_sheet_id(name: &str) -> String {
         slug = "sheet".to_string();
     }
     if slug.len() > 20 {
-        // Go truncates at 20 bytes; keep to a char boundary.
+        // Truncate at 20 bytes, keeping to a char boundary.
         let mut end = 20;
         while !slug.is_char_boundary(end) {
             end -= 1;

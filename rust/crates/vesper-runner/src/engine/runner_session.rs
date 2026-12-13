@@ -1,9 +1,8 @@
-//! Driving a turn over a bidirectional harness session, and deciding what
-//! follows it. Port of `server/internal/runner/runner_session.go`.
+//! Driving a turn over a bidirectional harness session, and deciding what follows it.
 //!
 //! Differences forced by the Rust session contract: streamed events reach
 //! the batch writer over an unbounded channel (session callbacks are
-//! synchronous, so they can't wait on Go's bounded one), context-size writes
+//! synchronous, so they can't wait on a bounded one), context-size writes
 //! go through a writer task joined before the final write, and once an
 //! adapter returns, its stdout is dropped rather than drained (`SessionIo`
 //! owns the reader), so a harness still writing gets EPIPE instead of being
@@ -43,7 +42,7 @@ static SESSION_GONE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid session-gone pattern")
 });
 
-/// Whether a CLI error says the session can't be resumed (Go `sessionGone`).
+/// Whether a CLI error says the session can't be resumed.
 pub fn session_gone(s: &str) -> bool {
     SESSION_GONE.is_match(s)
 }
@@ -59,10 +58,10 @@ pub const CONTEXT_WRITE_EVERY: Duration = Duration::from_secs(15);
 
 /// Raw log kept per turn.
 const RAW_LOG_LIMIT: usize = 64 << 20;
-/// The longest stderr line read (Go's scanner buffer).
+/// The longest stderr line read.
 const STDERR_MAX_LINE: usize = 4 << 20;
 
-/// Throttles context-size writes (Go `contextWriter`).
+/// Throttles context-size writes.
 pub struct ContextWriter {
     write: Box<dyn Fn(i64) + Send + Sync>,
     state: Mutex<(i64, Option<Instant>)>,
@@ -118,7 +117,7 @@ pub fn redact_payload(
     (out, b)
 }
 
-/// What `run_session` produced (Go's `harness.Result, []byte, int, error`).
+/// What `run_session` produced.
 #[derive(Debug, Default)]
 pub struct SessionOutcome {
     pub res: TurnResult,
@@ -630,7 +629,7 @@ mod tests {
         assert_eq!(out["text"], "token [redacted] here");
     }
 
-    // Port of context_tokens_test.go.
+    // Context token accounting.
     #[test]
     fn context_writer_throttles_writes() {
         let writes = Arc::new(Mutex::new(Vec::new()));

@@ -4,6 +4,9 @@ Status: the Mac app. It replaced the earlier Electron app (`desktop/`, since rem
 signed off on it against real data. Related: [mac-native-features.md](mac-native-features.md),
 [mac-power.md](mac-power.md), [mac-updates.md](mac-updates.md).
 
+Sections below record the port from the web app. Paths under `web/` and the `.ts`/`.tsx`
+names they mention refer to that removed web app. They are kept as migration history.
+
 ## Where it stands
 
 Everything in the parity checklist below is implemented, with these deliberate gaps:
@@ -151,8 +154,7 @@ validates the request and assembles the document, so that part is tested on Linu
 
 ### Page ↔ shell bridge
 
-Source of truth: `web/lib/native-shell/protocol.ts`; Swift mirror
-`macos/Sources/VesperCore/Bridge/Protocol.swift`; fixtures `protocol/native-bridge/*.json`
+Source of truth: `macos/Sources/VesperCore/Bridge/Protocol.swift`; fixtures `protocol/native-bridge/*.json`
 (both test suites decode every fixture).
 
 - Page → shell: `window.webkit.messageHandlers.vesper.postMessage(msg)`.
@@ -356,8 +358,7 @@ Native screens (epic "Native Swift screens") talk to the API through generated S
   still decodes. A nullable optional member is `APINullable<T>?`: nil omits it, `.null` clears it.
 - `QueryStore` (one per app, `AppModel.system.store`) is the React Query counterpart: entries keyed by
   path and query, `load` from `.task`/`onAppear` (never a view body), `observe`/`stopObserving` so
-  `/events` hints refetch visible entries at once (`LiveUpdates`, a port of
-  `web/lib/live-updates.ts`: keep them in step), and `mutate` with optimistic updates that roll back.
+  `/events` hints refetch visible entries at once (`LiveUpdates`), and `mutate` with optimistic updates that roll back.
 
 ## Native screens: hosting
 
@@ -399,7 +400,7 @@ Manual click-through for the hosting path (with the debug screen enabled):
 ## Native screen: Inbox
 
 `/inbox` is native (`macos/Sources/Vesper/Native/Inbox/`, logic in VesperCore `Native/InboxLogic.swift`, a port
-of `web/lib/inbox.ts`, which stays for the web tray and dashboard). The web route is gone; in a browser `/inbox`
+of the former web inbox logic). The web route is gone; in a browser `/inbox`
 is a 404. Grouping, Open/Done, sort, project filter, All clear with Still running, the detail pane's actions per
 kind, Sent markers and J/K/A/D/R/E/↵/? match the web. Added natively: ⌘/⇧-click multi-select with bulk Mark
 done/Reopen, a row context menu, and Undo of Mark done from the toast or ⌘Z (`POST /inbox/unread`). The project
@@ -544,13 +545,13 @@ the header, Shiki and the fold of `code-fence.tsx`).
   layout fragment draws behind each paragraph.
 - **Code colours**: Shiki with the JavaScript regex engine, the web's themes and languages, in
   JavaScriptCore (`CodeHighlighter`, an actor, cached per code and language), re-hued onto the
-  palette as `web/lib/code-colors.ts` does. `macos/scripts/build-shiki-bundle.mjs` builds
-  `Sources/VesperCore/Resources/shiki/shiki.js` from `web/node_modules` (checked in; re-run after a
-  Shiki upgrade or a change to `web/lib/highlight.ts`); `scripts/build-app.sh` copies VesperCore's
+  palette. `macos/scripts/build-shiki-bundle.mjs` builds
+  `Sources/VesperCore/Resources/shiki/shiki.js` (checked in; re-run after a
+  Shiki upgrade); `scripts/build-app.sh` copies VesperCore's
   resource bundle into `Contents/Resources`. The bundle uses ES2018 regexes: with ES2024 ones
   JavaScriptCore mis-colours a grammar's first highlight.
-- **Fixtures**: `protocol/markdown` (see its README). `web/scripts/markdown-fixtures.mjs` writes the
-  web's normalized tree and token colours; `MarkdownSnapshotTests` fails on any difference.
+- **Fixtures**: `protocol/markdown` (see its README). The `expected/` files hold the web renderer's
+  normalized tree and token colours; `MarkdownSnapshotTests` fails on any difference.
 - **Links**: in-app paths navigate (⌘-click opens a new tab), web links open in the browser,
   `[[links]]` resolve through the store (`GET /knowledge/resolve`) and an unresolved one is a ghost
   that creates the page, `#anchors` and footnotes scroll, citations go to the screen's `onLink`.

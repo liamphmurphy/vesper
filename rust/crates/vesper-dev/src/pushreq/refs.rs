@@ -1,4 +1,4 @@
-//! Checkpoint ref naming helpers, ported from `server/internal/pushreq/refs.go`.
+//! Checkpoint ref naming helpers.
 
 /// Holds the refs Vesper pushes on its own behalf: checkpoints of a run's
 /// unsaved work and commits staged for the person's approval.

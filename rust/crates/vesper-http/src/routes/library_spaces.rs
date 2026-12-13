@@ -1,7 +1,5 @@
 //! Library, library files, library links, learning, spaces/space context,
 //! prompt templates, and credentials routes.
-//!
-//! Ported from `server/internal/httpapi/{credentials,prompt_templates,learning,library,library_files,library_links,spaces,space_context}.go`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -417,7 +415,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 // ===========================================================================
-// 1. Credentials / Secrets (`server/internal/httpapi/credentials.go`)
+// 1. Credentials / Secrets
 // ===========================================================================
 
 const KNOWN_SECRETS: &[(&str, &str, &str)] = &[
@@ -643,7 +641,7 @@ async fn delete_secret(
 }
 
 // ===========================================================================
-// 2. Prompt Templates (`server/internal/httpapi/prompt_templates.go`)
+// 2. Prompt Templates
 // ===========================================================================
 
 const RESERVED_PROMPT_TEMPLATE_SLUGS: &[&str] = &[
@@ -1004,7 +1002,7 @@ async fn delete_prompt_template(
 }
 
 // ===========================================================================
-// 3. Learning (`server/internal/httpapi/learning.go`)
+// 3. Learning
 // ===========================================================================
 
 struct CourseView {
@@ -2952,7 +2950,7 @@ async fn save_library_link_summary(
 }
 
 // ===========================================================================
-// 5. Spaces, Space Context, and Canvases (`spaces.go`, `space_context.go`)
+// 5. Spaces, Space Context, and Canvases
 // ===========================================================================
 
 fn space_source_key(ws: Uuid, user: Uuid) -> String {
@@ -3306,7 +3304,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
             "keep the description to 300 characters",
         ));
     }
-    // Go `CreateSpace`: a new space without a color gets the first one.
+    // A new space without a color gets the first one.
     let color = req.color.unwrap_or_else(|| SPACE_COLORS[0].to_owned());
     if !SPACE_COLORS.contains(&color.as_str()) {
         return Err(invalid("color", space_color_message()));
@@ -4818,7 +4816,6 @@ async fn list_my_canvases(State(state): State<AppState>, ext: Extensions) -> Han
     ))
 }
 
-/// Go's `apperr.Invalid("color", "must be one of %s", ...)`.
 fn space_color_message() -> String {
     format!("must be one of {}", SPACE_COLORS.join(", "))
 }

@@ -1,9 +1,6 @@
 //! Chat playgrounds: port allocation, HTTP gateway (CORS, session/agent auth,
 //! reverse proxy, preview probe, OpenAPI/logs/meta endpoints), and the runner's
 //! start/reset/stop/sweep lifecycle.
-//!
-//! Port of `server/internal/runner/playgrounds.go` and the runner-side gateway
-//! and spec validation from `server/internal/playground/`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -50,7 +47,7 @@ pub const DEFAULT_PLAYGROUND_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 /// probe, enter); the app can't route it.
 pub const RESERVED_PREFIX: &str = "/__vesper";
 
-/// Vesper's browser session cookie name (Go `auth.SessionCookie`).
+/// Vesper's browser session cookie name.
 pub const SESSION_COOKIE: &str = "vesper_session";
 
 const AGENT_HEADER: &str = "X-Vesper-Playground-Token";
@@ -101,7 +98,7 @@ static HEAD_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)<head(\s[^>]*)?>").expect("valid regex")
 });
 
-/// How a runner serves chats' playgrounds (Go `PlaygroundConfig`).
+/// How a runner serves chats' playgrounds.
 #[derive(Clone, Debug, Default)]
 pub struct PlaygroundConfig {
     /// Ports the gateway listens on, one playground each (`RUNNER_PLAYGROUND_PORTS`).
@@ -117,14 +114,13 @@ pub struct PlaygroundConfig {
     pub origins: Vec<String>,
 }
 
-/// Checks whether a Vesper browser session token is valid (Go `auth.ValidSession`).
-/// Stand-in until the `auth` package is ported.
+/// Checks whether a Vesper browser session token is valid. Stand-in until the `auth` package is
+/// ported.
 pub trait PlaygroundAuth: Send + Sync {
     fn valid_session<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<bool, AppError>>;
 }
 
-/// The document the API tab falls back to when the app serves none
-/// (Go `playground.OpenAPIRef`).
+/// The document the API tab falls back to when the app serves none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenApiRef {
     pub path: String,
@@ -138,7 +134,7 @@ struct ServedSpec {
     path: String,
 }
 
-/// A running playground the gateway serves (Go `playground.Live`).
+/// A running playground the gateway serves.
 pub struct LivePlayground {
     pub id: Uuid,
     pub spec: PlaygroundSpec,
@@ -206,8 +202,7 @@ impl LivePlayground {
     }
 }
 
-/// Routes each port's requests to the playground (or custom handler) served on it
-/// (Go `playground.Gateway`).
+/// Routes each port's requests to the playground (or custom handler) served on it.
 pub struct PlaygroundGateway {
     auth: Option<Arc<dyn PlaygroundAuth>>,
     origins: Vec<String>,
@@ -870,7 +865,7 @@ struct PlaygroundHostState {
     busy: HashSet<Uuid>,
 }
 
-/// What a runner process holds of the playgrounds it serves (Go `playgroundHost`).
+/// What a runner process holds of the playgrounds it serves.
 pub struct PlaygroundHost {
     gateway: Arc<PlaygroundGateway>,
     st: StdMutex<PlaygroundHostState>,
@@ -980,8 +975,7 @@ impl PlaygroundHost {
     }
 }
 
-/// Validates a [`PlaygroundSpec`] and fills its defaults (the catch-all `"/"` route),
-/// matching `server/internal/playground/spec.go`'s `Spec.Validate`.
+/// Validates a [`PlaygroundSpec`] and fills its defaults (the catch-all `"/"` route).
 pub fn validate_playground_spec(s: &mut PlaygroundSpec) -> Result<(), String> {
     if !s.directory.is_empty() && s.directory != "." && !relative_path(&s.directory) {
         return Err("playground: directory must stay inside the workspace".into());
@@ -1173,8 +1167,8 @@ fn under(p: &str, prefix: &str) -> bool {
     p == prefix || p.strip_prefix(prefix).is_some_and(|r| r.starts_with('/'))
 }
 
-/// Logs how long each step of a playground's start took, and the whole start,
-/// so a slow one shows where its time went (Go `stepTimer`).
+/// Logs how long each step of a playground's start took, and the whole start, so a slow one shows
+/// where its time went.
 pub struct StepTimer {
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
     emit: Box<dyn FnMut(StepLogEvent) + Send>,
@@ -1288,9 +1282,8 @@ impl Runner {
         }
     }
 
-    /// Serves the gateway's ports until `ctx` ends, and marks what an earlier
-    /// runner process of this install held as stopped. `run` calls it after
-    /// `recover` (Go `ServePlaygrounds`).
+    /// Serves the gateway's ports until `ctx` ends, and marks what an earlier runner process of
+    /// this install held as stopped. `run` calls it after `recover`.
     pub async fn serve_playgrounds(self: &Arc<Self>, ctx: &Ctx) {
         let Some(pb) = self.caps.playground.clone() else {
             return;
@@ -1352,8 +1345,7 @@ impl Runner {
         }
     }
 
-    /// Pulls, in the background, the service images recent playgrounds used
-    /// that aren't here yet (Go `pullPlaygroundImages`).
+    /// Pulls, in the background, the service images recent playgrounds used that aren't here yet.
     pub async fn pull_playground_images(&self, ctx: &Ctx, pb: &dyn PlaygroundBackend) {
         let images = match qp::recent_playground_images(&self.pool, &pb.stack_name()).await {
             Ok(i) => i,
@@ -1378,8 +1370,8 @@ impl Runner {
         }
     }
 
-    /// Carries out what was asked of held playgrounds, then claims waiting
-    /// ones whose workspace is here (Go `tickPlaygrounds`).
+    /// Carries out what was asked of held playgrounds, then claims waiting ones whose workspace is
+    /// here.
     pub async fn tick_playgrounds(self: &Arc<Self>, ctx: &Ctx) {
         let Some((pb, h)) = self.playground_backend() else {
             return;
@@ -1692,9 +1684,8 @@ impl Runner {
             .to_string()
     }
 
-    /// Records when each served playground was last used, stops those idle
-    /// past the TTL, and removes containers of playgrounds this process
-    /// doesn't hold (Go `sweepPlaygrounds`).
+    /// Records when each served playground was last used, stops those idle past the TTL, and
+    /// removes containers of playgrounds this process doesn't hold.
     pub async fn sweep_playgrounds(&self, ctx: &Ctx) {
         let Some((pb, h)) = self.playground_backend() else {
             return;
@@ -1760,9 +1751,9 @@ impl Runner {
         }
     }
 
-    /// Puts a chat's turn on its running playground's network, injecting
-    /// `PLAYGROUND_URL`, `PLAYGROUND_TOKEN` and `PLAYGROUND_ENTER_URL` into
-    /// `env` and redacting `PLAYGROUND_TOKEN` via `sensitive` (Go `turnPlayground`).
+    /// Puts a chat's turn on its running playground's network, injecting `PLAYGROUND_URL`,
+    /// `PLAYGROUND_TOKEN` and `PLAYGROUND_ENTER_URL` into `env` and redacting `PLAYGROUND_TOKEN`
+    /// via `sensitive`.
     pub async fn turn_playground(
         &self,
         _ctx: &Ctx,
@@ -1809,8 +1800,7 @@ impl Runner {
         Vec::new()
     }
 
-    /// Stops the playgrounds running a workspace about to be removed
-    /// (Go `stopRunPlaygrounds`).
+    /// Stops the playgrounds running a workspace about to be removed.
     pub async fn stop_run_playgrounds(&self, ctx: &Ctx, run_id: Uuid) {
         let Some((pb, h)) = self.playground_backend() else {
             return;
@@ -2030,7 +2020,7 @@ fn json_error(status: StatusCode, msg: &str, mut headers: HeaderMap) -> Response
     (status, headers, body).into_response()
 }
 
-/// Turns an OpenAPI document in YAML or JSON into JSON (Go `playground.SpecJSON`).
+/// Turns an OpenAPI document in YAML or JSON into JSON.
 pub fn spec_json(b: &[u8]) -> Result<Vec<u8>, String> {
     if b.len() > MAX_SPEC_BYTES {
         return Err(format!("larger than {} MB", MAX_SPEC_BYTES >> 20));

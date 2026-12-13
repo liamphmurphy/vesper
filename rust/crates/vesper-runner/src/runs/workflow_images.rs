@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/workflow_images.go`: a step with Images set
+//! A step with Images set
 //! generates pictures on an image engine, and they are stored against that
 //! step's attempt. A step that makes none passes on what it received, so
 //! Generate -> Verify -> Gate -> Chat delivers Generate's image even though
@@ -40,7 +40,7 @@ const MAX_WORKFLOW_INPUT_IMAGES: usize = 8;
 const WORKFLOW_IMAGE_LOOKUP: Duration = Duration::from_secs(20);
 
 /// The step instructions' image section, with `%d` replaced by
-/// [`MAX_WORKFLOW_IMAGES_PER_STEP`] (Go `workflowImageInstructions`).
+/// [`MAX_WORKFLOW_IMAGES_PER_STEP`].
 pub(super) fn workflow_image_instructions() -> String {
     format!(
         "\n\nThis step generates images. Use your image generation tool, make at most {MAX_WORKFLOW_IMAGES_PER_STEP}, and copy each final file into .vesper-run/outbox/ with cp (png, jpeg, webp or gif). You can't change anything else. An image step that leaves no image in the outbox fails, whatever you submit."
@@ -48,8 +48,7 @@ pub(super) fn workflow_image_instructions() -> String {
 }
 
 /// For Antigravity, whose generator saves into its own folder: the runner
-/// moves the images, so the step must not copy (Go
-/// `workflowImageInstructionsCollected`).
+/// moves the images, so the step must not copy.
 pub(super) fn workflow_image_instructions_collected() -> String {
     format!(
         "\n\nThis step generates images. Use your image generation tool and make at most {MAX_WORKFLOW_IMAGES_PER_STEP}; Vesper collects each image from where your tool saved it, so don't copy or move them. You can't change anything else. An image step that produces no image fails, whatever you submit."
@@ -209,7 +208,7 @@ pub(super) async fn workflow_image_persona(
 }
 
 /// Reports whether the Gemini media provider is ready for image generation in
-/// a workspace: (model, available, reason) (Go `Service.GeminiImageStatus`).
+/// a workspace: (model, available, reason).
 pub type GeminiImageStatusFn =
     Arc<dyn Fn(Uuid) -> BoxFuture<'static, (String, bool, String)> + Send + Sync>;
 
@@ -235,7 +234,7 @@ impl WorkflowEngine {
         {
             return Ok((chat.harness.clone(), chat.model.clone(), String::new()));
         }
-        // Go bounds the lookup with a context deadline, which fails the call.
+        // The lookup is bounded by a deadline, which fails the call.
         let catalog = tokio::time::timeout(
             WORKFLOW_IMAGE_LOOKUP,
             self.catalog.list(Some(&mut *conn), chat.workspace_id),

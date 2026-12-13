@@ -207,7 +207,7 @@ fn walk_rust(
                     "conformance",
                     lines,
                 );
-                // Emitting an `extension` symbol lets index.go's existing extension-conformance
+                // Emitting an `extension` symbol lets the indexer's existing extension-conformance
                 // propagator attach the trait to the base struct/enum automatically.
                 pf.symbols.push(Symbol {
                     name: target_type.clone(),

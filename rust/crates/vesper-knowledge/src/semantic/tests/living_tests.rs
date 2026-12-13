@@ -1,4 +1,4 @@
-//! Ports of the DB tests of `living_test.go` (the pure freshness test lives in
+//! Database tests for Living Memory (the pure freshness test lives in
 //! `living.rs`).
 
 use std::sync::Arc;

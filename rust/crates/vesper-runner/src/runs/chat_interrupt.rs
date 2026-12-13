@@ -1,7 +1,7 @@
 //! A message the person sends while a reply is running interrupts it: the
 //! reply is stopped, and the next turn answers the new message together with
 //! the one before it and what the stopped reply had already said and done.
-//! Port of `server/internal/runs/chat_interrupt.go`: stopping a turn, the
+//! Stopping a turn, the
 //! interruption notes, and the runner's callbacks that restart a segment or
 //! answer the interrupting message once the stopped turn has exited.
 
@@ -96,7 +96,7 @@ pub(super) fn replaced_turn_note(dropped: Option<&RunTurn>) -> String {
 impl Service {
     /// Ends a segment that can't continue on this runner and answers
     /// `turn`'s message from a fresh one, which gets the conversation so
-    /// far (Go `RestartChatSegment`). Runs in the runner's transaction with
+    /// far. Runs in the runner's transaction with
     /// the chat and run locked. `false`, changing nothing, when the turn
     /// isn't answering a person's message.
     pub async fn restart_chat_segment(
@@ -179,7 +179,7 @@ impl Service {
     }
 
     /// Starts the turn that answers the message which interrupted a stopped
-    /// turn, if any (Go `ResumeInterruptedChat`). Runs in the runner's
+    /// turn, if any. Runs in the runner's
     /// transaction once the stopped turn's process has exited and the chat
     /// is idle, with the chat lock held. `since` is when the stopped turn
     /// began; `None` when it never got to run.
@@ -191,7 +191,7 @@ impl Service {
         since: Option<DateTime<Utc>>,
         handoff_chars: usize,
     ) -> Result<(), AppError> {
-        // Go returns pgx.ErrNoRows for a missing chat; `one` keeps that an error.
+        // A missing chat is an error; `one` keeps it so.
         let chat = one(qc::lock_chat_session_by_id(&mut *conn, chat_id).await)?;
         let Some(msg_id) = chat.interrupt_message_id else {
             return Ok(());
@@ -248,8 +248,8 @@ impl Service {
     }
 }
 
-/// A string field of an event payload the way Go's `json.Unmarshal` into a
-/// struct reads it: missing or null is "", any other type fails the row.
+/// A string field of an event payload as a typed struct reads it: missing or
+/// null is "", any other type fails the row.
 fn payload_str(p: &Value, key: &str) -> Option<String> {
     match p.get(key) {
         None | Some(Value::Null) => Some(String::new()),

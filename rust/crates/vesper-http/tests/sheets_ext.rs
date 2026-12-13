@@ -272,7 +272,7 @@ async fn feeds_round_trip_import_and_run_validates_kind() {
     assert_eq!(list["feeds"][0]["name"], "Bank 2");
     assert_eq!(list["feeds"][0]["schedule_minutes"], 60);
 
-    // Non-http feeds can't run remotely (Go `RunHTTPFeed`: invalid `kind`).
+    // Non-http feeds can't run remotely.
     let (st, run) = call(
         &app,
         Method::POST,
@@ -340,7 +340,7 @@ async fn bindings_sync_a_knowledge_base_into_the_sheet() {
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{kb}"); // Go `CreateBase` via `handle`
+    assert_eq!(st, StatusCode::OK, "{kb}"); // creates the base
 
     let base = format!("/api/v1/sheets/{id}/bindings");
     let (st, b) = call(

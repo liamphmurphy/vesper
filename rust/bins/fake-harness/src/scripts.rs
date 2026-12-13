@@ -1,5 +1,5 @@
-//! The chat scripts that read and patch canvases (Go's fakeOutlineDraft,
-//! fakeSetupPersona, fakeDesignReview) and delegateScript.
+//! The chat scripts that read and patch canvases (the outline draft,
+//! persona setup and design review scripts) and the delegate script.
 
 use std::sync::LazyLock;
 

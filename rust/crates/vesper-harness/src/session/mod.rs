@@ -1,7 +1,7 @@
-//! Bidirectional harness sessions (ported from `session.go`) and the process
+//! Bidirectional harness sessions and the process
 //! plumbing under them.
 //!
-//! Who owns what, mirroring the Go runner (`runner_session.go`):
+//! Who owns what:
 //!
 //! 1. The runner asks the adapter for `SessionHarness::session_invocation`
 //!    and starts it through a [`Spawner`]: [`LocalSpawner`] on this machine,
@@ -53,7 +53,7 @@ pub enum PolicyDecision {
     Deny(String),
 }
 
-/// Authorizes a single tool call in-process (Go's `PolicyFunc`).
+/// Authorizes a single tool call in-process.
 /// Implementations must fail closed: any error is a `Deny`. The future
 /// should observe its own timeout; the session cancels by dropping it.
 pub type PolicyFn =
@@ -95,8 +95,7 @@ pub trait SessionControl: Send + Sync {
     /// hook/MCP claim instead.
     fn steer<'a>(&'a self, message: &'a str) -> BoxFuture<'a, Result<(), HarnessError>>;
     /// Whether the harness claims pending steers through Vesper's hook/MCP
-    /// endpoints instead of receiving push messages over stdio (Go's
-    /// optional `ExternalSteerControl`).
+    /// endpoints instead of receiving push messages over stdio.
     fn external_steer_delivery(&self) -> bool {
         false
     }
@@ -111,7 +110,7 @@ pub type ControlCallback = Arc<dyn Fn(Arc<dyn SessionControl>) + Send + Sync>;
 
 /// Delivers normalized events, session IDs, raw stdout lines, protocol
 /// control handles, and in-process tool authorization during a session.
-/// Every callback is optional, as Go's nil funcs are.
+/// Every callback is optional.
 #[derive(Clone, Default)]
 pub struct SessionCallbacks {
     pub on_event: Option<EventSink>,

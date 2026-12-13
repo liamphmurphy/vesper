@@ -1,17 +1,13 @@
 //! Minimal IMAP4rev1 client over TLS for Mail Butler.
-//! Ported from `server/internal/mail/imap.go`.
 //!
-//! Go used `emersion/go-imap/v2`; this hand-rolls exactly the commands the
-//! Go code issued (LOGIN / AUTHENTICATE XOAUTH2, SELECT/EXAMINE, LIST (+
-//! STATUS), CREATE, RENAME, UID SEARCH, UID FETCH, UID MOVE (or COPY + STORE
+//! This hand-rolls the commands it needs (LOGIN / AUTHENTICATE XOAUTH2,
+//! SELECT/EXAMINE, LIST (+ STATUS), CREATE, RENAME, UID SEARCH, UID FETCH, UID MOVE (or COPY + STORE
 //! + EXPUNGE), UID STORE, APPEND, LOGOUT) over `tokio-rustls`. The client is
 //!   generic over the byte stream so it can be driven by a scripted in-memory
 //!   server in tests.
 //!
-//! Go enforced per-operation deadlines by closing the socket when the
-//! context ended. Here every operation is wrapped in a timeout and a
-//! cancelled (dropped) operation poisons the connection, since its reply
-//! stream is no longer in sync.
+//! Every operation is wrapped in a timeout and a cancelled (dropped) operation
+//! poisons the connection, since its reply stream is no longer in sync.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -317,7 +313,7 @@ pub(crate) enum Untagged {
     Status {
         kind: String,
         code: Option<String>,
-        #[allow(dead_code)] // status text is parsed for completeness (Go keeps it)
+        #[allow(dead_code)] // status text is parsed for completeness
         text: String,
     },
     /// Anything else, tokenized: e.g. `* 3 EXISTS`, `* LIST (...) "/" "INBOX"`.
@@ -949,7 +945,7 @@ pub(crate) fn parse_header_addr_list(val: &str) -> Vec<String> {
 }
 
 /// First `text/plain` inline part as a snippet, plus whether any part is a
-/// `Content-Disposition: attachment` (go-message `AttachmentHeader`).
+/// `Content-Disposition: attachment`.
 pub(crate) fn extract_plain_snippet_and_attachments(raw: &[u8]) -> (String, bool) {
     let Some((headers, body)) = split_message(raw) else {
         return (String::new(), false);
@@ -1194,7 +1190,7 @@ where
     }
 }
 
-/// Go `xoauth2SASLClient.Start`: the (un-encoded) initial response, base64'd.
+/// The XOAUTH2 SASL initial response: the (un-encoded) initial response, base64'd.
 pub(crate) fn xoauth2_initial_response(user: &str, token: &str) -> String {
     let ir = format!("user={user}\x01auth=Bearer {token}\x01\x01");
     base64::engine::general_purpose::STANDARD.encode(ir)
@@ -1885,7 +1881,7 @@ mod tests {
     use std::time::Instant;
     use tokio::io::duplex;
 
-    /// Go `startStalledIMAPPipe`: greets, reads one command, then never replies.
+    /// Greets, reads one command, then never replies.
     async fn stalled_client() -> (
         ImapClient<tokio::io::DuplexStream>,
         tokio::task::JoinHandle<()>,
@@ -1911,8 +1907,7 @@ mod tests {
         (ic, handle)
     }
 
-    // Go TestIMAPClientUnblocksOnContextCancel / ...Deadline: a stalled server
-    // must not block the caller past its own cancellation (dropping the
+    // A stalled server must not block the caller past its own cancellation (dropping the
     // future), and the connection is then unusable instead of desynchronised.
     #[tokio::test]
     async fn client_unblocks_on_cancel_and_deadline() {
@@ -1941,7 +1936,6 @@ mod tests {
         let _ = handle.await;
     }
 
-    // Go TestIMAPExtraHeadersAndXOAUTH2.
     #[test]
     fn extra_headers_and_xoauth2() {
         let raw = [

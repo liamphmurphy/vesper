@@ -1,5 +1,3 @@
-//! Port of `server/internal/pdfrender`.
-//!
 //! Turns `render_pdf`'s HTML and CSS into a PDF with the native `vesper-pdf`
 //! helper (`macos/Sources/VesperPDF`): WebKit paginates the document offline
 //! with page scripts off, and PDFKit counts pages and draws previews.

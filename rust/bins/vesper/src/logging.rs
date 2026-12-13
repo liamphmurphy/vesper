@@ -1,5 +1,5 @@
-//! Log lines shaped like the Go binary's `slog.NewJSONHandler(os.Stdout,
-//! nil)`: one JSON object per line on stdout with `time` (Go's RFC3339Nano),
+//! Log lines shaped like `slog.NewJSONHandler(os.Stdout,
+//! nil)`: one JSON object per line on stdout with `time` (RFC3339Nano),
 //! `level`, `msg`, then the event's fields in order.
 
 use std::fmt::{self, Write as _};
@@ -12,8 +12,7 @@ use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::registry::LookupSpan;
 
 /// Installs the global subscriber. slog's default level is Info; RUST_LOG
-/// overrides it, and sqlx's per-query logs stay off by default because the
-/// Go server has none. Server notices are off too: pgx drops them, and the
+/// overrides it, and sqlx's per-query logs stay off by default. Server notices are off too: pgx drops them, and the
 /// read-only role's defensive REVOKEs raise a WARNING notice on every start.
 pub fn init() {
     let filter = EnvFilter::try_from_default_env()
@@ -101,7 +100,7 @@ impl Visit for Fields {
     }
 }
 
-/// Go's `time.RFC3339Nano`: nanoseconds with trailing zeros (and a bare
+/// RFC 3339 with nanoseconds: with trailing zeros (and a bare
 /// dot) trimmed, `Z` for UTC.
 fn rfc3339_nano<Tz: chrono::TimeZone>(t: chrono::DateTime<Tz>) -> String
 where

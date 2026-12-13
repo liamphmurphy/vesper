@@ -27,7 +27,7 @@ public enum SettingsDestination: Sendable, Equatable {
 public enum SettingsRouteResolver {
     public static let defaultPane: SettingsPane = .you
 
-    /// Extra keywords per pane for Settings sidebar filtering (`web/lib/settings-nav.ts`).
+    /// Extra keywords per pane for Settings sidebar filtering.
     public static let filterKeywords: [SettingsPane: String] = {
         var out: [SettingsPane: String] = [:]
         for (raw, kw) in shSetRouteFilterKeywords() {

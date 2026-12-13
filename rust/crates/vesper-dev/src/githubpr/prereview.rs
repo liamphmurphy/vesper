@@ -1,5 +1,4 @@
-//! Static/heuristic 4-angle parallel PR pre-review analyzers, ported from
-//! `server/internal/githubpr/prereview.go`.
+//! Static/heuristic 4-angle parallel PR pre-review analyzers.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

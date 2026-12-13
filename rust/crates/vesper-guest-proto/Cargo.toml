@@ -1,6 +1,6 @@
 [package]
 name = "vesper-guest-proto"
-description = "Layer 0: host <-> microVM guest agent wire protocol (framing, requests, exec streams), ported from server/internal/guestproto."
+description = "Layer 0: host <-> microVM guest agent wire protocol (framing, requests, exec streams)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,8 @@ workspace = true
 base64.workspace = true
 bytes.workspace = true
 serde.workspace = true
-# raw_value keeps request/response `v` payloads as raw JSON (Go's
-# json.RawMessage) so struct field order survives re-encoding.
+# raw_value keeps request/response `v` payloads as raw JSON (like
+# `json.RawMessage`) so struct field order survives re-encoding.
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio.workspace = true

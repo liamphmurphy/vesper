@@ -1,6 +1,5 @@
 //! Encrypted APNs .p8 credential storage, device push-token registrations,
-//! and alert delivery through a pluggable notifier (port of
-//! `server/internal/push/service.go`).
+//! and alert delivery through a pluggable notifier.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

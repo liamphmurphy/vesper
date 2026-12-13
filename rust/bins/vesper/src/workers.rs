@@ -1,5 +1,4 @@
-//! Background pollers supervised by `vesper app` and `vesper serve`, mirroring
-//! Go's `server/cmd/vesper/app.go:298-326` and `server/cmd/vesper/main.go:209-242`.
+//! Background pollers supervised by `vesper app` and `vesper serve`.
 //!
 //! Each worker runs until [`AppWorkers::stop`] cancels the shared
 //! [`CancellationToken`] and flips the shared [`watch::Sender<bool>`] shutdown
@@ -179,8 +178,7 @@ pub struct AppWorkers {
 }
 
 impl AppWorkers {
-    /// Spawns all background pollers matching Go's `vesper app` / `vesper serve`
-    /// supervisors.
+    /// Spawns all background pollers for `vesper app` / `vesper serve`.
     pub async fn start(deps: WorkerDeps) -> Self {
         let cancel = deps.cancel.child_token();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -207,8 +205,8 @@ impl AppWorkers {
                 bucket: deps.artifact_bucket.clone(),
             };
             let sync_wiki = vesper_knowledge::wiki::Service::new(deps.pool.clone(), sync_artifacts);
-            // Shared with the MCP tools (Go hands one folder-sync service to
-            // both the loop and `agentapi.Deps.FolderSync`).
+            // Shared with the MCP tools (one folder-sync service serves both
+            // the loop and the tools).
             let folder_sync = Arc::new(vesper_knowledge::wiki::FolderSyncService::new(sync_wiki));
             let loop_sync = Arc::clone(&folder_sync);
 
@@ -626,12 +624,12 @@ impl AppWorkers {
         self.semantic.clone()
     }
 
-    /// The folder-sync service whose loop runs here (Go `Server.FolderSync`).
+    /// The folder-sync service whose loop runs here.
     pub fn folder_sync(&self) -> Option<Arc<vesper_knowledge::wiki::FolderSyncService>> {
         self.folder_sync.clone()
     }
 
-    /// The messaging bridge whose sync loop runs here (Go `Server.MsgBridge`).
+    /// The messaging bridge whose sync loop runs here.
     pub fn msg_bridge(&self) -> Option<Arc<vesper_comms::msgbridge::Service>> {
         self.msg_bridge.clone()
     }
@@ -698,8 +696,7 @@ async fn run_approvals_poller(
 ) {
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // First tick completes immediately; consume it since we sync once on entry
-    // (matching Go's `ApprovalSyncer.Run`).
+    // First tick completes immediately; consume it since we sync once on entry.
     ticker.tick().await;
     loop {
         tokio::select! {
@@ -3669,8 +3666,7 @@ mod tests {
 
     /// A deck image released over an hour ago that no deck uses is deleted
     /// by the server's blob GC, along with its sweep row; one a deck still
-    /// uses is dequeued and kept. Go ran this as the runner's
-    /// `sweepDeckBlobs`, which the Rust port had left out.
+    /// uses is dequeued and kept.
     #[tokio::test]
     async fn blob_gc_reaps_released_deck_images() {
         use vesper_core::config::BlobConfig;

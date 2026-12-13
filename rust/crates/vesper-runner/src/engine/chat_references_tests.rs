@@ -1,5 +1,4 @@
-//! Tests for `chat_references.rs` (Go `chat_references_test.go`, at the
-//! runner's boundary: the API's generate_image tool isn't in this crate).
+//! Tests for `chat_references.rs`.
 
 use std::sync::Arc;
 
@@ -98,8 +97,8 @@ fn prompts_name_each_delivered_file() {
     assert_eq!(via_engine_reference_prompt(&HashMap::new()), "");
 }
 
-// Go TestChatImageJobUsesReferences: the step gets only the references its
-// request asked for; the others are blanked, not just left unattached.
+// The step gets only the references its request asked for; the others are blanked, not just left
+// unattached.
 #[tokio::test]
 async fn a_job_gets_only_the_references_it_asked_for() {
     let Some(e) = setup().await else { return };
@@ -152,9 +151,8 @@ async fn a_job_gets_only_the_references_it_asked_for() {
     e.finish().await;
 }
 
-// The asking chat is told which references exist; a Codex chat that makes
-// its own images gets them delivered with a note (Go
-// TestCodexChatGetsReferences); a cleared reference is blanked.
+// The asking chat is told which references exist; a Codex chat that makes its own images gets them
+// delivered with a note; a cleared reference is blanked.
 #[tokio::test]
 async fn a_chat_turn_is_told_about_its_references() {
     let Some(e) = setup().await else { return };

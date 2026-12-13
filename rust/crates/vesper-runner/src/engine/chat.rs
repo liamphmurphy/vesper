@@ -1,4 +1,4 @@
-//! A run's chat segment. Partial port of `server/internal/runner/chat.go`.
+//! A run's chat segment.
 //!
 //! Ported: the chat lock, idling, the setup script, stopped setups, segment
 //! restarts, failures, idle expiry, and settling a turn (`finish_chat_turn`
@@ -64,7 +64,7 @@ use crate::store::{
 };
 
 /// Locks the chat a run belongs to (session lock before run lock, like
-/// every chat mutation). A run without one is Go's `pgx.ErrNoRows`.
+/// every chat mutation). A run without one is a no-rows error.
 pub async fn lock_run_chat(
     conn: &mut PgConnection,
     run_id: Uuid,
@@ -789,9 +789,8 @@ pub async fn settle_node_chat_turn(
     })
 }
 
-/// What a coding chat's turn did in its repository (Go `chatTurnCode`): the
-/// changes JSON for its reply, the branches it has pushed, and any push
-/// requests staged in this turn that remain pending.
+/// What a coding chat's turn did in its repository: the changes JSON for its reply, the branches it
+/// has pushed, and any push requests staged in this turn that remain pending.
 #[derive(Debug, Clone, Default)]
 pub struct ChatTurnCode {
     pub changes: Vec<u8>,
@@ -812,21 +811,15 @@ pub(super) struct GeneratedImage {
     pub(super) size: i64,
 }
 
-/// Publishes the design drafts a turn settled (Go
-/// `designs.Service.PublishSettled` with no canvas,
-/// `server/internal/designs/drafts.go`). A stand-in until the designs domain
-/// is ported: without one, a turn's drafts are published when the design is
-/// next opened, Go's own fallback.
+/// Publishes the design drafts a turn settled. A stand-in until the designs domain is ported:
+/// without one, a turn's drafts are published when the design is next opened.
 pub trait DesignDraftPublisher: Send + Sync {
     fn publish_settled<'a>(&'a self, turn_id: Uuid) -> BoxFuture<'a, Result<(), AppError>>;
 }
 
-/// Starts voicing a Live Voice turn's reply through the speech broker as
-/// soon as it is stored (Go `preSynthesizeReply`, `presynth.go`, after its
-/// spoken-turn and speaker checks: the persona's voice settings, the speech
-/// provider and the broker). A stand-in until speech and media are ported:
-/// without one, a spoken reply is voiced when the client asks. It runs
-/// inside the turn's transaction, so it must only start the work.
+/// Starts voicing a Live Voice turn's reply through the speech broker as soon as it is stored. A
+/// stand-in until speech and media are ported: without one, a spoken reply is voiced when the
+/// client asks. It runs inside the turn's transaction, so it must only start the work.
 pub trait ReplyVoicer: Send + Sync {
     fn pre_synthesize(&self, workspace_id: Uuid, user_id: Uuid, persona_id: Uuid, body: &str);
 }
@@ -885,8 +878,7 @@ fn system_message(
     }
 }
 
-/// One attempt at `finish_chat_turn`'s transaction (the closure of Go's
-/// `finishChatTurn`).
+/// One attempt at `finish_chat_turn`'s transaction.
 async fn settle_chat_turn(
     conn: &mut PgConnection,
     f: &TurnFinish,

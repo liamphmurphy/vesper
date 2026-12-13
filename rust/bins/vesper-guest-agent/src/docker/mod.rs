@@ -1,13 +1,13 @@
-//! dockerd inside the guest and the per-turn Docker guard (docker_linux.go,
-//! docker_guard.go, docker_bind_linux.go). The agent's RPC handlers call
+//! dockerd inside the guest and the per-turn Docker guard. The agent's RPC handlers call
 //! only the three functions below.
 //!
-//! The guard is a security boundary and keeps the Go guard's decisions,
-//! statuses and error bodies (`testdata/docker_guard_golden.json` is the Go
-//! guard's own output, replayed by `tests/docker_guard_golden.rs`). Known
+//! The guard is a security boundary and keeps the decisions,
+//! statuses and error bodies of the original guard
+//! (`testdata/docker_guard_golden.json` is recorded from it and replayed by
+//! `tests/docker_guard_golden.rs`). Known
 //! differences, all at the HTTP parser rather than in the guard:
 //!
-//! - hyper drops a `#fragment` from the request target, where Go keeps `#`
+//! - hyper drops a `#fragment` from the request target, where Go's `net/http` keeps `#`
 //!   in the path (so `/containers/create#x` is a create here and a 403
 //!   there); the guard still validates and forwards only what it sees.
 //! - hyper refuses `<`, `>` and `` ` `` in the path, `"`, `<` and `>` in

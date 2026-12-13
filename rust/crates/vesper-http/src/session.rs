@@ -1,7 +1,6 @@
-//! Browser sign-in codes and sessions, ported from `server/internal/auth`
-//! (`browser.go`) plus the cookie handling in `httpapi/signin.go`. Codes and
-//! tokens are stored as SHA-256 hashes ([`vesper_core::auth::hash_secret`]),
-//! so a session minted by either server works on the other.
+//! Browser sign-in codes and sessions, plus the cookie handling.
+//! Codes and tokens are stored as SHA-256 hashes
+//! ([`vesper_core::auth::hash_secret`]).
 
 use std::fmt;
 
@@ -16,7 +15,7 @@ use vesper_db::identity;
 /// Why a code or session couldn't be minted or checked.
 #[derive(Debug)]
 pub enum SessionError {
-    /// The code is unknown, spent or expired (Go's `ErrBadSignInCode`).
+    /// The code is unknown, spent or expired.
     BadSignInCode,
     Random(AuthError),
     Db(sqlx::Error),
@@ -83,7 +82,7 @@ pub async fn new_session(pool: &PgPool) -> Result<String, SessionError> {
 }
 
 /// Whether `token` belongs to an unexpired session. Recording use is
-/// best-effort and throttled to once a minute, as in Go.
+/// best-effort and throttled to once a minute.
 pub async fn valid_session(pool: &PgPool, token: &str) -> Result<bool, sqlx::Error> {
     if token.is_empty() {
         return Ok(false);
@@ -97,8 +96,8 @@ pub async fn valid_session(pool: &PgPool, token: &str) -> Result<bool, sqlx::Err
     Ok(true)
 }
 
-/// The session cookie's value, or "" (Go's `r.Cookie(auth.SessionCookie)`:
-/// the first well-formed `vesper_session` across every Cookie header).
+/// The session cookie's value, or "" (the first well-formed `vesper_session` across every Cookie
+/// header).
 pub fn session_token(headers: &HeaderMap) -> String {
     headers
         .get_all(header::COOKIE)
@@ -113,7 +112,7 @@ pub fn session_token(headers: &HeaderMap) -> String {
         .unwrap_or_default()
 }
 
-/// Go's `parseCookieValue(raw, true)`: strips one pair of double quotes and
+/// Strips one pair of double quotes and
 /// refuses bytes a cookie value can't hold.
 fn cookie_value(raw: &str) -> Option<String> {
     let v = raw
@@ -125,7 +124,7 @@ fn cookie_value(raw: &str) -> Option<String> {
         .then(|| v.to_owned())
 }
 
-/// The `Set-Cookie` header Go's `setSessionCookie` writes. SameSite=Strict:
+/// The `Set-Cookie` header for a session. SameSite=Strict:
 /// every API call is a same-origin fetch, and no other site should be able
 /// to make the browser send it. Secure only behind an HTTPS proxy: this
 /// server doesn't terminate TLS itself in Phase 0.

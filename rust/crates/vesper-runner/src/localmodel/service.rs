@@ -1,8 +1,8 @@
 //! Workspace local-model providers, probing, routing and the fail-closed
-//! local-only privacy locks, ported from `server/internal/localmodel/service.go`.
+//! local-only privacy locks.
 //!
-//! Go queries these tables with inline SQL rather than sqlc, so the queries
-//! stay here as methods on [`Service`].
+//! The queries on these tables are inline SQL, kept here as methods on
+//! [`Service`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use super::locality::{
     discover_mesh_local_models, validate_local_only_provider,
 };
 
-/// Whether `kind` is a supported provider kind (Go `ValidKind`).
+/// Whether `kind` is a supported provider kind.
 pub fn valid_kind(kind: &str) -> bool {
     matches!(
         kind,
@@ -69,7 +69,7 @@ impl Provider {
     }
 }
 
-/// Creates (no `id`) or replaces a provider. Unset flags take Go's
+/// Creates (no `id`) or replaces a provider. Unset flags take these
 /// defaults: enabled, no auto-fallback, background tasks in the cloud.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpsertProviderInput {
@@ -184,7 +184,7 @@ impl ProviderRow {
     /// The public provider and its sealed API key (empty when none).
     fn split(self) -> (Provider, Vec<u8>) {
         let enc = self.api_key_enc.unwrap_or_default();
-        // Go ignores a malformed cache: the next probe rewrites it.
+        // A malformed cache is ignored: the next probe rewrites it.
         let discovered =
             serde_json::from_value::<Option<Vec<DiscoveredModel>>>(self.discovered_models_json)
                 .ok()
@@ -242,12 +242,12 @@ fn api_key_scope(id: Uuid) -> String {
 pub struct Service {
     pub pool: PgPool,
     /// Seals provider API keys; `None` (no `SECRETS_KEY`) refuses to store
-    /// or read one, as Go's nil `Box` does.
+    /// or read one.
     pub secret_box: Option<Arc<SecretBox>>,
     /// The client for probing; `None` uses the local client's default.
     pub http: Option<reqwest::Client>,
     /// The Apple FoundationModels bridge token; `None` reads
-    /// `VESPER_APPLE_FOUNDATION_TOKEN` on each use, as Go does. Tests set it
+    /// `VESPER_APPLE_FOUNDATION_TOKEN` on each use. Tests set it
     /// rather than mutating the process environment.
     pub apple_foundation_token: Option<String>,
 }
@@ -707,8 +707,8 @@ impl Service {
 
     /// Picks an enabled provider and model for a tier ("fast", "deep",
     /// "default" or "") or an explicit model ID, returning the provider, the
-    /// model and the bearer token to send. Go wraps `ErrNotFound` with a
-    /// reason; [`AppError::NotFound`] carries none, so both reasons below
+    /// model and the bearer token to send. The reason for a miss
+    /// isn't carried by [`AppError::NotFound`], so both reasons below
     /// read as "not found".
     pub async fn resolve_local_model(
         &self,
@@ -725,7 +725,7 @@ impl Service {
         .map_err(db)?;
         let enabled: Vec<(Provider, Vec<u8>)> = rows.into_iter().map(ProviderRow::split).collect();
         if enabled.is_empty() {
-            // Go: "localmodel: no enabled local providers".
+            // No enabled local providers.
             return Err(AppError::NotFound);
         }
 
@@ -774,7 +774,7 @@ impl Service {
                 Some(pick(pk, t))
             }
         };
-        // Go: "localmodel: no model configured or discovered on enabled local providers".
+        // No model configured or discovered on enabled local providers.
         found.unwrap_or_else(|| Err(AppError::NotFound))
     }
 

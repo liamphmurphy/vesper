@@ -1,5 +1,4 @@
 //! Local video matting and seamless Animated WebP loop-packing.
-//! Ported from `server/internal/media/looppack/{options.go,looppack.go}`.
 
 pub mod matter;
 

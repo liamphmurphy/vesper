@@ -1,12 +1,9 @@
-//! Port of `server/internal/canvas`: the documents and SVG mockups that sit
-//! beside a chat.
+//! The canvas: documents and SVG mockups that sit beside a chat.
 //!
-//! Go file → Rust file: `canvas.go` → `service.rs`, `comments.go` →
-//! `comments.rs`, `svg.go` → `svg.rs`, and the sqlc queries they use →
-//! `queries.rs`.
+//! Layout: `service.rs` holds the service, `comments.rs` versions, comments and
+//! anchors, `svg.rs` SVG canvases, and `queries.rs` the SQL they use.
 //!
-//! Go's `Service.locked(ctx, chat, id, fn)` and `Locked` take a callback run
-//! inside the transaction; here [`Service::lock`] returns a [`Locked`] (the
+//! [`Service::lock`] returns a [`Locked`] (the
 //! transaction, the canvas row and its current version) that the caller
 //! finishes with [`Locked::commit`], which keeps async borrow rules simple.
 //! Designs' proposals write beside a version the same way, with

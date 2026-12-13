@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/chat_images.go`: generate_image requests from
+//! Generate_image requests from
 //! a chat turn on a harness that can't make images itself.
 
 use std::collections::HashMap;

@@ -6,7 +6,7 @@ python3 docs/design/slides-layouts-mockup.py > docs/design/slides-layouts.svg
 LIGHT = dict(background="#FFFFFF", text="#1F2328", heading="#111418", accent="#3B6FE0", accent2="#E8A33D", muted="#6B7280", surface="#F3F5F9")
 DARK = dict(background="#14151A", text="#E6E7EB", heading="#FFFFFF", accent="#8B9CFF", accent2="#F2B35E", muted="#9AA0AE", surface="#1F2129")
 
-# Placeholder frames in slide units (1920x1080), as they'll be in templates.go / schema.ts.
+# Placeholder frames in slide units (1920x1080), as they are in the slide templates.
 LAYOUTS = [
     ("title", "Title", [("title", 160, 300, 1600, 280), ("subtitle", 160, 600, 1600, 120)]),
     ("title-body", "Title and body", [("title", 120, 80, 1680, 160), ("body", 120, 280, 1680, 700)]),

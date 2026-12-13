@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/playgrounds.sql` the
-//! runs and runner packages call.
+//! Queries on the playgrounds tables, called by the runs and runner modules.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;

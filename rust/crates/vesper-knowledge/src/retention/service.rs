@@ -1,7 +1,5 @@
-//! Port of `server/internal/retention/service.go`.
-//!
 //! The Deep Reader annotations, reading progress, offline article and
-//! transcript readers, and FSRS-5 flashcards. Queries are the Go SQL verbatim.
+//! transcript readers, and FSRS-5 flashcards. Queries are plain SQL over the retention tables.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -44,7 +42,7 @@ const CARD_COLS: &str = "id, workspace_id, user_id, deck, front, back, hint, tag
 const ANNOTATION_COLS: &str = "id, workspace_id, user_id, source_kind, source_id, source_title, \
      source_url, quote, note, color, locator, created_at, updated_at";
 
-/// One timed caption entry (Go `transcript.Line`).
+/// One timed caption entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptionLine {
     pub start: f64,
@@ -52,7 +50,7 @@ pub struct CaptionLine {
     pub text: String,
 }
 
-/// A video's captions in one language (Go `transcript.Transcript`).
+/// A video's captions in one language.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Transcript {
     pub video_id: String,
@@ -65,9 +63,8 @@ pub struct Transcript {
     pub lines: Vec<CaptionLine>,
 }
 
-/// Stand-in for Go's `*transcript.YouTube` (`server/internal/transcript/youtube.go`,
-/// `Fetch(ctx, videoID, lang)`), implemented by `vesper-comms` once wired in
-/// Phase 3. Without one, [`Service::read_transcript`] is off.
+/// Stand-in for the YouTube transcript fetcher (video id and language in,
+/// captions out), implemented by `vesper-comms`. Without one, [`Service::read_transcript`] is off.
 pub trait TranscriptSource: Send + Sync {
     fn fetch<'a>(
         &'a self,
@@ -76,7 +73,7 @@ pub trait TranscriptSource: Send + Sync {
     ) -> BoxFuture<'a, Result<Transcript, AppError>>;
 }
 
-/// `m:ss`, or `h:mm:ss` from an hour up (Go `transcript.Timestamp`).
+/// `m:ss`, or `h:mm:ss` from an hour up.
 pub fn timestamp(sec: f64) -> String {
     let s = sec as i64;
     if s >= 3600 {

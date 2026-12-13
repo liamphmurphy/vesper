@@ -1,6 +1,5 @@
 //! Chats, attachments, followups, participants, search, runs, costs, and token
-//! usage routes, ported from `server/internal/httpapi/{chats,chat_attachments,
-//! chat_followups,chat_participants,chat_search,runs,costs,token_usage}.go`.
+//! usage routes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
@@ -340,7 +339,7 @@ fn invalid(field: &str, msg: impl Into<String>) -> ApiError {
 }
 
 /// Clamp to saved run input: legacy turns may have cumulative counters and
-/// unmanaged usage may not have any per-turn cache accounting (`token_usage.go`).
+/// unmanaged usage may not have any per-turn cache accounting.
 fn cache_breakdown(input: i64, cached: i64, reported: i64) -> (i64, i64, i64) {
     let reported = reported.min(input).max(0);
     let cached = cached.min(reported).max(0);
@@ -2340,7 +2339,7 @@ async fn attach_chat_previews(pool: &PgPool, chats: &mut [ChatSessionDto]) -> Re
 }
 
 // ============================================================================
-// Chat handlers (`chats.go`)
+// Chat handlers
 // ============================================================================
 
 async fn list_chat_models(State(state): State<AppState>, ext: Extensions) -> Handled {
@@ -2944,7 +2943,7 @@ async fn update_chat_message_bookmark(
 }
 
 // ============================================================================
-// Persona proposals on chats (`chats.go`)
+// Persona proposals on chats
 // ============================================================================
 
 async fn to_proposals(
@@ -3333,7 +3332,7 @@ async fn decide_persona_character_proposal(
 }
 
 // ============================================================================
-// Chat attachments (`chat_attachments.go`)
+// Chat attachments
 // ============================================================================
 
 /// Extracts the first `file` part (`filename`, `bytes`) from a
@@ -3536,7 +3535,7 @@ async fn get_chat_attachment_content(
 }
 
 // ============================================================================
-// Followups, Steers, Visual Captures, Tool Approvals, Asides (`chat_followups.go`)
+// Followups, Steers, Visual Captures, Tool Approvals, Asides
 // ============================================================================
 
 async fn list_chat_followups(
@@ -3827,7 +3826,7 @@ async fn start_chat_aside(
 }
 
 // ============================================================================
-// Chat participants (`chat_participants.go`)
+// Chat participants
 // ============================================================================
 
 #[derive(Deserialize)]
@@ -3899,7 +3898,7 @@ async fn set_chat_speaker(
 }
 
 // ============================================================================
-// Chat search & edit-last (`chat_search.go`)
+// Chat search & edit-last
 // ============================================================================
 
 #[derive(Deserialize, Default)]
@@ -3985,7 +3984,7 @@ async fn edit_last_chat_message(
 }
 
 // ============================================================================
-// Runs & Approvals (`runs.go`)
+// Runs & Approvals
 // ============================================================================
 
 #[derive(Deserialize, Default)]
@@ -4318,7 +4317,7 @@ async fn decide_approval(
 }
 
 // ============================================================================
-// Costs (`costs.go`)
+// Costs
 // ============================================================================
 
 #[derive(Deserialize, Default)]

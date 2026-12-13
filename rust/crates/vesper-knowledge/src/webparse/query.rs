@@ -1,5 +1,4 @@
-//! Structured JSON/item path evaluation, filtering, sorting, and pagination,
-//! ported from `server/internal/webparse/query.go`.
+//! Structured JSON/item path evaluation, filtering, sorting, and pagination.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -176,7 +175,7 @@ pub fn parse_time_str(raw: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc2822(s) {
         return Some(dt.with_timezone(&Utc));
     }
-    // Layouts matching Go's parseTime list.
+    // Accepted datetime layouts.
     for fmt in [
         "%Y-%m-%dT%H:%M:%S%.f%z",
         "%Y-%m-%dT%H:%M:%S%z",
@@ -194,7 +193,7 @@ pub fn parse_time_str(raw: &str) -> Option<DateTime<Utc>> {
             return Some(dt.with_timezone(&Utc));
         }
     }
-    // Naive datetime layouts (assumed UTC, matching Go's time.Parse).
+    // Naive datetime layouts (assumed UTC).
     for fmt in [
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S",

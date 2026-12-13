@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/formula.go`.
-//!
 //! The workbook evaluator: lazy per-cell evaluation with a cache and cycle
 //! detection.
 
@@ -15,8 +13,7 @@ use super::formula_types::{
 };
 
 /// How many cells may be mid-evaluation at once (a chain of formulas that
-/// each reference the next). Go recurses on a growable stack; here the thread
-/// stack bounds it, so a longer chain evaluates to `#VALUE!`.
+/// each reference the next). The thread stack bounds it, so a longer chain evaluates to `#VALUE!`.
 const MAX_CELL_DEPTH: usize = 400;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-//! `CheckUnwiredExports` ported from `server/internal/prgates/eval.go` behind a
+//! `CheckUnwiredExports` behind a
 //! narrow [`CodeGraphIndex`] trait seam so `vesper-dev` stays decoupled from
 //! `vesper-codegraph` / `vesper-runner`.
 
@@ -80,7 +80,7 @@ pub trait CodeGraphIndex: Send + Sync {
 
 /// Inspects newly added or changed supported source files in `idx` (Go, Swift,
 /// TS, JS) and flags exported functions/methods that have zero non-test
-/// references anywhere in the repository (Go `prgates.CheckUnwiredExports`).
+/// references anywhere in the repository.
 pub fn check_unwired_exports(
     idx: Option<&dyn CodeGraphIndex>,
     cfg: &RepoConfig,

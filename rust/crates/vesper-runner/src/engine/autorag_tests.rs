@@ -1,5 +1,4 @@
-//! Tests for `autorag.rs` (Go `autorag_test.go`, against a stand-in
-//! recall: the semantic service and its embedder aren't ported).
+//! Tests for `autorag.rs`.
 
 use std::sync::{Arc, Mutex};
 
@@ -38,9 +37,7 @@ impl TurnRecall for FakeRecall {
     }
 }
 
-// Go TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent and
-// TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding: the recall gets
-// the person's own message, not the turn's scaffolding; its prompt suffix is
+// The recall gets the person's own message, not the turn's scaffolding; its prompt suffix is
 // returned and a context_recalled event carries the items.
 #[tokio::test]
 async fn a_chat_turn_recalls_context_for_the_persons_message() {

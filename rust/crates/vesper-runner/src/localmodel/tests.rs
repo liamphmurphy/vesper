@@ -1,6 +1,5 @@
-//! Ported from `server/internal/localmodel/service_test.go`. The client and
-//! MCP bridge tests (`client_test.go`, `mcp_bridge_test.go`) live with their
-//! code in `vesper_harness::local`.
+//! Tests of the local-model service. The client and MCP bridge tests live
+//! with their code in `vesper_harness::local`.
 
 use std::sync::{Arc, Mutex};
 

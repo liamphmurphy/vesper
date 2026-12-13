@@ -1071,8 +1071,8 @@ fn write_struct(b: &mut String, d: &Decl, indent: &str) {
     }
     let _ = writeln!(b, "{inner}}}");
 
-    // Decoding: Go encodes a nil slice or map as null, so a required collection decodes null or a
-    // missing key as empty rather than failing the whole response.
+    // Decoding: the server may send null for an empty slice or map, so a required collection
+    // decodes null or a missing key as empty rather than failing the whole response.
     b.push('\n');
     let _ = writeln!(b, "{inner}public init(from decoder: any Decoder) throws {{");
     let _ = writeln!(
@@ -1719,7 +1719,7 @@ components:
             "public struct Owner: Codable, Sendable, Equatable {",
             "public var owner: Owner\n",
             "public var parent: APINullable<Thing>?",
-            // Required arrays tolerate Go's null.
+            // Required arrays tolerate null.
             "self.items = try c.decodeIfPresent([Swift.String].self, forKey: .items) ?? []",
             "self.parent = try c.decodeNullable(Thing.self, forKey: .parent)",
             // Inline request bodies become top-level types named after the operation.

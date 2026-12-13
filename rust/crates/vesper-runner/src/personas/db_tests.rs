@@ -1,6 +1,6 @@
 //! Persona service tests against a migrated clone (`TEST_DATABASE_URL`).
-//! Go has no `personas_test.go` for these paths (httpapi covers them); these
-//! check the ported SQL and transaction logic directly.
+//! These check the SQL and transaction logic directly (the HTTP API tests
+//! cover the routes).
 
 use uuid::Uuid;
 use vesper_core::error::AppError;

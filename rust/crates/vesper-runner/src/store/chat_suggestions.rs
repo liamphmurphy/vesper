@@ -1,4 +1,4 @@
-//! Port of `server/internal/store/queries/chat_suggestions.sql`: conversation
+//! Conversation
 //! starters for a person's empty chats, plus the narrow memory listing query
 //! `engine/chat_suggestions.rs` reads for background context.
 
@@ -7,7 +7,7 @@ use serde_json::Value;
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
-/// A `NextChatSuggestionsDue` row (Go `store.NextChatSuggestionsDueRow`).
+/// A `NextChatSuggestionsDue` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct NextChatSuggestionsDueRow {
     pub workspace_id: Uuid,

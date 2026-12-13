@@ -15,7 +15,7 @@ vesper-core.workspace = true
 vesper-proto.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
-# getifaddrs/gethostname for companion LAN/Tailscale discovery (Go: net.Interfaces, os.Hostname).
+# getifaddrs/gethostname for companion LAN/Tailscale discovery.
 libc = "0.2"
 p256.workspace = true
 rand.workspace = true

@@ -1,8 +1,6 @@
-//! Codex parity with Go's `server/internal/harness`: the exec parser over
-//! Go's own fixtures, and both app-server session paths replayed against
-//! the server script Go ran, asserting byte-identical client requests and
-//! identical events and results. The `codex_*.json` fixtures were dumped by
-//! a throwaway Go test from the Go adapter.
+//! Codex golden tests: the exec parser over recorded fixtures, and both
+//! app-server session paths replayed against a recorded server script,
+//! asserting byte-identical client requests and identical events and results.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -23,7 +21,7 @@ use vesper_harness::session::{
     SessionHarness, SessionIo,
 };
 
-/// Go encodes whole floats as integers; compare every number as f64.
+/// The fixtures encode whole floats as integers; compare every number as f64.
 fn norm(v: &Value) -> Value {
     match v {
         Value::Number(n) => json!(n.as_f64()),
@@ -41,7 +39,7 @@ fn events_json(evs: &[Event]) -> Value {
     )
 }
 
-/// Go's nil slices encode as null.
+/// Nil slices are encoded as null in the fixtures.
 fn list(v: Vec<Value>) -> Value {
     if v.is_empty() {
         Value::Null
@@ -263,7 +261,7 @@ fn codex_exec_streams_reply_blocks_from_snapshots() {
 
 // ---- app-server sessions -------------------------------------------------
 
-/// Plays Go's server script: `send` lines go to the client, `recv` steps
+/// Plays the recorded server script: `send` lines go to the client, `recv` steps
 /// read (and record) the client's next line. Afterwards it records whatever
 /// the client still writes until it closes stdin.
 async fn serve(steps: Vec<Value>, c2s: DuplexStream, s2c: DuplexStream) -> Vec<String> {
@@ -308,7 +306,7 @@ struct Rec {
 
 type Slot = Arc<Mutex<Option<Arc<dyn SessionControl>>>>;
 
-/// Records every callback; its policy is the one Go's golden test used.
+/// Records every callback; its policy is the one the golden test used.
 fn callbacks(rec: &Arc<Mutex<Rec>>, slot: &Slot) -> SessionCallbacks {
     let (r1, r2, r3, r4, r5) = (
         rec.clone(),
@@ -553,7 +551,7 @@ async fn codex_persistent_session_matches_go() {
     assert_eq!(norm(&Value::Array(turns)), norm(&want["turns"]));
 }
 
-/// Go's TestPersistentSessionsAdvanceUsageBaseline: three warm turns over
+/// Persistent sessions advance the usage baseline: three warm turns over
 /// cumulative thread totals yield per-turn deltas that sum to the total.
 #[tokio::test]
 async fn codex_persistent_session_advances_usage_baseline() {

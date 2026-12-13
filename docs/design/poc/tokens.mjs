@@ -1,5 +1,5 @@
-// Token snapshot from web/styles/tokens.css (Dusk). The production version is
-// a build-time generator (web/lib/designs/tokens.generated.json) with a drift
+// Token snapshot from tokens.css (Dusk). The production version is
+// a build-time generator (tokens.generated.json) with a drift
 // test; this PoC one shows the parse and the hash the sync badge compares.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

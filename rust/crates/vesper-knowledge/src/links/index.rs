@@ -1,4 +1,4 @@
-//! Port of `server/internal/links/index.go`.
+//! The stored link index: replacing a source's links and reading backlinks.
 
 use sqlx::PgConnection;
 use uuid::Uuid;

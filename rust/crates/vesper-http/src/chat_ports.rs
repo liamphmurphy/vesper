@@ -1,6 +1,5 @@
-//! The stand-ins the Knowledge services and the runs service share (Go wires
-//! `runs.Service` straight into them): starting and deleting chats, resolving
-//! a message's canvas context refs, and the design worker's connection.
+//! The stand-ins the Knowledge services and the runs service share: starting and deleting chats,
+//! resolving a message's canvas context refs, and the design worker's connection.
 
 use std::sync::Arc;
 
@@ -23,7 +22,7 @@ use crate::AppState;
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 
-/// Go `DESIGN_WORKER_URL`'s default (`config.Load`).
+/// The default `DESIGN_WORKER_URL`.
 const DEFAULT_DESIGN_WORKER_URL: &str = "http://127.0.0.1:3000/internal/designs";
 
 /// `runs.Service.StartChat` / `DeleteChat` for the Docs, Designs and Slides
@@ -77,7 +76,7 @@ impl ChatDeleter for RunsChats {
     }
 }
 
-/// Go `canvas.SelectionDoc` / `canvas.ContextDoc` for resolving a message's
+/// Resolves a message's
 /// canvas context refs (the runner's `CanvasRefs` stand-in).
 pub struct KnowledgeCanvasRefs;
 
@@ -114,7 +113,7 @@ fn selection_of(v: &Value) -> Result<Selection, AppError> {
         .map_err(|e| AppError::invalid("context_refs", format!("selection: {e}")))
 }
 
-/// Go's `pgx.ErrNoRows` is `None`.
+/// A missing row (`sqlx::Error::RowNotFound`) is `None`.
 fn found(r: Result<(String, String), AppError>) -> Result<Option<(String, String)>, AppError> {
     match r {
         Ok(doc) => Ok(Some(doc)),
@@ -154,7 +153,7 @@ pub fn slides_service(state: &AppState) -> SlidesService {
 }
 
 /// The design worker's `(url, token)`: what the app supervisor handed the
-/// state, else Go's `config.Load` environment (`vesper serve`).
+/// state, else the process environment (`vesper serve`).
 pub fn design_worker_endpoint(
     configured: Option<&(Arc<str>, Arc<str>)>,
     env_url: Option<String>,

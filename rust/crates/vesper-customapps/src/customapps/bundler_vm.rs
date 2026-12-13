@@ -1,5 +1,4 @@
-//! Isolated microVM npm dependency bundler for Custom Apps, ported from
-//! `server/internal/customapps/bundler_vm.go`.
+//! Isolated microVM npm dependency bundler for Custom Apps.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

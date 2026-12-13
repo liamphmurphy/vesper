@@ -1,5 +1,5 @@
 //! Outbound SMTP config, thread reading, attachments, and human-gated email
-//! drafts. Ported from `server/internal/mail/compose.go`.
+//! drafts.
 
 use std::collections::HashSet;
 
@@ -83,7 +83,7 @@ pub struct DraftInput {
     pub reason: String,
 }
 
-/// Go `resolveSMTP`: effective host/port with IMAP-derived defaults.
+/// Resolves the effective host/port with IMAP-derived defaults.
 pub fn resolve_smtp(imap_host: &str, smtp_host: &str, smtp_port: i32) -> (String, i32) {
     let (def_host, def_port) = default_smtp_for_imap(imap_host);
     let mut host = smtp_host.trim().to_string();
@@ -114,7 +114,7 @@ fn normalize_msg_id(id: &str) -> String {
     id.trim().to_lowercase()
 }
 
-/// Go `normalizeSubject` in compose.go (re:/fwd:/fw: only, case preserved).
+/// Normalizes a subject (re:/fwd:/fw: only, case preserved).
 fn normalize_subject(subj: &str) -> String {
     let mut s = subj.trim().to_string();
     loop {
@@ -776,7 +776,6 @@ mod tests {
         assert!(clean_address_slice(&["a@b.com\r\nBcc: x".into()]).is_err());
     }
 
-    // Go TestReadThreadGetAttachmentAndGatedCompose.
     #[tokio::test]
     async fn read_thread_get_attachment_and_gated_compose() {
         use crate::mail::service::UpsertAccountInput;

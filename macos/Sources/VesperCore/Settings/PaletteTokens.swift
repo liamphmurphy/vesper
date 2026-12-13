@@ -43,7 +43,7 @@ extension CustomPaletteOverrides {
     }
 }
 
-/// Persisted appearance settings: mirrors `la-theme` + `la-appearance` in `web/components/shell/theme.tsx`.
+/// Persisted appearance settings: stored as `la-theme` + `la-appearance`.
 public struct AppearancePreference: Codable, Sendable, Equatable {
     public static let contentTextScaleRange: ClosedRange<Double> = 0.80...1.75
 
@@ -119,7 +119,7 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         return resolved == "dark" ? .dark : .light
     }
 
-    /// Serializes the `la-appearance` localStorage JSON payload consumed by `web/lib/palettes.ts`.
+    /// Serializes the `la-appearance` localStorage JSON payload (the format the web app used).
     public func webAppearanceJSON() -> String {
         shSetWebAppearanceJson(pref: ffiValue)
     }
@@ -176,7 +176,7 @@ extension ShSetContrastWarning: Identifiable {
 
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
 public enum PaletteTokens {
-    /// Ordered entries from `DUSK.dark` (`web/lib/palette-defaults.ts`).
+    /// Ordered entries from `DUSK.dark`.
     public static let duskDarkEntries: [(String, String)] = shSetPaletteDuskDarkEntries().map { ($0.key, $0.value) }
 
     public static let duskDark: [String: String] = Dictionary(uniqueKeysWithValues: duskDarkEntries)

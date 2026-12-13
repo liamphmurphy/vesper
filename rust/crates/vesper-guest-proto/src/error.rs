@@ -8,14 +8,14 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// Every failure the wire protocol can report.
 ///
 /// It is `Clone` (sources are behind `Arc`) because one exec stream outcome is
-/// handed to every caller of [`crate::RemoteProcess::wait`], like Go's `Wait`.
-/// Messages match the Go package's error strings.
+/// handed to every caller of [`crate::RemoteProcess::wait`], like `Wait`.
+/// Messages stay stable for hosts that match on them.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
-    /// The stream ended cleanly before the first byte of a read (Go `io.EOF`).
+    /// The stream ended cleanly before the first byte of a read.
     #[error("EOF")]
     Eof,
-    /// The stream ended part-way through a read (Go `io.ErrUnexpectedEOF`).
+    /// The stream ended part-way through a read.
     #[error("unexpected EOF")]
     UnexpectedEof,
     #[error(transparent)]
@@ -44,10 +44,10 @@ pub enum Error {
     UnexpectedFileFrame(u8),
     #[error("guestproto: unexpected exec frame type {0}")]
     UnexpectedExecFrame(u8),
-    /// The exec stream was hung up locally (Go: use of a closed connection).
+    /// The exec stream was hung up locally.
     #[error("guestproto: stream closed")]
     Closed,
-    /// A write after the stdin writer was closed (Go `io.ErrClosedPipe`).
+    /// A write after the stdin writer was closed.
     #[error("io: read/write on closed pipe")]
     ClosedPipe,
     #[error("mac: invalid path {0:?}")]

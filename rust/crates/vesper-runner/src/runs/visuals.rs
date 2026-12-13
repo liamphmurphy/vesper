@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/visuals.go`: the limits on a lesson's
+//! The limits on a lesson's
 //! visuals. Charts match `web/lib/chat-chart.ts`, which draws them; a step
 //! count matches `MAX_STEPS` in `web/lib/chat-svg.ts`.
 //!
@@ -6,7 +6,7 @@
 //! [`LessonVisualChecker`](super::learning_content::LessonVisualChecker)
 //! stand-in that `learning_content` takes.
 //!
-//! Go's `encoding/json` matches object keys case-insensitively, reads a
+//! JSON decoding here matches object keys case-insensitively, reads a
 //! missing or `null` field as its zero value and ignores whatever follows the
 //! first JSON value; [`CheckLessonChart`](check_lesson_chart) keeps all three.
 
@@ -35,7 +35,7 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("visuals pattern")
 }
 
-// Go's RE2 `\s`, `\d` and `\b` are ASCII only; the classes are spelled out.
+// RE2 `\s`, `\d` and `\b` are ASCII only; the classes are spelled out.
 static VIZ_TOKEN_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"var\([\t\n\f\r ]*--viz-([a-z0-9-]+)[\t\n\f\r ]*\)"));
 static VIZ_NAME_RE: LazyLock<Regex> =
@@ -87,7 +87,7 @@ impl LessonVisualChecker for LessonVisuals {
 /// An element's attributes as `(local name, value)`.
 fn attributes(e: &BytesStart<'_>) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    // Go's decoder doesn't refuse a repeated attribute.
+    // A repeated attribute isn't refused.
     for a in e.attributes().with_checks(false) {
         let a = a.map_err(|err| not_well_formed(&err))?;
         let value = a
@@ -135,7 +135,7 @@ pub fn check_lesson_diagram(source: &str, steps: usize) -> Result<(), String> {
         match reader.read_event().map_err(|e| not_well_formed(&e))? {
             Event::Eof => break,
             Event::Decl(d) => {
-                // Go refuses a declared encoding other than UTF-8 (it has no
+                // A declared encoding other than UTF-8 is refused (there is no
                 // charset reader).
                 if let Some(Ok(enc)) = d.encoding()
                     && !enc.eq_ignore_ascii_case("utf-8")
@@ -159,7 +159,7 @@ pub fn check_lesson_diagram(source: &str, steps: usize) -> Result<(), String> {
             }
             Event::GeneralRef(r) => {
                 // Only character references and the five predefined entities
-                // expand, as with Go's strict decoder and no Entity map.
+                // expand, as with a strict decoder and no entity map.
                 let ch = r.resolve_char_ref().map_err(|e| not_well_formed(&e))?;
                 let name = r.as_ref().to_owned();
                 let whitespace = match ch {
@@ -185,7 +185,7 @@ pub fn check_lesson_diagram(source: &str, steps: usize) -> Result<(), String> {
         }
     }
     if depth != 0 {
-        // Go's wording, with the line the input ends on.
+        // The message names the line the input ends on.
         let line = source.matches('\n').count() + 1;
         return Err(not_well_formed(&format!(
             "XML syntax error on line {line}: unexpected EOF"
@@ -273,7 +273,7 @@ fn check_step(v: &str, steps: usize) -> Result<(), String> {
             go_quote(v)
         ));
     };
-    // Go ignores the Atoi error: a number too big for an int reads as 0 and
+    // The parse error is ignored: a number too big for an int reads as 0 and
     // fails the range check below all the same.
     let from: usize = m[1].parse().unwrap_or(0);
     let to: usize = match m.get(2) {
@@ -322,7 +322,7 @@ fn mismatch(v: &Value, field: &str, want: &str) -> String {
     )
 }
 
-/// The value of the field named `name` (Go matches keys case-insensitively),
+/// The value of the field named `name` (keys match case-insensitively),
 /// refusing a key none of `known` matches (`DisallowUnknownFields`).
 fn fields<'a>(
     obj: &'a Map<String, Value>,
@@ -371,8 +371,7 @@ fn number(v: &Value, field: &str) -> Result<Option<f64>, String> {
     }
 }
 
-/// Decodes a chart spec the way Go's `json.Decoder` with
-/// `DisallowUnknownFields` fills the spec struct.
+/// Decodes a chart spec, filling the spec struct and refusing unknown fields.
 fn decode_chart(source: &str) -> Result<Chart, String> {
     // The decoder reads one value and ignores whatever follows it.
     let value = match serde_json::Deserializer::from_str(source)

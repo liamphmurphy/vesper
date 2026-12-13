@@ -1,5 +1,3 @@
-//! Port of `chat_followups_db_test.go`.
-
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::models::ChatSession;
 use vesper_db::testdb;

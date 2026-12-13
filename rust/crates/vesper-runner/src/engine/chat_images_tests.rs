@@ -1,8 +1,6 @@
-//! Tests for `chat_images.rs` (Go `chat_images_test.go` and the parts of
-//! `chat_image_jobs_test.go` that don't need the API's generate_image tool):
-//! the moderation classifier, the step spec, image jobs on the fake Codex
-//! and on a stand-in Gemini API, stopped runs, and the follow-up context.
-//! The helpers are shared with the other image and reference tests.
+//! Tests for `chat_images.rs`: the moderation classifier, the step spec, image jobs on the fake
+//! Codex and on a stand-in Gemini API, stopped runs, and the follow-up context. The helpers are
+//! shared with the other image and reference tests.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -217,9 +215,8 @@ impl ImageMedia for FakeMediaService {
 
 use crate::engine::runner_lifecycle::Config;
 
-// Go TestClassifyImageFailure: the moderation classifier tells refusals
-// from other failures, and keeps the detail short, on one line and free of
-// secrets.
+// The moderation classifier tells refusals from other failures, and keeps the detail short, on one
+// line and free of secrets.
 #[test]
 fn classify_image_failure_tells_refusals_apart() {
     let sensitive = HashMap::from([("KEY".to_string(), "sk-secret-123456".to_string())]);
@@ -271,7 +268,6 @@ fn classify_image_failure_tells_refusals_apart() {
     assert!(detail.ends_with('…'));
 }
 
-// Go TestImageFailureMessage.
 #[test]
 fn image_failure_message_says_whether_moderation_refused() {
     for (kind, reason, want) in [
@@ -339,9 +335,8 @@ fn the_step_spec_is_read_only_image_generation_without_scopes() {
     assert_eq!(engine_label(""), "Codex");
 }
 
-// Go TestChatImageJobMakesImageWithCodex, from the queued job on: one Codex
-// step makes the image into the outbox, the job records it and its thread,
-// and the synthetic events carry no prompt.
+// From the queued job on: one Codex step makes the image into the outbox,
+// the job records it and its thread, and the synthetic events carry no prompt.
 #[tokio::test]
 async fn a_job_makes_its_image_with_a_codex_step() {
     let Some(e) = setup().await else { return };
@@ -384,8 +379,7 @@ async fn a_job_makes_its_image_with_a_codex_step() {
     e.finish().await;
 }
 
-// Go TestChatImageJobFailures: a failed step, an empty one and a refusal
-// each record why, and the refusal is told apart.
+// A failed step, an empty one and a refusal each record why, and the refusal is told apart.
 #[tokio::test]
 async fn a_failed_empty_or_refused_step_records_why() {
     let Some(e) = setup().await else { return };
@@ -442,10 +436,8 @@ async fn a_stopped_runs_jobs_fail_as_stopped() {
     e.finish().await;
 }
 
-// Go TestChatImageJobMakesImageWithGeminiAPI and
-// TestChatImageJobGeminiModerationRefusal: the Gemini API makes the image
-// in-process, with the requested references inline; a filtered request is a
-// moderation refusal; without a provider the job fails as not configured.
+// The Gemini API makes the image in-process, with the requested references inline; a filtered
+// request is a moderation refusal; without a provider the job fails as not configured.
 #[tokio::test]
 async fn a_gemini_job_makes_its_image_in_process() {
     let Some(e) = setup().await else { return };

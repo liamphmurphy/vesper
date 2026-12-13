@@ -1,13 +1,10 @@
-//! Nix dependencies and VM capabilities of microVM workspaces, the host cache
-//! jobs and the workspace nixpkgs pin. Port of
-//! `server/internal/runner/vm_deps.go`.
+//! Nix dependencies and VM capabilities of microVM workspaces, the host cache jobs and the
+//! workspace nixpkgs pin.
 //!
-//! Go asserts `RunDependencyBackend`, `BatchPrewarmBackend`,
-//! `CacheLRUBackend` and `ProxyBackend` on `Runner.Backend`; here they are
-//! [`BackendCaps`](super::runner_lifecycle::BackendCaps)'s `run_deps`,
-//! `batch_prewarm`, `cache_lru` and `docker_proxy`. Go's nil `Pool` checks
-//! have no Rust equivalent. The methods that start background work take
-//! `self: &Arc<Self>` (Go's `r.wg.Add` + `go`).
+//! `RunDependencyBackend`, `BatchPrewarmBackend`, `CacheLRUBackend` and `ProxyBackend` are
+//! [`BackendCaps`](super::runner_lifecycle::BackendCaps)'s
+//! `run_deps`, `batch_prewarm`, `cache_lru` and `docker_proxy`. The methods that start background
+//! work take `self: &Arc<Self>`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -44,8 +41,8 @@ const NIXPKGS_RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the host Nix cache is swept.
 const NIX_CACHE_LRU_INTERVAL: Duration = Duration::from_secs(3600);
 
-/// A run's VM dependency settings: the workspace's, and for a chat its
-/// speaking persona's, its space's and its grants (Go `resolvedChatVMDeps`).
+/// A run's VM dependency settings: the workspace's, and for a chat its speaking persona's, its
+/// space's and its grants.
 #[derive(Clone, Debug)]
 pub struct ResolvedChatVmDeps {
     pub workspace: WorkspaceConfig,
@@ -147,8 +144,7 @@ fn ms(since: Instant) -> i64 {
     i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The non-empty, trimmed parts of a comma-separated prewarm target (Go
-/// `splitPrewarmTargets`).
+/// The non-empty, trimmed parts of a comma-separated prewarm target.
 pub fn split_prewarm_targets(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
@@ -205,9 +201,8 @@ pub async fn load_chat_vm_deps(pool: &sqlx::PgPool, run: &Run) -> ResolvedChatVm
 }
 
 impl Runner {
-    /// Loads a run's VM dependency settings (Go `resolveChatVMDeps`, which
-    /// takes the run context but reads only its run). Like Go's, it pushes
-    /// the workspace's nixpkgs pin to the backend as a side effect.
+    /// Loads a run's VM dependency settings. It pushes the workspace's nixpkgs pin to
+    /// the backend as a side effect.
     pub async fn resolve_chat_vm_deps(&self, ctx: &Ctx, run: &Run) -> ResolvedChatVmDeps {
         let out = tokio::select! {
             out = load_chat_vm_deps(&self.pool, run) => out,
@@ -395,7 +390,7 @@ impl Runner {
                 {
                     let run_id = run_id.to_string();
                     let key = format!("cap-{}", short_id(req.id));
-                    // As in Go, the proxy outlives this request: it serves the
+                    // The proxy outlives this request: it serves the
                     // run until the run's VM goes.
                     if let Ok(td) = pb
                         .start_docker_proxy(&ctx.cancel, &run_id, &run_id, &key)
@@ -863,7 +858,7 @@ impl Runner {
         }
     }
 
-    /// The clock nixpkgs refreshes and cache sweeps read (Go `nixpkgsNow`).
+    /// The clock nixpkgs refreshes and cache sweeps read.
     fn nixpkgs_now(&self) -> DateTime<Utc> {
         match &self.nixpkgs_now {
             Some(f) => f(),
@@ -891,8 +886,7 @@ impl Runner {
         }
     }
 
-    /// Refreshes the nixpkgs pins in the background (Go
-    /// `refreshNixpkgsAsync`); nothing without a resolver.
+    /// Refreshes the nixpkgs pins in the background; nothing without a resolver.
     pub fn refresh_nixpkgs_async(self: &Arc<Self>, ctx: &Ctx) {
         if self.nixpkgs_resolver.is_none() {
             return;

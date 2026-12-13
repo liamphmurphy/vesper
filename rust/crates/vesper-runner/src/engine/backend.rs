@@ -1,8 +1,7 @@
 //! Backend contract and the host-process `Fake` backend.
 //!
-//! Ported from `server/internal/runner/backend.go`. `ReadVideoFiles` and
-//! `OpenWorkspaceFile` from the Go `Backend` interface are left out until
-//! `videofiles.go` (`VideoFilesRequest`, `VideoFile`) is ported.
+//! `ReadVideoFiles` and `OpenWorkspaceFile` are left out until the video-files types
+//! (`VideoFilesRequest`, `VideoFile`) are ported.
 
 use std::collections::HashMap;
 use std::io;
@@ -21,22 +20,22 @@ use super::root::Root;
 use super::videofiles::{VideoFile, VideoFilesRequest};
 use crate::microvm::driver::BoxFuture;
 
-/// Env var holding a Claude Code OAuth token (`prepare.go`).
+/// Env var holding a Claude Code OAuth token.
 pub const CLAUDE_OAUTH_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
-/// Claude plan login; only travels from the secret env to the backend (`prepare.go`).
+/// Claude plan login; only travels from the secret env to the backend.
 pub const CLAUDE_AUTH_ENV: &str = "VESPER_CLAUDE_AUTH";
-/// Scope of the Claude plan login (`prepare.go`).
+/// Scope of the Claude plan login.
 pub const CLAUDE_AUTH_SCOPE_ENV: &str = "VESPER_CLAUDE_AUTH_SCOPE";
-/// Codex plan login (`prepare.go`).
+/// Codex plan login.
 pub const CODEX_AUTH_ENV: &str = "VESPER_CODEX_AUTH";
-/// Scope of the Codex plan login (`prepare.go`).
+/// Scope of the Codex plan login.
 pub const CODEX_AUTH_SCOPE_ENV: &str = "VESPER_CODEX_AUTH_SCOPE";
-/// Antigravity plan login (`prepare.go`).
+/// Antigravity plan login.
 pub const ANTIGRAVITY_AUTH_ENV: &str = "VESPER_ANTIGRAVITY_AUTH";
 /// Scope of the Antigravity plan login.
 pub const ANTIGRAVITY_AUTH_SCOPE_ENV: &str = "VESPER_ANTIGRAVITY_AUTH_SCOPE";
 
-/// Quotes `s` for a POSIX shell (`shellQuote` in `prepare.go`).
+/// Quotes `s` for a POSIX shell.
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -76,11 +75,10 @@ pub trait Process: Send + Sync {
     fn kill(&self) -> io::Result<()>;
     /// The exit code; a process killed by a signal reports `128 + signal`.
     fn wait(&self) -> BoxFuture<'_, io::Result<i32>>;
-    /// Releases the read ends once the stream has been drained (Go's optional
-    /// `io.Closer`).
+    /// Releases the read ends once the stream has been drained.
     fn close(&self) {}
-    /// The Nix profile manifest read from the sandbox after the process exited
-    /// (Go's optional `NixManifestProcess`); valid once `wait` has returned.
+    /// The Nix profile manifest read from the sandbox after the process exited; valid once `wait`
+    /// has returned.
     fn nix_manifest(&self) -> Option<Vec<u8>> {
         None
     }
@@ -189,7 +187,7 @@ pub struct Fake {
 /// The CLIs adapters invoke.
 const HARNESS_PROGRAMS: [&str; 3] = ["claude", "codex", "agy"];
 
-/// Lexically cleans a path (Go's `filepath.Clean`).
+/// Lexically cleans a path.
 pub fn clean_path(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
@@ -209,8 +207,7 @@ pub fn clean_path(p: &Path) -> PathBuf {
     out
 }
 
-/// Absolute, cleaned form of `p` (Go's `filepath.Abs`); `p` itself when the
-/// working directory is unknown.
+/// Absolute, cleaned form of `p`; `p` itself when the working directory is unknown.
 pub fn abs_path(p: &Path) -> PathBuf {
     if p.is_absolute() {
         return clean_path(p);
@@ -247,7 +244,7 @@ pub fn write_files(root: &Path, files: &HashMap<String, Vec<u8>>) -> io::Result<
                 "runner: file {rel:?} escapes the workspace"
             )));
         }
-        // Go's filepath.Dir: a bare file name's parent is ".", not "" (which
+        // A bare file name's parent is ".", not "" (which
         // Root, like os.Root, refuses as an empty path).
         let parent = match Path::new(rel).parent() {
             Some(p) if !p.as_os_str().is_empty() => p,

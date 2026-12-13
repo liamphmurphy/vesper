@@ -1,4 +1,4 @@
-//! Port of `server/internal/repositories/catalog.go`: canonical repository
+//! Canonical repository
 //! URLs, saved sources and GitHub owner discovery.
 
 use std::collections::{HashMap, HashSet};
@@ -34,7 +34,7 @@ const CACHE_MAX_ROWS: usize = 128;
 const MAX_BODY: usize = 8 << 20;
 
 /// Normalizes a GitHub owner (user or organization), retaining the existing
-/// source kind while accepting any GitHub owner (Go `Organization`).
+/// source kind while accepting any GitHub owner.
 pub fn organization(raw: &str) -> Result<String, AppError> {
     let lower = raw.trim().to_lowercase();
     let name = lower.strip_prefix("https://github.com/").unwrap_or(&lower);
@@ -50,7 +50,7 @@ pub fn organization(raw: &str) -> Result<String, AppError> {
 }
 
 /// The canonical `https://github.com/owner/repo.git` for a repository given
-/// as `owner/repo` or any GitHub URL form (Go `Canonical`).
+/// as `owner/repo` or any GitHub URL form.
 pub fn canonical(raw: &str) -> Result<String, AppError> {
     let lower = raw.trim().to_lowercase();
     let mut s = lower.as_str();
@@ -73,13 +73,13 @@ pub fn canonical(raw: &str) -> Result<String, AppError> {
     ))
 }
 
-/// `owner/repo` for a canonical URL (Go `Name`).
+/// `owner/repo` for a canonical URL.
 pub fn name(url: &str) -> &str {
     let s = url.strip_prefix("https://github.com/").unwrap_or(url);
     s.strip_suffix(".git").unwrap_or(s)
 }
 
-/// The checkout directory for a repository (Go `Directory`).
+/// The checkout directory for a repository.
 pub fn directory(url: &str) -> String {
     format!(".vesper-run/repos/{}", name(url))
 }
@@ -119,10 +119,10 @@ fn cache_lock() -> std::sync::MutexGuard<'static, HashMap<String, CachedOwner>> 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Repository discovery over saved sources and GitHub (Go `Service`).
+/// Repository discovery over saved sources and GitHub.
 pub struct Service {
     pub db: PgPool,
-    /// Go's `Revealer`; `None` means no GitHub connection.
+    /// Reveals secrets; `None` means no GitHub connection.
     pub secrets: Option<Arc<dyn SecretReader>>,
     /// Overrides the default client (20 s budget, redirects never followed).
     pub client: Option<SafeClient>,
@@ -269,7 +269,7 @@ impl Service {
         }
         let body = res.bytes().await.map_err(AppError::internal)?;
         let body = &body[..body.len().min(MAX_BODY)];
-        // Like Go's json.Decoder, read one value and ignore what follows it.
+        // Read one JSON value and ignore what follows it.
         T::deserialize(&mut serde_json::Deserializer::from_slice(body)).map_err(AppError::internal)
     }
 

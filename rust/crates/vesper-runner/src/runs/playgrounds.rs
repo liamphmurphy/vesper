@@ -1,9 +1,9 @@
-//! Port of `server/internal/runs/playgrounds.go`: a coding chat's
+//! A coding chat's
 //! playground, the app its persona runs in the chat's microVM workspace for
 //! the person to try.
 //!
-//! The spec's rules (Go `playground.Spec.Validate`) and a repository's test
-//! environment recipe (Go `testenv.Recipe`) come through the stand-in
+//! The spec's rules and a repository's test
+//! environment recipe come through the stand-in
 //! [`PlaygroundRules`] until those domains are ported; without one a
 //! playground can't be started.
 
@@ -45,7 +45,7 @@ fn no_items<T>(v: &Option<Vec<T>>) -> bool {
     v.as_ref().is_none_or(Vec::is_empty)
 }
 
-/// What a playground runs, as the agent declares it (Go `playground.Spec`).
+/// What a playground runs, as the agent declares it.
 /// A stand-in: it names the fields this module reads or sets; the rest of
 /// the document (setup, processes, routes, env) is carried through `rest`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -56,7 +56,7 @@ pub struct Spec {
     pub repository: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub directory: String,
-    /// Containers started next to the processes. `None` is Go's nil slice:
+    /// Containers started next to the processes. `None` means
     /// the repository's test environment's are used.
     #[serde(default, skip_serializing_if = "no_items")]
     pub services: Option<Vec<ProjectService>>,
@@ -78,7 +78,7 @@ pub struct Spec {
     pub rest: Map<String, Value>,
 }
 
-/// A repository's test environment recipe (Go `testenv.Recipe`).
+/// A repository's test environment recipe.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
     pub services: Option<Vec<ProjectService>>,
@@ -88,14 +88,13 @@ pub struct Recipe {
 /// Why a spec failed [`PlaygroundRules::validate_spec`].
 #[derive(Debug)]
 pub enum SpecError {
-    /// A spec that breaks the rules (Go `*playground.InvalidError`).
+    /// A spec that breaks the rules.
     Invalid(String),
     /// Anything else.
     Other(AppError),
 }
 
-/// The playground spec rules and the test environment recipe (Go
-/// `playground.Spec.Validate`, `testenv.Recipe`). A stand-in until those
+/// The playground spec rules and the test environment recipe. A stand-in until those
 /// domains are ported.
 pub trait PlaygroundRules: Send + Sync {
     /// Checks a spec and fills its defaults (the catch-all route).
@@ -109,7 +108,6 @@ pub trait PlaygroundRules: Send + Sync {
 /// Names a repository the same way however it's cloned: host and path,
 /// lower-cased, without the scheme, user or .git
 /// (`git@github.com:Acme/App.git` and `https://github.com/acme/app` are one).
-/// Port of `testenv.RepoKey`.
 pub fn repo_key(url: &str) -> String {
     let mut u = url.trim().to_owned();
     if let Some(i) = u.find("://") {
@@ -184,7 +182,7 @@ impl Service {
             let attached = chat_repositories(&mut *conn, chat.id).await.map_err(db)?;
             let mut found = false;
             for repo in &attached {
-                // Go ignores the parse error: an unparsable URL has no
+                // The parse error is ignored: an unparsable URL has no
                 // canonical form and matches nothing.
                 let canon = canonical(&repo.repo_url).unwrap_or_default();
                 if canon == url {
@@ -328,7 +326,7 @@ impl Service {
 
     /// Asks for a chat's playground to start again (with its last spec, in
     /// the chat's current workspace), reset its data, or stop. A chat with no
-    /// playground to act on (Go's `pgx.ErrNoRows`, which its one caller turns
+    /// playground to act on (which its one caller turns
     /// into a 404) is [`AppError::NotFound`].
     pub async fn playground_action(
         &self,

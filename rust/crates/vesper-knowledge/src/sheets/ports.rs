@@ -16,9 +16,8 @@ pub struct HttpExecution {
     pub response_body: String,
 }
 
-/// Stand-in for `server/internal/httpclient.Service.RunSavedRequest` with
-/// default `RunOptions`: the HTTP Client's saved-request runner (variable and
-/// secret resolution, SSRF-safe transport) isn't ported to Rust yet.
+/// Stand-in for the HTTP Client's saved-request runner (variable and
+/// secret resolution, SSRF-safe transport), run with default options.
 /// `Service::run_http_feed` is unavailable without one.
 pub trait SavedRequestRunner: Send + Sync {
     fn run_saved_request<'a>(
@@ -29,9 +28,8 @@ pub trait SavedRequestRunner: Send + Sync {
     ) -> BoxFuture<'a, Result<HttpExecution, AppError>>;
 }
 
-/// Stand-in for the Go `Service.LocalCategorizer` callback
-/// (`func(ctx, descriptions, categories) (map[string]string, error)`): classifies
-/// transaction descriptions into one of `categories` with a local model. Maps
+/// Stand-in for the local categorizer: classifies transaction descriptions into one of `categories`
+/// with a local model. Maps
 /// description to category. Without one, local auto-categorization is skipped.
 pub trait LocalCategorizer: Send + Sync {
     fn categorize<'a>(

@@ -1,5 +1,5 @@
 //! Per-app isolated SQLite classification, WAL-cached execution, and batch
-//! transactions, ported from `server/internal/customapps/sqlite.go`.
+//! transactions.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

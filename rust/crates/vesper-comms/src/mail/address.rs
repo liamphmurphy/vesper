@@ -1,14 +1,14 @@
-//! Minimal port of Go's `net/mail` address parsing and formatting plus
+//! Minimal RFC 5322 address parsing and formatting plus
 //! RFC 2047 header-word decoding, shared by the IMAP, MIME and SMTP code.
 //!
 //! Supported grammar: `addr-spec`, `<addr-spec>`, `phrase <addr-spec>` where
 //! the phrase is atoms, quoted strings or RFC 2047 encoded words, `(comments)`,
 //! and comma-separated lists of these. Groups and obsolete routing are
-//! rejected, matching how the Go callers treat parse errors.
+//! rejected.
 
 use mail_parser::MessageParser;
 
-/// A parsed mailbox (Go `net/mail.Address`).
+/// A parsed mailbox.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Address {
     pub name: String,
@@ -16,7 +16,7 @@ pub struct Address {
 }
 
 impl Address {
-    /// Go `Address.String()`: `<addr>` or `Name <addr>`, quoting or
+    /// Renders `<addr>` or `Name <addr>`, quoting or
     /// RFC 2047-encoding the display name as needed.
     pub fn to_header_string(&self) -> String {
         let (local, domain) = match self.address.rfind('@') {
@@ -78,8 +78,7 @@ fn quote(s: &str) -> String {
 }
 
 /// RFC 2047 "Q" encoding of a UTF-8 string as one or more encoded words
-/// (Go `mime.QEncoding.Encode("utf-8", s)`); ASCII-only input is returned
-/// unchanged.
+/// (UTF-8 charset); ASCII-only input is returned unchanged.
 pub fn q_encode_word(s: &str) -> String {
     if s.is_ascii() {
         return s.to_string();
@@ -119,7 +118,7 @@ pub fn q_encode_word(s: &str) -> String {
 }
 
 /// Decodes RFC 2047 encoded words (any charset) in an unstructured header
-/// value (Go `mime.WordDecoder.DecodeHeader`). Returns the input on failure.
+/// value. Returns the input on failure.
 pub fn decode_header_words(raw: &str) -> String {
     if !raw.contains("=?") {
         return raw.to_string();
@@ -303,7 +302,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parses a single mailbox (Go `net/mail.ParseAddress`).
+/// Parses a single mailbox.
 pub fn parse_address(s: &str) -> Result<Address, String> {
     let mut p = Parser { s, pos: 0 };
     let a = p.mailbox()?;
@@ -314,7 +313,7 @@ pub fn parse_address(s: &str) -> Result<Address, String> {
     Ok(a)
 }
 
-/// Parses a comma-separated address list (Go `net/mail.ParseAddressList`).
+/// Parses a comma-separated address list.
 pub fn parse_address_list(s: &str) -> Result<Vec<Address>, String> {
     let mut p = Parser { s, pos: 0 };
     let mut out = Vec::new();

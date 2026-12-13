@@ -1,5 +1,4 @@
-//! Tests for `videos.rs` (port of `server/internal/runner/videos_internal_test.go`
-//! and `server/internal/runner/chat_videos_test.go` from the runner's side).
+//! Tests for `videos.rs`, unit and from the runner's side.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -111,7 +110,7 @@ fn job_dir(e: &Env, c: &RunCtx, id: Uuid) -> PathBuf {
     d
 }
 
-// --- Unit tests (Go videos_internal_test.go) ---
+// --- Unit tests ---
 
 #[test]
 fn test_frame_slot() {
@@ -171,11 +170,10 @@ fn test_video_filename() {
     assert_eq!(video_filename("猫"), "video.mp4");
 }
 
-// --- Integration tests (Go chat_videos_test.go) ---
+// --- Integration tests ---
 
-// Go TestChatVideoRendersAndSavesToLibrary: copies stills, filmstrip, preview
-// and poster, records progress + redacted script tail, stores the finished MP4
-// with what its boxes say, and keeps it in the Library with its own poster.
+// Copies stills, filmstrip, preview and poster, records progress + redacted script tail, stores the
+// finished MP4 with what its boxes say, and keeps it in the Library with its own poster.
 #[tokio::test]
 async fn chat_video_renders_and_saves_to_library() {
     let Some(e) = setup().await else { return };
@@ -296,8 +294,7 @@ async fn chat_video_renders_and_saves_to_library() {
     e.finish().await;
 }
 
-// Go TestChatVideoUnfinishedFailsAtTurnEnd: a job left running fails when the
-// turn ends, as stopped when the run was stopped.
+// A job left running fails when the turn ends, as stopped when the run was stopped.
 #[tokio::test]
 async fn chat_video_unfinished_fails_at_turn_end() {
     let Some(e) = setup().await else { return };
@@ -329,7 +326,6 @@ async fn chat_video_unfinished_fails_at_turn_end() {
     e.finish().await;
 }
 
-// Go TestChatVideoMissingFileFails and TestChatVideoWithoutStorageFails.
 #[tokio::test]
 async fn chat_video_missing_file_and_no_storage_fail() {
     let Some(e) = setup().await else { return };

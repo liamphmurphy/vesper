@@ -1,6 +1,5 @@
-//! Go's `requestLog`, `signedIn` and `localUser` middleware
-//! (`httpapi/server.go`, `signin.go`), with the companion bearer-token
-//! helpers from `companion.go`.
+//! The `requestLog`, `signedIn` and `localUser` middleware, with the
+//! companion bearer-token helpers.
 
 use std::time::Instant;
 
@@ -24,8 +23,8 @@ use crate::session::{session_token, valid_session};
 use crate::signin::{SIGN_IN_MESSAGE, SIGN_IN_PATH};
 
 // Paths of routes that arrive in Phase 3 but whose auth treatment must
-// already match Go's, so a request for them is refused or let through the
-// same way on either server.
+// already match the final rules, so a request for them is refused or let
+// through consistently.
 const COMPANION_PAIR_PATH: &str = "/api/v1/companion/pair";
 const CLI_AUTH_START_PATH: &str = "/api/v1/cli-auth/start";
 const CLI_AUTH_POLL_PREFIX: &str = "/api/v1/cli-auth/poll/";
@@ -35,13 +34,13 @@ const RUNNER_NODES_API_PREFIX: &str = "/api/v1/runner-nodes/";
 const BROWSER_EXTENSION_PREFIX: &str = "/api/v1/browser-extension/";
 const AUTOMATION_WEBHOOK_PREFIX: &str = "/api/v1/webhooks/triggers/";
 
-/// The request path percent-decoded, as Go's `r.URL.Path` is. The auth
-/// checks match on it so `%2e%2e` tricks see what Go sees.
+/// The request path percent-decoded, as the router sees it. The auth
+/// checks match on it so `%2e%2e` tricks can't slip past.
 #[derive(Debug, Clone)]
 pub(crate) struct DecodedPath(pub String);
 
-/// Marks a request authenticated by a paired device's bearer token (Go's
-/// `withCompanionAuth`), for handlers that treat companions differently.
+/// Marks a request authenticated by a paired device's bearer token,
+/// for handlers that treat companions differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompanionAuth {
     pub device_id: Uuid,
@@ -54,9 +53,9 @@ fn path_of(req: &Request) -> String {
         .map_or_else(|| req.uri().path().to_owned(), |p| p.0.clone())
 }
 
-/// Logs one line per request (Go's `requestLog`). Outermost, so it also
-/// decodes the path for the layers inside it; Go's server refuses a path
-/// with a bad escape before any handler runs, with no log line.
+/// Logs one line per request. Outermost, so it also
+/// decodes the path for the layers inside it; a path
+/// with a bad escape is refused before any handler runs, with no log line.
 pub(crate) async fn request_log(mut req: Request, next: Next) -> Response {
     let Some(path) = percent_decode(req.uri().path()) else {
         return (
@@ -73,8 +72,8 @@ pub(crate) async fn request_log(mut req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let start = Instant::now();
     let resp = next.run(req).await;
-    // Go logs when the handler returns, which for /events is when the
-    // stream ends; here the line is written once the headers are ready.
+    // The line is written once the headers are ready, not when a streaming
+    // body such as /events ends.
     tracing::info!(
         method = %method,
         path = %path,
@@ -160,7 +159,7 @@ async fn companion(
     next.run(req).await
 }
 
-/// Attaches the acting user to every API request (Go's `localUser`): there
+/// Attaches the acting user to every API request: there
 /// is one person, the workspace's first user.
 pub(crate) async fn local_user(
     State(s): State<AppState>,
@@ -177,8 +176,8 @@ pub(crate) async fn local_user(
     }
     match vesper_db::identity::get_local_user(&s.pool).await {
         Ok(Some(user)) => {
-            // Go's auth.WithUser also makes the user the knowledge viewer
-            // (pageview.Person), so their private pages are visible to them.
+            // The user also becomes the knowledge viewer
+            // (pageview::person), so their private pages are visible to them.
             let id = user.id;
             req.extensions_mut().insert(user);
             vesper_core::pageview::person(id, next.run(req)).await
@@ -316,7 +315,6 @@ fn owner_device_route_blocked(raw_path: &str) -> bool {
     has_path_prefix(&p, "/api/v1/auth/password") || has_path_prefix(&p, "/api/v1/sign-in")
 }
 
-/// Go's `companionRouteBlocked`.
 pub(crate) fn companion_route_blocked(raw_path: &str) -> bool {
     let p = clean_path(&format!("/{raw_path}")).to_lowercase();
     if COMPANION_BLOCKED_PREFIXES
@@ -349,7 +347,7 @@ pub(crate) fn companion_route_blocked(raw_path: &str) -> bool {
     p.ends_with("/local-only")
 }
 
-/// Go's `path.Clean` for a rooted path: collapses slashes, drops `.`,
+/// Cleans a rooted path: collapses slashes, drops `.`,
 /// resolves `..` (never above the root) and strips a trailing slash.
 fn clean_path(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -365,7 +363,7 @@ fn clean_path(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// Percent-decodes a request path as Go's URL parser does; `None` for a
+/// Percent-decodes a request path like a URL parser; `None` for a
 /// malformed escape. Invalid UTF-8 after decoding is replaced, since a
 /// Rust string can't hold it.
 fn percent_decode(path: &str) -> Option<String> {

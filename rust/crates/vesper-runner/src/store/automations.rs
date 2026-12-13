@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/automations.sql` the
-//! runs and runner packages call.
+//! Queries on the automations tables, called by the runs and runner modules.
 
 /// A workflow trigger joined with its workflow's name and published version
 /// (sqlc's `GetWorkflowTriggerRow`; the list queries return the same columns).

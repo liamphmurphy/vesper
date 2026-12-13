@@ -1,5 +1,5 @@
--- From the sqlc-generated Go ListInbox (server/internal/store/attention.sql.go),
--- except that a brand-new page waiting as a suggestion is listed too.
+-- Everything waiting on the person, including a brand-new page waiting as a
+-- suggestion.
 WITH items AS (
  SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind,
  coalesce(nullif(cs.title, ''), 'Chat')::text AS title, a.action_summary AS summary,

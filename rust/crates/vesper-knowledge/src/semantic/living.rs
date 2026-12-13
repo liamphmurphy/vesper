@@ -1,10 +1,8 @@
-//! Port of `server/internal/semantic/living.go`: the Living Memory engine, a
-//! local review-only analysis of the person's memories (contradictions, stale
-//! entries, unlinked cross-note synthesis) and the resolution of its insights.
+//! Living Memory engine, a local review-only analysis of the person's memories (contradictions,
+//! stale entries, unlinked cross-note synthesis) and the resolution of its insights.
 //!
-//! Dates are formatted in UTC (Go formats in the server's local zone). The
-//! per-page metadata comes from each page's lowest indexed chunk (Go takes
-//! whichever chunk its map yields first).
+//! Dates are formatted in UTC. The per-page metadata comes from each page's
+//! lowest indexed chunk.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -216,7 +214,7 @@ impl Service {
 
         let mut ticker = tokio::time::interval(SLEEP_CONSOLIDATOR_INTERVAL);
         loop {
-            // The first tick is immediate, matching Go's initial `runOnce()`.
+            // The first tick is immediate, so the first run starts at once.
             ticker.tick().await;
             self.sleep_consolidator_once().await;
         }

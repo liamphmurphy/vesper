@@ -1,5 +1,4 @@
-//! Repositories, push requests, PR gates, VM deps, and CodeGraph tools —
-//! `agentapi/{repositories,push_requests,pr_gates,vm_deps,codegraph}.go`.
+//! Repositories, push requests, PR gates, VM deps, and CodeGraph tools.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
@@ -677,7 +676,7 @@ async fn chat_turn(deps: &Deps, caller: &Caller) -> Result<Option<Uuid>, McpErro
 }
 
 // ---------------------------------------------------------------------------
-// Repositories (agentapi/repositories.go)
+// Repositories
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -780,7 +779,7 @@ async fn use_repository_tool(ctx: ToolContext, args: Value) -> Result<Value, Mcp
 }
 
 // ---------------------------------------------------------------------------
-// Push requests (agentapi/push_requests.go)
+// Push requests
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1002,7 +1001,7 @@ async fn request_push_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 }
 
 // ---------------------------------------------------------------------------
-// PR Gates (agentapi/pr_gates.go)
+// PR Gates
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -1711,7 +1710,7 @@ async fn run_pr_gate_job<T: Serialize>(
 }
 
 // ---------------------------------------------------------------------------
-// VM Dependencies (agentapi/vm_deps.go)
+// VM Dependencies
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -2662,7 +2661,7 @@ async fn await_vm_dependency_outcome(
 }
 
 // ---------------------------------------------------------------------------
-// CodeGraph (agentapi/codegraph.go)
+// CodeGraph
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]

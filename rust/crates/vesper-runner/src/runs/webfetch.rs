@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/webfetch.go`: the assistant's WebFetch
+//! The assistant's WebFetch
 //! allowlist (ADR "Assistant web access"). It makes no network requests of
 //! its own: it only reads what the person wrote and what the run's own
 //! WebSearch results returned.
@@ -11,7 +11,7 @@ use crate::store::chat::{chat_user_mentions, run_web_search_events};
 
 pub use crate::policy::search_result_links;
 
-/// Go's `encoding/json` tolerates `null` for any field; so does this.
+/// `null` is tolerated for any field.
 #[derive(Default, Deserialize)]
 struct SearchPayload {
     #[serde(default)]

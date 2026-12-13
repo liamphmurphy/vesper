@@ -1,20 +1,17 @@
-//! Port of `server/internal/sheets/feeds.go`.
-//!
 //! Structured importers (OFX, QIF, PDF statements, JSON paths, CSV), smart
 //! import with deduplication and categorization rules, and refreshable data
 //! feeds.
 //!
-//! Differences from Go:
-//! - Rows are `BTreeMap`s, so the order Go leaves to map iteration is sorted.
-//! - JSON numbers print as integers or as the shortest round-trip float
-//!   (Go keeps the original token via `UseNumber`, so `50.00` stays `50.00`
-//!   there and becomes `50` here).
-//! - PDF text extraction is a port of this file's own content-stream scanner,
+//! Notes:
+//! - Rows are `BTreeMap`s, so column order is sorted.
+//! - JSON numbers print as integers or as the shortest round-trip float, so
+//!   `50.00` becomes `50`.
+//! - PDF text extraction uses this file's own content-stream scanner,
 //!   not `semantic::pdf_text`: that one targets indexing (hex strings, 64 KiB
 //!   clip, different line breaks), this one needs the operator-driven lines
 //!   the statement regexp matches.
-//! - Go runs the HTTP feed through `httpclient.Service`; here that is the
-//!   [`SavedRequestRunner`] stand-in (see `ports.rs`).
+//! - The HTTP feed runs through the [`SavedRequestRunner`] stand-in (see
+//!   `ports.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read;
@@ -436,7 +433,7 @@ trait TrimCrlf {
 }
 
 impl TrimCrlf for [u8] {
-    /// Go `bytes.TrimRight(b, "\r\n")`.
+    /// Trims trailing `\r` and `\n` bytes.
     fn trim_ascii_end_crlf(&self) -> &[u8] {
         let mut end = self.len();
         while end > 0 && matches!(self[end - 1], b'\r' | b'\n') {
@@ -549,7 +546,7 @@ pub fn extract_json_path_rows(
     if body.trim_ascii().is_empty() {
         return Err(AppError::invalid("body", "JSON response body is empty"));
     }
-    // Like Go's `Decoder.Decode`, only the first value is read.
+    // Only the first value is read.
     let root: Value = serde_json::Deserializer::from_slice(body)
         .into_iter::<Value>()
         .next()
@@ -876,8 +873,8 @@ const MONTHS: [&str; 12] = [
     "december",
 ];
 
-/// A month token: a 3-letter abbreviation or a full name, any case (Go's
-/// `Jan` / `January` layout verbs).
+/// A month token: a 3-letter abbreviation or a full name, any case
+/// (`Jan` / `January`).
 fn month_from_name(tok: &str) -> Option<u32> {
     let t = tok.to_lowercase();
     MONTHS
@@ -904,7 +901,7 @@ fn ymd(y: i32, m: u32, d: u32) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(y, m, d)
 }
 
-/// Go resolves a two-digit year to 19xx from 69 and 20xx below.
+/// A two-digit year resolves to 19xx from 69 and 20xx below.
 fn two_digit_year(yy: i32) -> i32 {
     if yy >= 69 { 1900 + yy } else { 2000 + yy }
 }
@@ -974,7 +971,7 @@ fn roll_date(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    // Day-of-month limits mirror Go parsing a layout without a year (year 0).
+    // Day-of-month limits for a layout without a year (year 0).
     let max_day = match month {
         2 => 29,
         4 | 6 | 9 | 11 => 30,
@@ -1504,7 +1501,7 @@ WHERE id = $1 AND workbook_id = $2 AND workspace_id = $3 AND user_id = $4",
         let imp = match outcome {
             Ok(imp) => imp,
             Err(run_err) => {
-                // Recording the failure is best effort, as in Go.
+                // Recording the failure is best effort.
                 let _ = sqlx::query(
                     "UPDATE sheet_data_feeds
 SET last_run_at = now(), last_status = 'error', last_error = $1, updated_at = now()
@@ -1549,7 +1546,7 @@ RETURNING {FEED_COLUMNS}"
 const FEED_COLUMNS: &str = "id, workspace_id, user_id, workbook_id, sheet_name, name, kind, http_request_id, json_path, dedup_columns_json, category_rules_json, auto_categorize_local, schedule_minutes, last_run_at, last_status, last_error, rows_imported, created_at, updated_at";
 
 fn feed_from_row(row: SheetDataFeed) -> DataFeed {
-    // Go ignores malformed JSON columns and falls back to empty lists.
+    // Malformed JSON columns are ignored and fall back to empty lists.
     DataFeed {
         id: row.id,
         workspace_id: row.workspace_id,

@@ -1,15 +1,15 @@
-//! Port of the remaining 20 main `/mcp` tools for full Go parity:
-//! - Library (`chat_library.go`): `search_library`, `read_library_item`
-//! - Inbox (`chat_inbox.go`): `list_inbox`, `clear_inbox`
-//! - Research (`research.go`): `submit_findings`, `submit_research_report`
-//! - Workflows (`workflow.go`): `list_workflows`, `read_workflow`,
+//! The remaining 20 main `/mcp` tools:
+//! - Library: `search_library`, `read_library_item`
+//! - Inbox: `list_inbox`, `clear_inbox`
+//! - Research: `submit_findings`, `submit_research_report`
+//! - Workflows: `list_workflows`, `read_workflow`,
 //!   `propose_workflow_edit`, `submit_workflow_output`
-//! - Learning (`learning.go`, `chat_learning.go`): `submit_outline`,
+//! - Learning: `submit_outline`,
 //!   `submit_lesson`, `submit_review`, `list_learning_modules`,
 //!   `get_learning_progress`
-//! - Triggers (`automations_fabric.go`): `list_triggers`, `propose_trigger`,
+//! - Triggers: `list_triggers`, `propose_trigger`,
 //!   `test_trigger`
-//! - CodeGraph (`codegraph_db_studio.go`): `codegraph_blast_radius`,
+//! - CodeGraph: `codegraph_blast_radius`,
 //!   `codegraph_package_deps` (backed by pluggable [`CodeGraphMcpProvider`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -108,7 +108,7 @@ pub struct CodeGraphMcpExtension(pub Arc<dyn CodeGraphMcpProvider>);
 /// Learning, Triggers, CodeGraph) into `reg`.
 #[allow(clippy::too_many_lines)]
 pub fn register(reg: &mut ToolRegistry) {
-    // ---- Library (`chat_library.go`) ----
+    // ---- Library ----
     reg.register(ToolDef::new(
         "search_library",
         "Find things in the person's Library made with their personas: images, videos, diagrams and saved links, newest first. Shows what each is and where it came from, not its file; their documents aren't searched.",
@@ -150,7 +150,7 @@ pub fn register(reg: &mut ToolRegistry) {
         read_library_item_tool,
     ));
 
-    // ---- Inbox (`chat_inbox.go`) ----
+    // ---- Inbox ----
     reg.register(ToolDef::new(
         "list_inbox",
         "What needs the person: the open items in their Inbox (approvals, questions, reviews, mockups, suggestions, scheduled results), newest first, with how many are unread. Read-only: they decide each item on its own card, and reading here doesn't mark anything read.",
@@ -212,7 +212,7 @@ pub fn register(reg: &mut ToolRegistry) {
         clear_inbox_tool,
     ));
 
-    // ---- Research (`research.go`) ----
+    // ---- Research ----
     reg.register(ToolDef::new(
         "submit_findings",
         "Report what you found: specific claims, each with the pages that support it. Call it as you go; it adds to what you've already sent.",
@@ -249,7 +249,7 @@ pub fn register(reg: &mut ToolRegistry) {
         submit_research_report_tool,
     ));
 
-    // ---- Workflows (`workflow.go`) ----
+    // ---- Workflows ----
     reg.register(ToolDef::new(
         "list_workflows",
         "List the person's workflows, drafts included: id, name, description and whether each is published.",
@@ -334,7 +334,7 @@ pub fn register(reg: &mut ToolRegistry) {
         submit_workflow_output_tool,
     ));
 
-    // ---- Learning (`learning.go`, `chat_learning.go`) ----
+    // ---- Learning ----
     reg.register(ToolDef::new(
         "submit_outline",
         "Submit the module's outline. Only when building a module. Refused with the reason if it isn't sound; fix it and call again.",
@@ -415,7 +415,7 @@ pub fn register(reg: &mut ToolRegistry) {
         get_learning_progress_tool,
     ));
 
-    // ---- Triggers (`automations_fabric.go`) ----
+    // ---- Triggers ----
     reg.register(ToolDef::new(
         "list_triggers",
         "List the person's event-driven workflow automation triggers, flagship templates, and optional recent firing/dry-run events.",
@@ -495,7 +495,7 @@ pub fn register(reg: &mut ToolRegistry) {
         test_trigger_tool,
     ));
 
-    // ---- CodeGraph (`codegraph_db_studio.go`) ----
+    // ---- CodeGraph ----
     reg.register(ToolDef::new(
         "codegraph_blast_radius",
         "Compute the transitive reverse-caller blast radius for modified files, a symbol, or a git base diff across a repository's CodeGraph index, classifying impacted handlers, services, UI, and tests and returning ready-to-run suggested_test_commands.",
@@ -574,7 +574,7 @@ async fn person_chat_scope(
 }
 
 // ---------------------------------------------------------------------------
-// Library (`chat_library.go`)
+// Library
 // ---------------------------------------------------------------------------
 
 const LIBRARY_KINDS: &[&str] = &["image", "video", "diagram", "link"];
@@ -799,7 +799,7 @@ async fn read_library_item_tool(ctx: ToolContext, args: Value) -> Result<Value, 
 }
 
 // ---------------------------------------------------------------------------
-// Inbox (`chat_inbox.go`)
+// Inbox
 // ---------------------------------------------------------------------------
 
 const LIST_INBOX_DEFAULT: usize = 30;
@@ -1185,7 +1185,7 @@ async fn clear_inbox_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErr
 }
 
 // ---------------------------------------------------------------------------
-// Research (`research.go`)
+// Research
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1235,7 +1235,7 @@ async fn submit_research_report_tool(ctx: ToolContext, args: Value) -> Result<Va
 }
 
 // ---------------------------------------------------------------------------
-// Workflows (`workflow.go`)
+// Workflows
 // ---------------------------------------------------------------------------
 
 async fn list_workflows_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
@@ -1373,7 +1373,7 @@ async fn submit_workflow_output_tool(ctx: ToolContext, args: Value) -> Result<Va
 }
 
 // ---------------------------------------------------------------------------
-// Learning (`learning.go`, `chat_learning.go`)
+// Learning
 // ---------------------------------------------------------------------------
 
 const MAX_MISSED_CHECKS: usize = 10;
@@ -1566,7 +1566,7 @@ async fn get_learning_progress_tool(ctx: ToolContext, args: Value) -> Result<Val
 }
 
 // ---------------------------------------------------------------------------
-// Triggers (`automations_fabric.go`)
+// Triggers
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1690,7 +1690,7 @@ async fn test_trigger_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 }
 
 // ---------------------------------------------------------------------------
-// CodeGraph (`codegraph_db_studio.go`)
+// CodeGraph
 // ---------------------------------------------------------------------------
 
 async fn codegraph_blast_radius_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {

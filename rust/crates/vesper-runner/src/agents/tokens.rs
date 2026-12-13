@@ -1,4 +1,4 @@
-//! Agent bearer tokens, ported from `server/internal/agents/tokens.go`.
+//! Agent bearer tokens.
 //! Only a token's SHA-256 is stored; the plaintext is returned once.
 
 use base64::Engine as _;
@@ -33,7 +33,7 @@ fn hash_token(t: &str) -> Vec<u8> {
 /// Why a token didn't authenticate.
 #[derive(Debug, thiserror::Error)]
 pub enum TokenError {
-    /// Unknown, revoked and expired tokens alike (Go `ErrBadToken`).
+    /// Unknown, revoked and expired tokens alike.
     #[error("agents: invalid or revoked token")]
     BadToken,
     #[error(transparent)]

@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/chat_videos.sql` the
-//! runs and runner packages call.
+//! Queries on the chat videos tables, called by the runs and runner modules.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
@@ -7,7 +6,7 @@ use uuid::Uuid;
 
 use super::models::{ChatVideoJob, LibraryItem};
 
-/// A `chat_video_frames` row (Go `store.ChatVideoFrame`).
+/// A `chat_video_frames` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ChatVideoFrame {
     pub job_id: Uuid,

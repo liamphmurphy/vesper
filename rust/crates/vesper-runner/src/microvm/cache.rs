@@ -1,7 +1,7 @@
 //! Host-side strictly-downward pull-through package cache served to microVMs at
 //! `http://cache.vesper.internal`.
 //!
-//! Ported from `server/internal/runner/microvm/cache.go`. Guest VMs can read
+//! Guest VMs can read
 //! through host upstream fetches (`/goproxy/`, `/npm/`, `/nix/`, `/v2/`) but
 //! can never push to or pollute shared host caches.
 
@@ -154,7 +154,7 @@ pub struct ErofsDrive {
     pub read_only: bool,
 }
 
-/// Alias matching Go's `DriveSpec` return type for `latest_erofs_drives`.
+/// Alias for the `DriveSpec` return type of `latest_erofs_drives`.
 pub type DriveSpec = ErofsDrive;
 
 /// Errors returned by [`CacheStore`] construction and maintenance operations.
@@ -1946,7 +1946,7 @@ fn load_or_create_nix_key(
     if let Ok(raw_text) = fs::read_to_string(&key_path)
         && let Ok(decoded) = BASE64_STD.decode(raw_text.trim())
     {
-        // Go's crypto/ed25519 stores 64 bytes: seed(32) || pubkey(32).
+        // An ed25519 private key is 64 bytes: seed(32) || pubkey(32).
         let loaded = if decoded.len() == 64 {
             Ed25519KeyPair::from_seed_and_public_key(&decoded[..32], &decoded[32..64]).ok()
         } else {

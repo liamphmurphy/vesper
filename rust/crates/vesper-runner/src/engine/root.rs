@@ -1,22 +1,19 @@
-//! A directory handle that never escapes its root, standing in for Go's
-//! `os.Root` (used by `backend.go`, `outbox.go` and `microvm_hostfolders.go`).
+//! A directory handle that never escapes its root (used by the backend, the outbox and the
+//! host-folder code).
 //!
-//! The roots handed to it are host folders shared with an untrusted guest,
-//! which can create and swap links and directories while the host works in
-//! them. So, like Go's Unix `os.Root`, nothing here checks a path string and
-//! then uses it: [`Root`] holds a descriptor for the root directory and walks
-//! every path one component at a time with
-//! `openat(O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC)`, reading each symbolic link
-//! it meets with `readlinkat` and resolving the target itself. A target that
-//! is absolute or climbs above the root fails with "path escapes from parent";
-//! at most 8 links are followed (`ELOOP` after that). A `..` component never
-//! opens `..`: the path is rewritten and resolution restarts at the root, so a
-//! directory moved after it was opened can't lead outside. The operation then
-//! runs relative to the descriptor of the final component's parent (`openat`,
-//! `fstatat(AT_SYMLINK_NOFOLLOW)`, `mkdirat`, `unlinkat`), so swapping a
-//! checked directory for a link can't redirect it.
+//! The roots handed to it are host folders shared with an untrusted guest, which can create and
+//! swap links and directories while the host works in them. So nothing
+//! here checks a path string and then uses it: [`Root`] holds a descriptor for the root directory
+//! and walks every path one component at a time with `openat(O_NOFOLLOW | O_DIRECTORY |
+//! O_CLOEXEC)`, reading each symbolic link it meets with `readlinkat` and resolving the target
+//! itself. A target that is absolute or climbs above the root fails with "path escapes from
+//! parent"; at most 8 links are followed (`ELOOP` after that). A `.` component never opens `.`: the
+//! path is rewritten and resolution restarts at the root, so a directory moved after it was opened
+//! can't lead outside. The operation then runs relative to the descriptor of the final component's
+//! parent (`openat`, `fstatat(AT_SYMLINK_NOFOLLOW)`, `mkdirat`, `unlinkat`), so swapping a checked
+//! directory for a link can't redirect it.
 //!
-//! As in Go, [`Root::open_file`], [`Root::read_dir`], [`Root::stat`],
+//! [`Root::open_file`], [`Root::read_dir`], [`Root::stat`],
 //! [`Root::create_truncate`] and [`Root::write_file`] follow a link in the
 //! final component (when it stays inside the root); [`Root::lstat`],
 //! [`Root::remove`] and [`Root::mkdir`] act on the link itself;
@@ -35,12 +32,10 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-/// The message of the error returned for a path that leaves the root (Go's
-/// `errPathEscapes`).
+/// The message of the error returned for a path that leaves the root.
 const ESCAPES: &str = "path escapes from parent";
 
-/// Most symbolic links followed while resolving one path (Go's
-/// `rootMaxSymlinks`, POSIX's `_POSIX_SYMLOOP_MAX`).
+/// Most symbolic links followed while resolving one path.
 const MAX_SYMLINKS: usize = 8;
 
 /// A path is abandoned with `ENAMETOOLONG` once it has taken more than
@@ -56,8 +51,7 @@ const NO_HANDLE_TERMINAL_SLASH: u8 = 1 << 0;
 const CREATING_DIRECTORY: u8 = 1 << 1;
 
 /// Flags for `mkdir` and `mkdir_all`. Linux (like OpenBSD) doesn't follow
-/// `link` on `mkdir link/`, so there the trailing slash is left alone, as Go
-/// does to match the platform.
+/// `link` on `mkdir link/`, so there the trailing slash is left alone to match the platform.
 const MKDIR_FLAGS: u8 = if cfg!(any(
     target_os = "linux",
     target_os = "android",
@@ -180,8 +174,8 @@ pub struct RootEntry {
 }
 
 impl Root {
-    /// Opens `dir` as a root, following links in `dir` itself (as Go's
-    /// `os.OpenRoot` does). Fails when it is not a directory.
+    /// Opens `dir` as a root, following links in `dir` itself.
+    /// Fails when it is not a directory.
     pub fn open(dir: &Path) -> io::Result<Root> {
         // std opens with O_CLOEXEC; O_DIRECTORY refuses anything but a
         // directory without opening it (a FIFO would block).
@@ -235,7 +229,7 @@ impl Root {
         f.write_all(data)
     }
 
-    /// Go's `rootOpenFileNolog`: `openat(O_NOFOLLOW)`, and when that hits a
+    /// Opens a file: `openat(O_NOFOLLOW)`, and when that hits a
     /// link, resolve the link and try again with its target.
     fn open_impl(&self, rel: &Path, flags: libc::c_int, mode: u32) -> io::Result<File> {
         check_perm("openat", rel, mode)?;
@@ -336,7 +330,7 @@ impl Root {
                 return Err(Step::OpFail("mkdirat", err));
             }
             // A link: succeed when it resolves to a directory, but don't
-            // create the target when it doesn't exist (as Go does).
+            // create the target when it doesn't exist.
             match self.stat(rel) {
                 Ok(md) if md.is_dir() => Ok(()),
                 Ok(_) => Err(Step::OpFail("mkdirat", errno(libc::ENOTDIR))),
@@ -349,7 +343,7 @@ impl Root {
             .map_err(|f| f.into_io("mkdirat", rel))
     }
 
-    /// Go's `doInRoot`: resolves `rel` inside the root and calls `f` with the
+    /// Resolves `rel` inside the root and calls `f` with the
     /// descriptor of the directory holding the final component, that
     /// component's name and whether `rel` ended in a slash.
     ///
@@ -480,8 +474,7 @@ enum Step {
     Link(Vec<u8>),
     /// The operation failed.
     Fail(io::Error),
-    /// The operation failed as `op` on the path walked so far (Go's
-    /// `*PathError` from a callback, whose path `doInRoot` fills in).
+    /// The operation failed as `op` on the path walked so far.
     OpFail(&'static str, io::Error),
 }
 
@@ -506,7 +499,7 @@ impl Failure {
     }
 }
 
-/// Go's `*PathError`: "op path: err", keeping `err`'s kind so callers can
+/// A path error: "op path: err", keeping `err`'s kind so callers can
 /// still match `NotFound` and friends.
 #[derive(Debug)]
 struct PathError {
@@ -546,7 +539,7 @@ fn errno(code: libc::c_int) -> io::Error {
     io::Error::from_raw_os_error(code)
 }
 
-/// Go refuses modes beyond the nine permission bits.
+/// Modes beyond the nine permission bits are refused.
 fn check_perm(op: &'static str, rel: &Path, mode: u32) -> io::Result<()> {
     if mode & 0o777 != mode {
         return Err(path_error(
@@ -568,7 +561,7 @@ fn join_parts(parts: &[CString]) -> String {
     String::from_utf8_lossy(&joined.join(&b'/')).into_owned()
 }
 
-/// Go's `splitPathInRoot`: splits `s` into components between `prefix` and
+/// Splits `s` into components between `prefix` and
 /// `suffix`, dropping "." components except a final one, and reports
 /// whether `s` ended in a slash. Empty and absolute paths are refused.
 fn split_path_in_root(
@@ -614,7 +607,7 @@ fn split_path_in_root(
     Ok((parts, ends_in_slash))
 }
 
-/// Go's `checkSymlink`: when `name` is a link, the step is following it;
+/// When `name` is a link, the step is following it;
 /// otherwise it fails with `orig`.
 fn check_symlink(dir: BorrowedFd<'_>, name: &CStr, orig: io::Error) -> Step {
     match sys_readlinkat(dir, name) {
@@ -623,7 +616,7 @@ fn check_symlink(dir: BorrowedFd<'_>, name: &CStr, orig: io::Error) -> Step {
     }
 }
 
-/// Go's `rootOpenDir`: opens directory `name` in `parent` without following
+/// Opens directory `name` in `parent` without following
 /// a link (a link is reported as [`Step::Link`]).
 fn root_open_dir(parent: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Step> {
     match sys_openat(
@@ -648,7 +641,7 @@ fn root_open_dir(parent: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Step> {
     }
 }
 
-/// Go's `removeat`: unlink as a file, then as a directory, reporting the
+/// Unlinks as a file, then as a directory, reporting the
 /// more useful of the two errors.
 fn remove_at(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<()> {
     let Err(file_err) = sys_unlinkat(dir, name, 0) else {

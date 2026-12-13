@@ -1,6 +1,3 @@
-//! Port of `server/internal/store/queries/coordinator.sql` (sqlc's
-//! `server/internal/store/coordinator.sql.go`).
-//!
 //! Space Coordinator queries: per-space coordinator settings, child-thread
 //! lifecycle, spend/approval rollups, taint checks, and Space memory proposals.
 

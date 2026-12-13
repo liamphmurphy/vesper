@@ -1,5 +1,5 @@
-//! Ports of `spaces_test.go`. `TestResearchSourceText` belongs to the
-//! research domain's report rendering and moves with it.
+//! Tests of spaces. Research source text belongs to the research domain's
+//! report rendering.
 
 use chrono::Utc;
 

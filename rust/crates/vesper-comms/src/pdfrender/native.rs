@@ -1,5 +1,4 @@
 //! Native `vesper-pdf` subprocess runner.
-//! Ported from `server/internal/pdfrender/native.go`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

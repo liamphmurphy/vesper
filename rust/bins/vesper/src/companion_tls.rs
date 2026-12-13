@@ -1,5 +1,4 @@
-//! Companion HTTPS listener for paired LAN/Tailscale devices, mirroring
-//! `companionServer` in `server/cmd/vesper/app.go`.
+//! Companion HTTPS listener for paired LAN/Tailscale devices.
 //!
 //! Intentionally omits `loopback_host_only` because companion clients connect
 //! over LAN/Tailscale IP or MagicDNS and authenticate via TLS + paired bearer

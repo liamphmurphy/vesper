@@ -1,7 +1,7 @@
 //! Fetches public HTTPS URLs (or prompt-supplied URL templates with strictly
 //! validated slug parameters) through an SSRF-checked transport and parses
 //! JSON, RSS/Atom feeds, CSV, HTML, and plain text into bounded, structured
-//! responses. Ported from `server/internal/webparse`.
+//! responses.
 
 pub mod parse;
 pub mod query;

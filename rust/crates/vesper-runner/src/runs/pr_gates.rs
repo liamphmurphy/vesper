@@ -1,10 +1,10 @@
-//! Port of `server/internal/runs/pr_gates.go`: approval-gated proposals to
+//! Approval-gated proposals to
 //! change a persona's or repository's PR quality gate settings, and
 //! remediating a push request whose gates failed.
 //!
-//! The gate catalog, repository configuration and prompt rendering (Go
-//! `prgates`) come through the stand-in [`PrGatesEngine`] until that domain
-//! is ported; a persona's own policy is [`crate::personas::prgates_policy`].
+//! The gate catalog, repository configuration and prompt rendering come through the stand-in
+//! [`PrGatesEngine`] until that domain is ported; a persona's own policy is
+//! [`crate::personas::prgates_policy`].
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -41,32 +41,31 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// A failed push request's gates, for the prompt that asks to fix them (Go
-/// `prgates.RemediationTarget`).
+/// A failed push request's gates, for the prompt that asks to fix them.
 #[derive(Clone, Debug)]
 pub struct RemediationTarget {
     pub repository: String,
     pub branch: String,
     pub title: String,
     pub draft: bool,
-    /// The stored gate report (Go `prgates.Report`).
+    /// The stored gate report.
     pub report: Value,
 }
 
-/// The PR quality gates domain (Go `prgates`): repository gate
+/// The PR quality gates domain: repository gate
 /// configuration, gate storage modes and failure reports. A stand-in until
 /// that domain is ported.
 pub trait PrGatesEngine: Send + Sync {
-    /// Go `prgates.ParseGateStorage`: the canonical storage mode, or the
+    /// Parses a gate storage mode: the canonical storage mode, or the
     /// validation error.
     fn parse_gate_storage(&self, raw: &str) -> Result<String, AppError>;
 
-    /// Go `RepoConfig.NormalizeAndValidate` on a copy of `cfg`, returning the
+    /// Normalizes and validates a copy of `cfg`, returning the
     /// document to store.
     fn normalize_repo_config(&self, cfg: &Value) -> Result<Value, AppError>;
 
-    /// Go `prgates.FormatRemediationPrompt` for one target. `None` when the
-    /// report isn't one a persona can act on (Go: it doesn't decode, isn't
+    /// Formats the remediation prompt for one target. `None` when the
+    /// report isn't one a persona can act on (it doesn't decode, isn't
     /// `StatusFailed`, or has no failed gates).
     fn failed_gates_prompt(&self, target: &RemediationTarget) -> Result<Option<String>, AppError>;
 }
@@ -79,7 +78,7 @@ pub struct PrGateProposalInput {
     pub space_name: String,
     pub space_pr_gates: Option<Policy>,
     pub repository: String,
-    /// Go `*prgates.RepoConfig`, as the document the persona submitted.
+    /// The repo config document the persona submitted.
     pub repo_config: Option<Value>,
     pub gate_storage: String,
     pub summary: String,
@@ -93,7 +92,7 @@ pub struct PrGateProposalDecision {
     pub target_space: Option<ChatSpace>,
 }
 
-/// Go's `strings.EqualFold`, compared character by character under simple
+/// Case-insensitive equality, compared character by character under simple
 /// case folding.
 fn equal_fold(a: &str, b: &str) -> bool {
     fn fold(c: char) -> char {
@@ -107,15 +106,14 @@ fn equal_fold(a: &str, b: &str) -> bool {
         && a.chars().zip(b.chars()).all(|(x, y)| fold(x) == fold(y))
 }
 
-/// Go's `%q` of a persona name in the error `resolveCharacterTarget`
-/// returns.
+/// A persona name quoted for an error message.
 fn quote(s: &str) -> String {
     vesper_harness::gocompat::go_quote(s)
 }
 
 /// Which persona a PR gate proposal is for: the one named, else the chat's
-/// speaker. Go reuses `resolveCharacterTarget` and rewrites its "this
-/// character" message, which is what this returns directly.
+/// speaker. The error for an unknown name says "this
+/// character"; this returns that directly.
 fn resolve_gate_target(
     ps: &[Persona],
     chat: &crate::store::models::ChatSession,

@@ -1,5 +1,4 @@
 //! Normalized provider error types for media generation backends.
-//! Ported from `server/internal/media/errors.go`.
 
 use std::fmt;
 use std::time::Duration;

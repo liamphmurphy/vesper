@@ -1,5 +1,5 @@
 //! Calibrated Decision Ledger CRUD, outcome grading, and Brier calibration
-//! stats ported from `server/internal/warroom/decisions.go`.
+//! stats.
 
 use std::collections::{HashMap, HashSet};
 

@@ -1,6 +1,6 @@
 //! vesper-realtime: the Postgres NOTIFY event hub with SSE fan-out, the
 //! credential broker, companion pairing/TLS/network discovery and direct APNs
-//! push. Ported from `server/internal/{realtime,broker,companion,push}`.
+//! push.
 //!
 //! Phase 0 keeps this crate free of other `vesper-*` crates: database access
 //! takes a `sqlx::PgPool` directly and HTTP framing is exposed as plain
@@ -15,10 +15,9 @@ pub mod node_tunnel;
 pub mod node_workloads;
 pub mod push;
 
-/// Serializes `value` exactly as Go's `encoding/json.Marshal` would for the
-/// same field layout: serde already emits compact JSON in declaration order,
-/// and Go additionally escapes `<`, `>`, `&`, U+2028 and U+2029 inside strings.
-/// Those characters can only appear inside JSON strings, so a textual
+/// Serializes `value` the way the wire format expects: serde already emits
+/// compact JSON in declaration order, and this additionally escapes `<`, `>`, `&`, U+2028 and
+/// U+2029 inside strings. Those characters can only appear inside JSON strings, so a textual
 /// replacement on the compact output is exact.
 pub(crate) fn to_go_json<T: serde::Serialize + ?Sized>(
     value: &T,
@@ -42,8 +41,8 @@ pub(crate) fn to_go_json<T: serde::Serialize + ?Sized>(
 }
 
 /// Returns the longest prefix of `s` that is at most `max` bytes and ends on a
-/// char boundary. Go slices bytes (`s[:max]`); Rust can't split a UTF-8
-/// sequence, so non-ASCII input is cut at the previous boundary instead.
+/// char boundary. A UTF-8 sequence can't be split, so
+/// non-ASCII input is cut at the previous boundary.
 pub(crate) fn truncate_bytes(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -57,8 +56,8 @@ pub(crate) fn truncate_bytes(s: &str, max: usize) -> &str {
 
 #[cfg(test)]
 pub(crate) mod testdb {
-    //! Throwaway Postgres databases for DB-backed tests, mirroring Go's
-    //! `testdb` rules for when a missing `TEST_DATABASE_URL` fails vs skips.
+    //! Throwaway Postgres databases for DB-backed tests, following the
+    //! shared `testdb` rules for when a missing `TEST_DATABASE_URL` fails vs skips.
     //! These tests create only the tables they need; once the crates are wired
     //! together they should switch to vesper-db's migrated test databases.
 

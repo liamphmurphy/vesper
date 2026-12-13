@@ -1,6 +1,6 @@
 [package]
 name = "fake-harness"
-description = "Stands in for the claude, codex and agy CLIs in runner tests, ported from server/cmd/fake-harness."
+description = "Stands in for the claude, codex and agy CLIs in runner tests."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
-# SIGINT/SIGTERM handlers, strerror and the SIGPIPE Go dies of.
+# SIGINT/SIGTERM handlers, strerror and the SIGPIPE a Go program dies of.
 libc = "0.2"
 regex.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }

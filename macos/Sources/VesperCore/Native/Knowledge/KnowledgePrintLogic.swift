@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-/// A paper style the `/print/knowledge/<id>` route renders (`web/lib/knowledge-print.ts`).
+/// A paper style the `/print/knowledge/<id>` route renders.
 public typealias KnowledgePrintStyle = KnPrintStyle
 
 extension KnPrintStyle: CaseIterable, RawRepresentable {

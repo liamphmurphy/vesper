@@ -1,5 +1,4 @@
-//! Ports of the `Infer` tests in `server/internal/prgates/prgates_test.go`
-//! and `gate_storage_test.go`.
+//! Tests of stack inference and gate storage.
 
 use std::collections::BTreeMap;
 

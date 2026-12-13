@@ -1,4 +1,4 @@
-//! Port of `server/internal/repositories/presets.go`: owner presets for the
+//! Owner presets for the
 //! account behind the configured GitHub token.
 
 use std::collections::BTreeSet;
@@ -59,9 +59,9 @@ impl Service {
     /// repositories. No sources are saved until the person chooses one of
     /// these presets.
     ///
-    /// Unlike Go, which returns the partial result alongside an error, an
-    /// error discards it, and there is no context to check for cancellation
-    /// before reporting a warning (a cancelled future is simply dropped).
+    /// An error discards any partial result, and there is no context to check
+    /// for cancellation before reporting a warning (a cancelled future is
+    /// simply dropped).
     pub async fn presets(&self, o: Owner) -> Result<Presets, AppError> {
         let token = self.token(o).await?;
         let account: Login = self.get(&token, "user").await?;

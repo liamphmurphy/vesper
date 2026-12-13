@@ -1,5 +1,4 @@
 //! Pluggable Messaging Bridge transports (iMessage, Signal, and test fakes).
-//! Ported from `server/internal/msgbridge/bridge.go`.
 
 use std::future::Future;
 use std::pin::Pin;

@@ -1,7 +1,6 @@
 //! What the fake prints: Claude stream-json lines, translated on the fly to
 //! Codex JSONL, the codex app-server's JSON-RPC notifications, agy's
-//! stream-json or agy's ACP updates (Go's `emit`, `translateToAgy`,
-//! `emitCodexAppServer` and `emitAgyACP`).
+//! stream-json or agy's ACP updates.
 
 use crate::gocompat::{env, sscan_int, write_file};
 use crate::gojson::{J, marshal, obj, parse};

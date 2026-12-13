@@ -1,4 +1,4 @@
-//! Port of `properties_test.go`.
+//! Tests for page properties.
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};

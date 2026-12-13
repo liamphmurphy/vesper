@@ -52,7 +52,7 @@ test: test-rust ## Run Rust workspace tests
 test-worker:
 	@echo "design-worker removed; design rendering runs in-process in Rust (vesper-design)"
 
-# Rust build-speed hygiene (Knowledge: Architecture/Go server to Rust migration plan):
+# Rust build-speed hygiene:
 # Linux targets link through mold via .cargo/config.toml so make test-rust,
 # lint-rust, and plain cargo invocations all share the same sccache build cache.
 # Server-crate DB tests need TEST_DATABASE_URL; they skip without it locally and

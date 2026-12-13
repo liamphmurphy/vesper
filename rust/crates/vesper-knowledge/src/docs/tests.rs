@@ -1,5 +1,5 @@
-//! Port of `wiki_test.go`, plus tests of the rest of `docs.go` and a database
-//! test of `Service::create` against a fake [`ChatStarter`].
+//! Tests for Docs helpers and the service, including a database test of
+//! `Service::create` against a fake [`ChatStarter`].
 
 use std::sync::Arc;
 

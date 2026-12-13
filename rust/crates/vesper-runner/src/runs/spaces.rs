@@ -1,7 +1,7 @@
 //! Spaces group a person's chats around a topic. A space's instructions and
 //! sources are given to every chat in it each turn, below the persona, and
 //! with space memory on, what the assistant saves about the person there stays
-//! in the space. Port of `server/internal/runs/spaces.go`: creating and
+//! in the space. Creating and
 //! updating spaces, resolving a chat's space, the source delivery budget and
 //! the "## Space" section of a chat turn's instructions.
 //!
@@ -148,7 +148,7 @@ pub fn space_inline_tokens(sources: &[ChatSpaceSource]) -> i64 {
 }
 
 /// Runs in [`Service::create_space`]'s transaction once the space exists, so
-/// a failure there leaves no space behind (Go `SpaceInput.Then`).
+/// a failure there leaves no space behind.
 pub type SpaceThenFn = Box<
     dyn for<'a> FnOnce(&'a mut PgConnection, &'a ChatSpace) -> BoxFuture<'a, Result<(), AppError>>
         + Send,
@@ -194,8 +194,7 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// Collapses runs of whitespace to single spaces (Go
-/// `strings.Join(strings.Fields(s), " ")`).
+/// Collapses runs of whitespace to single spaces.
 fn collapse_spaces(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -439,7 +438,7 @@ fn space_slug(title: &str) -> String {
 /// The extension a source's file gets.
 fn space_ext(s: &ChatSpaceSource) -> String {
     if let Some(name) = &s.filename {
-        // Go `path.Ext`: from the last dot of the final path element.
+        // The extension starts at the last dot of the final path element.
         let base = name.rsplit('/').next().unwrap_or(name);
         if let Some(i) = base.rfind('.') {
             let ext = base[i..].to_lowercase();

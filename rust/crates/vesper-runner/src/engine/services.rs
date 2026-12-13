@@ -1,10 +1,8 @@
-//! A turn's service containers, Docker API and network gate. Port of
-//! `server/internal/runner/services.go`.
+//! A turn's service containers, Docker API and network gate.
 //!
-//! Go asserts `ServiceBackend`, `ProxyBackend` and `TurnGateBackend` on
-//! `Runner.Backend`; here they are [`BackendCaps`](super::runner_lifecycle::BackendCaps)'s
-//! `services`, `docker_proxy` and `turn_gate`. Go's context-carried
-//! service-notice hook is the `notify` argument of
+//! `ServiceBackend`, `ProxyBackend` and `TurnGateBackend` are
+//! [`BackendCaps`](super::runner_lifecycle::BackendCaps)'s
+//! `services`, `docker_proxy` and `turn_gate`. The service-notice hook is the `notify` argument of
 //! [`ServiceBackend::start_services`].
 
 use std::collections::HashMap;
@@ -37,11 +35,10 @@ struct Started {
     failure: String,
 }
 
-/// A turn's services and Docker API, started in the background so a coding
-/// chat's checkout is prepared meanwhile, and a gated chat turn's harness
-/// runs meanwhile ([`Runner::gate_turn`]): on a cold VM each takes seconds
-/// (dockerd and a database becoming healthy; a clone and package installs),
-/// and none needs the others to begin (Go `turnEnvironment`).
+/// A turn's services and Docker API, started in the background so a coding chat's checkout is
+/// prepared meanwhile, and a gated chat turn's harness runs meanwhile ([`Runner::gate_turn`]): on a
+/// cold VM each takes seconds (dockerd and a database becoming healthy; a clone and package
+/// installs), and none needs the others to begin.
 pub struct TurnEnvironment {
     cancel: CancellationToken,
     /// Cancelled once the start has finished.
@@ -84,10 +81,9 @@ impl TurnEnvironment {
         (s.networks.clone(), s.failure.clone())
     }
 
-    /// Waits for the turn's credential-free test services (such as
-    /// `TEST_DATABASE_URL` and `DOCKER_HOST`) to finish starting and returns
-    /// copies of their exposed env vars and Docker networks; `None` when
-    /// they failed or `ctx` ended first (Go `serviceEnv`).
+    /// Waits for the turn's credential-free test services (such as `TEST_DATABASE_URL` and
+    /// `DOCKER_HOST`) to finish starting and returns copies of their exposed env vars and Docker
+    /// networks; `None` when they failed or `ctx` ended first.
     pub async fn service_env(&self, ctx: &Ctx) -> Option<(HashMap<String, String>, Vec<String>)> {
         tokio::select! {
             () = self.done.cancelled() => {}
@@ -129,8 +125,7 @@ impl TurnEnvironment {
 }
 
 impl Runner {
-    /// Records a lifecycle event and forwards it to live clients (Go
-    /// `emitLifecycle`).
+    /// Records a lifecycle event and forwards it to live clients.
     pub(crate) async fn emit_lifecycle(&self, ctx: &Ctx, c: &RunCtx, payload: Value) {
         let b = serde_json::to_vec(&payload).unwrap_or_default();
         self.event_json(ctx, c.run.id, "lifecycle", &b).await;
@@ -164,7 +159,7 @@ impl Runner {
             return (Vec::new(), StopFn::noop(), String::new());
         };
         let started = Instant::now();
-        // Go emits each notice from the hook; here the hook queues them and
+        // The hook queues them and
         // a writer records them in order, done before services_ready.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let writer = {
@@ -304,8 +299,7 @@ impl Runner {
         (vec![td.network], StopFn::new(move || stop()))
     }
 
-    /// Starts the turn's services and Docker API in the background (Go
-    /// `startTurnEnvironment`). The caller defers its
+    /// Starts the turn's services and Docker API in the background. The caller defers its
     /// [`stop`](TurnEnvironment::stop).
     pub fn start_turn_environment(
         self: &Arc<Self>,
@@ -328,7 +322,7 @@ impl Runner {
             Arc::clone(&te),
         );
         tokio::spawn(async move {
-            // Go closes done with a defer: wait and stop must return even if
+            // Wait and stop must return even if
             // starting the environment panics.
             let _done = env.done.clone().drop_guard();
             let mut exposed = HashMap::new();

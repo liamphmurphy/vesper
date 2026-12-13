@@ -1,6 +1,4 @@
-//! Which Vesper SKILL.md playbooks a turn actually opened, for
-//! `skill_usage_telemetry`. Port of
-//! `server/internal/runner/skill_telemetry.go`.
+//! Which Vesper SKILL.md playbooks a turn actually opened, for `skill_usage_telemetry`.
 //!
 //! Recording goes through [`SkillUsageRecorder`], the narrow seam the
 //! unported `skillproposals` package (`Service.RecordUsage`) will implement;
@@ -22,8 +20,7 @@ use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::is_chat_purpose;
 use crate::store::chat as qc;
 
-/// Records skill reads against a scope (Go `skillproposals.Service.RecordUsage`):
-/// `scope_type` is workspace, space, persona or project.
+/// Records skill reads against a scope: `scope_type` is workspace, space, persona or project.
 pub trait SkillUsageRecorder: Send + Sync {
     fn record_usage<'a>(
         &'a self,

@@ -1,4 +1,4 @@
-//! Ports of Go's `repomap_internal_test.go`, plus the map delivered from a
+//! Tests for the repo map, plus the map delivered from a
 //! run's recorded base commit.
 
 use std::path::Path;
@@ -23,7 +23,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A repository like Go's test's, committed, with README.md changed after.
+/// A test repository, committed, with README.md changed after.
 fn sample_repo(dir: &Path) -> String {
     let write = |p: &str, body: &str| {
         let path = dir.join(p);

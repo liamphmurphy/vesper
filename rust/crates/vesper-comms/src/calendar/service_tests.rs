@@ -1,5 +1,5 @@
-//! Ports of `server/internal/calendar/service_test.go`, plus coverage for the
-//! queries those tests don't reach (filters, reminders, saved places).
+//! Service tests, including coverage for queries such as filters, reminders and
+//! saved places.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,5 +1,4 @@
-//! Capability-gated host RPC broker for polyglot Custom App Nix processes,
-//! ported from `server/internal/customapps/rpc_broker.go`.
+//! Capability-gated host RPC broker for polyglot Custom App Nix processes.
 
 use std::collections::HashMap;
 use std::future::Future;

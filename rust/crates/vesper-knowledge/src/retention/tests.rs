@@ -1,5 +1,4 @@
-//! DB and pure tests for `service.rs`. Go has no `service_test.go`; these cover
-//! every ported query and the pure helpers.
+//! DB and pure tests for `service.rs`: every query and the pure helpers.
 
 use std::sync::Arc;
 

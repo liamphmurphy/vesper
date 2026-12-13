@@ -4,7 +4,7 @@ import Security
 /// Validates corporate CA certificate files (PEM or binary DER) chosen in Settings
 /// before handing their paths to the runner via `RUNNER_EXTRA_CA_FILE`.
 public enum ExtraCACertificate {
-    /// Matches Go's `maxExtraCAFileBytes` (1 MiB per file).
+    /// The size limit per file (1 MiB).
     public static let maxFileBytes = 1 << 20
 
     /// Returns true when `data` holds one or more valid X.509 certificates in either

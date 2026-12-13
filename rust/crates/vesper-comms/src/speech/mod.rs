@@ -1,5 +1,3 @@
-//! Port of `server/internal/speech`.
-//!
 //! Turns a persona's reply into what its voice reads aloud, wraps/extracts
 //! 16-bit mono PCM WAV audio, and coordinates in-flight speech pre-synthesis.
 

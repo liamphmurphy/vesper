@@ -1,5 +1,4 @@
-//! Tests of `learning_parts.go` and the part-aware outline logic (Go
-//! `learning_parts_test.go`).
+//! Tests of `learning_parts.rs` and the part-aware outline logic.
 
 use super::*;
 use crate::runs::learning::{

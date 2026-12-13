@@ -1,6 +1,5 @@
 //! Direct Apple Push Notification service (APNs) delivery to paired companion
-//! devices using a workspace's .p8 Auth Key, no relay server (port of
-//! `server/internal/push/{notifier.go,apns.go,service.go,dispatcher.go,live_activity.go}`).
+//! devices using a workspace's .p8 Auth Key, no relay server.
 
 mod apns;
 mod dispatcher;
@@ -87,17 +86,17 @@ pub enum PushError {
 }
 
 impl PushError {
-    /// Go: `errors.Is(err, ErrUnregistered)`.
+    /// Whether the token is no longer registered with APNs.
     pub fn is_unregistered(&self) -> bool {
         matches!(self, Self::Unregistered(_))
     }
 
-    /// Go: `errors.Is(err, ErrNotConfigured)`.
+    /// Whether push isn't configured for the workspace.
     pub fn is_not_configured(&self) -> bool {
         matches!(self, Self::NotConfigured)
     }
 
-    /// Go: `errors.Is(err, ErrDisabled)`.
+    /// Whether push is disabled.
     pub fn is_disabled(&self) -> bool {
         matches!(self, Self::Disabled)
     }
@@ -253,7 +252,7 @@ pub fn validate_environment(raw: &str) -> Result<&'static str, PushError> {
 }
 
 /// Trims whitespace and clips to `max_chars` Unicode scalar values, appending
-/// `…` when truncated (Go: `clipText`).
+/// `…` when truncated.
 pub(crate) fn clip_text(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
     if max_chars == 0 {

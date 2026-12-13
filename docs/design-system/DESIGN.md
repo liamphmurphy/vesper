@@ -375,8 +375,6 @@ Tables and the ticket list sit in `overflow-x: auto` containers with a min-width
 
 **Empty states.** A screen or section with nothing in it uses `EmptyState` (`compact` in trays, cards and panel sections): icon, heading, one line on how things get here, and the action that adds the first one. A one-line hint inside a side panel ("No headings yet.") stays plain tertiary text.
 
-**Visual regression.** `web/e2e/visual.spec.ts` snapshots the shell's key screens (chat, a chat with personas, runs and a run, the Tickets layouts and a ticket, Settings, Library, Knowledge, a deck open in Knowledge) in Dusk light and Gruvbox dark, with a fixed clock, reduced motion, relative times masked and at most 100 pixels of difference. A layout change updates them on purpose (`--update-snapshots`), and the diff in review shows what moved.
-
 ## 4. Components
 
 **Buttons (30px, radius 7, 13px)**

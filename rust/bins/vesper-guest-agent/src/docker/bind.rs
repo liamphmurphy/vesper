@@ -1,5 +1,5 @@
 //! Which guest paths a turn's containers may bind-mount, and how a bind is
-//! pinned so a turn can't swap it (docker_bind_linux.go, docker_bind_other.go).
+//! pinned so a turn can't swap it.
 //!
 //! On Linux the source is resolved with `openat2(RESOLVE_BENEATH)` under the
 //! root it claims to be in, so no symlink or `..` leads out, and ownership is
@@ -305,7 +305,7 @@ mod other {
 
     use super::{BindPolicy, Pins, outside, resolved_root, within};
 
-    /// docker_bind_other.go: no openat2, so symlinks are resolved up front.
+    /// Without openat2 (other hosts), so symlinks are resolved up front.
     pub fn resolve_and_pin(policy: &BindPolicy, _pins: &Pins, src: &str) -> Result<String, String> {
         if !src.starts_with('/') {
             return Err("the source must be an absolute path".to_owned());

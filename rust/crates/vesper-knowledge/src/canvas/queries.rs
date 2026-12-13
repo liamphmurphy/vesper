@@ -1,5 +1,5 @@
-//! The sqlc queries `server/internal/canvas` uses (`store/chat_canvases.sql.go`),
-//! copied verbatim with their columns expanded. Each takes a connection so
+//! The SQL queries the canvas service uses, with their columns
+//! expanded. Each takes a connection so
 //! callers can run them inside a transaction.
 
 use sqlx::PgConnection;

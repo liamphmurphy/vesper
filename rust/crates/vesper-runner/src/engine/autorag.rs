@@ -1,11 +1,8 @@
-//! Automatic retrieval for chat turns. Port of
-//! `server/internal/runner/autorag.go`.
+//! Automatic retrieval for chat turns.
 //!
-//! The recall itself (Go's `semantic.Service.RecallForTurn` and
-//! `semantic.FormatAutoRAGPrompt`) and the always-loaded memory index
-//! (`memory.Service.Index`) belong to domains not ported yet: they are
-//! reached through the [`TurnRecall`] stand-in on [`Runner::recall`].
-//! Without one Auto-RAG is off, as in Go when `Runner.Semantic` is nil.
+//! The recall itself and the always-loaded memory index (`memory.Service.Index`) belong to domains
+//! not ported yet: they are reached through the [`TurnRecall`] stand-in on [`Runner::recall`].
+//! Without one Auto-RAG is off.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -31,7 +28,7 @@ use crate::store::models::RunTurn;
 /// never noticeably delay turn startup (typical local recall is <15ms).
 pub const AUTO_RAG_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Whose memories are indexed (Go `memory.Owner`).
+/// Whose memories are indexed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryOwner {
     pub workspace_id: Uuid,
@@ -39,7 +36,7 @@ pub struct MemoryOwner {
     pub space_id: Option<Uuid>,
 }
 
-/// What to recall for a turn (Go `semantic.RecallQuery`).
+/// What to recall for a turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecallQuery {
     pub workspace_id: Uuid,
@@ -55,8 +52,8 @@ pub struct RecallQuery {
     pub is_local_model: bool,
 }
 
-/// What a recall found (Go `semantic.RecallResult`), with the turn's prompt
-/// suffix already formatted (`semantic.FormatAutoRAGPrompt`).
+/// What a recall found, with the turn's prompt suffix already formatted
+/// (`semantic.FormatAutoRAGPrompt`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Recall {
     /// The recalled items as the `context_recalled` event carries them.
@@ -67,16 +64,15 @@ pub struct Recall {
     pub prompt: String,
 }
 
-/// Recalls context for a chat turn (a stand-in for Go's semantic service
+/// Recalls context for a chat turn (a stand-in for the semantic service
 /// and memory index until they are ported).
 pub trait TurnRecall: Send + Sync {
-    /// The IDs in the owner's always-loaded memory index (Go
-    /// `memory.Service.Index`).
+    /// The IDs in the owner's always-loaded memory index.
     fn indexed_memory_ids<'a>(
         &'a self,
         owner: MemoryOwner,
     ) -> BoxFuture<'a, Result<Vec<Uuid>, AppError>>;
-    /// Go `semantic.Service.RecallForTurn`.
+    /// Recalls context for one turn.
     fn recall_for_turn<'a>(&'a self, q: RecallQuery) -> BoxFuture<'a, Result<Recall, AppError>>;
 }
 
@@ -85,7 +81,7 @@ impl Runner {
     /// chat turn, emits a `context_recalled` lifecycle event so the UI
     /// renders clickable provenance pills, and returns the compact per-turn
     /// `<relevant_context>` suffix to append to the turn's prompt (`None`
-    /// is Go's "").
+    /// is the empty suffix).
     pub async fn chat_auto_rag_prompt(
         &self,
         ctx: &Ctx,

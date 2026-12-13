@@ -1,9 +1,8 @@
-//! Port of `server/internal/semantic`: local private semantic search over the
-//! person's Knowledge pages, Memories, Chats, Library items and the rest of the
-//! Universal Context Fabric (recordings, mail, calendar, reader annotations,
+//! Local private semantic search over the person's Knowledge pages, Memories, Chats, Library items
+//! and the rest of the Universal Context Fabric (recordings, mail, calendar, reader annotations,
 //! sheets), plus Auto-RAG recall and the Living Memory engine.
 //!
-//! One file per Go file: `f16` (vector packing), `rrf` (rank fusion and
+//! Modules: `f16` (vector packing), `rrf` (rank fusion and
 //! chunkers), `embedder` (local embedders), `model_manager` (pinned neural
 //! models and their download), `pdf_text` (Library text extraction), `service`
 //! (index, cache, search, related), `indexer` (the change-driven background
@@ -12,9 +11,7 @@
 //!
 //! # Stand-ins
 //!
-//! The Go package imports `artifacts`, `memory`, `blob`, `store`, `apperr`
-//! (all available here) and `personas`/`runs`/`wiki` only from its tests. The
-//! production code needs no stand-in trait: the Rust tests seed personas, chats
+//! The production code needs no stand-in trait: the tests seed personas, chats
 //! and pages with SQL and `crate::artifacts` instead (see `test_support`).
 //!
 //! # The `vesper-comms` port

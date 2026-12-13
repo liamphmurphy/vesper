@@ -1,7 +1,6 @@
-//! Repository stack inference: a port of `server/internal/prgates/infer.go`.
-//! The files scanned ([`CANDIDATE_GLOBS`]), the result's shape, its
+//! Repository stack inference. The files scanned ([`CANDIDATE_GLOBS`]), the result's shape, its
 //! storage-state and label helpers, and [`infer`] itself (the manifest
-//! heuristics). `RepoConfig.MarshalYAML` (config.go) is rendered here by
+//! heuristics). `RepoConfig` YAML is rendered here by
 //! [`marshal_yaml`], which mimics yaml.v3's block style at indent 2.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,8 +44,7 @@ pub const CANDIDATE_GLOBS: &[&str] = &[
 ];
 
 /// Detected stacks, any existing `.vesper/gates.yaml`, the saved storage
-/// preference and recommended gate settings for a repository (Go
-/// `InferenceResult`).
+/// preference and recommended gate settings for a repository.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InferenceResult {
     #[serde(default, deserialize_with = "null_default")]
@@ -61,7 +59,7 @@ pub struct InferenceResult {
     pub existing_valid: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub existing_error: String,
-    /// Go's `omitempty` never drops a struct.
+    /// Never dropped when empty.
     #[serde(default)]
     pub existing_config: RepoConfig,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -131,7 +129,7 @@ impl InferenceResult {
     }
 }
 
-/// Go's `path.Dir` for the slash paths in a file map, with `.` as "".
+/// The directory of a slash path in a file map, with `.` as "".
 fn dir_and_base(p: &str) -> (String, &str) {
     match p.rfind('/') {
         None => (String::new(), p),
@@ -170,7 +168,7 @@ impl Inferrer {
 }
 
 /// Analyzes repository manifest and CI files to detect stacks and produce a
-/// ready-to-use `RepoConfig` and `.vesper/gates.yaml` draft (Go `Infer`).
+/// ready-to-use `RepoConfig` and `.vesper/gates.yaml` draft.
 pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
     let mut st = Inferrer {
         res: InferenceResult {
@@ -183,7 +181,7 @@ pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
         },
         stacks: BTreeSet::new(),
     };
-    // A BTreeMap iterates in sorted (byte) order, like Go's sort.Strings.
+    // A BTreeMap iterates in sorted (byte) order.
     let paths: Vec<&String> = files.keys().collect();
 
     // 1. Check existing .vesper/gates.yaml / .yml first.
@@ -400,7 +398,7 @@ pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
     res
 }
 
-/// Go's `detectJSPackageManager`: the script-run prefix and test command
+/// Detects the JS package manager: the script-run prefix and test command
 /// for the lockfile in `dir` (or the root).
 fn detect_js_package_manager(
     dir: &str,
@@ -571,7 +569,7 @@ fn yaml_kv(out: &mut String, lead: &str, pad: &str, key: &str, val: &str, first:
     out.push_str(&format!("{prefix}{key}: {}\n", yaml_scalar(val)));
 }
 
-/// Go's `RepoConfig.MarshalYAML`: yaml.v3 block style at indent 2, with a
+/// Renders `RepoConfig` as YAML: block style at indent 2, with a
 /// zero version rendered as 1.
 pub fn marshal_yaml(cfg: &RepoConfig) -> String {
     let mut out = String::new();

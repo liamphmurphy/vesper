@@ -1,5 +1,4 @@
-//! Tests of `chat_videos.go` (the Go suite has none of its own, only its
-//! integration tests through the Agent API): the pure helpers, and the job
+//! Tests of `chat_videos.rs`: the pure helpers, and the job
 //! lifecycle against a database.
 
 use vesper_db::testdb;

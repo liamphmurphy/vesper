@@ -266,7 +266,7 @@ pub struct KlGraphFilterInput {
     pub hops: i64,
 }
 
-/// Deterministic force layout matching `web/lib/knowledge-graph.ts`.
+/// Deterministic force layout.
 pub fn layout_graph(
     nodes: &[KlGraphInputNode],
     links: &[KlGraphInputLink],

@@ -1,5 +1,4 @@
-//! Ported from `server/internal/chatmodels/chatmodels_test.go`,
-//! `local_test.go` and the database-free cases of `planlistings_test.go`.
+//! Tests of the catalog, local discovery and the database-free plan listing cases.
 //! `auto`, `subagent` and `subscription` tests live with their code; the
 //! database tests are in `db_tests.rs`.
 

@@ -1,4 +1,4 @@
-//! agent_test.go, ported: the agent's RPCs driven in process through the
+//! The agent's RPCs driven in process through the
 //! host's `vesper_guest_proto::Client` over duplex pipes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

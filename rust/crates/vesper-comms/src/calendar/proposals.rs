@@ -1,5 +1,4 @@
 //! Approval-gated proposals, Focus state, and the daily briefing.
-//! Ported from `server/internal/calendar/proposals.go`.
 
 use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 use serde::Deserialize;
@@ -355,7 +354,7 @@ impl Service {
             mode: String::new(),
             active: false,
             suppress_notifications: false,
-            // Go leaves the zero time; the epoch is the closest non-null value.
+            // The epoch is the closest non-null value.
             updated_at: DateTime::<Utc>::UNIX_EPOCH,
         }))
     }

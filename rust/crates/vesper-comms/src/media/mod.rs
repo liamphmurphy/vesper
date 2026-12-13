@@ -1,5 +1,3 @@
-//! Port of `server/internal/media`.
-//!
 //! Provider-agnostic interfaces, registries, encrypted configuration service,
 //! music job runner, speech quota circuit breaker, `fake` and `gemini`
 //! adapters, and `looppack` video matting / Animated WebP packing.

@@ -1,5 +1,4 @@
-//! Port of `server/internal/store/queries/runs.sql` (sqlc's
-//! `server/internal/store/runs.sql.go`): runs, their turns and events, and
+//! Queries on runs, their turns and events, and
 //! approval requests.
 
 use super::models::{ApprovalRequest, ChatSession, Run, RunEvent, RunTurn};

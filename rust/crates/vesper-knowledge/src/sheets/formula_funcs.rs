@@ -1,5 +1,3 @@
-//! Port of `server/internal/sheets/formula_funcs.go`.
-//!
 //! The built-in worksheet functions.
 
 use super::formula::Evaluator;

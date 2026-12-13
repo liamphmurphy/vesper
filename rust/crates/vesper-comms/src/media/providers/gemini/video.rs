@@ -1,5 +1,4 @@
 //! Gemini Omni video generation via the Interactions REST API.
-//! Ported from `server/internal/media/providers/gemini/video.go`.
 
 use std::time::Duration;
 

@@ -1,7 +1,5 @@
 //! Runtime health diagnostics and safe idempotent repair actions (`vesper doctor`
 //! and `GET /api/v1/doctor`, `POST /api/v1/doctor/repair`).
-//!
-//! Port of `server/internal/doctor/doctor.go`.
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -21,8 +19,7 @@ pub const STATUS_OK: &str = "ok";
 pub const STATUS_WARN: &str = "warn";
 pub const STATUS_ERROR: &str = "error";
 
-/// A single diagnostic check returned by `vesper doctor` and the Runtime Health Popover
-/// (Go `doctor.Check`).
+/// A single diagnostic check returned by `vesper doctor` and the Runtime Health Popover.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub id: String,
@@ -38,7 +35,7 @@ pub struct Check {
     pub repair_label: String,
 }
 
-/// Aggregates all runtime health checks into a single snapshot (Go `doctor.Report`).
+/// Aggregates all runtime health checks into a single snapshot.
 ///
 /// Preserves the exact wire JSON key `go_version` expected by the Swift macOS app
 /// (`DoctorReport` in `rust/vesper-client/domain-api-schemas.yaml`).
@@ -52,7 +49,7 @@ pub struct Report {
     pub checks: Vec<Check>,
 }
 
-/// Rolls up individual check statuses into the worst status (Go `doctor.ComputeOverall`).
+/// Rolls up individual check statuses into the worst status.
 pub fn compute_overall(checks: &[Check]) -> &'static str {
     let mut overall = STATUS_OK;
     for c in checks {
@@ -88,7 +85,7 @@ pub trait BridgeInspector: Send + Sync {
     fn sync_needs_you(&self) -> BoxFuture<'_, Result<(), String>>;
 }
 
-/// Local network discovery snapshot (matching Go `companion.NetworkInfo`).
+/// Local network discovery snapshot .
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkInfo {
     pub lan_addresses: Vec<String>,
@@ -96,7 +93,7 @@ pub struct NetworkInfo {
     pub tailscale_dns: String,
 }
 
-/// Runs live diagnostics and safe repair actions against Vesper's runtime (Go `doctor.Service`).
+/// Runs live diagnostics and safe repair actions against Vesper's runtime.
 pub struct Service {
     pool: Option<PgPool>,
     bridge: Option<Arc<dyn BridgeInspector>>,
@@ -470,7 +467,7 @@ impl Service {
     }
 }
 
-/// Renders a compact CLI table for `vesper doctor` (Go `doctor.FormatText`).
+/// Renders a compact CLI table for `vesper doctor`.
 pub fn format_text(rep: &Report) -> String {
     let mut b = String::new();
     let _ = writeln!(
@@ -494,12 +491,12 @@ pub fn format_text(rep: &Report) -> String {
     b
 }
 
-/// Renders the report as indented JSON for `vesper doctor --json` (Go `doctor.FormatJSON`).
+/// Renders the report as indented JSON for `vesper doctor --json`.
 pub fn format_json(rep: &Report) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(rep)
 }
 
-/// Best-effort local LAN + Tailscale network discovery (matching Go `companion.DiscoverNetwork`).
+/// Best-effort local LAN + Tailscale network discovery.
 pub async fn discover_network() -> NetworkInfo {
     let mut info = NetworkInfo::default();
     if let Some(ip) = primary_lan_ipv4() {

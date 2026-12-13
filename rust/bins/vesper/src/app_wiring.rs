@@ -110,7 +110,7 @@ impl HeartbeatNotifier for BridgeDoctorAdapter {
 // ---------------------------------------------------------------------------
 
 /// Constructs a [`vesper_comms::media::Service`] with the default provider
-/// registry (Gemini + local MLX placeholder), matching Go `main.go:444-447`.
+/// registry (Gemini + local MLX placeholder).
 pub fn build_media_service(
     pool: PgPool,
     secrets: vesper_db::secrets::Service,
@@ -689,8 +689,7 @@ pub fn to_price_table(src: &HashMap<String, ModelPrice>) -> PriceTable {
 }
 
 /// Gateway ports for playgrounds and the dev workspace terminal in `vesper app`:
-/// `RUNNER_PLAYGROUND_PORTS` if configured, otherwise `8090..=8094`
-/// (mirroring `appPlaygroundPorts` in `server/cmd/vesper/app.go`).
+/// `RUNNER_PLAYGROUND_PORTS` if configured, otherwise `8090..=8094`.
 pub fn app_playground_ports(configured: &[u16]) -> Vec<u16> {
     if !configured.is_empty() {
         return configured.to_vec();
@@ -698,8 +697,7 @@ pub fn app_playground_ports(configured: &[u16]) -> Vec<u16> {
     vec![8090, 8091, 8092, 8093, 8094]
 }
 
-/// Returns `base_url` with its loopback IP spelled `localhost` (matching Go's
-/// `localhostURL` in `server/cmd/vesper/app.go`), or empty when `base_url` is
+/// Returns `base_url` with its loopback IP spelled `localhost`, or empty when `base_url` is
 /// not a loopback IP URL.
 pub fn localhost_url(base_url: &str) -> String {
     let Ok(mut u) = reqwest::Url::parse(base_url) else {
@@ -721,8 +719,7 @@ pub fn localhost_url(base_url: &str) -> String {
     u.to_string()
 }
 
-/// Returns deduplicated `scheme://host[:port]` browser origins from `urls`
-/// (mirroring `origins` in `server/cmd/vesper/main.go`).
+/// Returns deduplicated `scheme://host[:port]` browser origins from `urls`.
 pub fn origins(urls: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in urls {

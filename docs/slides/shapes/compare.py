@@ -1,6 +1,6 @@
 """Compares the app's PDF of the preset-shapes slide with LibreOffice's render
 of the app's PPTX. Runs inside the container compare.sh starts:
-  python3 compare.py <dir>   (dir holds what web/scripts/slides-shapes-evidence.mjs wrote)
+  python3 compare.py <dir>   (dir holds the evidence the render step wrote)
 Writes report.json and PNGs next to the inputs; exits 1 if a shape differs.
 """
 import json

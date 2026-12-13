@@ -1,11 +1,4 @@
-//! Doc, design, slide and canvas-comment actions plus slide themes/starters (Go `docs.go`, `designs.go`, `slides.go`, `slide_themes.go`, `canvases.go`).
-//!
-//! Go file -> handler: `canvases.go` `SendChatCanvasComments`; `designs.go`
-//! `DuplicateDesign`, `SaveDesign`, `ResolveDesignProposal`, `RenderDesign`;
-//! `designs_export.go` `SaveDesignExportToLibrary`; `docs.go` `MarkDocReviewed`,
-//! `SaveDocToLibrary`, `PromoteDocToWiki`; `slides.go` `ListSlideStarters`,
-//! `DuplicateDeck`; `slides_export.go` `SaveDeckExportToLibrary`;
-//! `slide_themes.go` the four theme handlers; `library_files.go` `keepExport`.
+//! Doc, design, slide and canvas-comment actions plus slide themes/starters.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -46,11 +39,9 @@ type Handled = Result<Response, ApiError>;
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 const MAX_JSON_BODY: usize = 4 << 20;
-/// Go `artifacts.MaxFileBytes`: an uploaded export is at most 25 MB.
+/// An uploaded export is at most 25 MB.
 const MAX_FILE_BYTES: usize = 25 << 20;
-/// Go `maxSlideThemes`.
 const MAX_SLIDE_THEMES: i64 = 100;
-/// Go `libraryDiagramType`.
 const LIBRARY_DIAGRAM_TYPE: &str = "image/svg+xml";
 
 pub fn router() -> Router<AppState> {
@@ -184,7 +175,7 @@ fn db_err(what: &str, e: sqlx::Error) -> ApiError {
     ApiError::internal(what, e)
 }
 
-/// Go `myDesign`/`myDeck`/`GetMyCanvas`: one of the person's canvases, and
+/// One of the person's canvases, and
 /// only of `kind` when one is given; 404 for anyone else's.
 async fn my_canvas(
     state: &AppState,
@@ -201,7 +192,7 @@ async fn my_canvas(
     }
 }
 
-/// Go `ownChat`: the chat in the person's workspace, and only if they made it.
+/// The chat in the person's workspace, and only if they made it.
 async fn own_chat_id(
     state: &AppState,
     user: &vesper_db::identity::User,
@@ -219,7 +210,7 @@ async fn own_chat_id(
     .ok_or_else(|| not_found("chat not found"))
 }
 
-/// Go `myCanvasOut`: the `MyCanvas` of a new canvas and its chat (no
+/// The `MyCanvas` of a new canvas and its chat (no
 /// `reviewed_seq`).
 fn my_canvas_out(
     cv: &vesper_db::models::ChatCanvase,
@@ -235,7 +226,6 @@ fn my_canvas_out(
     })
 }
 
-/// Go `designVersionOut`.
 fn design_version_out(v: &vesper_db::models::ChatCanvasVersion) -> Value {
     json!({
         "seq": v.seq,
@@ -254,7 +244,6 @@ fn actor_of(user: &vesper_db::identity::User) -> CanvasActor {
 }
 
 // ---------------------------------------------------------------------------
-// canvases.go: SendChatCanvasComments
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -342,7 +331,6 @@ async fn send_canvas_comments(
 }
 
 // ---------------------------------------------------------------------------
-// designs.go
 // ---------------------------------------------------------------------------
 
 async fn duplicate_design(
@@ -422,7 +410,6 @@ struct ResolveDecision {
     reason: Option<String>,
 }
 
-/// Go `designProposalOut`.
 fn design_proposal_out(p: &vesper_db::models::DesignProposal) -> Result<Value, ApiError> {
     let ops: Vec<design::Op> = serde_json::from_value(p.ops.clone())
         .map_err(|e| ApiError::internal("design proposal ops", e))?;
@@ -568,8 +555,7 @@ async fn render_design(
 }
 
 // ---------------------------------------------------------------------------
-// Library exports (`library_files.go` keepExport, `designs_export.go`,
-// `slides_export.go`, `docs.go`)
+// Library exports
 // ---------------------------------------------------------------------------
 
 struct ExportFile {
@@ -601,7 +587,7 @@ struct ExportRow {
 
 const EXPORT_COLUMNS: &str = "id, kind, title, filename, content_type, size_bytes, chat_id, persona_id, created_at, reference, reference_persona_id, source, detail, source_id, source_stamp";
 
-/// Go `exportApp`: the app that owns a canvas kind.
+/// The app that owns a canvas kind.
 fn export_app(canvas_kind: &str) -> &'static str {
     match canvas_kind {
         "deck" => "slides",
@@ -610,7 +596,7 @@ fn export_app(canvas_kind: &str) -> &'static str {
     }
 }
 
-/// Go `toLibraryItem(exportRow(l, cv))`: an export as a listing shows it,
+/// An export as a listing shows it,
 /// with its source as it is now. The chat and persona names aren't joined in.
 fn export_item_json(l: &ExportRow, cv: &MyCanvas) -> Value {
     let mut out = json!({
@@ -655,7 +641,7 @@ fn export_item_json(l: &ExportRow, cv: &MyCanvas) -> Value {
     out
 }
 
-/// Go `keepExport`: stores a frozen copy of what an app exported, linked to
+/// Stores a frozen copy of what an app exported, linked to
 /// its source canvas. The blob is keyed by content and source, so saving the
 /// same bytes of the same canvas again returns the item it made.
 async fn keep_export(
@@ -733,7 +719,7 @@ async fn keep_export(
     }
 }
 
-/// Go `path.Ext`: from the last dot of the final element.
+/// From the last dot of the final element.
 fn go_ext(name: &str) -> &str {
     match name.rfind('.') {
         Some(i) if !name[i..].contains('/') => &name[i..],
@@ -741,8 +727,8 @@ fn go_ext(name: &str) -> &str {
     }
 }
 
-/// The uploaded `file` part of a multipart form: its name and bytes (Go
-/// `readForm`, which takes the part named `file` that has a file name).
+/// The uploaded `file` part of a multipart form: its name and bytes (the part
+/// named `file` that has a file name).
 fn read_form_file(headers: &HeaderMap, body: &[u8]) -> Result<Option<(String, Vec<u8>)>, ApiError> {
     let ct = headers
         .get(header::CONTENT_TYPE)
@@ -822,7 +808,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Reads the single export file of a request, applying Go's checks in order:
+/// Reads the single export file of a request, applying these checks in order:
 /// present, within 25 MB, non-empty.
 async fn read_export_upload(
     headers: &HeaderMap,
@@ -905,7 +891,7 @@ async fn save_design_export_to_library(
     Ok(json_response(StatusCode::CREATED, &item))
 }
 
-/// Go `isPPTX`: whether `data` is a zip holding `ppt/presentation.xml`. Reads
+/// Whether `data` is a zip holding `ppt/presentation.xml`. Reads
 /// the zip's central directory, which is all the entry names need.
 fn is_pptx(data: &[u8]) -> bool {
     const EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
@@ -1018,10 +1004,9 @@ async fn save_deck_export_to_library(
 }
 
 // ---------------------------------------------------------------------------
-// docs.go
 // ---------------------------------------------------------------------------
 
-/// Go `GetUserCanvas`: the canvas's current text, for the person's own canvas.
+/// The canvas's current text, for the person's own canvas.
 async fn current_body(
     state: &AppState,
     user: &vesper_db::identity::User,
@@ -1058,7 +1043,7 @@ async fn mark_doc_reviewed(
     if req.seq < 1 {
         return Err(invalid("seq", "must be at least 1"));
     }
-    // Go `MarkMyCanvasReviewed`: never moves back.
+    // Never moves back.
     let seq: Option<i32> = sqlx::query_scalar(
         "UPDATE chat_canvases cv SET reviewed_seq = GREATEST(cv.reviewed_seq, $1::int) \
          FROM chat_sessions c \
@@ -1203,10 +1188,10 @@ async fn promote_doc_to_wiki(
 }
 
 // ---------------------------------------------------------------------------
-// slides.go: starters and duplicate; slide_themes.go
+// Slide starters, duplicate and themes
 // ---------------------------------------------------------------------------
 
-/// Go `deckCover`: the deck cut down to its first shown slide and the images
+/// The deck cut down to its first shown slide and the images
 /// that slide uses, with the deck's slide count.
 fn deck_cover(body: &str) -> (String, usize) {
     let Ok(mut d) = deck::parse(body) else {
@@ -1306,7 +1291,6 @@ struct UpdateThemeReq {
     colors: Option<ThemeColors>,
 }
 
-/// Go `slideThemeErr`.
 fn slide_theme_err(e: sqlx::Error) -> ApiError {
     if e.as_database_error()
         .and_then(|d| d.code())
@@ -1323,7 +1307,6 @@ fn slide_theme_err(e: sqlx::Error) -> ApiError {
     db_err("slide theme", e)
 }
 
-/// Go `slideThemeOut`.
 fn slide_theme_out(r: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
     let name: String = r.get("name");
     let fonts: Value = r.get("fonts");
@@ -1353,7 +1336,7 @@ fn slide_theme_out(r: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
     }))
 }
 
-/// Go `slideThemeIn`: validates a theme and encodes its fonts and colours for
+/// Validates a theme and encodes its fonts and colours for
 /// storage.
 fn slide_theme_in(
     name: &str,

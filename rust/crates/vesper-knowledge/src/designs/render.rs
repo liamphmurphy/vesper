@@ -1,4 +1,4 @@
-//! Port of `server/internal/designs/render.go`.
+//! Rendering a design's pages to images through the design worker.
 
 use std::collections::HashMap;
 use std::sync::Arc;

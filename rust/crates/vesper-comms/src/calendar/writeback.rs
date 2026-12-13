@@ -1,4 +1,4 @@
-//! Two-way Apple sync. Ported from `server/internal/calendar/writeback.go`.
+//! Two-way Apple sync.
 //!
 //! Changes made in Vesper to items Apple should hold are queued in
 //! `calendar_writebacks`; the Mac app's EventKit bridge receives them with each
@@ -332,7 +332,7 @@ pub(crate) async fn pending_writebacks(
                     })
                     .is_some()
                 }
-                // Go leaves an unknown kind delivered without a payload.
+                // An unknown kind is delivered without a payload.
                 _ => true,
             };
             if !found {

@@ -1,4 +1,4 @@
-//! Port of `formula_test.go`, plus focused cases for the evaluator.
+//! Formula tests, plus focused cases for the evaluator.
 
 use std::collections::BTreeMap;
 
@@ -275,7 +275,7 @@ fn csv_round_trip() {
     );
 }
 
-// --- Extra evaluator coverage (Go's suite is thin here) ---
+// --- Extra evaluator coverage ---
 
 #[test]
 fn text_functions_work_on_runes() {

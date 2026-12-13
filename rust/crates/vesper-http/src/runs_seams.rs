@@ -1,9 +1,8 @@
 //! Production adapters for the runs service's seams that the ported domains
 //! now fill: the playground rules, the PR quality gates engine, and the
-//! artifact store behind research reports and chat mockups. Go's
-//! `runs.Service` calls the `playground`, `testenv`, `prgates` and `artifacts`
-//! packages directly; the runner crate can't depend on them, so it declares
-//! traits and this crate implements them.
+//! artifact store behind research reports and chat mockups.
+//! The runner crate can't depend on the `playground`, `testenv`, `prgates` and
+//! `artifacts` packages, so it declares traits and this crate implements them.
 
 use std::sync::Arc;
 
@@ -38,8 +37,7 @@ use vesper_runner::testenv::Recipe as TestenvRecipe;
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 
-/// Installs the adapters on a runs service (Go sets `Artifacts` and calls
-/// the `playground`, `testenv` and `prgates` packages directly).
+/// Installs the adapters on a runs service .
 pub fn install_runs_seams(runs: &mut RunsService, pool: PgPool, blobs: Arc<blob::Store>) {
     let artifact_svc = artifacts::Service {
         pool: pool.clone(),
@@ -127,7 +125,7 @@ fn via_json<A: Serialize, B: DeserializeOwned>(a: &A) -> Result<B, AppError> {
     serde_json::from_value(v).map_err(AppError::internal)
 }
 
-/// Go `playground.Spec.Validate` and `testenv.Recipe`.
+/// Playground spec validation and test-environment recipes.
 struct Playgrounds;
 
 impl PlaygroundRules for Playgrounds {
@@ -143,7 +141,7 @@ impl PlaygroundRules for Playgrounds {
     fn recipe(&self, raw: &Value) -> Option<Recipe> {
         let mut rec: TestenvRecipe = serde_json::from_value(raw.clone()).ok()?;
         rec.validate().ok()?;
-        // Go's nil slices (nothing stored) mean "use the project's".
+        // Empty slices (nothing stored) mean "use the project's".
         Some(Recipe {
             services: (!rec.services.is_empty()).then_some(rec.services),
             nix_packages: (!rec.nix_packages.is_empty()).then_some(rec.nix_packages),
@@ -151,7 +149,7 @@ impl PlaygroundRules for Playgrounds {
     }
 }
 
-/// Go `prgates`: `ParseGateStorage`, `RepoConfig.NormalizeAndValidate` and
+/// `ParseGateStorage`, `RepoConfig.NormalizeAndValidate` and
 /// `FormatRemediationPrompt`.
 struct PrGates;
 
@@ -192,7 +190,7 @@ impl PrGatesEngine for PrGates {
     }
 }
 
-/// Go `artifacts.Service` for the runs service.
+/// The artifact service for the runs service.
 #[derive(Clone)]
 struct ArtifactStore(artifacts::Service);
 
@@ -291,7 +289,7 @@ fn runner_version(v: vesper_db::models::ArtifactVersion) -> ArtifactVersion {
 }
 
 impl ReportArtifacts for ArtifactStore {
-    /// Go `Artifacts.Create` with an agent actor and `Type: "report"`.
+    /// Creates a report artifact with an agent actor.
     fn create_report<'a>(
         &'a self,
         ws: Uuid,
@@ -318,7 +316,6 @@ impl ReportArtifacts for ArtifactStore {
 }
 
 impl MockupArtifacts for ArtifactStore {
-    /// Go `CreateMockupTx`.
     fn create_mockup_tx<'a>(
         &'a self,
         conn: &'a mut PgConnection,
@@ -336,7 +333,7 @@ impl MockupArtifacts for ArtifactStore {
         })
     }
 
-    /// Go `artifacts.Mockup` then `AddVersionTx` with `NewVersion{Note}`.
+    /// Adds a mockup version with its note.
     fn add_mockup_version_tx<'a>(
         &'a self,
         conn: &'a mut PgConnection,
@@ -363,7 +360,7 @@ impl MockupArtifacts for ArtifactStore {
         })
     }
 
-    /// Go `PutReviewSnapshot`; the runs service deletes the key itself if
+    /// Stores a review snapshot; the runs service deletes the key itself if
     /// the review fails.
     fn put_review_snapshot<'a>(
         &'a self,
@@ -381,7 +378,6 @@ impl MockupArtifacts for ArtifactStore {
         })
     }
 
-    /// Go `DeleteReviewSnapshot`.
     fn delete_review_snapshot<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.0.delete_review_snapshot(key).await })
     }

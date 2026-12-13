@@ -1,5 +1,5 @@
-//! Port of `TestForkChatPrefixAndBranchRepo` (`chat_compact_fork_test.go`)
-//! and tests of the title and branch checks.
+//! Tests of forking a chat's prefix and branch repo, and of the title and
+//! branch checks.
 
 use crate::personas::service as personas;
 use crate::runs::chat::{ChatInput, ChatMessageInput};

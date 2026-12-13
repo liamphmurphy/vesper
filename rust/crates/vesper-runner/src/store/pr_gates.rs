@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/pr_gates.sql` the
-//! runs and runner packages call.
+//! Queries on the pr gates tables, called by the runs and runner modules.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;

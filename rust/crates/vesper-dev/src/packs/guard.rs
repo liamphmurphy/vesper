@@ -1,7 +1,5 @@
 //! Small self-contained security/ingest-guard and capability-profile helpers
 //! used by `packs` and `skillproposals` without depending on `vesper-runner`.
-//! Mirrors `server/internal/ingestguard/guard.go` and
-//! `server/internal/capprofile/profiles.go`.
 
 use std::collections::HashSet;
 use std::fmt;

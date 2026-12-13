@@ -1,4 +1,4 @@
-//! Port of `server/internal/links/parse.go`.
+//! Parsing `[[wikilinks]]` out of markdown.
 
 use std::sync::LazyLock;
 
@@ -67,7 +67,7 @@ pub(crate) fn fence_marker(line: &str) -> &'static str {
     }
 }
 
-/// The lines Go's `strings.Split(md, "\n")` visits in `Parse`'s loop: the
+/// The lines `parse` visits: `md` split on `\n`, where the
 /// final empty piece after a trailing newline is not a line.
 pub(crate) fn lines_of(md: &str) -> impl Iterator<Item = &str> {
     let mut it = md.split('\n').peekable();
@@ -204,9 +204,9 @@ fn snippet(line: &str, start: usize, end: usize) -> String {
 
 /// Lowercases, keeps letters and digits, and joins the rest with single
 /// hyphens: `§4.2 Partition by month` → `4-2-partition-by-month`. Shared with
-/// artifact outlines and `web/lib/slug.ts`.
+/// artifact outlines and the UI.
 pub fn slug(s: &str) -> String {
-    // Go lowercases rune by rune; keep a rune whose lowercase isn't one rune.
+    // Lowercase rune by rune; keep a rune whose lowercase isn't one rune.
     let lower: String = s
         .chars()
         .map(|c| {

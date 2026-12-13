@@ -1,12 +1,10 @@
-//! Saving a run's work before its workspace goes. Port of
-//! `server/internal/runner/checkpoint.go`.
+//! Saving a run's work before its workspace goes.
 //!
 //! The microVM backend pushes a chat's checkpoint from the host via
-//! `Runner::push_checkpoint_on_host` (`microvm_git.rs`), with [`HostGitPusher`]
-//! available as an optional test override. Checking a checkpoint against the chat's
-//! pull requests and dropping those they contain go through the
-//! [`PushGitHub`] stand-in (Go `pushreq`); without it checkpoints are pushed
-//! and kept.
+//! `Runner::push_checkpoint_on_host` (`microvm_git.rs`), with [`HostGitPusher`] available as an
+//! optional test override. Checking a checkpoint against the chat's pull requests and dropping
+//! those they contain go through the [`PushGitHub`] stand-in; without it checkpoints are pushed and
+//! kept.
 //!
 //! [`HostGitPusher`]: super::push_staging::HostGitPusher
 //! [`PushGitHub`]: super::push_staging::PushGitHub
@@ -44,9 +42,8 @@ use crate::store::code_review::pushed_chat_prs_for_repo;
 use crate::store::models::{ChatRepository, Run};
 use crate::store::{chat as qc, repositories as qrepo, runner as qr};
 
-/// How long a workspace script may run (Go's `ScriptTimeout`). A push that
-/// hangs on the network would otherwise hold its caller, and a sweep or a
-/// run's start, indefinitely.
+/// How long a workspace script may run. A push that hangs on the network would otherwise hold its
+/// caller, and a sweep or a run's start, indefinitely.
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub const CHECKPOINT_PUSHED: &str = "vesper-checkpoint: pushed";
@@ -220,8 +217,7 @@ impl Runner {
             .await
     }
 
-    /// [`Runner::run_script`] killed after `timeout` (Go tests change
-    /// `ScriptTimeout`).
+    /// [`Runner::run_script`] killed after `timeout`.
     async fn run_script_with_timeout(
         &self,
         ctx: &Ctx,
@@ -241,7 +237,7 @@ impl Runner {
     }
 
     /// [`Runner::run_script`] that returns the (redacted) output with the
-    /// error, as Go's `runScript` does.
+    /// error.
     pub async fn run_script_output(
         &self,
         ctx: &Ctx,

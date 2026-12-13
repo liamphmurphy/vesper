@@ -1,5 +1,4 @@
-//! Attaching a repository checkout to a chat. Port of
-//! `server/internal/runs/repositories.go`.
+//! Attaching a repository checkout to a chat.
 
 use std::sync::Arc;
 

@@ -78,7 +78,7 @@ let package = Package(
             dependencies: ["Vesper", "VesperCore"],
             path: "Tests/VesperTests"
         ),
-        // Apple Silicon Vision + CoreImage video matting helper invoked by the Go server.
+        // Apple Silicon Vision + CoreImage video matting helper invoked by the server.
         .executableTarget(
             name: "VesperMatte",
             path: "Sources/VesperMatte"

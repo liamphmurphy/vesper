@@ -1,5 +1,4 @@
 //! The recent-activity tail a fresh session on another harness picks up.
-//! Port of `server/internal/runner/handoff.go`.
 
 use std::collections::{HashMap, VecDeque};
 

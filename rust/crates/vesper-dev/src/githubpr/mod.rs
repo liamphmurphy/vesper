@@ -1,5 +1,3 @@
-//! Port of `server/internal/githubpr`.
-//!
 //! GitHub PR review requests, authored PR approval syncing, CI rollup and
 //! merging, local PR review workbench storage, 4-angle static pre-review,
 //! deterministic review guide, and GitHub workbench REST/GraphQL operations.
@@ -40,7 +38,7 @@ pub use workbench::{
     WorkbenchPRItem, sanitize_and_cap_log,
 };
 
-/// Decodes JSON `null` as the type's default, as Go's decoder does: GitHub
+/// Decodes JSON `null` as the type's default: GitHub
 /// sends `null` for objects the token can't see (e.g. a PR in a repository it
 /// lost access to), and `#[serde(default)]` alone only covers missing keys.
 pub(crate) fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>

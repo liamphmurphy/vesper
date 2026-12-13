@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/checkpoints.sql`
-//! the runner calls.
+//! Queries on the checkpoints tables, called by the runner.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;

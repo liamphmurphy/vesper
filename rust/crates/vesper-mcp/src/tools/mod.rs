@@ -1,8 +1,7 @@
 //! Phase 0/1 Agent API & MCP tool modules, profile allowlists, and core meta
 //! tools (`whoami`, `set_plan`, `run_efficiency`).
 //!
-//! Each submodule owns a disjoint set of Go `server/internal/agentapi/*.go`
-//! files so parallel helpers implement them without merge conflicts.
+//! Each submodule owns a disjoint set of tools.
 
 pub mod chat;
 pub mod codemode;
@@ -48,7 +47,7 @@ use crate::error::McpError;
 use crate::{Deps, ToolContext, ToolDef, ToolRegistry};
 
 // ---------------------------------------------------------------------------
-// Profiles & allowlists (server/internal/agentapi/{transport,chat,workflow,codemode}.go)
+// Profiles & allowlists
 // ---------------------------------------------------------------------------
 
 pub const PROFILE_CHAT: &str = "chat";
@@ -70,7 +69,7 @@ pub const PROFILE_FULL: &str = "full";
 /// Whole MCP surface of a regular chat run (`runs.ChatTools`).
 pub const CHAT_TOOLS: &[&str] = RUNNER_CHAT_TOOLS;
 
-/// Read-only MCP surface of an aside chat run (`agentapi/chat.go::asideTools`).
+/// Read-only MCP surface of an aside chat run.
 #[rustfmt::skip]
 pub const ASIDE_TOOLS: &[&str] = &[
     "list_pages", "list_bases", "query_base", "page_outline", "list_page_versions",
@@ -102,13 +101,13 @@ pub const ASIDE_TOOLS: &[&str] = &[
 pub static COORDINATOR_TOOLS: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| RUNNER_COORDINATOR_TOOLS.clone());
 
-/// Whole MCP surface of a researcher run (`agentapi/transport.go::researchTools`).
+/// Whole MCP surface of a researcher run.
 pub const RESEARCH_TOOLS: &[&str] = &["submit_findings"];
 
-/// Whole MCP surface of a course/learning run (`agentapi/transport.go::learningTools`).
+/// Whole MCP surface of a course/learning run.
 pub const LEARNING_TOOLS: &[&str] = &["submit_outline", "submit_lesson", "submit_review"];
 
-/// Default MCP surface of a workflow step (`agentapi/workflow.go::workflowTools`).
+/// Default MCP surface of a workflow step.
 pub const WORKFLOW_TOOLS: &[&str] = &[
     "submit_workflow_output",
     "search_knowledge",
@@ -117,10 +116,10 @@ pub const WORKFLOW_TOOLS: &[&str] = &[
     "get_backlinks",
 ];
 
-/// Surface of a workflow step with web search enabled (`agentapi/workflow.go::workflowWebTools`).
+/// Surface of a workflow step with web search enabled.
 pub const WORKFLOW_WEB_TOOLS: &[&str] = &["submit_workflow_output"];
 
-/// Whole MCP surface of a planning run (`agentapi/transport.go::planningTools`).
+/// Whole MCP surface of a planning run.
 #[rustfmt::skip]
 pub const PLANNING_TOOLS: &[&str] = &[
     "whoami", "read_artifact", "search_knowledge", "read_page", "get_backlinks",
@@ -128,7 +127,7 @@ pub const PLANNING_TOOLS: &[&str] = &[
     "code_definition", "code_callers", "code_grep", "code_search",
 ];
 
-/// Whole MCP surface of a delegated subagent run (`agentapi/transport.go::subagentTools`).
+/// Whole MCP surface of a delegated subagent run.
 #[rustfmt::skip]
 pub const SUBAGENT_TOOLS: &[&str] = &[
     "search_memory", "read_memory", "read_artifact", "search_knowledge", "find_pattern",
@@ -137,7 +136,7 @@ pub const SUBAGENT_TOOLS: &[&str] = &[
     "code_symbols", "code_definition", "code_callers", "code_grep", "code_search",
 ];
 
-/// Tools hidden from managed lead/ticket runs (`agentapi/transport.go::leadHidden`).
+/// Tools hidden from managed lead/ticket runs.
 #[rustfmt::skip]
 pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "submit_outline", "submit_lesson", "submit_review", "submit_workflow_output",
@@ -196,11 +195,11 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "get_runner_storage", "prune_runner_storage",
 ];
 
-/// Read-only tools a regular chat's `run_script` program may call (`codemode.go::scriptTools`).
+/// Read-only tools a regular chat's `run_script` program may call.
 pub const SCRIPT_TOOLS: &[&str] = ASIDE_TOOLS;
 
 /// Read-only tools a Space Coordinator's `run_script` program may call
-/// (`codemode.go::coordinatorScriptTools`).
+///.
 pub static COORDINATOR_SCRIPT_TOOLS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     ASIDE_TOOLS
         .iter()
@@ -209,7 +208,7 @@ pub static COORDINATOR_SCRIPT_TOOLS: LazyLock<Vec<&'static str>> = LazyLock::new
         .collect()
 });
 
-/// Opt-in workflow agent `tool_scopes` (`agentapi/workflow.go::workflowScopeTools`).
+/// Opt-in workflow agent `tool_scopes`.
 fn workflow_scope_tools(scope: &str) -> &'static [&'static str] {
     match scope {
         "knowledge" => &[
@@ -318,7 +317,7 @@ pub fn workflow_tools_for(run: &Run) -> Vec<String> {
     allowed
 }
 
-/// Derives the MCP tool profile for `run` (`agentapi/transport.go::profileFor`).
+/// Derives the MCP tool profile for `run`.
 pub fn profile_for(run: &Run) -> &'static str {
     match run.purpose.as_str() {
         PURPOSE_CHAT => {
@@ -373,7 +372,7 @@ pub fn is_eager_tool(name: &str, eager_code: bool) -> bool {
         || (eager_code && EAGER_CODE_VESPER_TOOLS.contains(&name))
 }
 
-/// Returns the server instructions string for `profile` (`transport.go::profileInstructions`).
+/// Returns the server instructions string for `profile`.
 pub fn profile_instructions(profile: &str) -> &'static str {
     match profile {
         PROFILE_RESEARCH => {
@@ -426,7 +425,7 @@ and finish with complete_run(status=done)."
     }
 }
 
-/// Filters `registry` to the tools visible under `profile` (`transport.go::profileTools`).
+/// Filters `registry` to the tools visible under `profile`.
 pub fn allowed_tools_for_profile<'a>(
     registry: &'a ToolRegistry,
     profile: &str,
@@ -482,7 +481,7 @@ pub fn is_tool_allowed_in_profile(name: &str, profile: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Chat scope helper (`agentapi/chat.go::chatScopeFor`)
+// Chat scope helper
 // ---------------------------------------------------------------------------
 
 /// Who a chat or workflow run acts for.
@@ -544,7 +543,7 @@ pub async fn require_chat(deps: &Deps, caller: &Caller) -> Result<ChatScope, Mcp
 }
 
 // ---------------------------------------------------------------------------
-// `whoami` (`agentapi/tools.go`)
+// `whoami`
 // ---------------------------------------------------------------------------
 
 const CHAT_INSTRUCTIONS_TEMPLATE: &str = "You are the person's Personal Assistant, chatting in Vesper (chat {chat_id}). Answer directly.\n\
@@ -629,7 +628,7 @@ async fn whoami_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> 
 }
 
 // ---------------------------------------------------------------------------
-// `set_plan` (`agentapi/plan.go`)
+// `set_plan`
 // ---------------------------------------------------------------------------
 
 const SET_PLAN_MAX_STEPS: usize = 50;
@@ -686,7 +685,7 @@ async fn set_plan_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
 }
 
 // ---------------------------------------------------------------------------
-// Run efficiency (`agentapi/run_efficiency.go`)
+// Run efficiency
 // ---------------------------------------------------------------------------
 
 const MAX_LISTED_TESTS: usize = 30;
@@ -806,7 +805,7 @@ fn is_test_command(cmd: &str) -> bool {
 }
 
 /// Computes [`RunEfficiency`] from ordered `run_efficiency_events` rows
-/// (`agentapi/run_efficiency.go::summariseRunEfficiency`).
+///.
 pub fn summarise_run_efficiency(evs: &[RunEfficiencyEventsRow]) -> RunEfficiency {
     let mut out = RunEfficiency {
         setup_ms: 0,

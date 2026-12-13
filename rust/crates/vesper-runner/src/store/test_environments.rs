@@ -1,5 +1,4 @@
-//! Port of the sqlc queries in `server/internal/store/queries/test_environments.sql` the
-//! runs and runner packages call.
+//! Queries on the test environments tables, called by the runs and runner modules.
 
 use sqlx::PgExecutor;
 use uuid::Uuid;

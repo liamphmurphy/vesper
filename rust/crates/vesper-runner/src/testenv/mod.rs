@@ -1,6 +1,6 @@
 //! What a repository's tests need to run in a Vesper turn: the services to
-//! start next to each turn and the Nix packages to install. Port of
-//! `server/internal/testenv` (`testenv.go` here, `infer.go` in [`infer`]).
+//! start next to each turn and the Nix packages to install. Inference lives
+//! in [`infer`].
 //!
 //! Nobody has to write it down. The runner infers a first recipe from files
 //! the repository already has (CI workflows, compose files) and adds the tools
@@ -21,7 +21,7 @@ pub use crate::engine::microvm_vmdeps::is_installable;
 pub use crate::runs::playgrounds::repo_key;
 pub use infer::{CANDIDATE_GLOBS, infer};
 
-/// One repository's test environment (Go `testenv.Recipe`).
+/// One repository's test environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipe {
     #[serde(
@@ -48,7 +48,7 @@ pub enum RecipeError {
     /// A service breaks the rules project services follow.
     #[error(transparent)]
     Services(#[from] ValidationError),
-    /// Go's `*testenv.InvalidError`.
+    /// The environment is invalid.
     #[error("test environment: {0}")]
     Invalid(String),
 }
@@ -166,8 +166,7 @@ impl Recipe {
 }
 
 /// The installables in a Nix profile's `manifest.json`, in both the list
-/// (version 1–2) and map (version 3) layouts; empty when it isn't one (Go
-/// `testenv.ParseNixManifest`'s nil).
+/// (version 1–2) and map (version 3) layouts; empty when it isn't one.
 pub fn parse_nix_manifest(b: &[u8]) -> Vec<String> {
     crate::engine::microvm_vmdeps::parse_nix_manifest(b).unwrap_or_default()
 }

@@ -1,9 +1,9 @@
-//! PR quality gates (Go `server/internal/prgates`): the pieces the runner's
-//! gate execution (`engine::pr_gates`) needs. A partial port: a persona's
+//! PR quality gates: the pieces the runner's
+//! gate execution (`engine::pr_gates`) needs. A persona's
 //! policy is [`crate::personas::prgates_policy`]; repository configuration,
 //! reports, the Tier 1 checks, stack inference (`MarshalYAML` lives in
 //! [`infer`]), skipping and remediation prompts are here.
-//! Left in Go: `CheckUnwiredExports` (it needs the unported code graph),
+//! Not here: `CheckUnwiredExports` (it needs the unported code graph),
 //! `ValidateYAMLWithSamples`, the catalog's preset
 //! descriptions and `PromptMarkdown`.
 
@@ -26,8 +26,8 @@ pub const GATE_TESTS: &str = "tests";
 pub const GATE_CODEGEN_SYNC: &str = "codegen_sync";
 pub const GATE_NO_UNWIRED_EXPORTS: &str = "no_unwired_exports";
 
-/// One check-listable gate's name, tier and category (the parts of Go's
-/// `GateDescriptor` that reports carry).
+/// One check-listable gate's name, tier and category (the parts of a
+/// gate descriptor that reports carry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GateDescriptor {
     pub id: &'static str,
@@ -36,7 +36,7 @@ pub struct GateDescriptor {
     pub category: &'static str,
 }
 
-/// The gate catalog in canonical order (Go `Catalog().Gates`).
+/// The gate catalog in canonical order.
 pub const GATES: [GateDescriptor; 10] = [
     GateDescriptor {
         id: GATE_PR_CONTRACT,
@@ -106,8 +106,7 @@ pub fn gate_descriptor(id: &str) -> Option<&'static GateDescriptor> {
 }
 
 impl Policy {
-    /// The enabled gate IDs in canonical execution order (Go
-    /// `EnabledGateIDs`).
+    /// The enabled gate IDs in canonical execution order.
     pub fn enabled_gate_ids(&self) -> Vec<&'static str> {
         [
             (self.pr_contract, GATE_PR_CONTRACT),

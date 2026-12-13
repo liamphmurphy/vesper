@@ -1,4 +1,4 @@
-//! Built-in suggested MCP connector presets, ported from `server/internal/connectors/presets.go`.
+//! Built-in suggested MCP connector presets.
 
 use std::collections::HashSet;
 

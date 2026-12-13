@@ -1,7 +1,7 @@
 //! Background APNs dispatcher: listens on Postgres `vesper_changes`
 //! notifications, debounces bursts, diffs open Needs You items against a
 //! per-user seen set, and delivers new alerts and Live Activity updates via
-//! [`Service`] (port of `server/internal/push/dispatcher.go`).
+//! [`Service`].
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -520,8 +520,7 @@ pub fn collect_alerts(
     out
 }
 
-/// Reports whether an inbox item kind requires user attention (Go:
-/// `isNeedsYouKind`).
+/// Reports whether an inbox item kind requires user attention.
 pub fn is_needs_you_kind(kind: &str, summary: &str) -> bool {
     match kind {
         "merged" | "pr_approved" => false,
@@ -531,8 +530,7 @@ pub fn is_needs_you_kind(kind: &str, summary: &str) -> bool {
     }
 }
 
-/// Mirrors `ListInbox` in `server/internal/store/queries/attention.sql` with
-/// `$1 = workspace_id`, `$2 = user_id` (unfiltered by project/space).
+/// The inbox query, with `$1 = workspace_id`, `$2 = user_id` (unfiltered by project/space).
 const LIST_INBOX_SQL: &str = "
 WITH items AS (
  SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind,

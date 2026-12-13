@@ -1,4 +1,4 @@
-//! Port of `service_test.go`, plus pure `apply_ops` / diff cases.
+//! Service tests, plus pure `apply_ops` / diff cases.
 
 use serde_json::json;
 use vesper_core::error::AppError;

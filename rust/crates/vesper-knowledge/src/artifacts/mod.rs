@@ -1,19 +1,13 @@
-//! Port of `server/internal/artifacts`.
-//!
 //! The domain service for PRDs, specs, ADRs, reports, designs and mockups:
 //! versioned markdown in Postgres, binary files in object storage, outlines
 //! extracted from headings, agent read tracking, page-property indexing, and
 //! the mockup SVG normalizer and profile validator.
 //!
-//! Notes on the port:
-//! - Go's `*store.Queries` (pool or transaction) becomes `&mut PgConnection`
-//!   for the functions that run inside the caller's transaction.
-//! - The Go package imports `agents` only from its tests
-//!   (`agents.EnsureAssistant`); no production code needs it, so no stand-in
-//!   trait is required. The tests insert an agent row directly.
-//! - `encoding/xml` is replaced by the small in-crate [`xmltok`] decoder.
-//! - The seed (`seed.Run` with `Artifacts: svc`) is not ported, so tests that
-//!   relied on the demo seed start from an empty workspace.
+//! Notes:
+//! - Functions that run inside the caller's transaction take
+//!   `&mut PgConnection`.
+//! - XML is read with the small in-crate [`xmltok`] decoder.
+//! - Tests insert agent rows directly and start from an empty workspace.
 
 pub mod mockup;
 pub mod mockup_normalize;
@@ -30,10 +24,10 @@ pub(crate) mod xmltok;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-/// Bounds text bodies kept in Postgres (Go `MaxMarkdownBytes`).
+/// Bounds text bodies kept in Postgres.
 pub const MAX_MARKDOWN_BYTES: usize = 2 << 20;
 
-/// Go's `%q` for the strings error messages embed.
+/// Quotes a string with escapes, for the strings error messages embed.
 pub(crate) fn go_quote(s: &str) -> String {
     format!("{s:?}")
 }

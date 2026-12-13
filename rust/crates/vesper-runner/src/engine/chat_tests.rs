@@ -1,8 +1,7 @@
-//! Tests for `chat.rs`'s `finish_chat_turn` (Go `finishChatTurn`), against a
-//! database: a reply idling the chat, a failed turn, a paused run, image
-//! follow-ups and generated images, and the repository and job bookkeeping
-//! queries it runs. Also recording delivered context as page reads
-//! (`runner.rs`), which needs the same running chat.
+//! Tests for `chat.rs`'s `finish_chat_turn`, against a database: a reply idling the chat, a failed
+//! turn, a paused run, image follow-ups and generated images, and the repository and job
+//! bookkeeping queries it runs. Also recording delivered context as page reads (`runner.rs`), which
+//! needs the same running chat.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

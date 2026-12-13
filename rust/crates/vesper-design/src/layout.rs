@@ -1,5 +1,5 @@
-//! Design display list & layout engine (exact port of `web/lib/designs/layout.ts` and
-//! `DesignLayoutEngine` in `DesignLayoutAndRouter.swift`).
+//! Design display list & layout engine (kept in step with `DesignLayoutEngine` in
+//! `DesignLayoutAndRouter.swift`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;

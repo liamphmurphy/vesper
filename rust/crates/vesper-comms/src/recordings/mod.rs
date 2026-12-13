@@ -1,5 +1,3 @@
-//! Port of `server/internal/recordings`.
-//!
 //! Implements the Bot-Free Local Meeting & Audio Recorder backend: recording
 //! lifecycle, audio blob storage, transcript segment merging, full-text
 //! transcript search, speaker voiceprint diarization, live Meeting Co-Pilot

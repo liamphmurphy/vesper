@@ -1,9 +1,6 @@
 //! The one-process-per-call git inspection used for a run's workspace.
 //!
-//! Ported from `server/internal/runner/git_batch.go`. The Go `runGitBatch` is
-//! a method on the unported `Runner` and reads the git directory from a
-//! context value (`gitDirectory(ctx)`); here [`run_git_batch`] takes the
-//! backend and that directory explicitly.
+//! [`run_git_batch`] takes the backend and the git directory explicitly.
 
 use std::collections::HashMap;
 use std::io;

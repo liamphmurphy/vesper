@@ -1,5 +1,4 @@
 //! Isolated harness specs for in-turn Vesper MCP subagents.
-//! Port of `server/internal/runs/subagents.go`.
 
 use uuid::Uuid;
 use vesper_harness::agentdef::{

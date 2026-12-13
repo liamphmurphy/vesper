@@ -1,4 +1,4 @@
-//! Port of `server/internal/runs/automations.go`: event-driven triggers that
+//! Event-driven triggers that
 //! start a published workflow when something happens (a recording finishes, a
 //! calendar event nears, a webhook arrives), with filters, deduplication,
 //! cooldowns, hourly limits and a causation-depth loop guard.
@@ -9,7 +9,7 @@
 //! The templates' graphs are kept as JSON in the shape `WorkflowGraph`
 //! stores.
 //!
-//! Go carries causation through `context.Context`; here it is a task-local
+//! Causation is carried by a task-local
 //! scoped by [`with_automation_causation`].
 
 use std::collections::BTreeMap;
@@ -49,7 +49,7 @@ pub const TRIGGER_WEBHOOK: &str = "webhook";
 /// Stops recursive A->B->A automation loops.
 pub const MAX_AUTOMATION_CAUSATION_DEPTH: i32 = 3;
 
-/// Bounds a triggered run's input (Go `workflowInputRunes`, `workflow.go`).
+/// Bounds a triggered run's input.
 const WORKFLOW_INPUT_RUNES: usize = 20000;
 
 /// Every event-driven trigger kind persisted in `workflow_triggers`.
@@ -67,14 +67,14 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// The operations of Go's `WorkflowEngine` and workflow service that
+/// The operations of the workflow engine and workflow service that
 /// automations and scheduled tasks call (`advance`, `CreateWorkflow`,
 /// `SaveWorkflow` with a graph, `PublishWorkflow`, `StartWorkflow`).
 pub trait WorkflowLauncher: Send + Sync {
-    /// Takes a run's next steps (Go `WorkflowEngine.advance`).
+    /// Takes a run's next steps.
     fn advance(&self, chat_id: Uuid, run_id: Uuid) -> BoxFuture<'_, Result<(), AppError>>;
 
-    /// Go `CreateWorkflow`.
+    /// Creates a workflow.
     fn create_workflow<'a>(
         &'a self,
         ws: Uuid,
@@ -83,7 +83,7 @@ pub trait WorkflowLauncher: Send + Sync {
         description: &'a str,
     ) -> BoxFuture<'a, Result<Workflow, AppError>>;
 
-    /// Go `SaveWorkflow` with only `WorkflowEdit.Graph` set; `graph` is the
+    /// Saves a workflow with only its graph set; `graph` is the
     /// `WorkflowGraph` JSON.
     fn save_workflow_graph<'a>(
         &'a self,
@@ -93,7 +93,7 @@ pub trait WorkflowLauncher: Send + Sync {
         graph: &'a Value,
     ) -> BoxFuture<'a, Result<Workflow, AppError>>;
 
-    /// Go `PublishWorkflow`.
+    /// Publishes a workflow.
     fn publish_workflow(
         &self,
         ws: Uuid,
@@ -101,7 +101,7 @@ pub trait WorkflowLauncher: Send + Sync {
         id: Uuid,
     ) -> BoxFuture<'_, Result<Workflow, AppError>>;
 
-    /// Go `StartWorkflow` with `WorkflowStart{WorkflowID, Input}`.
+    /// Starts a workflow with a workflow ID and input.
     fn start_workflow<'a>(
         &'a self,
         ws: Uuid,
@@ -287,7 +287,7 @@ pub struct AutomationEventInput {
     pub origin_run_id: Option<Uuid>,
     pub untrusted: bool,
     pub summary: String,
-    /// `None` is Go's nil map, stored as JSON `null`.
+    /// `None` is stored as JSON `null`.
     pub payload: Option<Map<String, Value>>,
 }
 
@@ -305,9 +305,8 @@ tokio::task_local! {
     static CAUSATION: AutomationCausation;
 }
 
-/// Runs `fut` with automation causation metadata attached (Go
-/// `WithAutomationCausation`), monotonically preserving any higher depth or
-/// untrusted taint already in scope.
+/// Runs `fut` with automation causation metadata attached, monotonically preserving any higher
+/// depth or untrusted taint already in scope.
 pub async fn with_automation_causation<F: Future>(mut c: AutomationCausation, fut: F) -> F::Output {
     if let Some(prev) = automation_causation_from_context() {
         if prev.depth > c.depth {
@@ -323,13 +322,12 @@ pub async fn with_automation_causation<F: Future>(mut c: AutomationCausation, fu
     CAUSATION.scope(c, fut).await
 }
 
-/// Any causation metadata in scope (Go `AutomationCausationFromContext`).
+/// Any causation metadata in scope.
 pub fn automation_causation_from_context() -> Option<AutomationCausation> {
     CAUSATION.try_with(|c| *c).ok()
 }
 
-/// The causation a workflow run's own events carry (Go
-/// `automationCausationForRun`).
+/// The causation a workflow run's own events carry.
 pub fn automation_causation_for_run(run: &WorkflowRun) -> AutomationCausation {
     AutomationCausation {
         depth: run.causation_depth.max(1),
@@ -366,7 +364,7 @@ pub struct AutomationTemplate {
     pub graph: Value,
 }
 
-/// The columns of a trigger the dispatcher reads (Go `triggerMeta`).
+/// The columns of a trigger the dispatcher reads.
 #[derive(Debug, Clone)]
 struct TriggerMeta {
     id: Uuid,
@@ -681,7 +679,7 @@ impl Service {
                 .await
             {
                 Err(e) => {
-                    // Go ignores a failure to record the error.
+                    // A failure to record the error is ignored.
                     let _ = qa::record_workflow_trigger_error(
                         &self.pool,
                         t.id,
@@ -759,8 +757,8 @@ impl Service {
             .await
     }
 
-    /// Records an event-log row. Go discards the insert's error and reports
-    /// the zero row's id, so a failure yields the nil UUID.
+    /// Records an event-log row. The insert's error is discarded and
+    /// the zero row's id is reported, so a failure yields the nil UUID.
     async fn log_automation_event(
         &self,
         t: &TriggerMeta,
@@ -1017,7 +1015,7 @@ impl Service {
                 return Err(db(e));
             }
         };
-        // Go ignores a failure to record the firing.
+        // A failure to record the firing is ignored.
         let _ = qa::record_workflow_trigger_fired(&self.pool, t.id).await;
 
         if let Err(e) = launcher.advance(wf_run.chat_id, wf_run.id).await {
@@ -1197,7 +1195,7 @@ impl Service {
 
 fn node(id: &str, typ: &str, title: &str, x: f64, y: f64, config: Value) -> Value {
     let mut n = json!({"id": id, "type": typ, "title": title, "config": config});
-    // Go omits a zero x or y.
+    // A zero x or y is omitted.
     if x != 0.0 {
         n["x"] = json!(x);
     }
@@ -1378,7 +1376,7 @@ pub fn automation_templates() -> Vec<AutomationTemplate> {
 
 // --- Helpers ---
 
-/// Go's `fmt.Sprint` of a decoded JSON value.
+/// The display string of a decoded JSON value.
 fn go_sprint(v: &Value) -> String {
     match v {
         Value::Null => "<nil>".to_owned(),
@@ -1393,7 +1391,7 @@ fn go_sprint(v: &Value) -> String {
             }
             let f = n.as_f64().unwrap_or(0.0);
             if f.fract() == 0.0 && f.abs() < 1e21 {
-                // Go prints whole float64s below 1e21 without an exponent.
+                // Whole floats below 1e21 print without an exponent.
                 format!("{f:.0}")
             } else {
                 f.to_string()
@@ -1592,7 +1590,7 @@ fn matches_trigger_filter(
     (true, "Matched".to_owned())
 }
 
-/// Go's `json.Marshal`/`MarshalIndent` escape `<`, `>`, `&`, U+2028 and
+/// JSON marshalling escapes `<`, `>`, `&`, U+2028 and
 /// U+2029 inside strings; they only occur inside strings in valid JSON.
 pub(super) fn go_html_escape(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
@@ -1625,7 +1623,7 @@ fn format_trigger_workflow_input(trigger_name: &str, ev: &AutomationEventInput) 
 }
 
 fn calendar_event_payload(ev: &CalendarEvent, lead_minutes: i64) -> Map<String, Value> {
-    // Go ignores an unmarshal error and uses whatever decoded.
+    // An unmarshal error is ignored and whatever decoded is used.
     let atts: Vec<Value> = serde_json::from_value(ev.attendees_json.clone()).unwrap_or_default();
     let names: Vec<String> = atts
         .iter()
@@ -1710,7 +1708,7 @@ fn default_sample_payload_for_trigger(kind: &str) -> Map<String, Value> {
 /// A fresh webhook secret and its SHA-256 hex digest (the only thing stored).
 fn mint_webhook_secret() -> (String, String) {
     let mut raw = [0u8; 24];
-    // Go ignores the (never failing) read's error.
+    // The read's error is ignored (it never fails).
     rand::rng().fill_bytes(&mut raw);
     let plain = format!("vesper_wh_{}", hex::encode(raw));
     let hash = hex::encode(Sha256::digest(plain.as_bytes()));
@@ -1727,7 +1725,7 @@ fn verify_webhook_secret(provided: &str, stored_hash: &str) -> bool {
     }
     let got = hex::encode(Sha256::digest(provided.as_bytes()));
     let (a, b) = (got.as_bytes(), stored_hash.as_bytes());
-    // Constant time over equal-length digests (Go `subtle.ConstantTimeCompare`).
+    // Constant time over equal-length digests.
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -1746,8 +1744,8 @@ fn filter_to_json(m: &BTreeMap<String, String>) -> Value {
     Value::Object(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
 }
 
-/// Reads a stored filter; entries that aren't strings are dropped, as Go's
-/// decode into `map[string]string` skips them.
+/// Reads a stored filter; entries that aren't strings are dropped, as a decode
+/// into a string map skips them.
 fn parse_filter_map(raw: &Value) -> BTreeMap<String, String> {
     match raw {
         Value::Object(m) => m

@@ -1,4 +1,4 @@
-//! Persona characters (`web/lib/persona-character.ts`): the whitelist sanitizer for untrusted
+//! Persona characters: the whitelist sanitizer for untrusted
 //! persona-authored SVG, the rig vocabulary (`data-motion-*`, `data-show`, `data-pivot`,
 //! `data-delay`, `data-speed`), the per-state node style resolver and the self-contained CSP page
 //! the WebKit reference renders.
