@@ -407,3 +407,34 @@ fn repository_dedupe_key_treats_github_spellings_as_one() {
         repo_dedupe_key("https://gitlab.com/org/repo")
     );
 }
+
+#[test]
+fn build_rules_files_emits_git_excludes_for_generated_rules() {
+    let agy = build_rules_files("antigravity", "# Instructions\nFollow the rules.\n");
+    let agy_exclude = agy
+        .iter()
+        .find(|r| r.path == vesper_harness::skills::SKILLS_EXCLUDE_FILE)
+        .expect("antigravity skills-exclude.txt");
+    for i in 1..=6 {
+        let expected = format!("/.agents/rules/vesper-{i:02}.md");
+        assert!(
+            agy_exclude.content.lines().any(|l| l == expected),
+            "missing {expected} in {:?}",
+            agy_exclude.content
+        );
+    }
+
+    let claude = build_rules_files("claude-code", "# Instructions\nFollow the rules.\n");
+    let claude_exclude = claude
+        .iter()
+        .find(|r| r.path == vesper_harness::skills::SKILLS_EXCLUDE_FILE)
+        .expect("claude skills-exclude.txt");
+    assert!(
+        claude_exclude
+            .content
+            .lines()
+            .any(|l| l == "/.agents/rules/vesper-01.md"),
+        "missing primary rule exclude in {:?}",
+        claude_exclude.content
+    );
+}

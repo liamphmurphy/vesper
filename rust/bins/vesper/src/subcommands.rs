@@ -1534,9 +1534,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
                     "harness invocation returned empty argv".into(),
                 ));
             }
-            for (rel, content) in inv.files {
-                files.insert(rel, content);
-            }
+            merge_invocation_files(&mut files, inv.files);
             for (k, v) in inv.env {
                 launch_env.insert(k, v);
             }
@@ -3190,6 +3188,26 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
     res
 }
 
+/// Merges harness invocation files into the workspace file map, appending
+/// `.vesper-run/skills-exclude.txt` entries rather than overwriting excludes
+/// already emitted by `TurnCompiler::compile`.
+fn merge_invocation_files(
+    files: &mut HashMap<String, Vec<u8>>,
+    inv_files: impl IntoIterator<Item = (String, Vec<u8>)>,
+) {
+    for (rel, content) in inv_files {
+        if rel == vesper_harness::skills::SKILLS_EXCLUDE_FILE {
+            let entry = files.entry(rel).or_default();
+            if !entry.is_empty() && !entry.ends_with(b"\n") {
+                entry.push(b'\n');
+            }
+            entry.extend_from_slice(&content);
+        } else {
+            files.insert(rel, content);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -3279,5 +3297,28 @@ mod tests {
         let text = doctor::format_text(&rep);
         assert!(text.contains("vesper doctor"));
         assert!(text.contains("Postgres & Schema"));
+    }
+
+    #[test]
+    fn merge_invocation_files_appends_skills_exclude_entries() {
+        let mut files = HashMap::from([(
+            vesper_harness::skills::SKILLS_EXCLUDE_FILE.to_string(),
+            b"/.agents/rules/vesper-01.md\n".to_vec(),
+        )]);
+        merge_invocation_files(
+            &mut files,
+            [
+                (
+                    vesper_harness::skills::SKILLS_EXCLUDE_FILE.to_string(),
+                    b"/.agents/skills/review/\n".to_vec(),
+                ),
+                (".vesper-run/other.txt".to_string(), b"ok".to_vec()),
+            ],
+        );
+        assert_eq!(
+            files[vesper_harness::skills::SKILLS_EXCLUDE_FILE],
+            b"/.agents/rules/vesper-01.md\n/.agents/skills/review/\n"
+        );
+        assert_eq!(files[".vesper-run/other.txt"], b"ok");
     }
 }

@@ -2767,12 +2767,7 @@ impl Runner {
                 continue;
             }
             let p = raw.get(3..).unwrap_or_default().trim().trim_matches('"');
-            if p.is_empty()
-                || p.starts_with(".vesper-run/")
-                || p == ".vesper-run"
-                || p.starts_with(".lazyagents/")
-                || p == ".lazyagents"
-            {
+            if is_vesper_worktree_artifact(p) {
                 continue;
             }
             dirty.push(format!("{} {p}", raw.get(..2).unwrap_or_default().trim()));
@@ -4105,6 +4100,32 @@ pub async fn plan_pr_gate_remediation(
         attempt: i32::try_from(next_attempt).unwrap_or(i32::MAX),
         max_attempts: i32::try_from(max_attempts).unwrap_or(i32::MAX),
     }))
+}
+
+/// Returns whether a git status path belongs to Vesper's own per-turn
+/// workspace files and should not fail `clean_worktree`.
+fn is_vesper_worktree_artifact(path: &str) -> bool {
+    path.is_empty()
+        || path.starts_with(".vesper-run/")
+        || path == ".vesper-run"
+        || path.starts_with(".lazyagents/")
+        || path == ".lazyagents"
+        || is_vesper_generated_rule(path)
+}
+
+/// Returns whether `path` is one of Vesper's generated turn instruction files
+/// (`.agents/rules/vesper-01.md` .. `.agents/rules/vesper-06.md`).
+fn is_vesper_generated_rule(path: &str) -> bool {
+    let Some(name) = path.strip_prefix(".agents/rules/") else {
+        return false;
+    };
+    let Some(stem) = name
+        .strip_prefix("vesper-")
+        .and_then(|s| s.strip_suffix(".md"))
+    else {
+        return false;
+    };
+    !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]

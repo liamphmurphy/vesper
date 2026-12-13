@@ -16,6 +16,7 @@ use vesper_harness::agentdef::{HarnessKind, Mode, Resolved};
 use vesper_harness::instructions::{
     AGENTS_SECTION_PATH, chat_agents_md_in_space, instruction_files, persona_agents_md,
 };
+use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
     AttachmentDigest, PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
@@ -295,12 +296,13 @@ pub struct AssembleTurnParams {
 }
 
 /// Builds workspace instruction files (always including `.agents/rules/vesper-01.md`)
-/// for `backend` and `instructions_markdown`.
+/// and `.vesper-run/skills-exclude.txt` entries so `turn_wrapper` excludes them
+/// from git status.
 #[must_use]
 pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<RulesFileSpec> {
     let canonical = normalize_backend(backend);
-    let (mapped, _) = instruction_files(&canonical, instructions_markdown.as_bytes());
-    let mut out = Vec::with_capacity(mapped.len() + 1);
+    let (mapped, mut exclude) = instruction_files(&canonical, instructions_markdown.as_bytes());
+    let mut out = Vec::with_capacity(mapped.len() + 2);
     let mut has_primary_rule = false;
 
     for (path, bytes) in mapped {
@@ -323,6 +325,10 @@ pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<Rule
                 executable: false,
             },
         );
+        let primary_exclude = format!("/{PRIMARY_RULES_FILE_PATH}");
+        if !exclude.contains(&primary_exclude) {
+            exclude.push(primary_exclude);
+        }
     }
 
     // Ensure `.vesper-run/agents-section.md` is always present so `turn_wrapper` works.
@@ -330,6 +336,14 @@ pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<Rule
         out.push(RulesFileSpec {
             path: AGENTS_SECTION_PATH.to_owned(),
             content: instructions_markdown.to_owned(),
+            executable: false,
+        });
+    }
+
+    if !exclude.is_empty() {
+        out.push(RulesFileSpec {
+            path: SKILLS_EXCLUDE_FILE.to_owned(),
+            content: format!("{}\n", exclude.join("\n")),
             executable: false,
         });
     }

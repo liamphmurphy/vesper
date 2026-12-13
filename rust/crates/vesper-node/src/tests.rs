@@ -1179,11 +1179,18 @@ async fn git_checkout_shadow_index_checkpoint_push_and_cold_failover_hydration_w
             checkpoint_branch: Some("run-cp-1-branch".to_string()),
             writable: true,
         }],
-        rules_files: vec![RulesFileSpec {
-            path: "AGENTS.md".to_string(),
-            content: "# Workspace Rules\n".to_string(),
-            executable: false,
-        }],
+        rules_files: vec![
+            RulesFileSpec {
+                path: "AGENTS.md".to_string(),
+                content: "# Workspace Rules\n".to_string(),
+                executable: false,
+            },
+            RulesFileSpec {
+                path: ".agents/rules/vesper-01.md".to_string(),
+                content: "# Vesper Turn Rules\n".to_string(),
+                executable: false,
+            },
+        ],
         credentials: PreparedCredentialBundle {
             files: cred_files,
             git_author_name: Some("Custom Bot".to_string()),
@@ -1253,6 +1260,10 @@ async fn git_checkout_shadow_index_checkpoint_push_and_cold_failover_hydration_w
     assert!(
         !tree_listing.contains(".vesper-run"),
         ".vesper-run scratch must never leak into checkpoint tree: {tree_listing}"
+    );
+    assert!(
+        !tree_listing.contains(".agents/rules/vesper-01.md"),
+        "generated Vesper rule files must never leak into checkpoint tree: {tree_listing}"
     );
 
     // Verify turn transcript was uploaded to CAS blob store!

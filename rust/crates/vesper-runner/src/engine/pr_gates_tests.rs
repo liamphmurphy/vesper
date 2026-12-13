@@ -1868,3 +1868,61 @@ commands:
     assert_eq!(lint_status(with), STATUS_PASSED);
     e.finish().await;
 }
+
+#[test]
+fn vesper_worktree_artifact_ignores_generated_rules_only() {
+    assert!(is_vesper_worktree_artifact(".vesper-run"));
+    assert!(is_vesper_worktree_artifact(".vesper-run/agents-section.md"));
+    assert!(is_vesper_worktree_artifact(".lazyagents/foo"));
+    assert!(is_vesper_worktree_artifact(".agents/rules/vesper-01.md"));
+    assert!(is_vesper_worktree_artifact(".agents/rules/vesper-06.md"));
+
+    assert!(!is_vesper_worktree_artifact(".agents/rules/custom.md"));
+    assert!(!is_vesper_worktree_artifact(".agents/rules/vesper-.md"));
+    assert!(!is_vesper_worktree_artifact(
+        ".agents/rules/vesper-notes.md"
+    ));
+    assert!(!is_vesper_worktree_artifact(
+        ".agents/skills/review/SKILL.md"
+    ));
+    assert!(!is_vesper_worktree_artifact("stray.txt"));
+}
+
+#[tokio::test]
+async fn clean_worktree_ignores_vesper_generated_rule_files() {
+    let Some(e) = setup().await else { return };
+    let (c, ws, _base, _head) = gated_repo(&e).await;
+    let rules_dir = ws.join(".agents/rules");
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    for i in 1..=6 {
+        std::fs::write(rules_dir.join(format!("vesper-{i:02}.md")), "rule\n").unwrap();
+    }
+    let params = PrGateRunJobParams {
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "clean_worktree": true})),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+        .await;
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+
+    // Non-generated files in .agents/rules/ must still fail clean_worktree.
+    std::fs::write(rules_dir.join("custom.md"), "user rule\n").unwrap();
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+        .await;
+    assert_eq!(rep.status, STATUS_FAILED, "{rep:?}");
+    let clean = rep
+        .checks
+        .iter()
+        .find(|g| g.id == GATE_CLEAN_WORKTREE)
+        .unwrap();
+    assert!(
+        clean.detail.contains("?? .agents/rules/custom.md"),
+        "{clean:?}"
+    );
+    e.finish().await;
+}

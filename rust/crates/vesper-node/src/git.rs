@@ -219,7 +219,7 @@ async fn ensure_local_exclude_patterns(repo_dir: &Path, cred_env: &BTreeMap<Stri
     }
     let existing = fs::read_to_string(&exclude_path).await.unwrap_or_default();
     let mut updated = existing.clone();
-    for pattern in [".vesper-run/", ".lazyagents/"] {
+    for pattern in [".vesper-run/", ".lazyagents/", "/.agents/rules/vesper-*.md"] {
         let already_listed = updated.lines().any(|line| line.trim() == pattern);
         if !already_listed {
             if !updated.is_empty() && !updated.ends_with('\n') {
