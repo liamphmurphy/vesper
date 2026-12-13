@@ -88,7 +88,10 @@ fn sqlite_ro_authorizer(ctx: AuthContext<'_>) -> Authorization {
 
 /// Applies startup PRAGMAs, `SQLITE_LIMIT_ATTACHED = 0`, and installs the RW or
 /// RO authorizer on an already-opened [`Connection`].
-pub fn harden_connection(conn: &Connection, opts: &HardenedSqliteOptions) -> rusqlite::Result<()> {
+pub fn harden_connection(
+    conn: &mut Connection,
+    opts: &HardenedSqliteOptions,
+) -> rusqlite::Result<()> {
     let busy_ms = if opts.busy_timeout_ms == 0 {
         2000
     } else {
@@ -130,8 +133,8 @@ pub fn open_hardened_sqlite(
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db_path, flags)?;
-    harden_connection(&conn, opts)?;
+    let mut conn = Connection::open_with_flags(db_path, flags)?;
+    harden_connection(&mut conn, opts)?;
     Ok(conn)
 }
 
@@ -139,8 +142,8 @@ pub fn open_hardened_sqlite(
 pub fn open_hardened_sqlite_in_memory(
     opts: &HardenedSqliteOptions,
 ) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_in_memory()?;
-    harden_connection(&conn, opts)?;
+    let mut conn = Connection::open_in_memory()?;
+    harden_connection(&mut conn, opts)?;
     Ok(conn)
 }
 
@@ -295,5 +298,15 @@ mod tests {
             .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
             .unwrap();
         assert_eq!(after, 2);
+    }
+
+    #[test]
+    fn bundled_sqlite_includes_cve_2026_119375_fix() {
+        // RUSTSEC-2026-0459 / CVE-2026-119375 is fixed in SQLite >= 3.54.0.
+        assert!(
+            rusqlite::version_number() >= 3_054_000,
+            "bundled SQLite {} predates CVE-2026-119375 fix (3.54.0)",
+            rusqlite::version(),
+        );
     }
 }
