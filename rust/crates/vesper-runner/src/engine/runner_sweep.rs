@@ -348,7 +348,14 @@ impl Runner {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            if let Ok(candidates) = qr::list_budget_evictable_runs(&self.pool, &skip).await {
+            let on_disk: Vec<Uuid> = run_dirs
+                .iter()
+                .filter(|e| !e.active)
+                .filter_map(|e| Uuid::parse_str(&e.name).ok())
+                .collect();
+            if let Ok(candidates) =
+                qr::list_budget_evictable_runs(&self.pool, &skip, &on_disk).await
+            {
                 for cand in candidates {
                     if current_bytes <= budget || ctx.is_cancelled() {
                         break;

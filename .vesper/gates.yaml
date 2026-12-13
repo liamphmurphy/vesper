@@ -57,6 +57,10 @@ artifacts:
     timeout: 15m
 
 checks:
+  # The four `rust-*` checks below run `*-changed` targets scoped to the diff, so
+  # their results depend on the changed files and not only the tree hash. They
+  # are `hermetic: false` so they never hit the `pr_gate_results` cache. CI runs
+  # the full workspace sweeps (`make lint-rust test-rust ...`).
   - id: swift-entrypoint-lint
     name: Swift entrypoint lint
     gate: lint
@@ -89,7 +93,8 @@ checks:
   - id: rust-lint
     name: Rust fmt & clippy
     gate: lint
-    run: make lint-rust
+    run: make lint-rust-changed
+    hermetic: false
     needs: [linux, toolchain]
     pool: linux-rust
     skip_if_only: [docs-only, swift-only]
@@ -99,7 +104,8 @@ checks:
   - id: rust-bins-build
     name: Rust binaries build
     gate: build
-    run: make build-rust-bins
+    run: make build-rust-bins-changed
+    hermetic: false
     needs: [linux, toolchain]
     pool: linux-rust
     skip_if_only: [docs-only, swift-only]
@@ -129,7 +135,8 @@ checks:
   - id: rust-tests
     name: Rust tests
     gate: tests
-    run: make test-rust
+    run: make test-rust-changed
+    hermetic: false
     needs: [linux, toolchain, test-db]
     pool: linux-rust
     skip_if_only: [docs-only, swift-only]
@@ -139,7 +146,8 @@ checks:
   - id: rust-sql-check
     name: Rust SQL schema check
     gate: tests
-    run: make check-rust-sql
+    run: make check-rust-sql-changed
+    hermetic: false
     needs: [linux, toolchain, test-db]
     pool: linux-rust
     skip_if_only: [docs-only, swift-only]

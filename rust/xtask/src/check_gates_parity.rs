@@ -274,6 +274,7 @@ pub fn run(repo_root: &Path) -> Result<bool> {
                 }
                 let ci_covered = ci_text.contains(target)
                     || (target == "test-mac-changed" && ci_text.contains("test-mac"))
+                    || ci_equivalent(target).is_some_and(|full| ci_text.contains(full))
                     || (target == "check-rust-sql" && !ci_jobs.contains("macos-e2e"));
                 if !ci_covered {
                     errors.push(format!(
@@ -349,6 +350,17 @@ pub fn run(repo_root: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// Diff-scoped local Makefile targets and the full-workspace target CI runs instead.
+fn ci_equivalent(target: &str) -> Option<&'static str> {
+    match target {
+        "test-rust-changed" => Some("test-rust"),
+        "lint-rust-changed" => Some("lint-rust"),
+        "build-rust-bins-changed" => Some("build-rust-bins"),
+        "check-rust-sql-changed" => Some("check-rust-sql"),
+        _ => None,
+    }
+}
+
 fn value_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -362,11 +374,29 @@ fn collect_rust_embedded_files(
     repo_root: &Path,
     errors: &mut Vec<String>,
 ) -> Result<BTreeSet<String>> {
+    let mut embedded: BTreeSet<String> = collect_rust_embedders(repo_root, errors)?
+        .into_keys()
+        .collect();
+    let md_fixtures = repo_root.join("protocol/markdown");
+    if md_fixtures.is_dir() {
+        for fx in walk_files(&md_fixtures, &[])? {
+            embedded.insert(rel_posix(repo_root, &fx));
+        }
+    }
+    Ok(embedded)
+}
+
+/// Maps each `include_str!`/`include_bytes!` target (repo-relative) to the set of
+/// `.rs` files (repo-relative) that embed it.
+pub(crate) fn collect_rust_embedders(
+    repo_root: &Path,
+    errors: &mut Vec<String>,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let include_re = Regex::new(r#"(?s)include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\)"#)?;
     let canon_root = repo_root
         .canonicalize()
         .unwrap_or_else(|_| repo_root.to_path_buf());
-    let mut embedded = BTreeSet::new();
+    let mut embedded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     let rust_dir = repo_root.join("rust");
     if rust_dir.is_dir() {
@@ -394,7 +424,10 @@ fn collect_rust_embedded_files(
                 };
                 match resolved.strip_prefix(&canon_root) {
                     Ok(rel) => {
-                        embedded.insert(rel.to_string_lossy().replace('\\', "/"));
+                        embedded
+                            .entry(rel.to_string_lossy().replace('\\', "/"))
+                            .or_default()
+                            .insert(rel_posix(repo_root, &rs_file));
                     }
                     Err(_) => {
                         errors.push(format!(
@@ -405,13 +438,6 @@ fn collect_rust_embedded_files(
                     }
                 }
             }
-        }
-    }
-
-    let md_fixtures = repo_root.join("protocol/markdown");
-    if md_fixtures.is_dir() {
-        for fx in walk_files(&md_fixtures, &[])? {
-            embedded.insert(rel_posix(repo_root, &fx));
         }
     }
 
@@ -468,6 +494,21 @@ fn parse_makefile_targets(makefile_path: &Path) -> Result<BTreeSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ci_equivalent_maps_scoped_targets() {
+        assert_eq!(ci_equivalent("test-rust-changed"), Some("test-rust"));
+        assert_eq!(ci_equivalent("lint-rust-changed"), Some("lint-rust"));
+        assert_eq!(
+            ci_equivalent("build-rust-bins-changed"),
+            Some("build-rust-bins")
+        );
+        assert_eq!(
+            ci_equivalent("check-rust-sql-changed"),
+            Some("check-rust-sql")
+        );
+        assert_eq!(ci_equivalent("test-rust"), None);
+    }
 
     #[test]
     fn current_repo_gates_parity_passes() {

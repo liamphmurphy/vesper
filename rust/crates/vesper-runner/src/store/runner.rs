@@ -296,7 +296,9 @@ pub async fn ended_runs_with_workspace<'e>(
 
 /// Like [`ended_runs_with_workspace`], plus optional bounded retention for
 /// failed/cancelled non-chat runs (`failed_before`) and a retry cap for stuck
-/// checkpoints (`checkpoint_abandon_before`).
+/// checkpoints (`checkpoint_abandon_before`). It doesn't require
+/// `runs.workspace_volume` (Node Link microVM runs never set it): the sweeper
+/// asks the backend whether each run still has a workspace.
 pub async fn ended_runs_with_workspace_policy<'e>(
     db: impl PgExecutor<'e>,
     skip: &[Uuid],
@@ -313,8 +315,7 @@ pub async fn ended_runs_with_workspace_policy<'e>(
           AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity')),
       'infinity') <= $3::timestamptz) AS checkpoint_abandoned
 FROM runs r
-WHERE r.workspace_volume IS NOT NULL
-  AND (
+WHERE (
     r.state = 'completed'
     OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled'))
     OR ($2::timestamptz IS NOT NULL
@@ -338,7 +339,7 @@ WHERE r.workspace_volume IS NOT NULL
             AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity')),
         'infinity') <= $3::timestamptz))
 ORDER BY r.checkpoint_error IS NOT NULL -- a stuck checkpoint must not starve the rest
-LIMIT 20
+LIMIT 100
 "#,
     )
     .bind(skip)
@@ -368,17 +369,20 @@ WHERE r.id = ANY($1::uuid[])"#,
     .await
 }
 
-/// Lists workspaces eligible for physical disk-budget eviction: oldest idle
+/// Lists workspaces eligible for physical disk-budget eviction among
+/// `on_disk` (the run directories found under `StateDir/runs/`): oldest idle
 /// chat segments first, followed by oldest failed/cancelled non-chat runs.
-/// Runs with an active turn are never returned.
+/// Runs with an active turn are never returned. It doesn't require
+/// `runs.workspace_volume`: Node Link microVM runs never set it.
 pub async fn list_budget_evictable_runs<'e>(
     db: impl PgExecutor<'e>,
     skip: &[Uuid],
+    on_disk: &[Uuid],
 ) -> sqlx::Result<Vec<BudgetEvictableRun>> {
     sqlx::query_as(
         r#"SELECT r.id, r.workspace_id, r.purpose, r.state
 FROM runs r
-WHERE r.workspace_volume IS NOT NULL
+WHERE r.id = ANY($2::uuid[])
   AND r.id <> ALL($1::uuid[])
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
   AND (
@@ -388,9 +392,10 @@ WHERE r.workspace_volume IS NOT NULL
 ORDER BY
   CASE WHEN r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting' THEN 0 ELSE 1 END,
   coalesce(r.ended_at, r.updated_at, r.created_at) ASC
-LIMIT 100"#,
+LIMIT 500"#,
     )
     .bind(skip)
+    .bind(on_disk)
     .fetch_all(db)
     .await
 }

@@ -1022,6 +1022,11 @@ async fn start_wires_cargo_pull_through_and_scoped_sccache_env() {
         scoped.env.get("SCCACHE_IDLE_TIMEOUT").map(String::as_str),
         Some("0")
     );
+    assert_eq!(
+        scoped.env.get("CARGO_INCREMENTAL").map(String::as_str),
+        Some("0"),
+        "turn cargo must match PR gates' CARGO_INCREMENTAL=0 so sccache and fingerprints are shared"
+    );
     assert!(
         !scoped.env.contains_key(HOST_REPO_KEY_ENV),
         "host-only repo key leaked into guest env"

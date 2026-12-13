@@ -1549,6 +1549,12 @@ impl MicroVm {
                     .or_insert_with(|| format!("http://{INTERNAL_CACHE_HOST}/build/rust/"));
                 env.entry("SCCACHE_IDLE_TIMEOUT".to_string())
                     .or_insert_with(|| "0".to_string());
+                // sccache can't cache incremental rustc builds, and PR gates
+                // run cargo with CARGO_INCREMENTAL=0: matching it keeps
+                // rust/target fingerprints valid between in-turn cargo runs
+                // and run_pr_gates instead of rebuilding everything.
+                env.entry("CARGO_INCREMENTAL".to_string())
+                    .or_insert_with(|| "0".to_string());
             } else if self.cache_handler().is_none() || explicit_repo_key.is_some() {
                 eg.set_build_cache_scope(None);
             }
