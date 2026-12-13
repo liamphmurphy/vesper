@@ -1,7 +1,7 @@
 //! The runner's collaborators that `vesper-runner` leaves as `Option<Arc<dyn
 //! Trait>>` stand-ins, backed by the ported domain crates. Every place that
-//! builds a [`Runner`] (`vesper runner`, `vesper app`'s fake and microVM
-//! backends) calls [`wire_runner_collaborators`] so they cannot drift.
+//! builds a [`Runner`] (`vesper app`'s host-local fake, bwrap and microVM
+//! runners) calls [`wire_runner_collaborators`] so they cannot drift.
 
 #[allow(unused_imports)]
 pub use crate::app_wiring::*;

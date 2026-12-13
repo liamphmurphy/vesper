@@ -75,6 +75,7 @@ async fn chat_state(e: &Env, id: Uuid) -> String {
 async fn drive_chats_idle(e: &Env, ids: &[Uuid]) {
     for _ in 0..20 {
         e.runner.tick(&e.ctx).await;
+        e.runner.claim_and_run_for_tests(&e.ctx).await;
         e.runner.wait().await;
         let mut all_idle = true;
         for &id in ids {

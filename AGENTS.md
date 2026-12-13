@@ -21,10 +21,10 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
   ],
   "processes": [
     { "name": "api", "dir": ".", "port": 8000,
-      "command": "(until curl -sf http://localhost:8000/api/v1/health >/dev/null; do sleep 1; done; exec /workspace/.vesper-run/pgbin/vesper runner) & exec /workspace/.vesper-run/pgbin/vesper serve",
+      "command": "exec /workspace/.vesper-run/pgbin/vesper serve",
       "env": { "DATABASE_URL": "postgres://vesper:vesper@postgres:5432/vesper?sslmode=disable",
                "BLOB_DIR": "/tmp/blobs", "API_ADDR": "0.0.0.0:8000", "VESPER_NO_SIGNIN": "1",
-               "RUNNER_BACKEND": "fake", "RUNNER_MCP_URL": "http://localhost:8000/mcp", "RUNNER_DATA_DIR": "/tmp/runs",
+               "RUNNER_BACKEND": "fake", "RUNNER_MCP_URL": "http://127.0.0.1:8000/mcp", "RUNNER_DATA_DIR": "/tmp/runs",
                "RUNNER_CLAUDE_BIN": "/workspace/.vesper-run/pgbin/claude", "RUNNER_CODEX_BIN": "/workspace/.vesper-run/pgbin/codex",
                "RUNNER_ANTIGRAVITY_BIN": "/workspace/.vesper-run/pgbin/agy",
                "FAKE_HARNESS_MODE": "chat-read" } }
@@ -46,9 +46,11 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
   it anywhere but a disposable local instance.
 - Leave `SECRETS_KEY` unset: secrets are then off, which a throwaway instance
   doesn't need.
-- The inner Vesper has a runner (`vesper runner`, fake backend), started in
-  the api container once the API is healthy: a process needs a port, and the
-  runner listens on none. Its `claude`, `codex` and `agy` are the repository's
+- The inner Vesper runs turns itself: with `RUNNER_BACKEND=fake`, `vesper serve`
+  enrolls an in-process loopback Node Link runner for the seeded workspace (the
+  same one `vesper app` uses), so there is no separate runner process. There is
+  no database-backed `vesper runner` any more: it refuses `DATABASE_URL`. Its
+  `claude`, `codex` and `agy` are the repository's
   `fake-harness` (it speaks agy only when its name is `agy`), so chats get canned replies through the real MCP path and
   no credentials enter the playground. Change `FAKE_HARNESS_MODE` for other
   scripts (see `rust/bins/fake-harness/src/main.rs`).
@@ -67,8 +69,9 @@ stale microVM images, builds `Vesper.app`, and installs it to `/Applications/Ves
 resources live in the git-ignored `macos/staged/` (`scripts/stage-mac-resources.sh`).
 Never run `make mac-app` or touch `/Applications/Vesper.app` or the real data
 dir from an agent run. CI and the playground run it headless instead:
-`vesper serve` (the API, against `DATABASE_URL`) and `vesper runner` with
-`RUNNER_BACKEND=fake`, blobs in `BLOB_DIR`. There is no Docker or S3 way to run
+`vesper serve` (the API, against `DATABASE_URL`) with `RUNNER_BACKEND=fake`,
+which runs turns on its in-process loopback Node Link runner, blobs in
+`BLOB_DIR`. There is no Docker or S3 way to run
 it. The dev database for `make dev` is `make dev-infra` (a local Postgres 17
 from the app's bundle).
 

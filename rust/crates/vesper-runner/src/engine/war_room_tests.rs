@@ -246,7 +246,7 @@ async fn runner_war_room_executes_real_model_and_never_falls_back() {
         .await
         .expect("enqueue deliberation");
 
-    e.runner.tick(&e.ctx).await;
+    e.runner.tick_war_rooms(&e.ctx).await;
     e.runner.wait().await;
 
     let detail = get_war_room_session(&e.pool, e.ws, e.me, sess.id)
@@ -322,7 +322,7 @@ async fn runner_war_room_fails_visibly_when_no_harness_configured() {
         .await
         .expect("enqueue deliberation");
 
-    e.runner.tick(&e.ctx).await;
+    e.runner.tick_war_rooms(&e.ctx).await;
     e.runner.wait().await;
 
     let detail = get_war_room_session(&e.pool, e.ws, e.me, sess.id)

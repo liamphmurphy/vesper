@@ -182,16 +182,13 @@ fi
 [[ ! -f "${MOCK_LOG}" ]] || fail "VESPER_BIN must not execute when DATABASE_URL is rejected"
 pass "entrypoint rejects leaked DATABASE_URL"
 
-# (a3) Explicit VESPER_ALLOW_LEGACY_DB_RUNNER=1 override permits legacy mode
-VESPER_BIN="${MOCK_BIN}" \
-RUNNER_DATA_DIR="${TMP_ROOT}/run-a3" \
-VESPER_ALLOW_LEGACY_DB_RUNNER=1 \
-SECRETS_KEY="legacy-key" \
-DATABASE_URL="postgres://vesper:vesper@db:5432/vesper" \
-  "${ENTRYPOINT_SH}"
-grep -Fxq "runner" "${MOCK_LOG}" || fail "expected legacy override to exec 'vesper runner'"
-rm -f "${MOCK_LOG}" "${MOCK_ENV_LOG}"
-pass "entrypoint honors explicit VESPER_ALLOW_LEGACY_DB_RUNNER=1 override"
+# (a3) The retired legacy override no longer bypasses the Zero-DB guard
+if err_out="$(VESPER_BIN="${MOCK_BIN}" RUNNER_DATA_DIR="${TMP_ROOT}/run-a3" VESPER_ALLOW_LEGACY_DB_RUNNER=1 DATABASE_URL="postgres://vesper:vesper@db:5432/vesper" "${ENTRYPOINT_SH}" 2>&1)"; then
+  fail "entrypoint must reject DATABASE_URL even with the retired VESPER_ALLOW_LEGACY_DB_RUNNER=1"
+fi
+[[ "${err_out}" == *"DATABASE_URL"* ]] || fail "expected DATABASE_URL error message, got: ${err_out}"
+[[ ! -f "${MOCK_LOG}" ]] || fail "VESPER_BIN must not execute when DATABASE_URL is rejected"
+pass "entrypoint ignores the retired VESPER_ALLOW_LEGACY_DB_RUNNER override"
 
 # Prepare synthetic kernel & rootfs fixtures for file:// bootstrap tests
 SRC_DIR="${TMP_ROOT}/fixtures"

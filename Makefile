@@ -42,9 +42,9 @@ api: ## Run the Rust server API
 	export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)}; \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- serve
 
-runner: ## Run a runner on the host (RUNNER_BACKEND=microvm needs the app's kernel and rootfs; =fake needs RUNNER_CLAUDE_BIN/RUNNER_CODEX_BIN)
-	RUNNER_MCP_URL=$${RUNNER_MCP_URL:-http://localhost:$(API_PORT)/mcp} \
-	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- runner
+runner: ## Run a zero-DB runner node on the host (enroll first: RUNNER_ENROLL_TOKEN + RUNNER_SERVER_URL; never DATABASE_URL)
+	env -u DATABASE_URL -u SECRETS_KEY RUNNER_SERVER_URL=$${RUNNER_SERVER_URL:-http://localhost:$(API_PORT)} \
+	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- runner connect
 
 test: test-rust ## Run Rust workspace tests
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plane 2 entrypoint for vesper-runner:
-#   1. Enforces Zero-DB / Zero-Secret isolation unless VESPER_ALLOW_LEGACY_DB_RUNNER=1.
+#   1. Enforces Zero-DB / Zero-Secret isolation (refuses DATABASE_URL / SECRETS_KEY).
 #   2. Optionally bootstraps microVM kernel/rootfs artifacts with strict SHA-256 verification.
 #   3. Optionally enrolls the runner node against RUNNER_SERVER_URL when node.key is absent.
 #   4. Replaces PID 1 with `vesper runner "$@"`.
@@ -9,15 +9,13 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # 1. Zero-DB / Zero-Secret enforcement
 # ---------------------------------------------------------------------------
-if [[ "${VESPER_ALLOW_LEGACY_DB_RUNNER:-0}" != "1" ]]; then
-  if [[ -n "${SECRETS_KEY:-}" ]]; then
-    echo "ERROR: vesper-runner refuses to start with SECRETS_KEY in the environment (Zero-Secret execution plane invariant). Unset SECRETS_KEY or set VESPER_ALLOW_LEGACY_DB_RUNNER=1 for legacy single-plane mode." >&2
-    exit 1
-  fi
-  if [[ -n "${DATABASE_URL:-}" ]]; then
-    echo "ERROR: vesper-runner refuses to start with DATABASE_URL in the environment (Zero-DB execution plane invariant). Unset DATABASE_URL or set VESPER_ALLOW_LEGACY_DB_RUNNER=1 for legacy single-plane mode." >&2
-    exit 1
-  fi
+if [[ -n "${SECRETS_KEY:-}" ]]; then
+  echo "ERROR: vesper-runner refuses to start with SECRETS_KEY in the environment (Zero-Secret execution plane invariant). Unset SECRETS_KEY." >&2
+  exit 1
+fi
+if [[ -n "${DATABASE_URL:-}" ]]; then
+  echo "ERROR: vesper-runner refuses to start with DATABASE_URL in the environment (Zero-DB execution plane invariant). Unset DATABASE_URL." >&2
+  exit 1
 fi
 
 VESPER_BIN="${VESPER_BIN:-/usr/local/bin/vesper}"

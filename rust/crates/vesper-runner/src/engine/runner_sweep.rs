@@ -45,8 +45,9 @@ impl Runner {
     /// minute even if a notification was missed.
     pub async fn sweep_fast(&self, ctx: &Ctx) {
         Box::pin(self.sweep_workspaces(ctx)).await;
-        // Go's deferred passes, last deferred first.
-        Box::pin(self.process_skill_mining(ctx)).await;
+        // Go's deferred passes, last deferred first. Skill mining is not
+        // run here: `AppWorkers` claims those jobs and dispatches them to
+        // Node Link runners.
         Box::pin(self.process_mail_triage(ctx, Utc::now())).await;
         if self.workflows.is_some() || self.scheduled.is_some() {
             Box::pin(self.advance_workflows(ctx)).await;

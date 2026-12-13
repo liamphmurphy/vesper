@@ -159,7 +159,7 @@ ReadWritePaths=/var/lib/vesper-runner
 WantedBy=multi-user.target
 ```
 
-> **Note:** On a single-box deployment where Plane 1 and Plane 2 share the same host, you can either run the zero-DB `vesper-runner.service` above (recommended for strict privilege separation) or run co-located `vesper runner` pointing at the local `DATABASE_URL` and `BLOB_DIR`.
+> **Note:** On a single-box deployment where Plane 1 and Plane 2 share the same host, you can either run the zero-DB `vesper-runner.service` above (recommended for strict privilege separation) or set `RUNNER_BACKEND=bwrap` on `vesper serve` itself, which then runs turns on an in-process loopback Node Link runner bound to the local workspace. `vesper runner` always refuses `DATABASE_URL` and `SECRETS_KEY`; there is no database-backed runner mode.
 
 ---
 

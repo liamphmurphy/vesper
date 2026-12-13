@@ -1,5 +1,6 @@
 //! CLI entrypoints for zero-DB `vesper runner` (`enroll`, `drain`, and outbound Node Link `connect`)
-//! plus the in-process loopback `NodeLinkClient` helper (`spawn_loopback_node_link`).
+//! plus the in-process loopback `NodeLinkClient` helpers (`provision_local_loopback_node`,
+//! `spawn_local_loopback_node`) shared by `vesper app` and `vesper serve`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -115,34 +116,23 @@ fn non_empty_env(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn legacy_db_runner_allowed() -> bool {
-    std::env::var("VESPER_ALLOW_LEGACY_DB_RUNNER")
-        .ok()
-        .is_some_and(|v| v.trim() == "1")
-}
-
-/// Enforces the Plane 2 Zero-DB / Zero-Secret runtime invariant unless
-/// `VESPER_ALLOW_LEGACY_DB_RUNNER=1` is explicitly set.
+/// Enforces the execution plane's Zero-DB / Zero-Secret runtime invariant:
+/// `vesper runner` never sees the control plane's database or secrets key.
 pub fn enforce_zero_db_env_with<F>(mut lookup: F) -> anyhow::Result<()>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let allow_legacy = lookup("VESPER_ALLOW_LEGACY_DB_RUNNER").is_some_and(|v| v.trim() == "1");
-    if allow_legacy {
-        return Ok(());
-    }
     if lookup("SECRETS_KEY").is_some_and(|v| !v.trim().is_empty()) {
         bail!(
-            "zero-DB vesper runner refuses to start with SECRETS_KEY in the environment \
-             (Zero-Secret execution plane invariant); unset SECRETS_KEY or set \
-             VESPER_ALLOW_LEGACY_DB_RUNNER=1 for legacy single-plane mode"
+            "vesper runner refuses to start with SECRETS_KEY in the environment \
+             (Zero-Secret execution plane invariant); unset SECRETS_KEY"
         );
     }
     if lookup("DATABASE_URL").is_some_and(|v| !v.trim().is_empty()) {
         bail!(
-            "zero-DB vesper runner refuses to start with DATABASE_URL in the environment \
-             (Zero-DB execution plane invariant); unset DATABASE_URL or set \
-             VESPER_ALLOW_LEGACY_DB_RUNNER=1 for legacy single-plane mode"
+            "vesper runner refuses to start with DATABASE_URL in the environment \
+             (Zero-DB execution plane invariant); unset DATABASE_URL. To run turns on \
+             the same box as the API, set RUNNER_BACKEND on `vesper serve` instead"
         );
     }
     Ok(())
@@ -150,24 +140,6 @@ where
 
 fn enforce_zero_db_env() -> anyhow::Result<()> {
     enforce_zero_db_env_with(|k| std::env::var(k).ok())
-}
-
-pub fn should_use_zero_db_runner(args: &RunnerCliArgs) -> bool {
-    if args.action.is_some() {
-        return true;
-    }
-    let has_db = non_empty_env("DATABASE_URL").is_some();
-    let has_server = non_empty_env("RUNNER_SERVER_URL").is_some();
-    let has_node_token = non_empty_env("RUNNER_NODE_TOKEN").is_some();
-    let data_dir = non_empty_env("RUNNER_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_RUNNER_DATA_DIR));
-    let has_node_key = data_dir.join(NODE_KEY_FILENAME).is_file();
-
-    if has_server || has_node_token || has_node_key {
-        return !(legacy_db_runner_allowed() && has_db && !has_server && !has_node_token);
-    }
-    !has_db
 }
 
 fn shutdown_to_token(shutdown: Shutdown) -> CancellationToken {
@@ -445,7 +417,7 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
 }
 
 /// Handle to an in-process loopback [`NodeLinkClient`] spawned via
-/// [`spawn_loopback_node_link`].
+/// [`spawn_local_loopback_node`] or [`spawn_loopback_node_link_with_executor`].
 #[allow(dead_code)]
 pub struct LoopbackNodeLinkHandle {
     node_id: String,
@@ -495,8 +467,9 @@ impl LoopbackNodeLinkHandle {
 pub const LOOPBACK_APP_NODE_ID: &str = "local-app-runner";
 pub const LOOPBACK_APP_NODE_NAME: &str = "This Mac (Loopback)";
 
-/// Computes the canonical `(backends, capabilities)` advertised by `vesper app`'s
-/// internal loopback `NodeLinkClient` for `backend_norm` (`"fake"`, `"bwrap"`, or microVM).
+/// Computes the canonical `(backends, capabilities)` advertised by the internal
+/// loopback `NodeLinkClient` (`vesper app`, or `vesper serve` with `RUNNER_BACKEND`)
+/// for `backend_norm` (`"fake"`, `"bwrap"`, or microVM).
 #[must_use]
 pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String>) {
     let mut backends = vesper_node::default_node_backends();
@@ -550,32 +523,6 @@ fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
 }
 
 /// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
-/// using the built-in [`ProcessTurnExecutor`] + [`NodeCasBlobClient`], suitable for
-/// `vesper app` desktop mode or E2E integration tests.
-pub async fn spawn_loopback_node_link(
-    server_url: &str,
-    node_token: &str,
-    node_id: &str,
-    data_dir: PathBuf,
-    slot_limit: u32,
-) -> anyhow::Result<LoopbackNodeLinkHandle> {
-    let base_url = validate_loopback_server_url(server_url)?;
-    tokio::fs::create_dir_all(&data_dir)
-        .await
-        .with_context(|| format!("create loopback runner data_dir {}", data_dir.display()))?;
-    let blob_client = Arc::new(
-        NodeCasBlobClient::new(NodeCasBlobConfig::new(&data_dir, &base_url, node_token))
-            .context("create loopback NodeCasBlobClient")?,
-    );
-    let executor: Arc<dyn TurnExecutor> = Arc::new(ProcessTurnExecutor::new(
-        ProcessTurnExecutorConfig::from_env(&data_dir),
-        Some(blob_client),
-    ));
-    spawn_loopback_node_link_with_executor(&base_url, node_token, node_id, slot_limit, executor)
-        .await
-}
-
-/// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
 /// with a caller-supplied [`TurnExecutor`].
 pub async fn spawn_loopback_node_link_with_executor(
     server_url: &str,
@@ -612,6 +559,89 @@ pub async fn spawn_loopback_node_link_with_executor(
         drained_rx,
         join_handle,
     })
+}
+
+/// Provisions (or rotates on restart) the internal loopback `runner_nodes` credential
+/// (`node_id = "local-app-runner"`) for the seeded local user's workspace and returns
+/// its `vrn_…` node token, so `vesper app` and `vesper serve` (with `RUNNER_BACKEND`)
+/// run turns over the real Node Link on `127.0.0.1`.
+pub async fn provision_local_loopback_node(
+    pool: &sqlx::PgPool,
+    backend_norm: &str,
+    slot_limit: u32,
+    version: &str,
+) -> anyhow::Result<String> {
+    let local_user = vesper_db::identity::get_local_user(pool)
+        .await
+        .context("load seeded local user for loopback node")?
+        .ok_or_else(|| anyhow!("seeded local user missing for loopback node"))?;
+    let mut minted = vesper_db::runner_nodes::mint_enrollment_token(
+        pool,
+        &vesper_db::runner_nodes::MintEnrollmentTokenParams {
+            workspace_id: local_user.workspace_id,
+            created_by_user_id: Some(local_user.id),
+            label: "vesper-app-loopback".to_string(),
+            ttl: Some(Duration::from_secs(300)),
+        },
+    )
+    .await
+    .context("mint loopback runner enrollment token")?;
+
+    let (backends, capabilities) = loopback_app_node_profile(backend_norm);
+    let redeem_res = vesper_db::runner_nodes::redeem_enrollment_token(
+        pool,
+        &minted.plaintext_token,
+        &vesper_db::runner_nodes::RedeemEnrollmentParams {
+            node_id: LOOPBACK_APP_NODE_ID.to_string(),
+            name: LOOPBACK_APP_NODE_NAME.to_string(),
+            hostname: detect_hostname(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            backends,
+            capabilities,
+            slot_limit: i32::try_from(slot_limit.max(1)).unwrap_or(4),
+            power_state: vesper_node::detect_host_power_state().as_str().to_string(),
+            ac_only: false,
+            tailscale_addrs: Vec::new(),
+            disk_stats: serde_json::json!({}),
+            version: version.to_string(),
+        },
+    )
+    .await;
+    vesper_node::zeroize_string(&mut minted.plaintext_token);
+    let redeemed = redeem_res.context("redeem loopback runner node credential")?;
+    Ok(redeemed.node_token)
+}
+
+/// Spawns the in-process loopback node (`LOOPBACK_APP_NODE_ID`) running turns with
+/// the built-in [`ProcessTurnExecutor`] in `sandbox_mode` (host process or Linux bwrap),
+/// with workspaces and the CAS blob cache under `data_dir`.
+pub async fn spawn_local_loopback_node(
+    server_url: &str,
+    node_token: &str,
+    data_dir: PathBuf,
+    slot_limit: u32,
+    sandbox_mode: vesper_node::NodeSandboxMode,
+) -> anyhow::Result<LoopbackNodeLinkHandle> {
+    let base_url = validate_loopback_server_url(server_url)?;
+    tokio::fs::create_dir_all(&data_dir)
+        .await
+        .with_context(|| format!("create loopback runner data_dir {}", data_dir.display()))?;
+    let blob_client = Arc::new(
+        NodeCasBlobClient::new(NodeCasBlobConfig::new(&data_dir, &base_url, node_token))
+            .context("create loopback NodeCasBlobClient")?,
+    );
+    let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(sandbox_mode);
+    let executor: Arc<dyn TurnExecutor> =
+        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    spawn_loopback_node_link_with_executor(
+        &base_url,
+        node_token,
+        LOOPBACK_APP_NODE_ID,
+        slot_limit,
+        executor,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -711,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_db_env_guard_refuses_database_url_and_secrets_key_unless_legacy_override() {
+    fn zero_db_env_guard_refuses_database_url_and_secrets_key() {
         let clean: HashMap<&str, &str> = HashMap::new();
         enforce_zero_db_env_with(|k| clean.get(k).map(|v| (*v).to_string()))
             .expect("clean env allowed");
@@ -728,21 +758,21 @@ mod tests {
             .expect_err("SECRETS_KEY must be rejected");
         assert!(err_sec.to_string().contains("SECRETS_KEY"));
 
+        // The retired legacy escape hatch no longer has any effect.
         with_db.insert("VESPER_ALLOW_LEGACY_DB_RUNNER", "1");
-        with_db.insert("SECRETS_KEY", "base64-secret");
         enforce_zero_db_env_with(|k| with_db.get(k).map(|v| (*v).to_string()))
-            .expect("legacy override permits DATABASE_URL and SECRETS_KEY");
+            .expect_err("DATABASE_URL is refused even with the old override set");
     }
 
     #[tokio::test]
     async fn spawn_loopback_node_link_rejects_non_loopback_urls() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let res = spawn_loopback_node_link(
+        let res = spawn_local_loopback_node(
             "https://vesper.production.example.com",
             "vrn_test_token_123",
-            "loopback-1",
             tmp.path().to_path_buf(),
             2,
+            vesper_node::NodeSandboxMode::Process,
         )
         .await;
         let Err(err) = res else {
@@ -777,10 +807,6 @@ mod tests {
         use vesper_core::auth::hash_password;
         use vesper_core::blob;
         use vesper_core::config::BlobConfig;
-        use vesper_db::runner_nodes::{
-            MintEnrollmentTokenParams, RedeemEnrollmentParams, mint_enrollment_token,
-            redeem_enrollment_token,
-        };
         use vesper_db::testdb;
         use vesper_http::{AppState, router};
         use vesper_realtime::hub::Hub;
@@ -797,10 +823,6 @@ mod tests {
         )
         .await
         .expect("seed db");
-        let me = vesper_db::identity::get_local_user(&db.pool)
-            .await
-            .expect("get user")
-            .expect("local user");
 
         let dir = tempfile::tempdir().expect("tempdir");
         let blobs = Arc::new(blob::Store::new(&BlobConfig {
@@ -827,46 +849,24 @@ mod tests {
             let _ = axum::serve(listener, router(state)).await;
         });
 
-        let minted = mint_enrollment_token(
-            &db.pool,
-            &MintEnrollmentTokenParams {
-                workspace_id: me.workspace_id,
-                created_by_user_id: Some(me.id),
-                label: "loopback-test".into(),
-                ttl: Some(Duration::from_secs(300)),
-            },
-        )
-        .await
-        .expect("mint token");
-        let (backends, capabilities) = loopback_app_node_profile("fake");
-        let redeemed = redeem_enrollment_token(
-            &db.pool,
-            &minted.plaintext_token,
-            &RedeemEnrollmentParams {
-                node_id: LOOPBACK_APP_NODE_ID.into(),
-                name: LOOPBACK_APP_NODE_NAME.into(),
-                hostname: "localhost".into(),
-                os: std::env::consts::OS.into(),
-                arch: std::env::consts::ARCH.into(),
-                backends,
-                capabilities,
-                slot_limit: 2,
-                power_state: "ac".into(),
-                ac_only: false,
-                tailscale_addrs: Vec::new(),
-                disk_stats: serde_json::json!({}),
-                version: "0.2.0-test".into(),
-            },
-        )
-        .await
-        .expect("redeem token");
+        let node_token = provision_local_loopback_node(&db.pool, "fake", 2, "0.2.0-test")
+            .await
+            .expect("provision loopback node");
+        // Provisioning again (a restart) rotates the credential instead of failing.
+        let node_token_2 = provision_local_loopback_node(&db.pool, "fake", 2, "0.2.0-test")
+            .await
+            .expect("re-provision loopback node");
+        assert_ne!(
+            node_token, node_token_2,
+            "restart rotates the loopback token"
+        );
 
-        let handle = spawn_loopback_node_link(
+        let handle = spawn_local_loopback_node(
             &base_url,
-            &redeemed.node_token,
-            LOOPBACK_APP_NODE_ID,
+            &node_token_2,
             dir.path().join("loopback-node"),
             2,
+            vesper_node::NodeSandboxMode::Process,
         )
         .await
         .expect("spawn loopback link");

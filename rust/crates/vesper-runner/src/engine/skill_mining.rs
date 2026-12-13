@@ -4,10 +4,10 @@
 //! stages proposals in `skill_proposals`. Port of
 //! `server/internal/runner/skill_mining.go`.
 //!
-//! Partial-port note: `Runner::slot`/`Runner::release` are private to
-//! `runner_lifecycle.rs` and `process_skill_mining` takes `&self` (matching
-//! `runner_lifecycle.rs:1006` and `runner_sweep.rs:44`), so a claimed job runs
-//! inline when capacity is available (`self.active() < self.capacity()`).
+//! `process_skill_mining` takes `&self`, so a claimed job runs inline when
+//! capacity is available (`self.active() < self.capacity()`). Production skill
+//! mining is claimed by `AppWorkers` and executed on Node Link runners; the
+//! runner-side path here is no longer called by the runner's loops.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -54,7 +54,9 @@ const CLOUD_EXTRACT_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 impl Runner {
     /// Claims and runs at most one ready friction-based skill mining job if a
     /// runner slot is available. Live chat/ticket turns take slots first; this
-    /// runs from `sweep_fast` or a `vesper_work` wakeup.
+    /// No production loop calls this any more (`AppWorkers` dispatches skill
+    /// mining to Node Link runners); it remains for its tests until the
+    /// runner-side extraction code is retired.
     pub async fn process_skill_mining(&self, ctx: &Ctx) {
         let svc = SkillMiningStore::new(self.pool.clone());
         let ready = match cancellable(ctx, svc.has_ready_mining_job()).await {

@@ -113,7 +113,7 @@ Fail-fast Zero-DB / Zero-Blob / Zero-Secret Plane 2 isolation guards.
 {{- fail "vesper-runner: lifecycle.drainTimeoutSeconds must be strictly less than lifecycle.terminationGracePeriodSeconds so SIGTERM cleanup completes cleanly" -}}
 {{- end -}}
 {{- range .Values.runner.extraEnv -}}
-{{- if has .name (list "DATABASE_URL" "BLOB_DIR" "SECRETS_KEY" "VESPER_ALLOW_LEGACY_DB_RUNNER") -}}
+{{- if has .name (list "DATABASE_URL" "BLOB_DIR" "SECRETS_KEY") -}}
 {{- fail (printf "vesper-runner: %s is strictly forbidden on Plane 2 Zero-DB compute runner pods" .name) -}}
 {{- end -}}
 {{- if and (has .name (list "RUNNER_ENROLL_TOKEN" "RUNNER_NODE_TOKEN")) (not (empty .value)) -}}

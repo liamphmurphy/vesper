@@ -419,7 +419,7 @@ needs nix), with data in `.dev/pgdata`.
 
 ```sh
 make dev               # local Postgres + Rust API on :8000 on the host
-make runner            # optional: a runner on the host (RUNNER_BACKEND=microvm, or fake for tests)
+make runner            # optional: an enrolled zero-DB runner node on the host (vesper runner connect)
 make build-rust-server # build release Rust server binaries (vesper, fake-harness)
 make test-rust         # run Rust workspace tests
 make mac-app           # auto-rebuild stale VM images, build Vesper.app, install to /Applications
@@ -431,9 +431,18 @@ bucket). Agents run only in microVMs (`RUNNER_BACKEND=microvm`, the default):
 each turn gets its own VM with memory and process limits (`RUNNER_MEMORY_MB`,
 `RUNNER_PIDS_LIMIT`) and no mounts from your machine.
 
-Headless Linux (CI, agent playgrounds) runs `vesper serve` against
-`DATABASE_URL` and `vesper runner` with `RUNNER_BACKEND=fake`, using stand-in
-harnesses: see the playground config in `AGENTS.md`.
+Headless Linux (CI, agent playgrounds, single-box installs) runs just
+`vesper serve` against `DATABASE_URL`. With `RUNNER_BACKEND` set to `fake`
+or `bwrap`, serve enrolls and attaches an in-process loopback Node Link
+runner (the same one `vesper app` uses) for the seeded local workspace, so turns
+run with no separate runner process; CI and playgrounds use `fake` with stand-in
+harnesses (see the playground config in `AGENTS.md`). Its turns reach the API at
+`RUNNER_MCP_URL` when set, otherwise at the bound port on `127.0.0.1` (so
+`API_ADDR` must be a loopback or wildcard address); workspaces live under
+`RUNNER_DATA_DIR/loopback-node`. With `RUNNER_BACKEND`
+unset, serve is a pure control plane and turns go to enrolled `vesper runner`
+nodes, which never hold `DATABASE_URL` or `SECRETS_KEY`. `microvm` is refused in
+serve: use `vesper app` or an enrolled `vesper runner` for microVMs.
 
 ### Test environments
 
