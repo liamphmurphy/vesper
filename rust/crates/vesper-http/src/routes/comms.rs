@@ -2981,6 +2981,8 @@ struct CalendarEventsQuery {
     calendar_name: Option<String>,
     q: Option<String>,
     limit: Option<String>,
+    /// IANA zone in which bare `YYYY-MM-DD` bounds are read; blank is UTC.
+    timezone: Option<String>,
 }
 
 async fn list_calendar_events(
@@ -2989,9 +2991,12 @@ async fn list_calendar_events(
     Query(q): Query<CalendarEventsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
+    let zone = q.timezone.as_deref().unwrap_or_default();
+    // Reject a bad zone even when no date is given.
+    calendar::parse_timezone(zone)?;
     let filter = EventFilter {
-        start: parse_time_param(q.start.as_deref(), "")?,
-        end: parse_time_param(q.end.as_deref(), "")?,
+        start: parse_time_param(q.start.as_deref(), zone)?,
+        end: parse_time_param(q.end.as_deref(), zone)?,
         calendar_name: q.calendar_name.unwrap_or_default(),
         query: q.q.unwrap_or_default(),
         limit: parse_int_query(q.limit.as_deref(), 0),
@@ -3092,6 +3097,8 @@ struct CalendarRemindersQuery {
     due_before: Option<String>,
     q: Option<String>,
     limit: Option<String>,
+    /// IANA zone in which a bare `due_before` date is read; blank is UTC.
+    timezone: Option<String>,
 }
 
 async fn list_calendar_reminders(
@@ -3118,6 +3125,8 @@ async fn list_calendar_reminders(
         }
         None => None,
     };
+    let zone = q.timezone.as_deref().unwrap_or_default();
+    calendar::parse_timezone(zone)?;
     let items = calendar_service(&state)?
         .list_reminders(
             user.workspace_id,
@@ -3125,7 +3134,7 @@ async fn list_calendar_reminders(
             calendar::ReminderFilter {
                 completed,
                 list_name: q.list_name.unwrap_or_default(),
-                due_before: parse_time_param(q.due_before.as_deref(), "")?,
+                due_before: parse_time_param(q.due_before.as_deref(), zone)?,
                 query: q.q.unwrap_or_default(),
                 limit: parse_int_query(q.limit.as_deref(), 0),
             },
@@ -3918,6 +3927,11 @@ mod tests {
         assert_eq!(fmt(utc), "2026-12-07T00:00Z");
         let exact = parse_time_param(Some("2026-12-07T10:00:00Z"), "Asia/Tokyo").unwrap();
         assert_eq!(fmt(exact), "2026-12-07T10:00Z");
+        // DST: PDT (UTC-7) in March, PST (UTC-8) in January.
+        let pdt = parse_time_param(Some("2026-03-10"), "America/Los_Angeles").unwrap();
+        assert_eq!(fmt(pdt), "2026-03-10T07:00Z");
+        let pst = parse_time_param(Some("2026-01-15"), "America/Los_Angeles").unwrap();
+        assert_eq!(fmt(pst), "2026-01-15T08:00Z");
         assert!(parse_time_param(Some("2026-12-07"), "Not/AZone").is_err());
         assert!(parse_time_param(Some("yesterday"), "").is_err());
         assert_eq!(parse_time_param(Some("  "), "").unwrap(), None);
