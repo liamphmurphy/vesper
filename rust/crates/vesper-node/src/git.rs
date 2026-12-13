@@ -11,6 +11,7 @@ use tokio::fs;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_proto::runner_node::RepoCheckoutSpec;
 
 use crate::credentials::validate_safe_relative_path;
@@ -187,7 +188,23 @@ async fn run_git(
     })
 }
 
-async fn ensure_local_exclude_patterns(repo_dir: &Path, cred_env: &BTreeMap<String, String>) {
+/// True when a commit reachable from `head` and on no remote touched a harness login file.
+async fn unpushed_login_history(
+    checkout_dir: &Path,
+    cred_env: &BTreeMap<String, String>,
+    head: &str,
+) -> bool {
+    let mut args = vec!["rev-list", "-1", head, "--not", "--remotes", "--"];
+    args.extend(HARNESS_LOGIN_FILES);
+    run_git(checkout_dir, cred_env, &[], &args, None)
+        .await
+        .is_ok_and(|o| !o.success || !o.stdout_trimmed().is_empty())
+}
+
+pub(crate) async fn ensure_local_exclude_patterns(
+    repo_dir: &Path,
+    cred_env: &BTreeMap<String, String>,
+) {
     let Ok(out) = run_git(
         repo_dir,
         cred_env,
@@ -221,13 +238,19 @@ async fn ensure_local_exclude_patterns(repo_dir: &Path, cred_env: &BTreeMap<Stri
     let mut updated = existing.clone();
     // `/.agents/rules/vesper-*.md`: the per-turn rule files the turn writes
     // at the checkout root (`turn_compiler::build_rules_files`).
-    for pattern in [".vesper-run/", ".lazyagents/", "/.agents/rules/vesper-*.md"] {
+    // Harness login files are anchored at the root so `git add -A` never takes them.
+    let login_patterns = HARNESS_LOGIN_FILES.iter().map(|path| format!("/{path}"));
+    let patterns = [".vesper-run/", ".lazyagents/", "/.agents/rules/vesper-*.md"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(login_patterns);
+    for pattern in patterns {
         let already_listed = updated.lines().any(|line| line.trim() == pattern);
         if !already_listed {
             if !updated.is_empty() && !updated.ends_with('\n') {
                 updated.push('\n');
             }
-            updated.push_str(pattern);
+            updated.push_str(&pattern);
             updated.push('\n');
         }
     }
@@ -835,6 +858,19 @@ pub async fn capture_and_push_shadow_checkpoint(
         };
     }
 
+    let parent_sha = run_git(
+        checkout_dir,
+        cred_env,
+        &[],
+        &["rev-parse", "--verify", "--quiet", "HEAD"],
+        None,
+    )
+    .await
+    .ok()
+    .filter(|o| o.success)
+    .map(|o| o.stdout_trimmed())
+    .filter(|s| !s.is_empty());
+
     // Never leak ephemeral runtime scratch or materialized turn secret files into checkpoints.
     let _ = run_git(
         checkout_dir,
@@ -853,6 +889,18 @@ pub async fn capture_and_push_shadow_checkpoint(
         None,
     )
     .await;
+
+    // Harness login files: `reset` restores HEAD's entry for a tracked one (live
+    // content is never recorded, nothing shows as deleted) and drops an untracked one.
+    if parent_sha.is_some() {
+        let mut reset_args = vec!["reset", "-q", "HEAD", "--"];
+        reset_args.extend(HARNESS_LOGIN_FILES);
+        let _ = run_git(checkout_dir, cred_env, &idx_extra, &reset_args, None).await;
+    } else {
+        let mut rm_args = vec!["rm", "--cached", "-f", "--ignore-unmatch", "--"];
+        rm_args.extend(HARNESS_LOGIN_FILES);
+        let _ = run_git(checkout_dir, cred_env, &idx_extra, &rm_args, None).await;
+    }
 
     for secret_path in excluded_abs_paths {
         if let Ok(rel) = secret_path.strip_prefix(checkout_dir)
@@ -894,19 +942,6 @@ pub async fn capture_and_push_shadow_checkpoint(
             checkpoint_error: Some("shadow git write-tree returned empty tree SHA".to_string()),
         };
     }
-
-    let parent_sha = run_git(
-        checkout_dir,
-        cred_env,
-        &[],
-        &["rev-parse", "--verify", "--quiet", "HEAD"],
-        None,
-    )
-    .await
-    .ok()
-    .filter(|o| o.success)
-    .map(|o| o.stdout_trimmed())
-    .filter(|s| !s.is_empty());
 
     let mut commit_env = cred_env.clone();
     commit_env
@@ -977,8 +1012,20 @@ pub async fn capture_and_push_shadow_checkpoint(
     .await
     .is_ok_and(|o| o.success && !o.stdout_trimmed().is_empty());
 
+    // Commits not on any remote that touched a login file would carry the
+    // credential along with the push.
+    let login_in_history = match parent_sha.as_deref() {
+        Some(head) if has_origin => unpushed_login_history(checkout_dir, cred_env, head).await,
+        _ => false,
+    };
+
     let mut checkpoint_error = None;
-    if has_origin {
+    if login_in_history {
+        checkpoint_error = Some(format!(
+            "checkpoint not pushed: unpushed commits contain a harness login file ({}); remove it from history",
+            HARNESS_LOGIN_FILES.join(", ")
+        ));
+    } else if has_origin {
         let refspec = format!("{commit_sha}:refs/vesper/checkpoints/{cp_suffix}");
         match run_git(
             checkout_dir,

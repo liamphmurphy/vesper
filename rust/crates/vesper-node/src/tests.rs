@@ -2275,3 +2275,140 @@ fn stored_run_events_redact_secrets_and_skip_streaming_deltas() {
     );
     assert!(crate::stored_run_event(&delta, &[]).is_none());
 }
+
+// A login file in the checkout is kept out of a shadow checkpoint even when
+// the turn's own exclusion list is empty, and the checkout's exclude file
+// lists the anchored login patterns once.
+#[tokio::test]
+async fn shadow_checkpoint_and_exclude_file_omit_harness_login_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare_remote, _seed_sha) = create_bare_remote_with_seed_commit(tmp.path());
+    let checkout = tmp.path().join("checkout");
+    git_sync(
+        tmp.path(),
+        &[
+            "clone",
+            &bare_remote.to_string_lossy(),
+            &checkout.to_string_lossy(),
+        ],
+    );
+    git_sync(&checkout, &["config", "user.name", "T"]);
+    git_sync(&checkout, &["config", "user.email", "t@x"]);
+    std::fs::write(checkout.join("README.md"), "dirty\n").expect("dirty readme");
+    std::fs::create_dir_all(checkout.join(".claude")).expect("mkdir .claude");
+    std::fs::write(checkout.join(".claude/.credentials.json"), "{\"t\":1}").expect("write login");
+
+    let env = BTreeMap::new();
+    let out = crate::git::capture_and_push_shadow_checkpoint(
+        &checkout,
+        &tmp.path().join("scratch"),
+        "turn-login",
+        "login-branch",
+        &env,
+        &[],
+    )
+    .await;
+    assert!(out.checkpoint_error.is_none(), "{out:?}");
+    let sha = out.commit_sha.expect("checkpoint commit");
+    let tree = git_sync(&checkout, &["ls-tree", "-r", "--name-only", &sha]);
+    assert!(tree.lines().any(|l| l == "README.md"), "{tree}");
+    assert!(!tree.contains(".credentials.json"), "{tree}");
+
+    crate::git::ensure_local_exclude_patterns(&checkout, &env).await;
+    crate::git::ensure_local_exclude_patterns(&checkout, &env).await;
+    let exclude = std::fs::read_to_string(checkout.join(".git/info/exclude")).expect("exclude");
+    for path in vesper_harness::login_files::HARNESS_LOGIN_FILES {
+        let pattern = format!("/{path}");
+        assert_eq!(
+            exclude.lines().filter(|l| *l == pattern).count(),
+            1,
+            "{exclude}"
+        );
+    }
+    assert!(git_sync(&checkout, &["status", "--porcelain"]).contains("README.md"));
+    assert!(!git_sync(&checkout, &["status", "--porcelain", "-uall"]).contains(".claude"));
+}
+
+fn clone_with_identity(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (bare_remote, _seed_sha) = create_bare_remote_with_seed_commit(tmp);
+    let checkout = tmp.join("checkout");
+    git_sync(
+        tmp,
+        &[
+            "clone",
+            &bare_remote.to_string_lossy(),
+            &checkout.to_string_lossy(),
+        ],
+    );
+    git_sync(&checkout, &["config", "user.name", "T"]);
+    git_sync(&checkout, &["config", "user.email", "t@x"]);
+    (bare_remote, checkout)
+}
+
+// An unpushed commit that added a login file is never pushed: the checkpoint
+// is skipped with an error, and the remote gets no checkpoint ref.
+#[tokio::test]
+async fn shadow_checkpoint_refuses_login_file_in_unpushed_history() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare_remote, checkout) = clone_with_identity(tmp.path());
+    std::fs::create_dir_all(checkout.join(".claude")).expect("mkdir .claude");
+    std::fs::write(checkout.join(".claude/.credentials.json"), "{\"t\":1}").expect("write login");
+    git_sync(&checkout, &["add", "-f", "-A"]);
+    git_sync(&checkout, &["commit", "-m", "agent adds login"]);
+    std::fs::write(checkout.join("README.md"), "dirty\n").expect("dirty readme");
+
+    let env = BTreeMap::new();
+    let out = crate::git::capture_and_push_shadow_checkpoint(
+        &checkout,
+        &tmp.path().join("scratch"),
+        "turn-hist",
+        "hist-branch",
+        &env,
+        &[],
+    )
+    .await;
+    assert!(out.commit_sha.is_some(), "{out:?}");
+    let err = out.checkpoint_error.expect("checkpoint error");
+    assert!(err.contains("harness login file"), "{err}");
+    let refs = git_sync(&bare_remote, &["for-each-ref", "refs/vesper"]);
+    assert!(refs.is_empty(), "{refs}");
+}
+
+// A login file HEAD already tracks keeps HEAD's content in the checkpoint
+// even when the worktree copy was overwritten.
+#[tokio::test]
+async fn shadow_checkpoint_keeps_head_content_of_tracked_login_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare_remote, checkout) = clone_with_identity(tmp.path());
+    std::fs::create_dir_all(checkout.join(".codex")).expect("mkdir .codex");
+    std::fs::write(checkout.join(".codex/auth.json"), "head-content\n").expect("write auth");
+    git_sync(&checkout, &["add", "-f", "-A"]);
+    git_sync(&checkout, &["commit", "-m", "track auth"]);
+    git_sync(&checkout, &["push", "origin", "HEAD:main"]);
+    git_sync(&checkout, &["fetch", "origin"]);
+    std::fs::write(checkout.join(".codex/auth.json"), "live-secret\n").expect("overwrite auth");
+    std::fs::write(checkout.join("README.md"), "dirty\n").expect("dirty readme");
+
+    let env = BTreeMap::new();
+    let out = crate::git::capture_and_push_shadow_checkpoint(
+        &checkout,
+        &tmp.path().join("scratch"),
+        "turn-tracked",
+        "tracked-branch",
+        &env,
+        &[],
+    )
+    .await;
+    assert!(out.checkpoint_error.is_none(), "{out:?}");
+    let sha = out.commit_sha.expect("checkpoint commit");
+    assert_eq!(
+        git_sync(&checkout, &["show", &format!("{sha}:.codex/auth.json")]),
+        "head-content"
+    );
+    assert_eq!(
+        git_sync(&checkout, &["show", &format!("{sha}:README.md")]),
+        "dirty"
+    );
+    let refs = git_sync(&bare_remote, &["for-each-ref", "refs/vesper"]);
+    assert!(refs.contains("tracked-branch"), "{refs}");
+}

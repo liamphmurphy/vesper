@@ -32,7 +32,7 @@ use crate::credentials::{ZeroizingCredentialGuard, validate_safe_relative_path, 
 use crate::error::NodeError;
 use crate::git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, capture_and_push_shadow_checkpoint,
-    check_git_clean_worktree, cleanup_isolated_subagent_worktree,
+    check_git_clean_worktree, cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns,
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
     resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
 };
@@ -1782,6 +1782,18 @@ impl TurnExecutor for ProcessTurnExecutor {
 
             materialize_rules_files(&workspace_dir, &ctx.spec.rules_files).await?;
 
+            // The checkout the turn works in (and checkpoints). Keep the login files
+            // just materialized out of the agent's own `git add -A`.
+            let primary_dir = match ctx.spec.repo_checkouts.first() {
+                Some(primary_repo) => {
+                    resolve_repo_target_dir(&workspace_dir, &primary_repo.target_dir)?
+                }
+                None => workspace_dir.clone(),
+            };
+            if fs::metadata(primary_dir.join(".git")).await.is_ok() {
+                ensure_local_exclude_patterns(&primary_dir, cred_guard.env()).await;
+            }
+
             let mut image_attachments = Vec::new();
             if !ctx.spec.attachment_digests.is_empty() {
                 let Some(blobs) = &self.blobs else {
@@ -1853,26 +1865,20 @@ impl TurnExecutor for ProcessTurnExecutor {
 
             // Post-turn non-destructive shadow-index checkpoint capture & push
             // (including on timeout), executed BEFORE dropping `cred_guard`!
-            if let Some(ref cp_branch) = effective_checkpoint_branch {
-                let primary_dir = match ctx.spec.repo_checkouts.first() {
-                    Some(primary_repo) => {
-                        resolve_repo_target_dir(&workspace_dir, &primary_repo.target_dir)?
-                    }
-                    None => workspace_dir.clone(),
-                };
-                if fs::metadata(primary_dir.join(".git")).await.is_ok() {
-                    let cp_outcome = capture_and_push_shadow_checkpoint(
-                        &primary_dir,
-                        &scratch_root,
-                        &ctx.spec.turn_id,
-                        cp_branch,
-                        cred_guard.env(),
-                        cred_guard.materialized_files(),
-                    )
-                    .await;
-                    settlement.commit_sha = cp_outcome.commit_sha;
-                    settlement.checkpoint_error = cp_outcome.checkpoint_error;
-                }
+            if let Some(ref cp_branch) = effective_checkpoint_branch
+                && fs::metadata(primary_dir.join(".git")).await.is_ok()
+            {
+                let cp_outcome = capture_and_push_shadow_checkpoint(
+                    &primary_dir,
+                    &scratch_root,
+                    &ctx.spec.turn_id,
+                    cp_branch,
+                    cred_guard.env(),
+                    cred_guard.materialized_files(),
+                )
+                .await;
+                settlement.commit_sha = cp_outcome.commit_sha;
+                settlement.checkpoint_error = cp_outcome.checkpoint_error;
             }
 
             // Scrub & unlink ephemeral turn credentials immediately after git push.
