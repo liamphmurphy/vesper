@@ -16,7 +16,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
         let entries = ChatWorkLogLogic.entries(
             thoughts: [thought(1, at: 100), thought(2, at: 112)],
             notes: [
-                ChatWorkLogNote(id: "n1", text: "Looking at the views", at: 105),
+                ChatWorkLogNote(id: "n1", text: "Looking at the views", tag: nil, at: 105),
                 ChatWorkLogNote(id: "n2", text: "Reasoning differs", tag: .surprise, at: 115),
             ],
             steps: [step("a", at: 105), step("b", at: 115)]
@@ -37,7 +37,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
     func testNoteWithoutATimeGoesAfterStartedWork() {
         let entries = ChatWorkLogLogic.entries(
             thoughts: [],
-            notes: [ChatWorkLogNote(id: "n", text: "hi", at: nil)],
+            notes: [ChatWorkLogNote(id: "n", text: "hi", tag: nil, at: nil)],
             steps: [step("a", at: 10)]
         )
         XCTAssertEqual(ids(entries), ["step-a", "note-n"])
@@ -63,15 +63,15 @@ final class ChatWorkLogLogicTests: XCTestCase {
     func testSummaryCountsAndPluralises() {
         let entries = ChatWorkLogLogic.entries(
             thoughts: [thought(1, at: 1)],
-            notes: [ChatWorkLogNote(id: "n1", text: "a", at: 2), ChatWorkLogNote(id: "n2", text: "b", at: 3)],
+            notes: [ChatWorkLogNote(id: "n1", text: "a", tag: nil, at: 2), ChatWorkLogNote(id: "n2", text: "b", tag: nil, at: 3)],
             steps: [step("a", at: 4)]
         )
         let counts = ChatWorkLogLogic.counts(entries)
         XCTAssertEqual(counts, ChatWorkLogCounts(thoughts: 1, notes: 2, steps: 1))
         XCTAssertEqual(ChatWorkLogLogic.summary(counts), "1 thought · 2 notes · 1 step")
-        XCTAssertEqual(ChatWorkLogLogic.summary(ChatWorkLogCounts(steps: 3)), "3 steps")
-        XCTAssertEqual(ChatWorkLogLogic.summary(ChatWorkLogCounts()), "")
-        XCTAssertTrue(ChatWorkLogCounts().isEmpty)
+        XCTAssertEqual(ChatWorkLogLogic.summary(ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 3)), "3 steps")
+        XCTAssertEqual(ChatWorkLogLogic.summary(ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 0)), "")
+        XCTAssertTrue(ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 0).isEmpty)
     }
 
     func testLiveNotesStripTagsAndSkipBlankSegments() {

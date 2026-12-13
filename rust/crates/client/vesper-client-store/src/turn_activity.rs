@@ -9,6 +9,7 @@ pub mod fold;
 pub mod script;
 pub mod shell;
 pub mod timing;
+pub mod work_log;
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,7 @@ pub use script::{
     TaScriptStatus,
 };
 pub use timing::{TaGateLiveness, TaTurnTimingPhase};
+pub use work_log::{TaWorkLogCounts, TaWorkLogEntry, TaWorkLogNote};
 
 // MARK: - Shell Command Classification FFI
 
@@ -232,6 +234,33 @@ pub fn ta_finished_summary(
     thinking_duration_ms: Option<i64>,
 ) -> String {
     timing::finished_summary(outcome, step_count, duration_ms, thinking_duration_ms)
+}
+
+// MARK: - Work Log FFI
+
+#[uniffi::export]
+pub fn ta_work_log_entries(
+    thoughts: Vec<TaThinkingBlock>,
+    notes: Vec<TaWorkLogNote>,
+    steps: Vec<TaTurnStep>,
+) -> Vec<TaWorkLogEntry> {
+    work_log::entries(&thoughts, &notes, &steps)
+}
+
+/// How far ahead of its own timestamp a work note sorts (seconds).
+#[uniffi::export]
+pub fn ta_work_log_note_lead() -> f64 {
+    work_log::NOTE_LEAD_SECONDS
+}
+
+#[uniffi::export]
+pub fn ta_work_log_counts(entries: Vec<TaWorkLogEntry>) -> TaWorkLogCounts {
+    work_log::counts(&entries)
+}
+
+#[uniffi::export]
+pub fn ta_work_log_summary(counts: TaWorkLogCounts) -> String {
+    work_log::summary(&counts)
 }
 
 #[uniffi::export]
