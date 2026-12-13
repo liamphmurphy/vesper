@@ -6,7 +6,7 @@
 //! vesper app            run desktop-app supervisor (embedded Postgres + API + runner)
 //! vesper app-import     inspect or import a backup archive into desktop storage
 //! vesper migrate        run migrations and exit
-//! vesper runner         execute dispatched runs
+//! vesper runner         zero-DB compute node over Node Link (enroll / drain / connect)
 //! vesper healthcheck    exit 0 if the local API reports healthy
 //! vesper export         write every table and stored object to one archive (-o FILE)
 //! vesper import         load such an archive into this instance ([--replace] FILE)
@@ -57,7 +57,7 @@ enum Command {
     AppImport(AppImportArgs),
     /// Run migrations and exit (or migrate instance to a remote server with `--to https://...`).
     Migrate(MigrateArgs),
-    /// Execute dispatched runs until shutdown (or `enroll` / `drain` / `connect` a zero-DB runner node).
+    /// Run a zero-DB runner node over Node Link (`connect`, the default), or `enroll` / `drain` it.
     Runner(RunnerCliArgs),
     /// Exit 0 if the local API reports healthy (for container probes).
     Healthcheck,
@@ -181,13 +181,7 @@ fn main() -> ExitCode {
                     commands::migrate_only(shutdown).await
                 }
             }
-            Command::Runner(args) => {
-                if runner_node_cmd::should_use_zero_db_runner(&args) {
-                    runner_node_cmd::run_runner_cli(args, shutdown).await
-                } else {
-                    subcommands::run_runner(shutdown).await
-                }
-            }
+            Command::Runner(args) => runner_node_cmd::run_runner_cli(args, shutdown).await,
             Command::Healthcheck => commands::healthcheck().await,
             Command::Export(args) => subcommands::run_export(args, shutdown).await,
             Command::Import(args) => subcommands::run_import(args, shutdown).await,

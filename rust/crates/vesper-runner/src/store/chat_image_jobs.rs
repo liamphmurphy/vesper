@@ -112,7 +112,7 @@ pub async fn chat_image_jobs_for_turn<'e>(
     turn_id: Uuid,
 ) -> sqlx::Result<Vec<ChatImageJob>> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, run_id, turn_id, chat_id, prompt, model, state, codex_session_id, error, created_at, finished_at, failure_kind, outbox_files, attachment_id, followup_turn_id, reference_roles, harness FROM chat_image_jobs WHERE run_id = $1 AND turn_id = $2 ORDER BY id"#,
+        r#"SELECT id, workspace_id, run_id, turn_id, chat_id, prompt, model, state, codex_session_id, error, created_at, finished_at, failure_kind, outbox_files, attachment_id, followup_turn_id, reference_roles, harness FROM chat_image_jobs WHERE run_id = $1 AND turn_id = $2 ORDER BY created_at, id"#,
     )
     .bind(run_id)
     .bind(turn_id)
@@ -242,6 +242,8 @@ pub struct ChatImageJobsForFollowupRow {
     pub attachment_filename: Option<String>,
     pub attachment_content_type: Option<String>,
     pub attachment_blob_key: Option<String>,
+    pub attachment_id: Option<Uuid>,
+    pub attachment_size_bytes: Option<i64>,
 }
 
 /// `ChatImageJobsForFollowup` (`chat_image_jobs.sql`): what an
@@ -252,14 +254,131 @@ pub async fn chat_image_jobs_for_followup<'e>(
 ) -> sqlx::Result<Vec<ChatImageJobsForFollowupRow>> {
     sqlx::query_as(
         r#"SELECT j.id, j.prompt, j.state, j.failure_kind, j.error, t.seq AS turn_seq,
-  a.filename AS attachment_filename, a.content_type AS attachment_content_type, a.blob_key AS attachment_blob_key
+  a.filename AS attachment_filename, a.content_type AS attachment_content_type, a.blob_key AS attachment_blob_key,
+  a.id AS attachment_id, a.size_bytes::bigint AS attachment_size_bytes
 FROM chat_image_jobs j
 JOIN run_turns t ON t.id = j.turn_id
 LEFT JOIN chat_attachments a ON a.id = j.attachment_id
 WHERE j.followup_turn_id = $1
-ORDER BY j.id"#,
+ORDER BY j.created_at, j.id"#,
     )
     .bind(followup_turn_id)
     .fetch_all(db)
+    .await
+}
+
+/// The `codex_session_id` the control plane's chat image worker
+/// (`engine/chat_image_worker.rs`) marks the jobs it claims with: a Gemini or
+/// refused job has no harness thread, and the mark tells the worker's jobs
+/// apart from ones the legacy runner settled.
+pub const CONTROL_PLANE_IMAGE_SESSION: &str = "vesper-control-plane";
+
+/// Turns that settled on the Node Link path with image jobs still queued.
+/// A turn qualifies once its settlement wrote a reply or notice (any non-user
+/// message on the turn), or `grace_secs` after it ended when it wrote none,
+/// so the worker never races `persist_turn_completion`. (Harnesses that make
+/// images inline never queue jobs: `generate_image` refuses them.) The legacy
+/// runner fails a turn's queued jobs in the same transaction that finishes
+/// it, so its turns never match.
+pub async fn settled_turns_with_queued_chat_image_jobs<'e>(
+    db: impl PgExecutor<'e>,
+    grace_secs: f64,
+    row_limit: i64,
+) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
+    sqlx::query_as(
+        r#"SELECT j.run_id, j.turn_id FROM chat_image_jobs j
+JOIN run_turns t ON t.id = j.turn_id
+WHERE j.state = 'queued' AND t.status = 'done'
+  AND (EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_turn_id = t.id AND m.role <> 'user')
+       OR t.ended_at < now() - make_interval(secs => $1))
+GROUP BY j.run_id, j.turn_id
+ORDER BY min(t.ended_at)
+LIMIT $2"#,
+    )
+    .bind(grace_secs)
+    .bind(row_limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Turns whose control-plane image jobs all finished but that have no
+/// image_followup turn yet: a worker that stopped between the last job and
+/// the follow-up (or recovered an interrupted job) finishes them here.
+/// Bounded to turns that ended within `max_age_secs`.
+pub async fn settled_turns_awaiting_chat_image_followup<'e>(
+    db: impl PgExecutor<'e>,
+    max_age_secs: f64,
+    row_limit: i64,
+) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
+    sqlx::query_as(
+        r#"SELECT j.run_id, j.turn_id FROM chat_image_jobs j
+JOIN run_turns t ON t.id = j.turn_id
+WHERE t.status = 'done' AND t.trigger <> 'image_followup'
+  AND t.ended_at > now() - make_interval(secs => $1)
+GROUP BY j.run_id, j.turn_id
+HAVING bool_and(j.state IN ('done', 'failed')) AND bool_and(j.followup_turn_id IS NULL)
+  AND bool_or(j.codex_session_id = $3)
+LIMIT $2"#,
+    )
+    .bind(max_age_secs)
+    .bind(row_limit)
+    .bind(CONTROL_PLANE_IMAGE_SESSION)
+    .fetch_all(db)
+    .await
+}
+
+/// Claims a queued job for the control plane's worker (`queued` →
+/// `running`, marked [`CONTROL_PLANE_IMAGE_SESSION`]); `false` when another
+/// claimed or settled it first.
+pub async fn claim_chat_image_job<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query(
+        r#"UPDATE chat_image_jobs SET state = 'running', codex_session_id = $2
+WHERE id = $1 AND state = 'queued'"#,
+    )
+    .bind(id)
+    .bind(CONTROL_PLANE_IMAGE_SESSION)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected() == 1)
+}
+
+/// The advisory lock class the worker holds, per turn (`hashtext(turn_id)`),
+/// for as long as it works on a turn's jobs. The lock lives on the worker's
+/// own connection, so it ends with the worker's process: a `running` job
+/// whose turn lock nobody holds was interrupted.
+pub const CHAT_IMAGE_TURN_LOCK_CLASS: i32 = 0x5653_4349; // "VSCI"
+
+/// Fails control-plane jobs left `running` by a worker that died mid-job
+/// (`FailStaleChatImageJobs` for the control plane): only those whose turn's
+/// advisory lock no live worker holds.
+pub async fn fail_interrupted_control_plane_chat_image_jobs<'e>(
+    db: impl PgExecutor<'e>,
+) -> sqlx::Result<Vec<ChatImageJob>> {
+    sqlx::query_as(
+        r#"UPDATE chat_image_jobs j SET state = 'failed', error = 'interrupted', failure_kind = 'error', finished_at = now()
+FROM run_turns t
+WHERE t.id = j.turn_id AND t.status = 'done' AND j.state = 'running' AND j.codex_session_id = $1
+  AND pg_try_advisory_xact_lock($2, hashtext(j.turn_id::text))
+RETURNING j.id, j.workspace_id, j.run_id, j.turn_id, j.chat_id, j.prompt, j.model, j.state, j.codex_session_id, j.error, j.created_at, j.finished_at, j.failure_kind, j.outbox_files, j.attachment_id, j.followup_turn_id, j.reference_roles, j.harness"#,
+    )
+    .bind(CONTROL_PLANE_IMAGE_SESSION)
+    .bind(CHAT_IMAGE_TURN_LOCK_CLASS)
+    .fetch_all(db)
+    .await
+}
+
+/// The newest assistant reply a turn stored, which its images attach to.
+pub async fn turn_assistant_message_id<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: Uuid,
+    turn_id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        r#"SELECT id FROM chat_messages WHERE session_id = $1 AND run_turn_id = $2 AND role = 'assistant'
+ORDER BY seq DESC LIMIT 1"#,
+    )
+    .bind(session_id)
+    .bind(turn_id)
+    .fetch_optional(db)
     .await
 }

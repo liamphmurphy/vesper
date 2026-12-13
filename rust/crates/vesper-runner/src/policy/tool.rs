@@ -548,10 +548,14 @@ impl ToolPolicyService {
         let mut step_sessions = Vec::new();
         let mut step_running = false;
         if is_chat_purpose(&run.purpose) && !image_session {
+            // A job the control plane runs in-process has no step sharing
+            // this run's token, so it restricts nothing.
             let jobs: Vec<(Option<String>,)> = sqlx::query_as(
-                "SELECT codex_session_id FROM chat_image_jobs WHERE run_id = $1 AND state = 'running'",
+                "SELECT codex_session_id FROM chat_image_jobs WHERE run_id = $1 AND state = 'running' \
+                 AND codex_session_id IS DISTINCT FROM $2",
             )
             .bind(run.id)
+            .bind(crate::store::chat_image_jobs::CONTROL_PLANE_IMAGE_SESSION)
             .fetch_all(&self.pool)
             .await?;
             for (sid,) in jobs {

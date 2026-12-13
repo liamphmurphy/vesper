@@ -117,16 +117,18 @@ fn local_lease_skip_check_respects_register_and_unregister() {
 #[test]
 fn classify_runner_notify_cases() {
     let cases = [
-        ("vesper_work", "sign_in", true, false, false),
-        ("vesper_work", "model_listing", true, false, false),
-        ("vesper_work", "usage_check", true, false, false),
-        ("vesper_work", "scheduled_task", false, true, false),
-        ("vesper_work", "slot_limit", false, false, true),
-        ("vesper_work", "knowledge_import", false, false, false),
+        ("vesper_work", "sign_in", true, false),
+        ("vesper_work", "model_listing", true, false),
+        ("vesper_work", "usage_check", true, false),
+        // Control-plane work (AppWorkers dispatches it to Node Link runners).
+        ("vesper_work", "scheduled_task", false, false),
+        ("vesper_work", "war_room", false, false),
+        ("vesper_work", "skill_mining", false, false),
+        ("vesper_work", "slot_limit", false, true),
+        ("vesper_work", "knowledge_import", false, false),
         (
             "vesper_changes",
             r#"{"type":"run.updated","ids":["1"]}"#,
-            true,
             true,
             false,
         ),
@@ -135,13 +137,11 @@ fn classify_runner_notify_cases() {
             r#"{"type":"chat.updated","ids":["1"]}"#,
             true,
             false,
-            false,
         ),
         (
             "vesper_changes",
             r#"{"type":"playground.updated","ids":["1"]}"#,
             true,
-            false,
             false,
         ),
         (
@@ -149,13 +149,12 @@ fn classify_runner_notify_cases() {
             r#"{"type":"ticket.updated","ids":["1"]}"#,
             false,
             false,
-            false,
         ),
     ];
-    for (channel, payload, tick, sched, cap) in cases {
+    for (channel, payload, tick, cap) in cases {
         assert_eq!(
             classify_runner_notify(channel, payload),
-            (tick, sched, cap),
+            (tick, cap),
             "classify_runner_notify({channel:?}, {payload:?})"
         );
     }

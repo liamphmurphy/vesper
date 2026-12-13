@@ -1,6 +1,11 @@
-//! The runner's configuration, poll loop, slots and claiming, run context
+//! The runner's configuration, host-local poll loop (sign-ins, listings,
+//! playgrounds, VM dependencies, sweeps, heartbeat), slots, run context
 //! loading, run events and endings. Port of
 //! `server/internal/runner/runner_lifecycle.go`.
+//!
+//! Runs and turns are never claimed from the database here: the control
+//! plane leases them to Node Link runners (`vesper runner`, or the in-process
+//! loopback node of `vesper app` / `vesper serve`).
 //!
 //! Notes on differences from Go:
 //! - Go's interface assertions on `Runner.Backend` (`HostFolders`,
@@ -35,7 +40,7 @@ use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
 use super::codegraph_worker::{CodeGraphCache, CodeGraphEngine};
-use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
+use super::execution::{Ctx, cancellable, control, db, one};
 use super::mail_triage::MailMover;
 use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
@@ -83,7 +88,6 @@ const DEFAULT_IDLE_POLL: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const FAST_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const GC_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const SCHEDULE_INTERVAL: Duration = Duration::from_secs(60);
 const DEFAULT_TOOL_APPROVAL_WAIT: Duration = Duration::from_secs(90);
 
 /// How long an idle chat segment keeps its workspace.
@@ -171,10 +175,6 @@ pub struct Config {
     pub git_cache_max_bytes: Option<u64>,
     /// Max age for unreferenced bare git mirrors (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`).
     pub git_cache_max_age: Option<Duration>,
-    /// When `true`, managed run/turn claiming is delegated to `NodeLeaseCoordinator`
-    /// over the loopback/mesh Node Link while auxiliary host jobs (`playgrounds`,
-    /// `sign_ins`, `model_listings`, `usage_checks`, `vm_dependencies`, etc.) continue.
-    pub disable_direct_turn_claims: bool,
 }
 
 impl Config {
@@ -304,11 +304,14 @@ pub struct Runner {
     pub blobs: Option<Arc<dyn Blobs>>,
     /// `None`: stale uploads aren't swept.
     pub attachments: Option<Arc<dyn AttachmentStore>>,
-    /// Moves workflow runs on when a step ends; `None` leaves that to the API.
+    /// Moves workflow runs on when a step ends; `None` (production: `AppWorkers`
+    /// owns orchestration) leaves that to the control plane.
     pub workflows: Option<Arc<WorkflowEngine>>,
     /// Captures pre-turn snapshots for chat turns; `None` captures nothing.
     pub checkpoints: Option<Arc<dyn PreTurnCheckpoints>>,
-    /// Starts and settles scheduled tasks; `None` leaves them idle.
+    /// A preconfigured run lifecycle service ([`Runner::runs_service`], the
+    /// chat catalog, temporary-chat sweeps); `None` builds one from `pool`.
+    /// Scheduled tasks are started by `AppWorkers`, never by the runner.
     pub scheduled: Option<runs::Service>,
     /// Resolves a chat message's canvas context refs when a turn is prepared;
     /// the default has no canvas domain (Go reads it directly).
@@ -387,7 +390,8 @@ pub struct Runner {
     pub(crate) listings: AtomicI32,
     /// Usage checks in flight (capped by `tick_usage_checks`).
     pub(crate) usage_checks: AtomicI32,
-    /// War Room deliberations in flight (capped by `tick_war_rooms`).
+    /// War Room deliberations in flight (capped by `tick_war_rooms`, which only
+    /// tests call now: `AppWorkers` dispatches War Rooms to nodes).
     pub(crate) war_rooms: AtomicI32,
     /// Ended runs whose workspace is on the other backend, so they don't
     /// crowd this runner's sweeps. Only a sweep touches it (one at a time).
@@ -397,8 +401,6 @@ pub struct Runner {
     sweeping: AtomicBool,
     /// Keeps `run` to one GC sweep in flight.
     gc_sweeping: AtomicBool,
-    /// Keeps `run` to one scheduled tick in flight off the poll loop.
-    scheduling: AtomicBool,
     /// Whether the Postgres LISTEN connection is up, so `run` can back off
     /// to the idle poll.
     listener_up: AtomicBool,
@@ -475,16 +477,16 @@ fn signal(tx: &mpsc::Sender<()>) {
     let _ = tx.try_send(());
 }
 
-/// Which loops a notification wakes: (tick, schedule, slot limit).
-pub fn classify_runner_notify(channel: &str, payload: &str) -> (bool, bool, bool) {
+/// Which loops a notification wakes: (tick, slot limit). Runs, turns,
+/// scheduled tasks, War Rooms and skill mining are dispatched by the control
+/// plane (`AppWorkers`) to Node Link runners, so only host-local work wakes
+/// the tick.
+pub fn classify_runner_notify(channel: &str, payload: &str) -> (bool, bool) {
     if channel == "vesper_work" {
         return match payload {
-            "sign_in" | "model_listing" | "usage_check" | "war_room" | "skill_mining" => {
-                (true, false, false)
-            }
-            "scheduled_task" => (false, true, false),
-            "slot_limit" => (false, false, true),
-            _ => (false, false, false),
+            "sign_in" | "model_listing" | "usage_check" => (true, false),
+            "slot_limit" => (false, true),
+            _ => (false, false),
         };
     }
     #[derive(serde::Deserialize)]
@@ -493,12 +495,11 @@ pub fn classify_runner_notify(channel: &str, payload: &str) -> (bool, bool, bool
         typ: String,
     }
     let Ok(p) = serde_json::from_str::<P>(payload) else {
-        return (false, false, false);
+        return (false, false);
     };
     match p.typ.as_str() {
-        "run.updated" => (true, true, false),
-        "chat.updated" | "playground.updated" => (true, false, false),
-        _ => (false, false, false),
+        "run.updated" | "chat.updated" | "playground.updated" => (true, false),
+        _ => (false, false),
     }
 }
 
@@ -577,7 +578,6 @@ impl Runner {
             wg: WaitGroup::default(),
             sweeping: AtomicBool::new(false),
             gc_sweeping: AtomicBool::new(false),
-            scheduling: AtomicBool::new(false),
             listener_up: AtomicBool::new(false),
             wt_locks: Mutex::new(HashMap::new()),
             repo_maps: RepoMapCache::default(),
@@ -598,22 +598,6 @@ impl Runner {
         local_leases: Arc<vesper_realtime::local_lease::LocalLeaseCoordinator>,
     ) -> Self {
         self.local_leases = Some(local_leases);
-        self
-    }
-
-    /// Configures scheduled-task execution on this runner (primarily for
-    /// standalone runner tests; `AppWorkers` owns control-plane scheduling in
-    /// `vesper serve` and `vesper app`).
-    pub fn with_scheduled(mut self, scheduled: runs::Service) -> Self {
-        self.scheduled = Some(scheduled);
-        self
-    }
-
-    /// Configures workflow advancement on this runner (primarily for standalone
-    /// runner tests; `AppWorkers` owns control-plane orchestration in `vesper serve`
-    /// and `vesper app`).
-    pub fn with_workflows(mut self, workflows: Arc<WorkflowEngine>) -> Self {
-        self.workflows = Some(workflows);
         self
     }
 
@@ -677,7 +661,6 @@ impl Runner {
         if busy
             || self.listings.load(Ordering::SeqCst) > 0
             || self.usage_checks.load(Ordering::SeqCst) > 0
-            || self.war_rooms_in_flight()
         {
             return active;
         }
@@ -707,24 +690,18 @@ impl Runner {
         let mut beat = ticker(HEARTBEAT_INTERVAL);
         let mut sweep = ticker(FAST_SWEEP_INTERVAL);
         let mut gc_sweep = ticker(GC_SWEEP_INTERVAL);
-        let mut schedule = ticker(SCHEDULE_INTERVAL);
         let (wake_tx, mut wake) = mpsc::channel::<()>(1);
-        let (schedule_wake_tx, mut schedule_wake) = mpsc::channel::<()>(1);
         let (slot_limit_wake_tx, mut slot_limit_wake) = mpsc::channel::<()>(1);
         {
             self.wg.add();
             let r = Arc::clone(self);
             let ctx = ctx.clone();
             tokio::spawn(async move {
-                r.listen_for_work(&ctx, wake_tx, schedule_wake_tx, slot_limit_wake_tx)
-                    .await;
+                r.listen_for_work(&ctx, wake_tx, slot_limit_wake_tx).await;
                 r.wg.done();
             });
         }
         self.heartbeat(&ctx).await;
-        // Before waiting on the ticker: anything missed while Vesper was off
-        // runs once now.
-        self.schedule_tick_async(&ctx);
         let poll = tokio::time::sleep(self.next_poll_interval(active_poll, idle_poll));
         tokio::pin!(poll);
         loop {
@@ -776,8 +753,6 @@ impl Runner {
                     self.tick(&ctx).await;
                     poll.as_mut().reset(tokio::time::Instant::now() + self.next_poll_interval(active_poll, idle_poll));
                 }
-                _ = schedule.tick() => self.schedule_tick_async(&ctx),
-                Some(()) = schedule_wake.recv() => self.schedule_tick_async(&ctx),
             }
         }
     }
@@ -788,12 +763,10 @@ impl Runner {
         &self,
         ctx: &Ctx,
         wake: mpsc::Sender<()>,
-        schedule_wake: mpsc::Sender<()>,
         slot_limit_wake: mpsc::Sender<()>,
     ) {
         while !ctx.is_cancelled() {
-            self.listen_once(ctx, &wake, &schedule_wake, &slot_limit_wake)
-                .await;
+            self.listen_once(ctx, &wake, &slot_limit_wake).await;
             self.listener_up.store(false, Ordering::SeqCst);
             tokio::select! {
                 () = ctx.cancel.cancelled() => return,
@@ -806,7 +779,6 @@ impl Runner {
         &self,
         ctx: &Ctx,
         wake: &mpsc::Sender<()>,
-        schedule_wake: &mpsc::Sender<()>,
         slot_limit_wake: &mpsc::Sender<()>,
     ) {
         // PgListener holds its own connection, never one of the general
@@ -831,12 +803,9 @@ impl Runner {
             // `None` is a lost connection: reconnect from scratch, which
             // wakes the loop to catch up on what was missed.
             let Ok(Some(n)) = n else { break };
-            let (tick, sched, slot_limit) = classify_runner_notify(n.channel(), n.payload());
+            let (tick, slot_limit) = classify_runner_notify(n.channel(), n.payload());
             if tick {
                 signal(wake);
-            }
-            if sched {
-                signal(schedule_wake);
             }
             if slot_limit {
                 signal(slot_limit_wake);
@@ -890,42 +859,6 @@ impl Runner {
             }
         }
         Ok(())
-    }
-
-    /// Starts `tick_scheduled` off the main loop so a long-running custom
-    /// app tool sync never stalls heartbeats or polling.
-    fn schedule_tick_async(self: &Arc<Self>, ctx: &Ctx) {
-        if self.scheduled.is_none()
-            || self
-                .scheduling
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-        {
-            return;
-        }
-        self.wg.add();
-        let r = Arc::clone(self);
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            r.tick_scheduled(&ctx).await;
-            r.scheduling.store(false, Ordering::SeqCst);
-            r.wg.done();
-        });
-    }
-
-    /// Starts scheduled tasks that are due and records runs that have ended.
-    pub async fn tick_scheduled(&self, ctx: &Ctx) {
-        let Some(s) = &self.scheduled else { return };
-        if let Err(err) = s.run_due_scheduled(&ctx.cancel).await
-            && !ctx.is_cancelled()
-        {
-            tracing::error!(%err, "start scheduled tasks");
-        }
-        if let Err(err) = cancellable(ctx, s.settle_scheduled()).await
-            && !ctx.is_cancelled()
-        {
-            tracing::error!(%err, "settle scheduled tasks");
-        }
     }
 
     /// Registers this runner (or refreshes its row), then reads its slot
@@ -1035,8 +968,11 @@ impl Runner {
         self.wg.done();
     }
 
-    /// Starts what it can: queued runs first (workspace setup), then pending
-    /// turns of running runs. Work runs in tasks; [`Runner::wait`] waits.
+    /// Does the host-local work: sign-ins, model listings, usage checks, held
+    /// runs, playgrounds, VM dependencies and runner cache jobs. Runs and turns
+    /// are never claimed here: the control plane leases them to Node Link
+    /// runners (`vesper runner`, or the in-process loopback node of `vesper app`
+    /// and `vesper serve`). Work runs in tasks; [`Runner::wait`] waits.
     pub async fn tick(self: &Arc<Self>, ctx: &Ctx) {
         if let Err(err) = self.reconcile(ctx).await {
             if !ctx.is_cancelled() {
@@ -1051,8 +987,15 @@ impl Runner {
         Box::pin(self.tick_playgrounds(ctx)).await;
         Box::pin(self.tick_vm_dependencies(ctx)).await;
         Box::pin(self.tick_runner_cache_jobs(ctx)).await;
-        if !self.cfg.disable_direct_turn_claims {
-            Box::pin(self.tick_war_rooms(ctx)).await;
+    }
+
+    /// Test-only driver for the in-process turn engine (`Runner::start` /
+    /// `Runner::turn`): claims queued runs, then pending turns, while slots
+    /// last, as the retired direct-claim loop did.
+    #[cfg(test)]
+    pub(crate) async fn claim_and_run_for_tests(self: &Arc<Self>, ctx: &Ctx) {
+        use super::execution::EXECUTION_TTL;
+        {
             while self.slot() {
                 let token = Uuid::new_v4();
                 let expires =
@@ -1141,9 +1084,6 @@ impl Runner {
                     r.release();
                 });
             }
-            // Run ready skill-mining jobs only after live runs and turns have
-            // claimed slots.
-            Box::pin(self.process_skill_mining(ctx)).await;
         }
     }
 

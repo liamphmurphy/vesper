@@ -167,11 +167,13 @@ impl Service {
             ));
         };
         // The Codex step shares the run's token and sees its tools; it must
-        // not queue more images for itself.
-        if !qi::running_chat_image_jobs(&mut *conn, run.id)
+        // not queue more images for itself. (A job the control plane runs
+        // in-process has no such step.)
+        if qi::running_chat_image_jobs(&mut *conn, run.id)
             .await
             .map_err(db)?
-            .is_empty()
+            .iter()
+            .any(|j| j.codex_session_id.as_deref() != Some(qi::CONTROL_PLANE_IMAGE_SESSION))
         {
             return Err(AppError::conflict(
                 "An image is being made right now; generate_image isn't available to that step",

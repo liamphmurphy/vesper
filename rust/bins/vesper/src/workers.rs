@@ -34,6 +34,7 @@ use vesper_runner::agents::store::{
     CreateAssistantAgentParams, assistant_agent, create_assistant_agent, default_chat_agent,
 };
 use vesper_runner::agents::tokens::{TOKEN_KIND_RUN, issue_token};
+use vesper_runner::engine::chat_image_worker::ChatImageWorker;
 use vesper_runner::engine::chat_suggestions::{CHAT_SUGGESTION_ICONS, parse_chat_suggestions};
 use vesper_runner::engine::mail_triage::{
     MAIL_TRIAGE_BATCH_SIZE, MAIL_TRIAGE_STALE, MAX_TRIAGE_ATTEMPTS, build_mail_triage_prompt,
@@ -282,6 +283,7 @@ impl AppWorkers {
         {
             let (schedule_wake_tx, schedule_wake_rx) = mpsc::channel::<()>(1);
             let (orchestrator_wake_tx, orchestrator_wake_rx) = mpsc::channel::<()>(1);
+            let (chat_image_wake_tx, chat_image_wake_rx) = mpsc::channel::<()>(1);
 
             {
                 let pool = deps.pool.clone();
@@ -289,10 +291,37 @@ impl AppWorkers {
                 let sched_tx = schedule_wake_tx;
                 let orch_tx = orchestrator_wake_tx;
                 let node_tx = node_wake_tx;
+                let image_tx = chat_image_wake_tx;
                 tasks.push((
                     "control-plane-listener",
                     tokio::spawn(async move {
-                        run_control_plane_listener(pool, sched_tx, orch_tx, node_tx, cancel).await;
+                        run_control_plane_listener(
+                            pool, sched_tx, orch_tx, node_tx, image_tx, cancel,
+                        )
+                        .await;
+                    }),
+                ));
+            }
+
+            // Generate_image jobs of chat turns settled on the Node Link path
+            // (Gemini API in-process; see `chat_image_worker.rs`).
+            {
+                let secrets =
+                    vesper_db::secrets::Service::new(deps.pool.clone(), deps.secret_box.clone());
+                let media = crate::app_wiring::build_media_service(deps.pool.clone(), secrets);
+                let media: Arc<dyn vesper_runner::engine::chat_images::ImageMedia> =
+                    Arc::new(crate::app_wiring::MediaAdapter(media));
+                let worker = ChatImageWorker::with_blob_store(
+                    deps.pool.clone(),
+                    Some(media),
+                    Arc::clone(&deps.blobs),
+                    deps.artifact_bucket.clone(),
+                );
+                let cancel = cancel.clone();
+                tasks.push((
+                    "chat-image-worker",
+                    tokio::spawn(async move {
+                        worker.run(chat_image_wake_rx, cancel).await;
                     }),
                 ));
             }
@@ -708,11 +737,28 @@ fn should_wake_node_dispatcher(channel: &str, payload: &str) -> bool {
     )
 }
 
+/// Whether a notification may mean a chat turn settled with image jobs to
+/// run: a settlement always ends by updating its run (`run.updated`), and a
+/// chat's state or messages change with it (`chat.updated`).
+fn should_wake_chat_image_worker(channel: &str, payload: &str) -> bool {
+    if channel != "vesper_changes" {
+        return false;
+    }
+    #[derive(Deserialize)]
+    struct ChangePayload {
+        #[serde(default, rename = "type")]
+        typ: String,
+    }
+    serde_json::from_str::<ChangePayload>(payload)
+        .is_ok_and(|p| matches!(p.typ.as_str(), "run.updated" | "chat.updated"))
+}
+
 async fn run_control_plane_listener(
     pool: PgPool,
     schedule_wake: mpsc::Sender<()>,
     orchestrator_wake: mpsc::Sender<()>,
     node_wake: watch::Sender<u64>,
+    chat_image_wake: mpsc::Sender<()>,
     cancel: CancellationToken,
 ) {
     // Use a dedicated 1-connection pool so `PgListener` never permanently consumes a
@@ -742,6 +788,7 @@ async fn run_control_plane_listener(
                     // or while reconnecting after a dropped connection.
                     signal(&schedule_wake);
                     signal(&orchestrator_wake);
+                    signal(&chat_image_wake);
                     node_wake.send_modify(|v| *v = v.wrapping_add(1));
                     loop {
                         let next = tokio::select! {
@@ -760,6 +807,9 @@ async fn run_control_plane_listener(
                                 }
                                 if should_wake_node_dispatcher(n.channel(), n.payload()) {
                                     node_wake.send_modify(|v| *v = v.wrapping_add(1));
+                                }
+                                if should_wake_chat_image_worker(n.channel(), n.payload()) {
+                                    signal(&chat_image_wake);
                                 }
                             }
                             Ok(None) => break,
@@ -3441,6 +3491,35 @@ mod tests {
             ),
             (false, false)
         );
+    }
+
+    #[test]
+    fn chat_image_worker_wakes_on_run_and_chat_changes_only() {
+        for (channel, payload, want) in [
+            (
+                "vesper_changes",
+                r#"{"type":"run.updated","ids":["1"]}"#,
+                true,
+            ),
+            (
+                "vesper_changes",
+                r#"{"type":"chat.updated","ids":["1"]}"#,
+                true,
+            ),
+            (
+                "vesper_changes",
+                r#"{"type":"mail.updated","ids":["1"]}"#,
+                false,
+            ),
+            ("vesper_changes", "not json", false),
+            ("vesper_work", "turn", false),
+        ] {
+            assert_eq!(
+                should_wake_chat_image_worker(channel, payload),
+                want,
+                "{channel} {payload}"
+            );
+        }
     }
 
     /// A deck image released over an hour ago that no deck uses is deleted

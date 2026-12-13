@@ -53,7 +53,7 @@ final class StackIntegrationTests: XCTestCase {
         XCTAssertEqual(stack.health.phase, .stopped)
     }
 
-    /// Drives a live `vesper serve` + `vesper runner` (`fake-harness`) over real HTTP + /events SSE.
+    /// Drives a live `vesper serve` (`RUNNER_BACKEND=fake` loopback runner, `fake-harness`) over real HTTP + /events SSE.
     /// Opt-in via `scripts/e2e-live-stack.sh` (sets `VESPER_LIVE_API_URL`, run in CI on macos-26).
     func testLiveServerAndFakeHarnessEndToEnd() async throws {
         let env = ProcessInfo.processInfo.environment

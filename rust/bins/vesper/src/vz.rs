@@ -184,45 +184,6 @@ pub fn resolve_kernel_path(
     candidates.into_iter().find(|p| is_nonempty_file(p))
 }
 
-/// Resolves the `agent-base.erofs` rootfs image from explicit path, data dir,
-/// app bundle, or `~/.cache/vesper/images`.
-pub fn resolve_rootfs_path(
-    explicit: &str,
-    data_dir: Option<&Path>,
-    exe_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if !explicit.trim().is_empty() {
-        candidates.push(PathBuf::from(explicit.trim()));
-    }
-    if let Ok(env_path) = std::env::var("VESPER_ROOTFS_PATH")
-        && !env_path.trim().is_empty()
-    {
-        candidates.push(PathBuf::from(env_path.trim()));
-    }
-    if let Some(dir) = data_dir {
-        candidates.push(dir.join("images").join("agent-base.erofs"));
-    }
-    if let Some(dir) = exe_dir {
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("images").join("agent-base.erofs"));
-        }
-        candidates.push(dir.join("images").join("agent-base.erofs"));
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        candidates.push(
-            PathBuf::from(home)
-                .join(".cache")
-                .join("vesper")
-                .join("images")
-                .join("agent-base.erofs"),
-        );
-    }
-    candidates.into_iter().find(|p| is_nonempty_file(p))
-}
-
 fn update_status(status: &RwLock<RootfsStatus>, f: impl FnOnce(&mut RootfsStatus)) {
     if let Ok(mut guard) = status.write() {
         f(&mut guard);
@@ -728,25 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn resolve_kernel_and_rootfs_paths() {
+    fn resolve_kernel_path_prefers_bundle_images() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         let exe_dir = tmp.path().join("bundle/bin");
         let bundle_kernel = tmp.path().join("bundle/images/vmlinux");
-        let data_rootfs = data_dir.join("images/agent-base.erofs");
         fs::create_dir_all(&exe_dir).unwrap();
         fs::create_dir_all(bundle_kernel.parent().unwrap()).unwrap();
-        fs::create_dir_all(data_rootfs.parent().unwrap()).unwrap();
         fs::write(&bundle_kernel, b"kernel").unwrap();
-        fs::write(&data_rootfs, b"rootfs").unwrap();
 
         assert_eq!(
             resolve_kernel_path("", Some(&data_dir), Some(&exe_dir)),
             Some(bundle_kernel)
-        );
-        assert_eq!(
-            resolve_rootfs_path("", Some(&data_dir), Some(&exe_dir)),
-            Some(data_rootfs)
         );
     }
 

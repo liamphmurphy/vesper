@@ -1,5 +1,5 @@
 //! Shared service adapters and wiring helpers for `vesper app`, `vesper serve`,
-//! `vesper runner`, and `vesper doctor`.
+//! and `vesper doctor`.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

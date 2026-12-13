@@ -80,7 +80,7 @@ async fn skill_mining_worker_stages_proposal_and_respects_guards() {
         .expect("enqueue local_only job");
     assert!(created, "expected local_only job to be newly created");
 
-    e.runner.sweep(&e.ctx).await;
+    e.runner.process_skill_mining(&e.ctx).await;
     e.runner.wait().await;
 
     let jobs = svc
@@ -137,7 +137,7 @@ async fn skill_mining_worker_stages_proposal_and_respects_guards() {
         .await
         .expect("enqueue mined job");
 
-    e.runner.sweep(&e.ctx).await;
+    e.runner.process_skill_mining(&e.ctx).await;
     e.runner.wait().await;
 
     let jobs = svc
@@ -188,7 +188,7 @@ async fn skill_mining_worker_stages_proposal_and_respects_guards() {
         .await
         .expect("enqueue suppressed job");
 
-    e.runner.sweep(&e.ctx).await;
+    e.runner.process_skill_mining(&e.ctx).await;
     e.runner.wait().await;
 
     let jobs = svc

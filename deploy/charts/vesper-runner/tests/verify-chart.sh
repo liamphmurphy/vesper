@@ -281,7 +281,7 @@ assert_contains "Chart.yaml" 'appVersion: "0.7.4"' "Chart appVersion 0.7.4"
 assert_contains "Chart.yaml" "type: application" "Chart type application"
 
 printf '==> Verifying Zero-DB / Zero-Blob / Zero-Secret isolation invariants\n'
-assert_contains "templates/_helpers.tpl" 'list "DATABASE_URL" "BLOB_DIR" "SECRETS_KEY" "VESPER_ALLOW_LEGACY_DB_RUNNER"' "fail-fast extraEnv guard forbids DATABASE_URL, BLOB_DIR, SECRETS_KEY, and VESPER_ALLOW_LEGACY_DB_RUNNER"
+assert_contains "templates/_helpers.tpl" 'list "DATABASE_URL" "BLOB_DIR" "SECRETS_KEY"' "fail-fast extraEnv guard forbids DATABASE_URL, BLOB_DIR, and SECRETS_KEY"
 assert_contains "templates/_helpers.tpl" "plaintext enrollment.enrollToken is forbidden" "fail-fast inline enrollment.enrollToken guard"
 assert_contains "templates/_helpers.tpl" "plaintext enrollment.nodeToken is forbidden" "fail-fast inline enrollment.nodeToken guard"
 assert_not_contains "templates/_helpers.tpl" "- name: DATABASE_URL" "_helpers.tpl never emits DATABASE_URL env var"

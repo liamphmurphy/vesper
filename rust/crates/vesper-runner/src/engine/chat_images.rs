@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::json;
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
@@ -30,19 +32,22 @@ use vesper_harness::session::StrCallback;
 
 use super::backend::{ExecSpec, Process};
 use super::chat_references::{
-    ChatReferences, REFERENCE_ROLES, image_step_reference_prompt, reference_ext,
+    ChatReferences, REFERENCE_ROLES, image_step_reference_prompt, load_chat_references_from,
+    reference_ext,
 };
 use super::execution::{Ctx, db};
 use super::outbox::{collect_antigravity_images, collect_generated_images};
 use super::prepare::{ContextFile, MAX_CHAT_ATTACHMENT_TURN_BYTES, sensitive_values, turn_wrapper};
 use super::runner::usd_micros;
-use super::runner_lifecycle::{RunCtx, Runner, TOKEN_ENV, redact};
+use super::runner_lifecycle::{AttachmentStore, RunCtx, Runner, TOKEN_ENV, redact};
 use super::runner_start::{child_dir, has_secret, ws_id};
 use crate::runs::attachments::{
     chat_attachment_disk_name, chat_attachment_name, generated_image_type,
 };
 use crate::runs::image_engine::ENGINE_GEMINI;
-use crate::store::chat_image_jobs::{self as qi, FinishChatImageJobParams};
+use crate::store::chat_image_jobs::{
+    self as qi, ChatImageJobsForFollowupRow, FinishChatImageJobParams,
+};
 use crate::store::models::{ChatImageJob, RunTurn};
 use crate::store::runs::{self as qs, AddRunUsageParams};
 
@@ -276,13 +281,180 @@ pub(crate) async fn generate_bounded(
     req: MediaImageRequest,
     timeout: Duration,
 ) -> Result<MediaImage, GenerateFailure> {
+    generate_bounded_until(&ctx.cancel, generator, req, timeout).await
+}
+
+/// Calls the generator within `timeout`, or until `cancel` fires.
+async fn generate_bounded_until(
+    cancel: &CancellationToken,
+    generator: &dyn ImageGenerator,
+    req: MediaImageRequest,
+    timeout: Duration,
+) -> Result<MediaImage, GenerateFailure> {
     tokio::select! {
         r = tokio::time::timeout(timeout, generator.generate_image(req)) => match r {
             Ok(Ok(img)) => Ok(img),
             Ok(Err(e)) => Err(GenerateFailure::Failed(e)),
             Err(_) => Err(GenerateFailure::TimedOut),
         },
-        () = ctx.cancel.cancelled() => Err(GenerateFailure::Cancelled),
+        () = cancel.cancelled() => Err(GenerateFailure::Cancelled),
+    }
+}
+
+/// What making a chat image with the Gemini API in-process needs, without a
+/// [`Runner`]: the legacy runner and the control plane's chat image worker
+/// (`chat_image_worker.rs`) share [`generate_gemini_chat_image`].
+pub struct GeminiChatImageDeps<'a> {
+    pub pool: &'a PgPool,
+    /// `None`: the job fails as "Gemini API isn't configured on this runner".
+    pub media: Option<&'a dyn ImageMedia>,
+    /// Where the chat's reference images are read from; `None` sends none.
+    pub attachments: Option<&'a dyn AttachmentStore>,
+    pub attachment_bucket: &'a str,
+    pub timeout: Duration,
+    /// The run states in which the job's run still wants its image: only
+    /// "running" while the legacy runner holds the turn; also "waiting" once a
+    /// Node Link turn has settled and left the chat waiting on the person.
+    pub live_states: &'a [&'a str],
+}
+
+/// Invokes the configured Gemini media provider in-process for `job`, with
+/// any requested Library reference images passed inline. The error is the
+/// failure kind and a short, person-safe reason.
+pub async fn generate_gemini_chat_image(
+    deps: &GeminiChatImageDeps<'_>,
+    cancel: &CancellationToken,
+    job: &ChatImageJob,
+) -> Result<DirectChatImage, (&'static str, String)> {
+    let Some(media) = deps.media else {
+        return Err((
+            IMAGE_FAIL_ERROR,
+            "Gemini API isn't configured on this runner".into(),
+        ));
+    };
+    let generator = media
+        .resolve_image(job.workspace_id, ENGINE_GEMINI)
+        .await
+        .map_err(|e| (IMAGE_FAIL_ERROR, clip_reason(&e.message)))?;
+    let refs = load_chat_references_from(
+        deps.pool,
+        deps.attachments,
+        deps.attachment_bucket,
+        job.run_id,
+        Some(&job.reference_roles),
+    )
+    .await;
+    let req = MediaImageRequest {
+        prompt: job.prompt.clone(),
+        references: media_references_from_chat(&refs),
+        model: job.model.clone(),
+    };
+    let img = match generate_bounded_until(cancel, &*generator, req, deps.timeout).await {
+        Ok(img) => img,
+        Err(failure) => {
+            if let Ok(Some(run)) = qs::get_run(deps.pool, job.run_id, job.workspace_id).await
+                && !deps.live_states.contains(&run.state.as_str())
+            {
+                return Err((IMAGE_FAIL_ERROR, "stopped".into()));
+            }
+            let e = match failure {
+                GenerateFailure::Cancelled => {
+                    return Err((IMAGE_FAIL_ERROR, "interrupted".into()));
+                }
+                GenerateFailure::TimedOut => {
+                    return Err((IMAGE_FAIL_ERROR, "timed out".into()));
+                }
+                GenerateFailure::Failed(e) => e,
+            };
+            return Err(match e.kind {
+                MediaErrorKind::Filtered if e.message.is_empty() => {
+                    (IMAGE_FAIL_MODERATION, "rejected by moderation".into())
+                }
+                MediaErrorKind::Filtered => (
+                    IMAGE_FAIL_MODERATION,
+                    clip_reason(&format!("rejected by moderation: {}", e.message)),
+                ),
+                MediaErrorKind::Quota | MediaErrorKind::RateLimit => (
+                    IMAGE_FAIL_ERROR,
+                    clip_reason(or(&e.message, "Gemini API has hit its usage limit")),
+                ),
+                MediaErrorKind::Other => {
+                    tracing::warn!(run = %job.run_id, job = %job.id, err = %e.message, "gemini image job failed");
+                    (
+                        IMAGE_FAIL_ERROR,
+                        clip_reason(or(&e.message, "Gemini API couldn't finish the image")),
+                    )
+                }
+            });
+        }
+    };
+    let Some(ct) = generated_image_type(&img.data) else {
+        return Err((
+            IMAGE_FAIL_ERROR,
+            "Gemini API returned an unsupported image format".into(),
+        ));
+    };
+    let ext = generated_image_ext(&img, ct);
+    Ok(DirectChatImage {
+        name: format!("gemini-{}{ext}", short(job.id)),
+        content_type: ct.to_string(),
+        data: img.data,
+    })
+}
+
+/// Where an image_followup turn delivers job `n`'s (1-based) image:
+/// `.vesper-run/attachments/generated/turn-<seq>/<n>-<name>`, under the seq of
+/// the turn that asked for it. `None` when the job failed or its image has no
+/// stored attachment.
+pub fn image_followup_path(n: usize, j: &ChatImageJobsForFollowupRow) -> Option<String> {
+    if j.state == "failed" || j.attachment_blob_key.is_none() || j.attachment_content_type.is_none()
+    {
+        return None;
+    }
+    let filename = j.attachment_filename.as_deref()?;
+    let mut name = chat_attachment_disk_name(&chat_attachment_name(filename));
+    if name.is_empty() || name.starts_with('.') {
+        name = format!("image{name}");
+    }
+    Some(format!(
+        ".vesper-run/attachments/generated/turn-{}/{n}-{name}",
+        j.turn_seq
+    ))
+}
+
+/// Appends job `n`'s entry to an image_followup turn's prompt: its prompt,
+/// then why it failed, that its image was lost, that the file isn't
+/// available (`delivered` is `None`), or where its delivered file is.
+pub fn push_image_followup_entry(
+    b: &mut String,
+    n: usize,
+    j: &ChatImageJobsForFollowupRow,
+    delivered: Option<&str>,
+) {
+    b.push_str(&format!("\n{n}. Prompt: {}\n", go_quote(&j.prompt)));
+    if j.state == "failed" {
+        let label = if j.failure_kind.as_deref() == Some(IMAGE_FAIL_MODERATION) {
+            "Failed (refused by moderation)"
+        } else {
+            "Failed (error)"
+        };
+        let reason = j.error.as_deref().unwrap_or("unknown error");
+        b.push_str(&format!(
+            "   {label}: {reason}. No image exists for this request.\n"
+        ));
+        return;
+    }
+    let (Some(_), Some(_), Some(ct)) = (
+        &j.attachment_blob_key,
+        &j.attachment_filename,
+        &j.attachment_content_type,
+    ) else {
+        b.push_str("   Made, but it couldn't be stored, so the person can't see it. Tell them it was lost.\n");
+        return;
+    };
+    match delivered {
+        Some(p) => b.push_str(&format!("   Made: `{p}` ({ct}). Open it to see it.\n")),
+        None => b.push_str("   Made and shown to the person, but the file isn't available to you: don't describe details you can't see.\n"),
     }
 }
 
@@ -774,75 +946,16 @@ impl Runner {
         c: &RunCtx,
         job: &ChatImageJob,
     ) -> Result<DirectChatImage, (&'static str, String)> {
-        let Some(media) = &self.media else {
-            return Err((
-                IMAGE_FAIL_ERROR,
-                "Gemini API isn't configured on this runner".into(),
-            ));
+        debug_assert_eq!(c.run.id, job.run_id);
+        let deps = GeminiChatImageDeps {
+            pool: &self.pool,
+            media: self.media.as_deref(),
+            attachments: self.attachments.as_deref(),
+            attachment_bucket: &self.cfg.attachment_bucket,
+            timeout: self.chat_image_timeout(),
+            live_states: &["running"],
         };
-        let generator = media
-            .resolve_image(c.run.workspace_id, ENGINE_GEMINI)
-            .await
-            .map_err(|e| (IMAGE_FAIL_ERROR, clip_reason(&e.message)))?;
-        let refs = self
-            .load_chat_references(&c.run, Some(&job.reference_roles))
-            .await;
-        let req = MediaImageRequest {
-            prompt: job.prompt.clone(),
-            references: media_references_from_chat(&refs),
-            model: job.model.clone(),
-        };
-        let img = match generate_bounded(ctx, &*generator, req, self.chat_image_timeout()).await {
-            Ok(img) => img,
-            Err(failure) => {
-                if let Ok(Some(run)) = qs::get_run(&self.pool, c.run.id, c.run.workspace_id).await
-                    && run.state != "running"
-                {
-                    return Err((IMAGE_FAIL_ERROR, "stopped".into()));
-                }
-                let e = match failure {
-                    GenerateFailure::Cancelled => {
-                        return Err((IMAGE_FAIL_ERROR, "interrupted".into()));
-                    }
-                    GenerateFailure::TimedOut => {
-                        return Err((IMAGE_FAIL_ERROR, "timed out".into()));
-                    }
-                    GenerateFailure::Failed(e) => e,
-                };
-                return Err(match e.kind {
-                    MediaErrorKind::Filtered if e.message.is_empty() => {
-                        (IMAGE_FAIL_MODERATION, "rejected by moderation".into())
-                    }
-                    MediaErrorKind::Filtered => (
-                        IMAGE_FAIL_MODERATION,
-                        clip_reason(&format!("rejected by moderation: {}", e.message)),
-                    ),
-                    MediaErrorKind::Quota | MediaErrorKind::RateLimit => (
-                        IMAGE_FAIL_ERROR,
-                        clip_reason(or(&e.message, "Gemini API has hit its usage limit")),
-                    ),
-                    MediaErrorKind::Other => {
-                        tracing::warn!(run = %c.run.id, job = %job.id, err = %e.message, "gemini image job failed");
-                        (
-                            IMAGE_FAIL_ERROR,
-                            clip_reason(or(&e.message, "Gemini API couldn't finish the image")),
-                        )
-                    }
-                });
-            }
-        };
-        let Some(ct) = generated_image_type(&img.data) else {
-            return Err((
-                IMAGE_FAIL_ERROR,
-                "Gemini API returned an unsupported image format".into(),
-            ));
-        };
-        let ext = generated_image_ext(&img, ct);
-        Ok(DirectChatImage {
-            name: format!("gemini-{}{ext}", short(job.id)),
-            content_type: ct.to_string(),
-            data: img.data,
-        })
+        generate_gemini_chat_image(&deps, &ctx.cancel, job).await
     }
 
     /// Lists the files in the chat run's outbox. Its error is the caller's
@@ -876,35 +989,10 @@ impl Runner {
         let mut total: i64 = 0;
         for (i, j) in jobs.iter().enumerate() {
             let n = i + 1;
-            b.push_str(&format!("\n{n}. Prompt: {}\n", go_quote(&j.prompt)));
-            if j.state == "failed" {
-                let label = if j.failure_kind.as_deref() == Some(IMAGE_FAIL_MODERATION) {
-                    "Failed (refused by moderation)"
-                } else {
-                    "Failed (error)"
-                };
-                let reason = j.error.as_deref().unwrap_or("unknown error");
-                b.push_str(&format!(
-                    "   {label}: {reason}. No image exists for this request.\n"
-                ));
-                continue;
-            }
-            let (Some(key), Some(filename), Some(ct)) = (
-                &j.attachment_blob_key,
-                &j.attachment_filename,
-                &j.attachment_content_type,
-            ) else {
-                b.push_str("   Made, but it couldn't be stored, so the person can't see it. Tell them it was lost.\n");
+            let (Some(p), Some(key)) = (image_followup_path(n, j), &j.attachment_blob_key) else {
+                push_image_followup_entry(&mut b, n, j, None);
                 continue;
             };
-            let mut name = chat_attachment_disk_name(&chat_attachment_name(filename));
-            if name.is_empty() || name.starts_with('.') {
-                name = format!("image{name}");
-            }
-            let p = format!(
-                ".vesper-run/attachments/generated/turn-{}/{n}-{name}",
-                j.turn_seq
-            );
             let mut body = Vec::new();
             if self.attachments.is_some() {
                 match self.read_attachment(key).await {
@@ -915,7 +1003,7 @@ impl Runner {
             }
             total += body.len() as i64;
             if body.is_empty() || total > MAX_CHAT_ATTACHMENT_TURN_BYTES {
-                b.push_str("   Made and shown to the person, but the file isn't available to you: don't describe details you can't see.\n");
+                push_image_followup_entry(&mut b, n, j, None);
                 continue;
             }
             files.push(ContextFile {
@@ -923,7 +1011,7 @@ impl Runner {
                 body,
                 artifact_id: Uuid::nil(),
             });
-            b.push_str(&format!("   Made: `{p}` ({ct}). Open it to see it.\n"));
+            push_image_followup_entry(&mut b, n, j, Some(&p));
         }
         b.push_str(IMAGE_FOLLOWUP_STEPS);
         Ok((files, b))
