@@ -381,9 +381,6 @@ pub struct Runner {
     /// The host Nix cache's size budget: `None` is
     /// `DEFAULT_NIX_CACHE_MAX_BYTES`, `Some(0)` turns it off.
     pub nix_cache_max_bytes: Option<u64>,
-    /// Coordinates exclusive per-chat leases held by attached local runners
-    /// (`vesper-tui --local`); `None` disables local-lease skip checks.
-    pub local_leases: Option<Arc<vesper_realtime::local_lease::LocalLeaseCoordinator>>,
 
     slots: Mutex<Slots>,
     /// Model listings in flight (capped by `tick_model_listings`).
@@ -569,7 +566,6 @@ impl Runner {
             nixpkgs_now: None,
             nix_cache_max_age: None,
             nix_cache_max_bytes: None,
-            local_leases: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
             usage_checks: AtomicI32::new(0),
@@ -589,24 +585,6 @@ impl Runner {
             nixpkgs_refreshing: AtomicBool::new(false),
             last_nix_lru_at: AtomicI64::new(0),
         }
-    }
-
-    /// Attaches the shared [`vesper_realtime::local_lease::LocalLeaseCoordinator`]
-    /// so the microVM runner skips chat turns currently leased by a local runner.
-    pub fn with_local_leases(
-        mut self,
-        local_leases: Arc<vesper_realtime::local_lease::LocalLeaseCoordinator>,
-    ) -> Self {
-        self.local_leases = Some(local_leases);
-        self
-    }
-
-    /// Returns `true` when an attached local runner (`vesper-tui --local`)
-    /// currently holds an active lease for `chat_id`.
-    pub fn is_locally_leased(&self, chat_id: Uuid) -> bool {
-        self.local_leases
-            .as_ref()
-            .is_some_and(|leases| leases.has_active_lease(chat_id))
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {

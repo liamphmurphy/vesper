@@ -1,0 +1,512 @@
+//! Control-plane dispatcher for non-turn host jobs executed on runner nodes
+//! over the Node Link (`NodeJobRequest` / `NodeJobEvent` / `NodeJobInput` /
+//! `NodeJobCancel` / `NodeJobResult`).
+//!
+//! Lock discipline: uses an internal `std::sync::Mutex` and never holds the
+//! guard across an `.await` point.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+use vesper_proto::runner_node::{
+    NodeAdminState, NodeJobCancel, NodeJobEvent, NodeJobInput, NodeJobKind, NodeJobRequest,
+    NodeJobResult, ServerFrame,
+};
+
+use crate::node_lease::{NodeLeaseCoordinator, NodeLeaseError};
+
+/// Default grace period a disconnected node gets to reconnect before its
+/// in-flight host jobs are failed.
+pub const DEFAULT_RECONNECT_GRACE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NodeJobError {
+    #[error("no connected runner node advertises capability {capability}")]
+    NoCapableNode { capability: &'static str },
+    #[error("node lease error: {0}")]
+    Lease(#[from] NodeLeaseError),
+    #[error("node job {0} is not in flight")]
+    UnknownJob(String),
+    #[error("node {0} disconnected and did not reconnect within grace period")]
+    NodeDisconnected(String),
+    #[error("node job {0} timed out")]
+    Timeout(String),
+    #[error("node job {0} channel closed before completion")]
+    ChannelClosed(String),
+}
+
+struct InFlightJob {
+    node_id: String,
+    event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
+    result_tx: oneshot::Sender<Result<NodeJobResult, NodeJobError>>,
+}
+
+#[derive(Default)]
+struct DispatcherState {
+    in_flight: HashMap<String, InFlightJob>,
+    disconnect_timers: HashMap<String, tokio::task::AbortHandle>,
+}
+
+/// Dispatches non-turn host jobs to capable connected runner nodes.
+pub struct NodeJobDispatcher {
+    leases: Arc<NodeLeaseCoordinator>,
+    state: Arc<Mutex<DispatcherState>>,
+    reconnect_grace: Duration,
+}
+
+impl NodeJobDispatcher {
+    #[must_use]
+    pub fn new(leases: Arc<NodeLeaseCoordinator>) -> Self {
+        Self {
+            leases,
+            state: Arc::new(Mutex::new(DispatcherState::default())),
+            reconnect_grace: DEFAULT_RECONNECT_GRACE,
+        }
+    }
+
+    #[must_use]
+    pub fn with_reconnect_grace(mut self, grace: Duration) -> Self {
+        self.reconnect_grace = grace;
+        self
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, DispatcherState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Selects a connected, non-draining, non-chat-pinned node in `workspace_id`
+    /// that advertises `kind.capability()` (or wildcard `"job:*"`).
+    #[must_use]
+    pub fn pick_capable_node(&self, workspace_id: Uuid, kind: NodeJobKind) -> Option<String> {
+        let cap = kind.capability();
+        let mut candidates = self
+            .leases
+            .connected_nodes(workspace_id)
+            .into_iter()
+            .filter(|n| {
+                n.pinned_chat_id.is_none()
+                    && n.admin_state != NodeAdminState::Draining
+                    && n.capabilities.iter().any(|c| c == cap || c == "job:*")
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|n| {
+            let active_bonus = usize::from(n.admin_state != NodeAdminState::Active);
+            (active_bonus, n.active_slots, n.node_id.clone())
+        });
+        candidates.into_iter().next().map(|n| n.node_id)
+    }
+
+    /// Picks a capable node in `workspace_id` and executes `req`, awaiting its
+    /// terminal [`NodeJobResult`] up to `timeout`.
+    pub async fn dispatch(
+        &self,
+        workspace_id: Uuid,
+        req: NodeJobRequest,
+        event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
+        timeout: Duration,
+    ) -> Result<NodeJobResult, NodeJobError> {
+        let node_id =
+            self.pick_capable_node(workspace_id, req.kind)
+                .ok_or(NodeJobError::NoCapableNode {
+                    capability: req.kind.capability(),
+                })?;
+        self.dispatch_to_node(&node_id, req, event_tx, timeout)
+            .await
+    }
+
+    /// Sends `req` to a specific connected `node_id` and awaits its terminal
+    /// [`NodeJobResult`] up to `timeout`.
+    pub async fn dispatch_to_node(
+        &self,
+        node_id: &str,
+        req: NodeJobRequest,
+        event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
+        timeout: Duration,
+    ) -> Result<NodeJobResult, NodeJobError> {
+        let job_id = req.job_id.clone();
+        let (result_tx, result_rx) = oneshot::channel();
+        {
+            let mut guard = self.lock();
+            guard.in_flight.insert(
+                job_id.clone(),
+                InFlightJob {
+                    node_id: node_id.to_owned(),
+                    event_tx,
+                    result_tx,
+                },
+            );
+        }
+
+        if let Err(err) = self
+            .leases
+            .send_server_frame(node_id, ServerFrame::NodeJobRequest(req))
+            .await
+        {
+            let mut guard = self.lock();
+            guard.in_flight.remove(&job_id);
+            return Err(NodeJobError::Lease(err));
+        }
+
+        match tokio::time::timeout(timeout, result_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(NodeJobError::ChannelClosed(job_id)),
+            Err(_) => {
+                {
+                    let mut guard = self.lock();
+                    guard.in_flight.remove(&job_id);
+                }
+                let _ = self
+                    .leases
+                    .send_server_frame(
+                        node_id,
+                        ServerFrame::NodeJobCancel(NodeJobCancel {
+                            job_id: job_id.clone(),
+                            reason: Some("timed out".to_owned()),
+                        }),
+                    )
+                    .await;
+                Err(NodeJobError::Timeout(job_id))
+            }
+        }
+    }
+
+    /// Sends interactive input to an in-flight job on its owning node.
+    pub async fn send_input(
+        &self,
+        job_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), NodeJobError> {
+        let node_id = {
+            let guard = self.lock();
+            guard
+                .in_flight
+                .get(job_id)
+                .map(|j| j.node_id.clone())
+                .ok_or_else(|| NodeJobError::UnknownJob(job_id.to_owned()))?
+        };
+        self.leases
+            .send_server_frame(
+                &node_id,
+                ServerFrame::NodeJobInput(NodeJobInput {
+                    job_id: job_id.to_owned(),
+                    payload,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Requests cancellation of an in-flight job on its owning node.
+    pub async fn cancel_job(
+        &self,
+        job_id: &str,
+        reason: Option<String>,
+    ) -> Result<(), NodeJobError> {
+        let node_id = {
+            let guard = self.lock();
+            guard
+                .in_flight
+                .get(job_id)
+                .map(|j| j.node_id.clone())
+                .ok_or_else(|| NodeJobError::UnknownJob(job_id.to_owned()))?
+        };
+        self.leases
+            .send_server_frame(
+                &node_id,
+                ServerFrame::NodeJobCancel(NodeJobCancel {
+                    job_id: job_id.to_owned(),
+                    reason,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Routes an incoming [`NodeJobEvent`] from a runner node to the caller's stream.
+    pub fn handle_event(&self, event: NodeJobEvent) {
+        let tx = {
+            let guard = self.lock();
+            guard
+                .in_flight
+                .get(&event.job_id)
+                .and_then(|j| j.event_tx.clone())
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(event);
+        }
+    }
+
+    /// Completes an in-flight job with the node's terminal [`NodeJobResult`].
+    pub fn handle_result(&self, result: NodeJobResult) {
+        let entry = {
+            let mut guard = self.lock();
+            guard.in_flight.remove(&result.job_id)
+        };
+        if let Some(job) = entry {
+            let _ = job.result_tx.send(Ok(result));
+        }
+    }
+
+    /// Called when `node_id`'s WebSocket disconnects. Starts a grace timer so
+    /// transient reconnects can still settle in-flight jobs.
+    pub fn on_node_disconnected(&self, node_id: &str) {
+        let has_jobs = {
+            let guard = self.lock();
+            guard.in_flight.values().any(|j| j.node_id == node_id)
+        };
+        if !has_jobs {
+            return;
+        }
+        let state = Arc::clone(&self.state);
+        let grace = self.reconnect_grace;
+        let owned_node_id = node_id.to_owned();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            let failed: Vec<InFlightJob> = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.disconnect_timers.remove(&owned_node_id);
+                let keys: Vec<String> = guard
+                    .in_flight
+                    .iter()
+                    .filter(|(_, v)| v.node_id == owned_node_id)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                keys.into_iter()
+                    .filter_map(|k| guard.in_flight.remove(&k))
+                    .collect()
+            };
+            for job in failed {
+                let _ = job
+                    .result_tx
+                    .send(Err(NodeJobError::NodeDisconnected(owned_node_id.clone())));
+            }
+        });
+        let mut guard = self.lock();
+        if let Some(prev) = guard
+            .disconnect_timers
+            .insert(node_id.to_owned(), handle.abort_handle())
+        {
+            prev.abort();
+        }
+    }
+
+    /// Cancels any pending disconnect grace timer when `node_id` reconnects.
+    pub fn on_node_reconnected(&self, node_id: &str) {
+        let mut guard = self.lock();
+        if let Some(prev) = guard.disconnect_timers.remove(node_id) {
+            prev.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use vesper_proto::runner_node::{NodeDiskStats, NodePowerState};
+
+    use crate::node_lease::NodeRegistration;
+
+    fn reg(node_id: &str, workspace_id: Uuid, caps: Vec<&str>) -> NodeRegistration {
+        NodeRegistration {
+            node_id: node_id.to_owned(),
+            workspace_id,
+            name: node_id.to_owned(),
+            hostname: "host".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            backends: vec!["microvm".to_owned()],
+            capabilities: caps.into_iter().map(str::to_owned).collect(),
+            slot_limit: 4,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            admin_state: NodeAdminState::Active,
+            tailscale_addrs: Vec::new(),
+            disk_stats: NodeDiskStats::default(),
+            version: "test".to_owned(),
+            running_turn_ids: Vec::new(),
+            pinned_chat_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_streams_events_accepts_input_and_settles() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-1", ws_id, vec!["job:sign_in"]))
+            .expect("register");
+        let dispatcher = Arc::new(NodeJobDispatcher::new(Arc::clone(&leases)));
+
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let disp_clone = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            disp_clone
+                .dispatch(
+                    ws_id,
+                    NodeJobRequest {
+                        job_id: "job-1".to_owned(),
+                        workspace_id: ws_id.to_string(),
+                        kind: NodeJobKind::SignIn,
+                        payload: serde_json::json!({"provider": "claude"}),
+                        secrets: BTreeMap::new(),
+                    },
+                    Some(ev_tx),
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        let frame = conn.rx.recv().await.expect("receive request");
+        assert!(matches!(frame, ServerFrame::NodeJobRequest(ref r) if r.job_id == "job-1"));
+
+        dispatcher.handle_event(NodeJobEvent {
+            job_id: "job-1".to_owned(),
+            kind: NodeJobKind::SignIn,
+            event_type: "auth_url".to_owned(),
+            payload: serde_json::json!({"url": "https://example.test/auth"}),
+        });
+        let ev = ev_rx.recv().await.expect("event received");
+        assert_eq!(ev.event_type, "auth_url");
+
+        dispatcher
+            .send_input("job-1", serde_json::json!({"code": "1234"}))
+            .await
+            .expect("send input");
+        let input_frame = conn.rx.recv().await.expect("receive input");
+        assert!(matches!(input_frame, ServerFrame::NodeJobInput(ref i) if i.job_id == "job-1"));
+
+        dispatcher.handle_result(NodeJobResult {
+            job_id: "job-1".to_owned(),
+            kind: NodeJobKind::SignIn,
+            ok: true,
+            output: serde_json::json!({"token": "ok"}),
+            error: None,
+        });
+
+        let res = task.await.expect("join").expect("job ok");
+        assert!(res.ok);
+        assert_eq!(res.output["token"], "ok");
+    }
+
+    #[tokio::test]
+    async fn disconnect_grace_fails_job_if_node_does_not_reconnect() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-2", ws_id, vec!["job:model_list"]))
+            .expect("register");
+        let dispatcher = Arc::new(
+            NodeJobDispatcher::new(Arc::clone(&leases))
+                .with_reconnect_grace(Duration::from_millis(40)),
+        );
+
+        let disp_clone = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            disp_clone
+                .dispatch(
+                    ws_id,
+                    NodeJobRequest {
+                        job_id: "job-2".to_owned(),
+                        workspace_id: ws_id.to_string(),
+                        kind: NodeJobKind::ModelList,
+                        payload: serde_json::json!({}),
+                        secrets: BTreeMap::new(),
+                    },
+                    None,
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        let _ = conn.rx.recv().await.expect("receive request");
+        dispatcher.on_node_disconnected("node-2");
+
+        let err = task.await.expect("join").expect_err("should fail");
+        assert!(matches!(err, NodeJobError::NodeDisconnected(ref n) if n == "node-2"));
+    }
+
+    #[tokio::test]
+    async fn reconnect_within_grace_cancels_failure_and_settles() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-3", ws_id, vec!["job:usage_check"]))
+            .expect("register");
+        let dispatcher = Arc::new(
+            NodeJobDispatcher::new(Arc::clone(&leases))
+                .with_reconnect_grace(Duration::from_millis(120)),
+        );
+
+        let disp_clone = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            disp_clone
+                .dispatch(
+                    ws_id,
+                    NodeJobRequest {
+                        job_id: "job-3".to_owned(),
+                        workspace_id: ws_id.to_string(),
+                        kind: NodeJobKind::UsageCheck,
+                        payload: serde_json::json!({}),
+                        secrets: BTreeMap::new(),
+                    },
+                    None,
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        let _ = conn.rx.recv().await.expect("receive request");
+        dispatcher.on_node_disconnected("node-3");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        dispatcher.on_node_reconnected("node-3");
+        tokio::time::sleep(Duration::from_millis(130)).await;
+
+        dispatcher.handle_result(NodeJobResult {
+            job_id: "job-3".to_owned(),
+            kind: NodeJobKind::UsageCheck,
+            ok: true,
+            output: serde_json::json!({"ok": true}),
+            error: None,
+        });
+
+        let res = task.await.expect("join").expect("settled after reconnect");
+        assert!(res.ok);
+    }
+
+    #[tokio::test]
+    async fn no_capable_node_returns_error() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let dispatcher = NodeJobDispatcher::new(leases);
+        let err = dispatcher
+            .dispatch(
+                ws_id,
+                NodeJobRequest {
+                    job_id: "job-missing".to_owned(),
+                    workspace_id: ws_id.to_string(),
+                    kind: NodeJobKind::ChatImage,
+                    payload: serde_json::json!({}),
+                    secrets: BTreeMap::new(),
+                },
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+            .expect_err("no node");
+        assert!(matches!(
+            err,
+            NodeJobError::NoCapableNode {
+                capability: "job:chat_image"
+            }
+        ));
+    }
+}

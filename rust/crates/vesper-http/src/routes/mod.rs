@@ -20,7 +20,6 @@ pub mod knowledge;
 pub mod knowledge_wiki;
 pub mod library_spaces;
 pub mod local_models;
-pub mod local_runner;
 pub mod media_voice;
 pub mod memory_search;
 pub mod multipart_form;
@@ -52,7 +51,6 @@ pub fn router() -> Router<AppState> {
         .merge(desktop_plugins::router())
         .merge(desktops::router())
         .merge(dev_workbench::router())
-        .merge(local_runner::router())
         .merge(secrets_backup::router())
         .merge(media_voice::router())
         .merge(sessions_research::router())

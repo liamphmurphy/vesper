@@ -92,6 +92,17 @@ pub fn engine_unavailable_reason(engine: &str) -> String {
     )
 }
 
+/// Executes non-Gemini chat image engines (Codex, Antigravity) on a capable
+/// runner node over the Node Link.
+pub trait NodeChatImageRunner: Send + Sync {
+    fn generate_image<'a>(
+        &'a self,
+        engine: &'a str,
+        job: &'a ChatImageJob,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<DirectChatImage, (String, String)>>;
+}
+
 /// Runs the queued image jobs of chat turns settled on the Node Link path.
 pub struct ChatImageWorker {
     pub pool: PgPool,
@@ -102,8 +113,10 @@ pub struct ChatImageWorker {
     /// Where reference images are read from; `None` sends none.
     pub attachments: Option<Arc<dyn AttachmentStore>>,
     pub attachment_bucket: String,
-    /// Bounds one Gemini request.
+    /// Bounds one image generation request.
     pub timeout: Duration,
+    /// Optional Node Link runner for Codex / Antigravity image generation.
+    pub node_image_runner: Option<Arc<dyn NodeChatImageRunner>>,
 }
 
 impl ChatImageWorker {
@@ -116,7 +129,15 @@ impl ChatImageWorker {
             attachments: None,
             attachment_bucket: String::new(),
             timeout: DEFAULT_CHAT_IMAGE_TIMEOUT,
+            node_image_runner: None,
         }
+    }
+
+    /// Attaches a [`NodeChatImageRunner`] for Codex and Antigravity image jobs.
+    #[must_use]
+    pub fn with_node_image_runner(mut self, runner: Arc<dyn NodeChatImageRunner>) -> Self {
+        self.node_image_runner = Some(runner);
+        self
     }
 
     /// A worker that stores images in `store`'s `bucket` and reaches the
@@ -319,9 +340,19 @@ impl ChatImageWorker {
         .await;
         let engine = image_engine(job);
         if engine != ENGINE_GEMINI {
-            let reason = engine_unavailable_reason(engine);
-            self.finish_failed(job, IMAGE_FAIL_ERROR, &reason, true)
-                .await;
+            if let Some(node_runner) = self.node_image_runner.as_ref() {
+                match node_runner.generate_image(engine, job, self.timeout).await {
+                    Ok(img) => self.finish_done(job, &run, img).await,
+                    Err((kind, reason)) => {
+                        let events = reason != "stopped";
+                        self.finish_failed(job, &kind, &reason, events).await;
+                    }
+                }
+            } else {
+                let reason = engine_unavailable_reason(engine);
+                self.finish_failed(job, IMAGE_FAIL_ERROR, &reason, true)
+                    .await;
+            }
             return;
         }
         let deps = GeminiChatImageDeps {

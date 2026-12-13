@@ -901,6 +901,7 @@ mod tests {
                 disk_stats: NodeDiskStats::default(),
                 version: "0.1.0".into(),
                 running_turn_ids: vec![],
+                pinned_chat_id: None,
             })
             .expect("register node");
         (format!("Bearer {}", enrolled.node_token), handle)

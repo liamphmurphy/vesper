@@ -45,7 +45,6 @@ use vesper_proto::error::ErrorCode;
 use vesper_proto::events::EVENTS_PATH;
 use vesper_proto::health::HEALTH_PATH;
 use vesper_realtime::hub::Hub;
-use vesper_realtime::local_lease::LocalLeaseCoordinator;
 use vesper_runner::runs::Service as RunsService;
 
 pub use error::ApiError;
@@ -73,9 +72,10 @@ pub struct AppState {
     pub hub: Hub,
     pub blobs: Arc<blob::Store>,
     pub runs: Arc<RunsService>,
-    pub local_leases: Arc<LocalLeaseCoordinator>,
     pub node_leases: Arc<vesper_realtime::node_lease::NodeLeaseCoordinator>,
     pub node_tunnels: Arc<vesper_realtime::node_tunnel::NodeTunnelRouter>,
+    pub node_jobs: Arc<vesper_realtime::node_jobs::NodeJobDispatcher>,
+    pub node_workloads: Arc<vesper_realtime::node_workloads::NodeWorkloadTracker>,
     pub services: Arc<ApplicationServices>,
     pub mcp_deps: vesper_mcp::Deps,
     pub cli_auth: Arc<routes::companion_auth::CliAuthStore>,
@@ -205,14 +205,21 @@ impl AppState {
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
         ];
+        let node_leases = Arc::new(vesper_realtime::node_lease::NodeLeaseCoordinator::default());
+        let node_jobs = Arc::new(vesper_realtime::node_jobs::NodeJobDispatcher::new(
+            Arc::clone(&node_leases),
+        ));
+        let node_workloads =
+            Arc::new(vesper_realtime::node_workloads::NodeWorkloadTracker::default());
         Self {
             pool,
             hub,
             blobs,
             runs,
-            local_leases: Arc::new(LocalLeaseCoordinator::default()),
-            node_leases: Arc::new(vesper_realtime::node_lease::NodeLeaseCoordinator::default()),
+            node_leases,
             node_tunnels: Arc::new(vesper_realtime::node_tunnel::NodeTunnelRouter::default()),
+            node_jobs,
+            node_workloads,
             services,
             mcp_deps,
             cli_auth: Arc::new(routes::companion_auth::CliAuthStore::default()),
@@ -316,12 +323,6 @@ impl AppState {
     #[must_use]
     pub fn with_mcp_deps(mut self, mcp_deps: vesper_mcp::Deps) -> Self {
         self.mcp_deps = mcp_deps;
-        self
-    }
-
-    #[must_use]
-    pub fn with_local_leases(mut self, local_leases: Arc<LocalLeaseCoordinator>) -> Self {
-        self.local_leases = local_leases;
         self
     }
 

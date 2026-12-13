@@ -28,10 +28,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_proto::runner_node::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats,
-    NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
-    ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent,
-    TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState,
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, NodeAdminState, NodeDiskStats, NodeJobEvent,
+    NodeJobRequest, NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
+    RUNNER_NODE_WS_PATH, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem,
+    TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec,
+    WorkloadState,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -41,6 +42,7 @@ pub use crate::executor::{
     BoxTurnFuture, NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig,
     TurnExecutionContext, TurnExecutor, TurnSettlement,
 };
+use crate::jobs::{NodeConfigHandler, NodeJobContext, NodeJobRegistry, WorkloadHandler};
 
 /// Parses Linux `/sys/class/power_supply` directory entries into [`NodePowerState`].
 #[must_use]
@@ -450,6 +452,7 @@ pub struct NodeLinkConfig {
     pub reconnect_delay: Duration,
     pub max_reconnect_delay: Duration,
     pub heartbeat_override: Option<Duration>,
+    pub pinned_chat_id: Option<String>,
 }
 
 impl NodeLinkConfig {
@@ -480,7 +483,15 @@ impl NodeLinkConfig {
             reconnect_delay: Duration::from_millis(200),
             max_reconnect_delay: Duration::from_secs(5),
             heartbeat_override: None,
+            pinned_chat_id: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_pinned_chat_id(mut self, chat_id: impl Into<String>) -> Self {
+        let trimmed = chat_id.into().trim().to_owned();
+        self.pinned_chat_id = (!trimmed.is_empty()).then_some(trimmed);
+        self
     }
 
     #[must_use]
@@ -577,6 +588,11 @@ struct ActiveTunnelHandle {
     cancel: CancellationToken,
 }
 
+struct ActiveNodeJobHandle {
+    cancel: CancellationToken,
+    input_tx: mpsc::UnboundedSender<serde_json::Value>,
+}
+
 enum InternalMsg {
     TurnEvent {
         turn_id: String,
@@ -591,6 +607,9 @@ enum InternalMsg {
     },
     JobEvent(TurnJobEvent),
     JobResult(TurnJobResult),
+    NodeJobEvent(NodeJobEvent),
+    NodeJobResult(NodeJobResult),
+    WorkloadStatus(ClientFrame),
     TunnelText(ClientFrame),
     TunnelBinary(Vec<u8>),
     TunnelClosed {
@@ -600,6 +619,7 @@ enum InternalMsg {
 
 struct SessionState {
     active_turns: BTreeMap<String, ActiveTurnHandle>,
+    active_node_jobs: BTreeMap<String, ActiveNodeJobHandle>,
     turn_buffers: BTreeMap<String, TurnBatchBuffer>,
     pending_settlements: VecDeque<ClientFrame>,
     admin_state: NodeAdminState,
@@ -612,6 +632,7 @@ impl SessionState {
     fn new(drained_tx: watch::Sender<bool>, active_slots_tx: watch::Sender<u32>) -> Self {
         Self {
             active_turns: BTreeMap::new(),
+            active_node_jobs: BTreeMap::new(),
             turn_buffers: BTreeMap::new(),
             pending_settlements: VecDeque::new(),
             admin_state: NodeAdminState::Active,
@@ -717,6 +738,9 @@ pub struct NodeLinkClient {
     ws_url: Url,
     executor: Arc<dyn TurnExecutor>,
     workloads: WorkloadRegistry,
+    workload_handler: Option<Arc<dyn WorkloadHandler>>,
+    job_registry: NodeJobRegistry,
+    config_handler: Option<NodeConfigHandler>,
     drained_tx: watch::Sender<bool>,
     drained_rx: watch::Receiver<bool>,
     active_slots_tx: watch::Sender<u32>,
@@ -741,11 +765,37 @@ impl NodeLinkClient {
             ws_url,
             executor,
             workloads: WorkloadRegistry::new(),
+            workload_handler: None,
+            job_registry: NodeJobRegistry::new(),
+            config_handler: None,
             drained_tx,
             drained_rx,
             active_slots_tx,
             active_slots_rx,
         })
+    }
+
+    #[must_use]
+    pub fn with_job_registry(mut self, registry: NodeJobRegistry) -> Self {
+        for cap in registry.capabilities() {
+            if !self.config.capabilities.iter().any(|c| c == &cap) {
+                self.config.capabilities.push(cap);
+            }
+        }
+        self.job_registry = registry;
+        self
+    }
+
+    #[must_use]
+    pub fn with_workload_handler(mut self, handler: Arc<dyn WorkloadHandler>) -> Self {
+        self.workload_handler = Some(handler);
+        self
+    }
+
+    #[must_use]
+    pub fn with_config_handler(mut self, handler: NodeConfigHandler) -> Self {
+        self.config_handler = Some(handler);
+        self
     }
 
     #[must_use]
@@ -915,6 +965,7 @@ impl NodeLinkClient {
             tailscale_addrs: self.config.tailscale_addrs.clone(),
             disk_stats: self.config.disk_stats.clone(),
             version: self.config.version.clone(),
+            pinned_chat_id: self.config.pinned_chat_id.clone(),
         };
         send_client_frame(&mut ws_write, &hello).await?;
 
@@ -1155,8 +1206,31 @@ impl NodeLinkClient {
                 Ok(())
             }
             ServerFrame::ManageWorkload { action, spec } => {
-                let status = self.handle_manage_workload(action, spec);
-                send_client_frame(ws_write, &status).await
+                if let Some(handler) = self.workload_handler.as_ref().map(Arc::clone) {
+                    let tx = internal_tx.clone();
+                    let workload_id = spec.workload_id.clone();
+                    let kind = spec.kind;
+                    let registry = self.workloads.clone();
+                    tokio::spawn(async move {
+                        let outcome = handler.manage(action, spec.clone()).await;
+                        let frame = ClientFrame::WorkloadStatus {
+                            workload_id: workload_id.clone(),
+                            kind,
+                            state: outcome.state,
+                            endpoints: outcome.endpoints.clone(),
+                            message: outcome.message.clone(),
+                        };
+                        let _ = registry.handle_manage_workload(action, spec);
+                        for (k, v) in outcome.endpoints {
+                            let _ = registry.register_workload_endpoint(&workload_id, k, v);
+                        }
+                        let _ = tx.send(InternalMsg::WorkloadStatus(frame));
+                    });
+                    Ok(())
+                } else {
+                    let status = self.handle_manage_workload(action, spec);
+                    send_client_frame(ws_write, &status).await
+                }
             }
             ServerFrame::DrainNode {
                 admin_state,
@@ -1183,7 +1257,88 @@ impl NodeLinkClient {
                 self.spawn_turn_job(req, state, internal_tx, session_cancel);
                 Ok(())
             }
+            ServerFrame::NodeJobRequest(req) => {
+                self.spawn_node_job(req, state, internal_tx, session_cancel);
+                Ok(())
+            }
+            ServerFrame::NodeJobInput(input) => {
+                if let Some(active) = state.active_node_jobs.get(&input.job_id) {
+                    let _ = active.input_tx.send(input.payload);
+                }
+                Ok(())
+            }
+            ServerFrame::NodeJobCancel(cancel) => {
+                if let Some(active) = state.active_node_jobs.get(&cancel.job_id) {
+                    active.cancel.cancel();
+                }
+                Ok(())
+            }
+            ServerFrame::UpdateConfig { nixpkgs_rev } => {
+                if let Some(handler) = &self.config_handler {
+                    handler(nixpkgs_rev);
+                }
+                Ok(())
+            }
+            ServerFrame::PolicyDecision { .. } => Ok(()),
         }
+    }
+
+    fn spawn_node_job(
+        &self,
+        req: NodeJobRequest,
+        state: &mut SessionState,
+        internal_tx: &mpsc::UnboundedSender<InternalMsg>,
+        session_cancel: &CancellationToken,
+    ) {
+        let Some(handler) = self.job_registry.get(req.kind) else {
+            let _ = internal_tx.send(InternalMsg::NodeJobResult(NodeJobResult {
+                job_id: req.job_id,
+                kind: req.kind,
+                ok: false,
+                output: serde_json::Value::Null,
+                error: Some(format!(
+                    "node does not support job kind {}",
+                    req.kind.capability()
+                )),
+            }));
+            return;
+        };
+
+        let job_id = req.job_id.clone();
+        let job_cancel = CancellationToken::new();
+        let (input_tx, input_rx) = mpsc::unbounded_channel();
+        state.active_node_jobs.insert(
+            job_id.clone(),
+            ActiveNodeJobHandle {
+                cancel: job_cancel.clone(),
+                input_tx,
+            },
+        );
+
+        let shutdown_tok = session_cancel.clone();
+        let bridge_cancel = job_cancel.clone();
+        let cancel_watcher = tokio::spawn(async move {
+            shutdown_tok.cancelled().await;
+            bridge_cancel.cancel();
+        });
+
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let tx_events = internal_tx.clone();
+        let forward_task = tokio::spawn(async move {
+            while let Some(ev) = event_rx.recv().await {
+                let _ = tx_events.send(InternalMsg::NodeJobEvent(ev));
+            }
+        });
+
+        let tx_done = internal_tx.clone();
+        let kind = req.kind;
+        tokio::spawn(async move {
+            let ctx = NodeJobContext::new(job_id, kind, job_cancel, input_rx, event_tx);
+            let res = handler.handle(ctx, req).await;
+            cancel_watcher.abort();
+            let _ = forward_task.await;
+            let _ = tx_done.send(InternalMsg::NodeJobResult(res));
+        });
     }
 
     fn spawn_turn_job(
@@ -1424,6 +1579,16 @@ fn drain_offline_internal_msgs(
                     .pending_settlements
                     .push_back(ClientFrame::TurnJobResult(res));
             }
+            InternalMsg::NodeJobEvent(_) => {}
+            InternalMsg::NodeJobResult(res) => {
+                state.active_node_jobs.remove(&res.job_id);
+                state
+                    .pending_settlements
+                    .push_back(ClientFrame::NodeJobResult(res));
+            }
+            InternalMsg::WorkloadStatus(frame) => {
+                state.pending_settlements.push_back(frame);
+            }
             InternalMsg::TunnelText(_)
             | InternalMsg::TunnelBinary(_)
             | InternalMsg::TunnelClosed { .. } => {}
@@ -1469,6 +1634,17 @@ where
                 .push_back(ClientFrame::TurnJobResult(res));
             flush_pending_settlements(ws_write, state).await
         }
+        InternalMsg::NodeJobEvent(ev) => {
+            send_client_frame(ws_write, &ClientFrame::NodeJobEvent(ev)).await
+        }
+        InternalMsg::NodeJobResult(res) => {
+            state.active_node_jobs.remove(&res.job_id);
+            state
+                .pending_settlements
+                .push_back(ClientFrame::NodeJobResult(res));
+            flush_pending_settlements(ws_write, state).await
+        }
+        InternalMsg::WorkloadStatus(frame) => send_client_frame(ws_write, &frame).await,
         InternalMsg::TunnelText(frame) => send_client_frame(ws_write, &frame).await,
         InternalMsg::TunnelBinary(bytes) => {
             ws_write.send(Message::Binary(Bytes::from(bytes))).await?;

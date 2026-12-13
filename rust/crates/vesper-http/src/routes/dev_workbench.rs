@@ -600,8 +600,9 @@ async fn chat_playground_action(
     let row = sqlx::query(
         "UPDATE playgrounds SET action = $3, updated_at = now() \
          WHERE chat_id = $1 AND workspace_id = $2 \
-         RETURNING id, chat_id, state, step, branch, action, error, error_log, stop_reason, \
-                   port, idle_ttl_s, started_at, data_reset_at, last_used_at, updated_at, spec",
+         RETURNING id, chat_id, run_id, runner_id, state, step, branch, action, error, error_log, \
+                   stop_reason, port, idle_ttl_s, started_at, data_reset_at, last_used_at, \
+                   updated_at, spec",
     )
     .bind(chat_id)
     .bind(user.workspace_id)
@@ -616,6 +617,101 @@ async fn chat_playground_action(
             "playground not found",
         )
     })?;
+
+    // Dispatch `ManageWorkload` directly over the Node Link when a workspace node is connected.
+    let existing_runner: Option<String> = row.try_get("runner_id").ok().flatten();
+    let run_id: Option<Uuid> = row.try_get("run_id").ok().flatten();
+    let spec_val: serde_json::Value = row
+        .try_get("spec")
+        .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+    let branch: Option<String> = row.try_get("branch").ok().flatten();
+    let target_node_id = existing_runner
+        .as_deref()
+        .map(str::trim)
+        .filter(|rid| !rid.is_empty())
+        .filter(|rid| {
+            state
+                .node_leases
+                .connected_node(rid)
+                .is_some_and(|n| n.workspace_id == user.workspace_id)
+        })
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            state
+                .node_leases
+                .connected_nodes(user.workspace_id)
+                .into_iter()
+                .find(|n| {
+                    n.pinned_chat_id.is_none()
+                        && n.admin_state == vesper_proto::runner_node::NodeAdminState::Active
+                })
+                .map(|n| n.node_id)
+        });
+
+    if let Some(node_id) = target_node_id {
+        let wl_action = match action.as_str() {
+            "start" => vesper_proto::runner_node::WorkloadAction::Start,
+            "reset" => vesper_proto::runner_node::WorkloadAction::Restart,
+            _ => vesper_proto::runner_node::WorkloadAction::Stop,
+        };
+        let wl_spec = vesper_proto::runner_node::WorkloadSpec {
+            workload_id: format!("playground:{chat_id}"),
+            workspace_id: user.workspace_id.to_string(),
+            kind: vesper_proto::runner_node::WorkloadKind::Playground,
+            run_id: run_id.map(|r| r.to_string()),
+            config: json!({
+                "chat_id": chat_id.to_string(),
+                "action": action,
+                "branch": branch,
+                "spec": spec_val,
+            }),
+            env: std::collections::BTreeMap::new(),
+            exposed_ports: Vec::new(),
+        };
+        if let Ok(tracked) = state
+            .node_workloads
+            .manage_and_wait(
+                &state.node_leases,
+                &node_id,
+                wl_action,
+                wl_spec,
+                Duration::from_secs(30),
+            )
+            .await
+        {
+            let new_state = match tracked.state {
+                vesper_proto::runner_node::WorkloadState::Starting => "starting",
+                vesper_proto::runner_node::WorkloadState::Running => "running",
+                vesper_proto::runner_node::WorkloadState::Stopping => "stopping",
+                vesper_proto::runner_node::WorkloadState::Stopped => "stopped",
+                vesper_proto::runner_node::WorkloadState::Failed => "failed",
+            };
+            let new_port = tracked.primary_port().map(i32::from);
+            if let Ok(Some(updated)) = sqlx::query(
+                "UPDATE playgrounds \
+                 SET runner_id = $3, port = COALESCE($4, port), state = $5, \
+                     error = $6, action = NULL, updated_at = now() \
+                 WHERE chat_id = $1 AND workspace_id = $2 \
+                 RETURNING id, chat_id, state, step, branch, action, error, error_log, \
+                           stop_reason, port, idle_ttl_s, started_at, data_reset_at, \
+                           last_used_at, updated_at, spec",
+            )
+            .bind(chat_id)
+            .bind(user.workspace_id)
+            .bind(&tracked.node_id)
+            .bind(new_port)
+            .bind(new_state)
+            .bind(tracked.message.as_deref())
+            .fetch_optional(&state.pool)
+            .await
+            {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    &playground_row_to_json(&updated),
+                ));
+            }
+        }
+    }
 
     Ok(json_response(StatusCode::OK, &playground_row_to_json(&row)))
 }
@@ -831,18 +927,28 @@ async fn proxy_chat_playground_inner(
         None => base_path,
     };
 
-    let remote_node_id = runner_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|rid| !rid.is_empty())
-        .filter(|rid| {
-            state
-                .node_leases
-                .connected_node(rid)
-                .is_some_and(|n| n.workspace_id == user.workspace_id)
-                && state.node_tunnels.has_node(rid)
-        })
-        .map(ToOwned::to_owned);
+    let tracked_pg = state
+        .node_workloads
+        .get(&format!("playground:{chat_id}"))
+        .filter(|w| w.workspace_id == user.workspace_id && state.node_tunnels.has_node(&w.node_id));
+    let port = tracked_pg
+        .as_ref()
+        .and_then(|w| w.primary_port())
+        .unwrap_or(port);
+    let remote_node_id = tracked_pg.map(|w| w.node_id).or_else(|| {
+        runner_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|rid| !rid.is_empty())
+            .filter(|rid| {
+                state
+                    .node_leases
+                    .connected_node(rid)
+                    .is_some_and(|n| n.workspace_id == user.workspace_id)
+                    && state.node_tunnels.has_node(rid)
+            })
+            .map(ToOwned::to_owned)
+    });
 
     if let Ok(ws_upgrade) = ws {
         let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");

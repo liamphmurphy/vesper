@@ -335,6 +335,18 @@ async fn event_loop(
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                if let Some(handle) = local_handle.as_mut()
+                    && app.approval_modal.is_none()
+                    && let Some(req) = handle.try_recv_approval()
+                {
+                    app.approval_modal = Some(vesper_tui::approvals::ApprovalModal::LocalTool {
+                        turn_id: req.turn_id,
+                        request_id: req.request_id,
+                        tool_name: req.tool_name,
+                        summary: req.summary,
+                    });
+                    app.focus = vesper_tui::app::Focus::Approval;
+                }
                 while event::poll(Duration::from_millis(0))? {
                     match event::read()? {
                         Event::Key(key) => effects.extend(app.handle_key(key)),
@@ -450,6 +462,14 @@ async fn event_loop(
                 AppEffect::ResolvePush { id, approve } => {
                     if let Err(err) = api.resolve_push_request(&id, approve).await {
                         app.status_notice = Some(format!("Push approval failed: {err}"));
+                    }
+                }
+                AppEffect::ResolveLocalTool {
+                    request_id,
+                    decision,
+                } => {
+                    if let Some(handle) = local_handle.as_ref() {
+                        handle.send_approval_decision(&request_id, decision);
                     }
                 }
                 AppEffect::StartWorkflow {

@@ -4,6 +4,9 @@
 # Claude Code agent worktrees (separate checkouts, never commit)
 .claude/worktrees/
 
+# Vesper-generated per-turn Antigravity instruction files
+.agents/rules/vesper-*.md
+
 # Staged macOS app resources (scripts/stage-mac-resources.sh); the app bundle is macos/build/
 macos/staged/
 macos/build/

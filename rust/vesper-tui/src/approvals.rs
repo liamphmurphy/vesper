@@ -15,9 +15,19 @@ use crate::api::PushRequestSummary;
 pub enum ApprovalAction {
     None,
     Close,
-    ResolvePush { id: String, approve: bool },
+    ResolvePush {
+        id: String,
+        approve: bool,
+    },
     SendReply(String),
-    StartWorkflow { workflow_id: String, input: String },
+    StartWorkflow {
+        workflow_id: String,
+        input: String,
+    },
+    ResolveLocalTool {
+        request_id: String,
+        decision: vesper_proto::runner_node::RunnerPolicyDecision,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +43,12 @@ pub enum ApprovalModal {
         values: Vec<String>,
     },
     WorkflowRun(RbWorkflowRunCard),
+    LocalTool {
+        turn_id: String,
+        request_id: String,
+        tool_name: String,
+        summary: String,
+    },
 }
 
 impl ApprovalModal {
@@ -68,6 +84,7 @@ impl ApprovalModal {
                 .clone()
                 .unwrap_or_else(|| "Answer Questions".to_string()),
             ApprovalModal::WorkflowRun(w) => format!("Confirm Workflow: {}", w.workflow_id),
+            ApprovalModal::LocalTool { tool_name, .. } => format!("Allow Local Tool: {tool_name}"),
         }
     }
 
@@ -203,6 +220,25 @@ impl ApprovalModal {
                     input: wf.input.clone(),
                 },
                 KeyCode::Char('n') => ApprovalAction::Close,
+                _ => ApprovalAction::None,
+            },
+            ApprovalModal::LocalTool { request_id, .. } => match key.code {
+                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('a') => {
+                    ApprovalAction::ResolveLocalTool {
+                        request_id: request_id.clone(),
+                        decision: vesper_proto::runner_node::RunnerPolicyDecision::AllowOnce,
+                    }
+                }
+                KeyCode::Char('s') => ApprovalAction::ResolveLocalTool {
+                    request_id: request_id.clone(),
+                    decision: vesper_proto::runner_node::RunnerPolicyDecision::AllowSession,
+                },
+                KeyCode::Char('n') | KeyCode::Char('r') => ApprovalAction::ResolveLocalTool {
+                    request_id: request_id.clone(),
+                    decision: vesper_proto::runner_node::RunnerPolicyDecision::Deny {
+                        reason: Some("denied in TUI".to_owned()),
+                    },
+                },
                 _ => ApprovalAction::None,
             },
         }
