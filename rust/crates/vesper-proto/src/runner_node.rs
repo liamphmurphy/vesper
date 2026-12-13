@@ -552,6 +552,15 @@ pub struct TurnJobRequest {
     pub payload: serde_json::Value,
 }
 
+/// Live progress event emitted by a mid-turn [`TurnJobRequest`] (e.g. subagent tool calls).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnJobEvent {
+    pub job_id: String,
+    pub run_id: String,
+    pub kind: TurnJobKind,
+    pub event: RunnerTurnEvent,
+}
+
 /// Response from a compute node settling a [`TurnJobRequest`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnJobResult {
@@ -683,6 +692,7 @@ pub enum ClientFrame {
         error: Option<String>,
     },
     TunnelClose(TunnelClose),
+    TurnJobEvent(TurnJobEvent),
     TurnJobResult(TurnJobResult),
 }
 
@@ -940,6 +950,16 @@ mod tests {
                 tunnel_id: "tun-1".into(),
                 reason: Some("eof".into()),
             }),
+            ClientFrame::TurnJobEvent(TurnJobEvent {
+                job_id: "job-1".into(),
+                run_id: "run-1".into(),
+                kind: TurnJobKind::Subagent,
+                event: RunnerTurnEvent::ToolCall {
+                    call_id: "call-1".into(),
+                    tool: "Read".into(),
+                    input: serde_json::json!({"file_path": "src/main.rs"}),
+                },
+            }),
         ];
 
         let expected_tags = [
@@ -953,6 +973,7 @@ mod tests {
             "workload_status",
             "tunnel_open_ack",
             "tunnel_close",
+            "turn_job_event",
         ];
 
         for (frame, tag) in frames.iter().zip(expected_tags) {

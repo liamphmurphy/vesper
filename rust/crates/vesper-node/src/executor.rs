@@ -99,8 +99,9 @@ pub trait TurnExecutor: Send + Sync + 'static {
         &'a self,
         req: TurnJobRequest,
         cancel: CancellationToken,
+        event_tx: mpsc::UnboundedSender<RunnerTurnEvent>,
     ) -> Pin<Box<dyn Future<Output = TurnJobResult> + Send + 'a>> {
-        let _ = cancel;
+        let _ = (cancel, event_tx);
         Box::pin(async move {
             TurnJobResult {
                 job_id: req.job_id,
@@ -638,6 +639,7 @@ impl ProcessTurnExecutor {
         &self,
         req: TurnJobRequest,
         cancel: CancellationToken,
+        event_tx: mpsc::UnboundedSender<RunnerTurnEvent>,
     ) -> TurnJobResult {
         let mut payload: SubagentJobPayload = match serde_json::from_value(req.payload) {
             Ok(p) => p,
@@ -767,7 +769,23 @@ impl ProcessTurnExecutor {
         };
 
         let (_steer_tx, mut steer_rx) = mpsc::unbounded_channel();
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (raw_event_tx, mut raw_event_rx) = mpsc::unbounded_channel::<RunnerTurnEvent>();
+        let forwarder = tokio::spawn(async move {
+            let mut tool_calls: i64 = 0;
+            while let Some(ev) = raw_event_rx.recv().await {
+                match ev {
+                    RunnerTurnEvent::ToolCall { .. } => {
+                        tool_calls += 1;
+                        let _ = event_tx.send(ev);
+                    }
+                    RunnerTurnEvent::ToolResult { .. } => {
+                        let _ = event_tx.send(ev);
+                    }
+                    _ => {}
+                }
+            }
+            tool_calls
+        });
 
         let run_res = self
             .run_harness_process(
@@ -780,9 +798,11 @@ impl ProcessTurnExecutor {
                     cancel: &cancel,
                 },
                 &mut steer_rx,
-                &event_tx,
+                &raw_event_tx,
             )
             .await;
+        drop(raw_event_tx);
+        let observed_tool_calls = forwarder.await.unwrap_or(0);
 
         let merge_outcome = if let Some(ref wt) = isolated_wt {
             match run_res {
@@ -843,7 +863,9 @@ impl ProcessTurnExecutor {
             "result_text": settlement.final_text,
             "input_tokens": settlement.usage.input_tokens,
             "output_tokens": settlement.usage.output_tokens,
+            "cached_tokens": settlement.usage.cache_read_tokens,
             "cost_usd": settlement.usage.cost_usd,
+            "tool_calls": observed_tool_calls,
         });
         if isolated_wt.is_some()
             && let Some(map) = result_obj.as_object_mut()
@@ -1766,6 +1788,7 @@ impl TurnExecutor for ProcessTurnExecutor {
         &'a self,
         req: TurnJobRequest,
         cancel: CancellationToken,
+        event_tx: mpsc::UnboundedSender<RunnerTurnEvent>,
     ) -> Pin<Box<dyn Future<Output = TurnJobResult> + Send + 'a>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
@@ -1779,7 +1802,7 @@ impl TurnExecutor for ProcessTurnExecutor {
                 };
             }
             match req.kind {
-                TurnJobKind::Subagent => self.execute_subagent_job(req, cancel).await,
+                TurnJobKind::Subagent => self.execute_subagent_job(req, cancel, event_tx).await,
                 TurnJobKind::PrGate => self.execute_pr_gate_job(req, cancel).await,
                 TurnJobKind::PushStage => self.execute_push_stage_job(req, cancel).await,
             }

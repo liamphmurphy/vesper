@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::{Extensions, HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ use vesper_db::runner_nodes::{
 use vesper_proto::error::ErrorCode;
 use vesper_proto::runner_node::{
     ClientFrame, NodeAdminState, NodePowerState, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH,
-    ServerFrame, TurnJobKind, TurnJobResult,
+    RunnerTurnEvent, ServerFrame, TurnJobEvent, TurnJobKind, TurnJobResult,
 };
 use vesper_realtime::companion::{authenticate_device_token, is_owner_device_platform};
 use vesper_realtime::node_lease::{
@@ -37,7 +37,9 @@ use vesper_realtime::node_lease::{
     NodeHeartbeatInput, NodeRegistration, OrphanedNodeTurn,
 };
 use vesper_runner::engine::runner_session::session_gone;
-use vesper_runner::store::{chat as qchat, code_review as qcr, runner as qrunner, runs as qruns};
+use vesper_runner::store::{
+    chat as qchat, code_review as qcr, runner as qrunner, runs as qruns, subagent_jobs as qsub,
+};
 
 use crate::error::{ApiError, json_response};
 use crate::middleware::{
@@ -1186,11 +1188,72 @@ async fn handle_node_text_frame(
             let _ = state.node_tunnels.handle_close(close);
             true
         }
+        ClientFrame::TurnJobEvent(ev) => {
+            persist_turn_job_event(&state.pool, &ev).await;
+            true
+        }
         ClientFrame::TurnJobResult(res) => {
             settle_turn_job_result(&state.pool, &res).await;
             true
         }
     }
+}
+
+async fn persist_turn_job_event(pool: &PgPool, ev: &TurnJobEvent) {
+    if ev.kind != TurnJobKind::Subagent {
+        return;
+    }
+    let (event_type, mut pl) = match &ev.event {
+        RunnerTurnEvent::ToolCall {
+            call_id,
+            tool,
+            input,
+        } => {
+            let mut pl = serde_json::Map::new();
+            pl.insert("id".into(), json!(call_id));
+            pl.insert("tool".into(), json!(tool));
+            pl.insert("input".into(), input.clone());
+            ("tool_call", pl)
+        }
+        RunnerTurnEvent::ToolResult {
+            call_id,
+            tool,
+            output,
+            is_error,
+        } => {
+            let mut pl = serde_json::Map::new();
+            pl.insert("id".into(), json!(call_id));
+            pl.insert("tool".into(), json!(tool));
+            pl.insert("output".into(), output.clone());
+            pl.insert("is_error".into(), json!(is_error));
+            ("tool_result", pl)
+        }
+        _ => return,
+    };
+
+    let job_uuid = Uuid::parse_str(ev.job_id.trim()).ok();
+    let job = match job_uuid {
+        Some(id) => qsub::get_subagent_job(pool, id).await.ok().flatten(),
+        None => None,
+    };
+    let target_run_id = if let Some(ref job) = job {
+        qsub::tag_subagent_event_payload(&mut pl, job, None);
+        job.run_id
+    } else if let Ok(run_uuid) = Uuid::parse_str(ev.run_id.trim()) {
+        pl.insert("subagent".into(), json!(true));
+        pl.insert("subagent_id".into(), json!(ev.job_id));
+        run_uuid
+    } else {
+        return;
+    };
+
+    let _ = qruns::add_run_event(
+        pool,
+        target_run_id,
+        event_type,
+        &serde_json::Value::Object(pl),
+    )
+    .await;
 }
 
 async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
@@ -1201,33 +1264,60 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
 
     match res.kind {
         TurnJobKind::Subagent => {
-            if res.ok {
+            let input_tokens = res
+                .result
+                .get("input_tokens")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            let output_tokens = res
+                .result
+                .get("output_tokens")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            let cached_tokens = res
+                .result
+                .get("cached_tokens")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            let cost_usd = res
+                .result
+                .get("cost_usd")
+                .and_then(serde_json::Value::as_f64);
+            let tool_calls = res
+                .result
+                .get("tool_calls")
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|v| i32::try_from(v.max(0)).ok())
+                .unwrap_or(0);
+            let merge_status = res
+                .result
+                .get("merge_status")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty());
+            let conflict_files = res
+                .result
+                .get("conflict_files")
+                .and_then(serde_json::Value::as_array)
+                .cloned();
+
+            let updated_rows = if res.ok {
                 let result_text = res
                     .result
                     .get("result_text")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("");
-                let input_tokens = res
-                    .result
-                    .get("input_tokens")
-                    .and_then(serde_json::Value::as_i64)
-                    .unwrap_or(0);
-                let output_tokens = res
-                    .result
-                    .get("output_tokens")
-                    .and_then(serde_json::Value::as_i64)
-                    .unwrap_or(0);
-                let cost_usd = res
-                    .result
-                    .get("cost_usd")
-                    .and_then(serde_json::Value::as_f64);
-                let _ = sqlx::query(
+                let conflicts_json = conflict_files.as_ref().map(|c| json!(c));
+                sqlx::query(
                     "UPDATE subagent_jobs \
                      SET status = 'completed', \
                          result_text = $2, \
                          input_tokens = $3, \
                          output_tokens = $4, \
-                         cost_usd = $5, \
+                         cached_tokens = $5, \
+                         cost_usd = $6, \
+                         tool_calls = GREATEST(tool_calls, $7), \
+                         merge_status = COALESCE($8, merge_status), \
+                         conflict_files = COALESCE($9, conflict_files), \
                          completed_at = now() \
                      WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
                 )
@@ -1235,21 +1325,86 @@ async fn settle_turn_job_result(pool: &PgPool, res: &TurnJobResult) {
                 .bind(result_text)
                 .bind(input_tokens)
                 .bind(output_tokens)
+                .bind(cached_tokens)
                 .bind(cost_usd)
+                .bind(tool_calls)
+                .bind(merge_status)
+                .bind(conflicts_json)
                 .execute(pool)
-                .await;
+                .await
+                .map(|r| r.rows_affected())
+                .unwrap_or(0)
             } else {
                 let err_msg = res.error.as_deref().unwrap_or("subagent job failed");
-                let _ = sqlx::query(
+                sqlx::query(
                     "UPDATE subagent_jobs \
                      SET status = 'failed', \
                          error = $2, \
+                         input_tokens = $3, \
+                         output_tokens = $4, \
+                         cached_tokens = $5, \
+                         cost_usd = $6, \
+                         tool_calls = GREATEST(tool_calls, $7), \
                          completed_at = now() \
                      WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
                 )
                 .bind(job_uuid)
                 .bind(err_msg)
+                .bind(input_tokens)
+                .bind(output_tokens)
+                .bind(cached_tokens)
+                .bind(cost_usd)
+                .bind(tool_calls)
                 .execute(pool)
+                .await
+                .map(|r| r.rows_affected())
+                .unwrap_or(0)
+            };
+
+            if updated_rows > 0
+                && let Ok(Some(job)) = qsub::get_subagent_job(pool, job_uuid).await
+            {
+                let mut pl = qsub::subagent_lifecycle_payload(&job, "subagent_finished", None);
+                if res.ok {
+                    pl.insert("status".into(), json!("completed"));
+                } else {
+                    pl.insert("status".into(), json!("failed"));
+                    let err_msg = res.error.as_deref().unwrap_or("subagent job failed");
+                    pl.insert("error".into(), json!(err_msg));
+                }
+                pl.insert("tool_calls".into(), json!(job.tool_calls));
+                pl.insert("input_tokens".into(), json!(job.input_tokens));
+                pl.insert("output_tokens".into(), json!(job.output_tokens));
+                pl.insert("cached_tokens".into(), json!(job.cached_tokens));
+                if let Some(cost) = job.cost_usd {
+                    pl.insert("cost_usd".into(), json!(cost));
+                }
+                let ended_at = job.completed_at.unwrap_or_else(Utc::now);
+                pl.insert(
+                    "ended_at".into(),
+                    json!(ended_at.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+                );
+                if let Some(started_at) = job.started_at {
+                    let queued_ms = (started_at - job.created_at).num_milliseconds().max(0);
+                    let duration_ms = (ended_at - started_at).num_milliseconds().max(0);
+                    pl.insert("queued_ms".into(), json!(queued_ms));
+                    pl.insert("duration_ms".into(), json!(duration_ms));
+                }
+                if let Some(ms) = merge_status {
+                    pl.insert("isolated".into(), json!(true));
+                    pl.insert("merge_status".into(), json!(ms));
+                }
+                if let Some(ref conflicts) = conflict_files
+                    && !conflicts.is_empty()
+                {
+                    pl.insert("conflict_files".into(), json!(conflicts));
+                }
+                let _ = qruns::add_run_event(
+                    pool,
+                    job.run_id,
+                    "lifecycle",
+                    &serde_json::Value::Object(pl),
+                )
                 .await;
             }
         }
@@ -2454,6 +2609,27 @@ mod tests {
         .unwrap();
 
         for job_frame in [
+            ClientFrame::TurnJobEvent(TurnJobEvent {
+                job_id: subagent_job_id.to_string(),
+                run_id: run.id.to_string(),
+                kind: TurnJobKind::Subagent,
+                event: RunnerTurnEvent::ToolCall {
+                    call_id: "call-sub-1".into(),
+                    tool: "Read".into(),
+                    input: json!({"file_path": "src/main.rs"}),
+                },
+            }),
+            ClientFrame::TurnJobEvent(TurnJobEvent {
+                job_id: subagent_job_id.to_string(),
+                run_id: run.id.to_string(),
+                kind: TurnJobKind::Subagent,
+                event: RunnerTurnEvent::ToolResult {
+                    call_id: "call-sub-1".into(),
+                    tool: "Read".into(),
+                    output: json!("fn main() {}"),
+                    is_error: false,
+                },
+            }),
             ClientFrame::TurnJobResult(TurnJobResult {
                 job_id: subagent_job_id.to_string(),
                 run_id: run.id.to_string(),
@@ -2463,6 +2639,7 @@ mod tests {
                     "result_text": "Found 3 tunnel endpoints",
                     "input_tokens": 140,
                     "output_tokens": 60,
+                    "tool_calls": 1,
                     "cost_usd": 0.0042
                 }),
                 error: None,
@@ -2527,6 +2704,47 @@ mod tests {
         })
         .await
         .unwrap();
+
+        let sub_events: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT type, payload FROM run_events WHERE run_id = $1 ORDER BY seq ASC",
+        )
+        .bind(run.id)
+        .fetch_all(&env.db.pool)
+        .await
+        .unwrap();
+        let sub_id_str = subagent_job_id.to_string();
+        assert!(
+            sub_events.iter().any(|(typ, pl)| {
+                typ == "tool_call"
+                    && pl.get("subagent").and_then(serde_json::Value::as_bool) == Some(true)
+                    && pl.get("subagent_id").and_then(serde_json::Value::as_str)
+                        == Some(sub_id_str.as_str())
+                    && pl.get("tool").and_then(serde_json::Value::as_str) == Some("Read")
+            }),
+            "expected subagent tool_call run_event, got: {sub_events:?}"
+        );
+        assert!(
+            sub_events.iter().any(|(typ, pl)| {
+                typ == "tool_result"
+                    && pl.get("subagent").and_then(serde_json::Value::as_bool) == Some(true)
+                    && pl.get("subagent_id").and_then(serde_json::Value::as_str)
+                        == Some(sub_id_str.as_str())
+            }),
+            "expected subagent tool_result run_event, got: {sub_events:?}"
+        );
+        assert!(
+            sub_events.iter().any(|(typ, pl)| {
+                typ == "lifecycle"
+                    && pl.get("state").and_then(serde_json::Value::as_str)
+                        == Some("subagent_finished")
+                    && pl.get("subagent").and_then(serde_json::Value::as_bool) == Some(true)
+                    && pl.get("subagent_id").and_then(serde_json::Value::as_str)
+                        == Some(sub_id_str.as_str())
+                    && pl.get("status").and_then(serde_json::Value::as_str) == Some("completed")
+                    && pl.get("tool_calls").and_then(serde_json::Value::as_i64) == Some(1)
+            }),
+            "expected subagent_finished lifecycle run_event, got: {sub_events:?}"
+        );
 
         // 3. Reverse-tunnel HTTP proxy end-to-end over `/api/v1/runner-nodes/ws` via Playground proxy route!
         sqlx::query(

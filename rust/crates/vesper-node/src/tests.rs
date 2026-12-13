@@ -1634,6 +1634,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
     .expect("write parent shared.txt");
     // Inside isolated subagent, overwrite shared.txt AND have parent mutate shared.txt mid-subagent
     let conflict_marker_path = ws_dir.join("shared.txt");
+    let (conflict_ev_tx, _conflict_ev_rx) = mpsc::unbounded_channel();
     let conflict_res = executor
         .execute_turn_job(
             TurnJobRequest {
@@ -1655,6 +1656,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                 }),
             },
             CancellationToken::new(),
+            conflict_ev_tx,
         )
         .await;
     assert!(conflict_res.ok);
@@ -2083,6 +2085,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
     git_sync(&ws, &["commit", "-m", "feat"]);
 
     let cancel = CancellationToken::new();
+    let (gate_ev_tx, _gate_ev_rx) = mpsc::unbounded_channel();
     let gate_res = executor
         .execute_turn_job(
             TurnJobRequest {
@@ -2097,6 +2100,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
                 }),
             },
             cancel.clone(),
+            gate_ev_tx,
         )
         .await;
     assert!(gate_res.ok, "gate failed: {:?}", gate_res.error);
@@ -2109,6 +2113,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
     assert_eq!(checks[1]["name"], "Echo OK");
     assert_eq!(checks[1]["passed"], true);
 
+    let (push_ev_tx, _push_ev_rx) = mpsc::unbounded_channel();
     let push_res = executor
         .execute_turn_job(
             TurnJobRequest {
@@ -2123,6 +2128,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
                 }),
             },
             cancel,
+            push_ev_tx,
         )
         .await;
     assert!(push_res.ok, "push_stage failed: {:?}", push_res.error);
@@ -2131,4 +2137,88 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
         push_res.result["head_sha"].as_str(),
         Some(staged_sha.as_str())
     );
+}
+
+#[tokio::test]
+async fn subagent_turn_job_forwards_tool_events_and_counts_tool_calls() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = tmp.path().join("workspaces").join("run-sub-events-1");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+
+    let executor = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig {
+            data_dir: tmp.path().to_path_buf(),
+            binary_overrides: BTreeMap::new(),
+            custom_command: None,
+            sandbox_mode: NodeSandboxMode::Process,
+        },
+        None,
+    );
+
+    let tool_call_line = serde_json::to_string(&RunnerTurnEvent::ToolCall {
+        call_id: "call-sub-read-1".into(),
+        tool: "Read".into(),
+        input: serde_json::json!({"file_path": "README.md"}),
+    })
+    .expect("tool_call json");
+    let tool_result_line = serde_json::to_string(&RunnerTurnEvent::ToolResult {
+        call_id: "call-sub-read-1".into(),
+        tool: "Read".into(),
+        output: serde_json::json!("# Vesper"),
+        is_error: false,
+    })
+    .expect("tool_result json");
+    let text_line = serde_json::to_string(&RunnerTurnEvent::TextDelta {
+        delta: "Inspected README.".into(),
+    })
+    .expect("text json");
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let res = executor
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-sub-ev-1".into(),
+                run_id: "run-sub-events-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::Subagent,
+                payload: serde_json::json!({
+                    "prompt": "inspect readme",
+                    "isolated": false,
+                    "custom_command": [
+                        "/bin/sh",
+                        "-c",
+                        format!(
+                            "printf '%s\\n' '{}' && printf '%s\\n' '{}' && printf '%s\\n' '{}'",
+                            tool_call_line, tool_result_line, text_line
+                        )
+                    ]
+                }),
+            },
+            CancellationToken::new(),
+            ev_tx,
+        )
+        .await;
+
+    assert!(res.ok, "subagent job failed: {:?}", res.error);
+    assert_eq!(res.result["tool_calls"].as_i64(), Some(1));
+
+    let mut forwarded = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        forwarded.push(ev);
+    }
+    assert_eq!(
+        forwarded.len(),
+        2,
+        "expected only ToolCall and ToolResult to be forwarded, got: {forwarded:?}"
+    );
+    assert!(matches!(
+        &forwarded[0],
+        RunnerTurnEvent::ToolCall { call_id, tool, .. }
+            if call_id == "call-sub-read-1" && tool == "Read"
+    ));
+    assert!(matches!(
+        &forwarded[1],
+        RunnerTurnEvent::ToolResult { call_id, tool, is_error, .. }
+            if call_id == "call-sub-read-1" && tool == "Read" && !is_error
+    ));
 }
