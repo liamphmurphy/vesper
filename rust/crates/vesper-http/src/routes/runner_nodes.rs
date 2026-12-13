@@ -36,8 +36,11 @@ use vesper_realtime::node_lease::{
     CompleteNodeTurnInput, CompletedNodeTurn, ConnectedNodeSnapshot, NodeConnectionHandle,
     NodeHeartbeatInput, NodeRegistration, OrphanedNodeTurn,
 };
+use vesper_runner::engine::chat_images::{IMAGE_FAIL_ERROR, image_failure_message};
 use vesper_runner::engine::runner_session::session_gone;
-use vesper_runner::store::{chat as qchat, code_review as qcr, runner as qrunner, runs as qruns};
+use vesper_runner::store::{
+    chat as qchat, chat_image_jobs as qimages, code_review as qcr, runner as qrunner, runs as qruns,
+};
 
 use crate::error::{ApiError, json_response};
 use crate::middleware::{
@@ -1551,6 +1554,21 @@ async fn persist_turn_completion(
     if let Some(tid) = turn_uuid {
         let _ = qrunner::finish_turn(pool, tid, exit_code, None, &usage_json).await;
     }
+    // A failed turn's generate_image requests never run (legacy
+    // `settle_chat_turn`). Failed before any message is written: the control
+    // plane's chat image worker only takes a turn's queued jobs once its
+    // reply or notice exists.
+    let mut dropped_images = Vec::new();
+    if failed && let Some(tid) = turn_uuid {
+        dropped_images = qimages::fail_queued_chat_image_jobs(
+            pool,
+            "the reply failed before the image could be made",
+            rid,
+            tid,
+        )
+        .await
+        .unwrap_or_default();
+    }
 
     if let Some(sid) = settled.session_id.as_deref().filter(|s| !s.is_empty()) {
         let _ = qrunner::set_run_session(pool, rid, Some(sid)).await;
@@ -1638,6 +1656,13 @@ async fn persist_turn_completion(
             if saved_msg_id.is_none() && sys_id.is_some() {
                 let _ =
                     qcr::link_push_requests_to_message(pool, sys_id, Some(rid), turn_uuid).await;
+            }
+            for job in &dropped_images {
+                let body = image_failure_message(
+                    IMAGE_FAIL_ERROR,
+                    job.error.as_deref().unwrap_or("error"),
+                );
+                let _ = append_chat_system_message(pool, chat_row.id, rid, turn_uuid, &body).await;
             }
             // Leave the chat run in `waiting` (matching legacy `idle_chat`) so
             // the next message can continue the chat instead of hitting 409

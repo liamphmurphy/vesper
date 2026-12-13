@@ -29,6 +29,7 @@ pub mod audio;
 pub mod auth_sync;
 pub mod autorag;
 pub mod chat;
+pub mod chat_image_worker;
 pub mod chat_images;
 pub mod chat_references;
 pub mod chat_repositories;

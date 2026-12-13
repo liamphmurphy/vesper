@@ -21,6 +21,7 @@ use vesper_proto::runner_node::{
     AttachmentDigest, PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };
 
+use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
 use super::chat_repositories::chat_repository_note;
 use super::execution::db;
 use super::prepare::{chat_commit_author, populate_harness_credentials_into};
@@ -39,7 +40,7 @@ use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::{PURPOSE_CHAT, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
 use crate::store::models::{ChatSession, Run, RunTurn};
-use crate::store::{chat as qc, repositories as qrepo, runs as qs};
+use crate::store::{chat as qc, chat_image_jobs as qij, repositories as qrepo, runs as qs};
 use crate::vmdeps;
 
 /// Error returned by [`TurnCompiler::compile`].
@@ -751,12 +752,17 @@ impl TurnCompiler {
             .await?;
 
         // 3. Resolve attachment blobs (including SHA-256 digests when present).
-        let (attachment_digests, attachment_note) = self
+        let (mut attachment_digests, attachment_note) = self
             .resolve_turn_attachments(input.turn_id, input.seq.max(1))
             .await?;
         if !attachment_note.is_empty() {
             input.prompt.push_str(&attachment_note);
         }
+        // 3b. An image_followup turn carries what the previous turn's
+        // generate_image jobs made (or why they failed).
+        let (followup_digests, followup_note) = self.resolve_image_followup(input.turn_id).await?;
+        input.prompt.push_str(&followup_note);
+        attachment_digests.extend(followup_digests);
 
         // 4. Resolve commit author identity for credentials & git env.
         let git_author = self
@@ -954,7 +960,6 @@ impl TurnCompiler {
             return Ok((Vec::new(), String::new()));
         }
 
-        let base_url = self.public_url.trim().trim_end_matches('/');
         let mut digests = Vec::with_capacity(attachments.len());
         let mut note = String::from(
             "\n\nThe person attached these files to this message. Open each with your file-reading tool before answering:\n",
@@ -971,41 +976,9 @@ impl TurnCompiler {
             );
             let fallback_size = u64::try_from(att.size_bytes).unwrap_or(0);
 
-            let (sha256, size_bytes, content_type, download_url) = if let Some(blobs) = &self.blobs
-            {
-                match blobs
-                    .ensure_cas_for_object(&self.artifact_bucket, &att.blob_key)
-                    .await
-                {
-                    Ok(cas) => {
-                        let ct = if att.content_type.trim().is_empty() {
-                            cas.content_type
-                        } else {
-                            att.content_type.clone()
-                        };
-                        let dl = format!("{base_url}/api/v1/runner-nodes/blobs/{}", cas.sha256);
-                        (cas.sha256, cas.size, ct, Some(dl))
-                    }
-                    Err(blob::BlobError::NotFound) => {
-                        (String::new(), fallback_size, att.content_type.clone(), None)
-                    }
-                    Err(err) => return Err(AppError::internal(err)),
-                }
-            } else {
-                let maybe_sha =
-                    blob::Store::normalize_sha256_hex(&att.blob_key).unwrap_or_default();
-                let dl = if !maybe_sha.is_empty() {
-                    Some(format!("{base_url}/api/v1/runner-nodes/blobs/{maybe_sha}"))
-                } else {
-                    let encoded_key: String =
-                        url::form_urlencoded::byte_serialize(att.blob_key.as_bytes()).collect();
-                    Some(format!(
-                        "{base_url}/api/v1/runner-nodes/blobs/{}/resolve?key={encoded_key}",
-                        self.artifact_bucket
-                    ))
-                };
-                (maybe_sha, fallback_size, att.content_type.clone(), dl)
-            };
+            let (sha256, size_bytes, content_type, download_url) = self
+                .attachment_source(&att.blob_key, &att.content_type, fallback_size)
+                .await?;
 
             note.push_str(&format!(
                 "- `{disk_path}`: {:?} ({content_type})\n",
@@ -1023,6 +996,102 @@ impl TurnCompiler {
         }
 
         Ok((digests, note))
+    }
+
+    /// Where a node downloads a stored attachment from: its SHA-256, size,
+    /// content type and URL. The URL is `None` when the object is gone.
+    async fn attachment_source(
+        &self,
+        blob_key: &str,
+        content_type: &str,
+        fallback_size: u64,
+    ) -> Result<(String, u64, String, Option<String>), AppError> {
+        let base_url = self.public_url.trim().trim_end_matches('/');
+        if let Some(blobs) = &self.blobs {
+            return match blobs
+                .ensure_cas_for_object(&self.artifact_bucket, blob_key)
+                .await
+            {
+                Ok(cas) => {
+                    let ct = if content_type.trim().is_empty() {
+                        cas.content_type
+                    } else {
+                        content_type.to_owned()
+                    };
+                    let dl = format!("{base_url}/api/v1/runner-nodes/blobs/{}", cas.sha256);
+                    Ok((cas.sha256, cas.size, ct, Some(dl)))
+                }
+                Err(blob::BlobError::NotFound) => {
+                    Ok((String::new(), fallback_size, content_type.to_owned(), None))
+                }
+                Err(err) => Err(AppError::internal(err)),
+            };
+        }
+        let maybe_sha = blob::Store::normalize_sha256_hex(blob_key).unwrap_or_default();
+        let dl = if !maybe_sha.is_empty() {
+            format!("{base_url}/api/v1/runner-nodes/blobs/{maybe_sha}")
+        } else {
+            let encoded_key: String =
+                url::form_urlencoded::byte_serialize(blob_key.as_bytes()).collect();
+            format!(
+                "{base_url}/api/v1/runner-nodes/blobs/{}/resolve?key={encoded_key}",
+                self.artifact_bucket
+            )
+        };
+        Ok((maybe_sha, fallback_size, content_type.to_owned(), Some(dl)))
+    }
+
+    /// What an image_followup turn reports (the node-path counterpart of
+    /// `Runner::image_followup`): each job of the turn that asked for images,
+    /// with its image delivered like an attachment under
+    /// `.vesper-run/attachments/generated/turn-<seq>/`, or why it failed.
+    /// Nothing for a turn no image job reports to.
+    async fn resolve_image_followup(
+        &self,
+        turn_id: Uuid,
+    ) -> Result<(Vec<AttachmentDigest>, String), AppError> {
+        let jobs = qij::chat_image_jobs_for_followup(&self.pool, Some(turn_id))
+            .await
+            .map_err(db)?;
+        if jobs.is_empty() {
+            return Ok((Vec::new(), String::new()));
+        }
+        let mut digests = Vec::new();
+        let mut b = String::new();
+        for (i, j) in jobs.iter().enumerate() {
+            let n = i + 1;
+            let (Some(path), Some(key), Some(id)) = (
+                image_followup_path(n, j),
+                j.attachment_blob_key.as_deref(),
+                j.attachment_id,
+            ) else {
+                push_image_followup_entry(&mut b, n, j, None);
+                continue;
+            };
+            let ct = j.attachment_content_type.clone().unwrap_or_default();
+            let fallback = j
+                .attachment_size_bytes
+                .and_then(|s| u64::try_from(s).ok())
+                .unwrap_or(0);
+            let (sha256, size_bytes, content_type, download_url) =
+                self.attachment_source(key, &ct, fallback).await?;
+            if download_url.is_none() {
+                push_image_followup_entry(&mut b, n, j, None);
+                continue;
+            }
+            push_image_followup_entry(&mut b, n, j, Some(&path));
+            digests.push(AttachmentDigest {
+                attachment_id: id.to_string(),
+                filename: j.attachment_filename.clone().unwrap_or_default(),
+                disk_path: path,
+                content_type,
+                size_bytes,
+                sha256,
+                download_url,
+            });
+        }
+        b.push_str(IMAGE_FOLLOWUP_STEPS);
+        Ok((digests, b))
     }
 
     async fn resolve_git_author(
