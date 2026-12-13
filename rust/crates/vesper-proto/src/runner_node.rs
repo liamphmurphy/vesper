@@ -366,6 +366,38 @@ pub struct PreparedTurnSpec {
     /// Whether unfree packages may be installed and built.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_unfree: bool,
+    /// Where the turn may run: [`ISOLATION_MICROVM`] (a sandboxed node: a
+    /// microVM, or bwrap on Linux) or [`ISOLATION_HOST`] (directly on an
+    /// enrolled host node). Empty means [`ISOLATION_MICROVM`]. A node refuses
+    /// a turn whose isolation doesn't match its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub isolation: String,
+    /// How long a tool call's policy hook may wait for the person's live
+    /// approval, in seconds (host turns in prompt mode). Zero keeps the
+    /// harness's default hook timeout.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub approval_wait_secs: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// A turn that runs on a sandboxed node (microVM, or bwrap on Linux).
+pub const ISOLATION_MICROVM: &str = "microvm";
+/// A turn that runs directly on an enrolled host node (the person's machine).
+pub const ISOLATION_HOST: &str = "host";
+
+/// Normalizes a turn or node isolation value: anything but `host` is
+/// [`ISOLATION_MICROVM`], so an unknown or empty value never widens access.
+#[must_use]
+pub fn normalize_isolation(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case(ISOLATION_HOST) {
+        ISOLATION_HOST
+    } else {
+        ISOLATION_MICROVM
+    }
 }
 
 /// Sequence-numbered turn event item streamed in [`ClientFrame::TurnEvents`].
