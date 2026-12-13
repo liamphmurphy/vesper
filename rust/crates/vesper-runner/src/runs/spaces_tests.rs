@@ -54,6 +54,10 @@ fn space(name: &str) -> ChatSpace {
         coordinator_max_parallel: 4,
         vm_deps: serde_json::json!({}),
         pr_gates: serde_json::json!({}),
+        default_backend: "microvm".to_owned(),
+        host_node_id: None,
+        host_locked: false,
+        host_approval_mode: "prompt".to_owned(),
     }
 }
 

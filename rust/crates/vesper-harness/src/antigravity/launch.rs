@@ -340,11 +340,13 @@ fn install(cfg: &Map<String, Value>, home: &Path, base_home: &Path) -> Result<()
     let mut hooks = load(&join(&config(base_home), "hooks.json"));
     let command = get(cfg, "hook_command")?.clone();
     let hook = |timeout: u32| json!({"command": command, "timeout": timeout});
+    // The policy hook may be held open for an approval: the wait plus 15 s.
+    let policy_timeout = policy_hook_timeout(std::env::var("VESPER_POLICY_TIMEOUT_SECS").ok());
     let mut policy_hook = Map::new();
     policy_hook.insert("enabled".into(), Value::Bool(true));
     policy_hook.insert(
         "PreToolUse".into(),
-        json!([{"matcher": "*", "hooks": [hook(20)]}]),
+        json!([{"matcher": "*", "hooks": [hook(policy_timeout)]}]),
     );
     // In ACP mode agy resolves session/prompt as soon as the model yields
     // even while a background run_command is still running; the Stop hook
@@ -357,6 +359,15 @@ fn install(cfg: &Map<String, Value>, home: &Path, base_home: &Path) -> Result<()
     }
     hooks.insert("vesper-policy".into(), Value::Object(policy_hook));
     write(&join(&config(home), "hooks.json"), &Value::Object(hooks))
+}
+
+/// The PreToolUse hook's timeout: 20 s, or the approval wait (the raw
+/// `VESPER_POLICY_TIMEOUT_SECS`) plus 15 s when that is a positive integer.
+fn policy_hook_timeout(raw: Option<String>) -> u32 {
+    match raw.and_then(|s| s.trim().parse::<u32>().ok()) {
+        Some(n) if n > 0 => n.saturating_add(15),
+        _ => 20,
+    }
 }
 
 /// `shutil.which(program)`: the path that would run, if any.
@@ -519,6 +530,14 @@ mod tests {
         assert_eq!(py_repr("a/b"), "'a/b'");
         assert_eq!(py_repr("it's"), "\"it's\"");
         assert_eq!(py_repr("a'b\"c\n"), "'a\\'b\"c\\n'");
+    }
+
+    #[test]
+    fn policy_hook_timeout_defaults_unless_a_wait_is_set() {
+        assert_eq!(policy_hook_timeout(None), 20);
+        assert_eq!(policy_hook_timeout(Some("0".into())), 20);
+        assert_eq!(policy_hook_timeout(Some("junk".into())), 20);
+        assert_eq!(policy_hook_timeout(Some("600".into())), 615);
     }
 
     #[test]

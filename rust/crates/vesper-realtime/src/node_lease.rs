@@ -255,7 +255,7 @@ fn normalize_backend_id(raw: &str) -> String {
 fn is_isolation_driver(norm: &str) -> bool {
     matches!(
         norm,
-        "microvm" | "bwrap" | "fake" | "vz" | "docker" | "host-sandbox-mac"
+        "microvm" | "bwrap" | "fake" | "vz" | "docker" | "host-sandbox-mac" | "host"
     )
 }
 
@@ -1494,6 +1494,39 @@ mod tests {
             prompt: "Run tests".into(),
             ..PreparedTurnSpec::default()
         }
+    }
+
+    #[test]
+    fn host_isolation_backend_keeps_node_harness_agnostic() {
+        let snap = |backends: &[&str]| ConnectedNodeSnapshot {
+            node_id: "n".into(),
+            workspace_id: Uuid::now_v7(),
+            name: "n".into(),
+            hostname: "h".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: backends.iter().map(|b| (*b).to_string()).collect(),
+            capabilities: Vec::new(),
+            slot_limit: 2,
+            active_slots: 0,
+            leased_turns: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            admin_state: NodeAdminState::Active,
+            tailscale_addrs: Vec::new(),
+            disk_stats: NodeDiskStats::default(),
+            version: "0".into(),
+            last_heartbeat_at: Utc::now(),
+            pinned_chat_id: None,
+        };
+        // "host" alone is an isolation driver, not a harness: accept any harness.
+        assert!(snap(&["host"]).supports_backend("claude-code"));
+        assert!(snap(&["host"]).supports_backend("codex"));
+        // With harnesses listed alongside "host", only those harnesses match.
+        let mixed = snap(&["claude-code", "host"]);
+        assert!(mixed.supports_backend("claude-code"));
+        assert!(!mixed.supports_backend("codex"));
+        assert!(!mixed.supports_backend("host"));
     }
 
     #[tokio::test]

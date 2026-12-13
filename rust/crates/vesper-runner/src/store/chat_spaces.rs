@@ -242,7 +242,7 @@ pub async fn chat_spaces_by_ids<'e>(
     user_id: Uuid,
 ) -> sqlx::Result<Vec<ChatSpace>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates FROM chat_spaces WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND user_id = $3",
+        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND user_id = $3",
     )
     .bind(ids)
     .bind(workspace_id)
@@ -359,7 +359,7 @@ pub async fn create_app_space<'e>(
         "INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, connector_ids, space_memory, app)
 VALUES ($1, $2, $3, $4, $5, $6, '{}', true, $7::text)
 ON CONFLICT (workspace_id, user_id, app) WHERE app IS NOT NULL DO UPDATE SET updated_at = chat_spaces.updated_at
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates",
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
     )
     .bind(arg.workspace_id)
     .bind(arg.user_id)
@@ -388,6 +388,13 @@ pub struct CreateChatSpaceParams {
     pub vm_deps: Option<serde_json::Value>,
     /// NULL stores `{}`.
     pub pr_gates: Option<serde_json::Value>,
+    /// `microvm` or `host`; NULL stores `microvm`.
+    pub default_backend: Option<String>,
+    pub host_node_id: Option<String>,
+    /// NULL stores false.
+    pub host_locked: Option<bool>,
+    /// `prompt` or `yolo`; NULL stores `prompt`.
+    pub host_approval_mode: Option<String>,
 }
 
 /// CreateChatSpace.
@@ -396,9 +403,9 @@ pub async fn create_chat_space<'e>(
     arg: &CreateChatSpaceParams,
 ) -> sqlx::Result<Option<ChatSpace>> {
     sqlx::query_as(
-        "INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, vm_deps, pr_gates)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid[], $9, COALESCE($10::jsonb, '{}'::jsonb), COALESCE($11::jsonb, '{}'::jsonb))
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates",
+        "INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid[], $9, COALESCE($10::jsonb, '{}'::jsonb), COALESCE($11::jsonb, '{}'::jsonb), COALESCE($12, 'microvm'), $13, COALESCE($14, false), COALESCE($15, 'prompt'))
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
     )
     .bind(arg.workspace_id)
     .bind(arg.user_id)
@@ -411,6 +418,10 @@ RETURNING id, workspace_id, user_id, name, description, color, instructions, per
     .bind(arg.space_memory)
     .bind(&arg.vm_deps)
     .bind(&arg.pr_gates)
+    .bind(&arg.default_backend)
+    .bind(&arg.host_node_id)
+    .bind(arg.host_locked)
+    .bind(&arg.host_approval_mode)
     .fetch_optional(db)
     .await
 }
@@ -603,7 +614,7 @@ pub async fn get_app_space<'e>(
     app_name: &str,
 ) -> sqlx::Result<Option<ChatSpace>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app = $3::text",
+        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app = $3::text",
     )
     .bind(workspace_id)
     .bind(user_id)
@@ -620,7 +631,7 @@ pub async fn get_chat_space<'e>(
     user_id: Uuid,
 ) -> sqlx::Result<Option<ChatSpace>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates FROM chat_spaces WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
     )
     .bind(id)
     .bind(workspace_id)
@@ -636,7 +647,7 @@ pub async fn get_chat_space_by_id<'e>(
     id: Uuid,
 ) -> sqlx::Result<Option<ChatSpace>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates FROM chat_spaces WHERE id = $1",
+        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(db)
@@ -924,7 +935,7 @@ pub async fn list_chat_spaces<'e>(
     user_id: Uuid,
 ) -> sqlx::Result<Vec<ChatSpace>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app IS NULL ORDER BY created_at, id",
+        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app IS NULL ORDER BY created_at, id",
     )
     .bind(workspace_id)
     .bind(user_id)
@@ -1040,7 +1051,7 @@ pub async fn set_chat_space<'e>(
     id: Uuid,
 ) -> sqlx::Result<Option<ChatSession>> {
     sqlx::query_as(
-        "UPDATE chat_sessions SET space_id = $1 WHERE id = $2 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason",
+        "UPDATE chat_sessions SET space_id = $1 WHERE id = $2 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows",
     )
     .bind(space_id)
     .bind(id)
@@ -1060,7 +1071,7 @@ pub async fn set_chat_space_vm_deps<'e>(
         "UPDATE chat_spaces
 SET vm_deps = $1::jsonb, updated_at = now()
 WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates",
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
     )
     .bind(vm_deps)
     .bind(id)
@@ -1082,7 +1093,7 @@ pub async fn set_chat_space_pr_gates<'e>(
         "UPDATE chat_spaces
 SET pr_gates = $1::jsonb, updated_at = now()
 WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates",
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
     )
     .bind(pr_gates)
     .bind(id)
@@ -1105,19 +1116,26 @@ pub struct UpdateChatSpaceParams {
     pub space_memory: Option<bool>,
     pub vm_deps: Option<serde_json::Value>,
     pub pr_gates: Option<serde_json::Value>,
+    pub default_backend: Option<String>,
+    /// `Some(None)` clears the space's host machine.
+    pub host_node_id: Option<Option<String>>,
+    pub host_locked: Option<bool>,
+    pub host_approval_mode: Option<String>,
     pub id: Uuid,
     pub workspace_id: Uuid,
     pub user_id: Uuid,
 }
 
 /// UpdateChatSpace: absent fields keep their value. clear_persona resets the
-/// default persona.
+/// default persona. A space that ends up locked (`host_locked`) moves its
+/// chats switched to host back to following it, in the same statement.
 pub async fn update_chat_space<'e>(
     db: impl PgExecutor<'e>,
     arg: &UpdateChatSpaceParams,
 ) -> sqlx::Result<Option<ChatSpace>> {
     sqlx::query_as(
-        "UPDATE chat_spaces SET
+        "WITH up AS (
+UPDATE chat_spaces SET
   name = coalesce($1, name),
   description = coalesce($2, description),
   color = coalesce($3, color),
@@ -1127,9 +1145,19 @@ pub async fn update_chat_space<'e>(
   space_memory = coalesce($8, space_memory),
   vm_deps = coalesce($9::jsonb, vm_deps),
   pr_gates = coalesce($10::jsonb, pr_gates),
+  default_backend = coalesce($14, default_backend),
+  host_node_id = CASE WHEN $15::bool THEN $16::text ELSE host_node_id END,
+  host_locked = coalesce($17, host_locked),
+  host_approval_mode = coalesce($18, host_approval_mode),
   updated_at = now()
 WHERE id = $11 AND workspace_id = $12 AND user_id = $13
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates",
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode
+), unlocked AS (
+UPDATE chat_sessions c SET backend_override = NULL, revision = c.revision + 1, updated_at = now()
+FROM up WHERE c.space_id = up.id AND up.host_locked AND c.backend_override = 'host'
+RETURNING c.id
+)
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM up",
     )
     .bind(&arg.name)
     .bind(&arg.description)
@@ -1144,6 +1172,11 @@ RETURNING id, workspace_id, user_id, name, description, color, instructions, per
     .bind(arg.id)
     .bind(arg.workspace_id)
     .bind(arg.user_id)
+    .bind(&arg.default_backend)
+    .bind(arg.host_node_id.is_some())
+    .bind(arg.host_node_id.clone().flatten())
+    .bind(arg.host_locked)
+    .bind(&arg.host_approval_mode)
     .fetch_optional(db)
     .await
 }

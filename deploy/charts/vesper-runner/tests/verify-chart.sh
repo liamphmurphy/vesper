@@ -293,7 +293,7 @@ assert_not_contains "templates/statefulset.yaml" "SECRETS_KEY" "statefulset.yaml
 assert_not_contains "templates/statefulset.yaml" "containerPort" "statefulset.yaml exposes zero containerPorts"
 
 printf '==> Verifying KVM & bubblewrap profiles, StatefulSet persistence, enrollment & preStop drain\n'
-assert_contains "values.yaml" 'profile: "kvm"' "default runner.profile is kvm"
+assert_contains "values.yaml" 'profile: "bwrap"' "default runner.profile is bwrap (standalone runners cannot run microVMs yet)"
 assert_contains "values.yaml" 'devicePluginResource: "devices.kubevirt.io/kvm"' "configurable KVM device plugin default devices.kubevirt.io/kvm"
 assert_contains "values.yaml" "squat.ai/kvm" "documented squat.ai/kvm device plugin alternative"
 assert_contains "templates/_helpers.tpl" 'eq .Values.runner.profile "kvm"' "kvm profile mapping to RUNNER_BACKEND=microvm and KVM device plugin"

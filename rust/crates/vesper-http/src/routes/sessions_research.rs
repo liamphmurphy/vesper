@@ -19,6 +19,7 @@ use vesper_db::identity::User;
 use vesper_harness::gocompat::null_default;
 use vesper_proto::error::ErrorCode;
 use vesper_runner::agents::store as agent_store;
+use vesper_runner::execution::BACKEND_MICROVM;
 use vesper_runner::personas::store::Persona;
 use vesper_runner::runs::chat_compact::effective_chat_auto_rollover_with_workspace;
 use vesper_runner::runs::coordinator::BudgetDecisionInput;
@@ -603,6 +604,9 @@ struct ChatSessionDto {
     state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     current_run_id: Option<Uuid>,
+    execution_backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend_override: Option<String>,
     archived: bool,
     revision: i32,
     message_count: i32,
@@ -802,6 +806,7 @@ async fn to_chat(
 
     let mut space = None;
     let mut is_coordinator = None;
+    let mut space_exec = (BACKEND_MICROVM.to_owned(), false);
     if let Some(sid) = c.space_id {
         let sp_rows = q_spaces::chat_spaces_by_ids(pool, &[sid], ws, user.id)
             .await
@@ -812,6 +817,7 @@ async fn to_chat(
         let source_count = stats.first().map(|st| st.source_count).unwrap_or(0);
         if let Some(sp) = sp_rows.into_iter().next() {
             is_coordinator = (sp.coordinator_chat_id == Some(c.id)).then_some(true);
+            space_exec = (sp.default_backend.clone(), sp.host_locked);
             space = Some(ChatSpaceRefDto {
                 id: sp.id,
                 name: sp.name,
@@ -940,6 +946,12 @@ async fn to_chat(
         state.runs.rollover_context_tokens,
     );
 
+    let execution_backend = if space_exec.1 || is_coordinator == Some(true) {
+        BACKEND_MICROVM.to_owned()
+    } else {
+        c.backend_override.clone().unwrap_or(space_exec.0)
+    };
+
     Ok(ChatSessionDto {
         id: c.id,
         title: c.title.clone(),
@@ -953,6 +965,8 @@ async fn to_chat(
         auto_model: c.auto_model.then_some(true),
         state: c.state.clone(),
         current_run_id: c.current_run_id,
+        execution_backend,
+        backend_override: c.backend_override.clone(),
         archived: c.archived,
         revision: c.revision,
         message_count: msg_count,

@@ -160,7 +160,7 @@ helm upgrade --install vesper oci://ghcr.io/liamphmurphy/charts/vesper \
 
 ## 4. Runner Sandboxing: KVM Device Plugin vs. Rootless `bwrap`
 
-`vesper-runner` runs as non-root UID/GID `65532:65532` and supports two Linux production isolation backends (`RUNNER_BACKEND`):
+`vesper-runner` runs as non-root UID/GID `65532:65532`. **A standalone `vesper runner` cannot run microVMs yet**: it refuses to start with `RUNNER_BACKEND` unset or `microvm`, and the chart's `runner.profile` therefore defaults to `bwrap` (the image sets `RUNNER_BACKEND=auto`, which uses `bwrap`). `runner.profile=kvm` still renders the KVM device plugin request and `RUNNER_BACKEND=microvm` for a future microVM-capable runner, but the pod exits with an explanatory error today. MicroVM turns run through `vesper app`. The table compares the two designs:
 
 | Capability | `RUNNER_BACKEND=microvm` (KVM Device Plugin) | `RUNNER_BACKEND=bwrap` (Rootless Bubblewrap) |
 | --- | --- | --- |

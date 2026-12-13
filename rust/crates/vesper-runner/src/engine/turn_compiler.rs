@@ -19,7 +19,8 @@ use vesper_harness::instructions::{
 use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
-    AttachmentDigest, PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
+    AttachmentDigest, ISOLATION_HOST, ISOLATION_MICROVM, PreparedCredentialBundle,
+    PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };
 
 use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
@@ -30,6 +31,9 @@ use super::runner_lifecycle::short_id;
 use super::vm_deps::load_chat_vm_deps;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
+use crate::execution::{
+    APPROVAL_PROMPT, HOST_APPROVAL_HOOK_SECS, run_host_approval_mode, run_host_node, run_isolation,
+};
 use crate::localmodel::locality::{
     LocalModelLocality, discover_mesh_local_models, is_private_tailnet_url,
     validate_local_only_privacy_target, validate_local_only_provider,
@@ -38,8 +42,10 @@ use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::repositories::canonical;
 use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
 use crate::runs::chat_personas::chat_speaker_id;
+use crate::runs::execution::resolve_execution_settings;
 use crate::runs::{PURPOSE_CHAT, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
+use crate::store::execution as qe;
 use crate::store::models::{ChatSession, Run, RunTurn};
 use crate::store::{chat as qc, chat_image_jobs as qij, repositories as qrepo, runs as qs};
 use crate::vmdeps;
@@ -432,7 +438,56 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         nix_packages: Vec::new(),
         nix_flake_ref: None,
         allow_unfree: false,
+        // `compile` sets these from the run's spec; default-no is microVM.
+        isolation: ISOLATION_MICROVM.to_owned(),
+        approval_wait_secs: 0,
     }
+}
+
+/// A turn's isolation and approval wait from its run's resolved spec: a
+/// host turn in prompt mode lets its tool hook wait
+/// [`HOST_APPROVAL_HOOK_SECS`] for the person; everything else is microVM
+/// with no wait.
+#[must_use]
+pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
+    let iso = run_isolation(resolved_spec);
+    let wait = if iso == ISOLATION_HOST && run_host_approval_mode(resolved_spec) == APPROVAL_PROMPT
+    {
+        HOST_APPROVAL_HOOK_SECS
+    } else {
+        0
+    };
+    (iso.to_owned(), wait)
+}
+
+/// The "## Where you run" note a chat turn's instructions end with.
+/// `host_names` are the workspace's host machines (the chat's chosen one
+/// first, or only it); `this_host` names the machine a host turn runs on.
+#[must_use]
+pub fn execution_note(
+    isolation: &str,
+    locked: bool,
+    host_names: &[String],
+    this_host: Option<&str>,
+) -> String {
+    let body = if isolation == ISOLATION_HOST {
+        let name = this_host
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("the person's machine");
+        format!(
+            "This turn runs directly on {name}, the person's own machine, not in a VM: you can reach their files and apps, so be careful. Docker, services and Nix aren't set up here. In prompt mode, tool calls that change things wait for the person's approval. When you no longer need host access, call `propose_execution_backend` with backend `microvm` (it applies without approval)."
+        )
+    } else if locked {
+        "This chat's Space never allows host access; don't propose switching.".to_owned()
+    } else if host_names.is_empty() {
+        return String::new();
+    } else {
+        let name = host_names.join(" or ");
+        format!(
+            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain but has no Docker, services or Nix. If the task truly needs that, call the Vesper MCP tool `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn. Never claim you switched: the person approves it on a card."
+        )
+    };
+    format!("\n\n## Where you run\n\n{body}\n")
 }
 
 /// Key two spellings of one repository share: the canonical GitHub URL when
@@ -821,6 +876,25 @@ impl TurnCompiler {
             )
             .await?;
 
+        // 5b. Tell a chat turn where it runs (appended to the instructions,
+        // which become the rules file and, for chat turns, the system
+        // append).
+        let mut instructions_markdown = instructions_markdown;
+        let mut system_append = input.system_append.take();
+        // Coordinator chats always run in a microVM and have no
+        // `propose_execution_backend`, so they get no note.
+        if let (Some(chat), Some(run)) = (chat_session.as_ref(), loaded_run.as_ref())
+            && run.purpose == PURPOSE_CHAT
+        {
+            let note = self.execution_note_for(chat, run).await?;
+            if !note.is_empty() {
+                instructions_markdown.push_str(&note);
+                if let Some(sa) = system_append.as_mut() {
+                    sa.push_str(&note);
+                }
+            }
+        }
+
         let timeout_secs = input.timeout_secs.or_else(|| {
             vesper_harness::gocompat::go_parse_duration(&resolved_spec.budget.max_runtime)
                 .filter(|&ns| ns > 0)
@@ -839,7 +913,7 @@ impl TurnCompiler {
             effort: input.effort,
             prompt: input.prompt,
             instructions_markdown,
-            system_append: input.system_append,
+            system_append,
             resume_session_id: input.resume_session_id,
             checkpoint_branch: input.checkpoint_branch,
             public_url: self.public_url.clone(),
@@ -855,6 +929,13 @@ impl TurnCompiler {
         if let Some(val) = hydrate_override {
             spec.hydrate_from_checkpoint = val && spec.checkpoint_branch.is_some();
         }
+        // Where the turn runs comes only from the run's frozen spec; a node
+        // refuses a turn whose isolation doesn't match its own.
+        if let Some(run) = loaded_run.as_ref() {
+            let (iso, wait) = turn_execution(&run.resolved_spec);
+            spec.isolation = iso;
+            spec.approval_wait_secs = wait;
+        }
         // Chat runs carry the VM's Nix packages so the node can install them
         // before the turn (the legacy runner reconciled them in-process).
         if let Some(run) = loaded_run.as_ref().filter(|r| r.purpose == PURPOSE_CHAT) {
@@ -864,6 +945,33 @@ impl TurnCompiler {
             spec.allow_unfree = deps.has_capability(vmdeps::CAP_UNFREE);
         }
         Ok(spec)
+    }
+
+    /// The "## Where you run" note for a chat turn on `run`.
+    async fn execution_note_for(&self, chat: &ChatSession, run: &Run) -> Result<String, AppError> {
+        let settings = qe::chat_execution_settings(&self.pool, chat.id)
+            .await
+            .map_err(db)?
+            .unwrap_or_default();
+        let resolved = resolve_execution_settings(&settings);
+        let nodes = qe::list_host_nodes(&self.pool, chat.workspace_id)
+            .await
+            .map_err(db)?;
+        let name_of = |id: &str| nodes.iter().find(|n| n.id == id).map(|n| n.name.clone());
+        let iso = run_isolation(&run.resolved_spec);
+        if iso == ISOLATION_HOST {
+            let this = run
+                .assigned_node_id
+                .as_deref()
+                .and_then(name_of)
+                .or_else(|| run_host_node(&run.resolved_spec).and_then(name_of));
+            return Ok(execution_note(iso, resolved.locked, &[], this.as_deref()));
+        }
+        let names: Vec<String> = match resolved.host_node_id.as_deref().and_then(name_of) {
+            Some(n) => vec![n],
+            None => nodes.iter().map(|n| n.name.clone()).collect(),
+        };
+        Ok(execution_note(iso, resolved.locked, &names, None))
     }
 
     async fn resolve_repositories(

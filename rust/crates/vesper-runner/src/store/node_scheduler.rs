@@ -12,6 +12,9 @@ use vesper_db::models::RunnerNode;
 pub use vesper_db::runner_nodes::NODE_HEARTBEAT_STALE_SECS;
 
 use super::models::RunTurn;
+use crate::execution::{
+    BACKEND_HOST, node_isolation, normalize_isolation, run_host_node, run_isolation,
+};
 
 const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
@@ -54,6 +57,14 @@ pub struct NodeScheduleRequirements {
     /// cold failover to an idle peer instead of waiting for a slot on the warm node.
     #[serde(default)]
     pub failover_when_full: bool,
+    /// Where the turn must run: `"microvm"` or `"host"`. A host-class node
+    /// (one advertising the `host` backend) only takes host turns, and every
+    /// other node only microVM turns. `None` means microVM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_isolation: Option<String>,
+    /// Pins the turn to one node (a host chat's chosen machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_node_id: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -71,6 +82,8 @@ impl Default for NodeScheduleRequirements {
             excluded_run_ids: Vec::new(),
             allow_cordoned_warm_affinity: true,
             failover_when_full: false,
+            required_isolation: None,
+            pinned_node_id: None,
         }
     }
 }
@@ -157,10 +170,40 @@ impl NodeScheduleRequirements {
         self
     }
 
+    #[must_use]
+    pub fn with_isolation(mut self, isolation: impl Into<String>) -> Self {
+        let i = isolation.into();
+        if !i.trim().is_empty() {
+            self.required_isolation = Some(i);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_pinned_node(mut self, node_id: impl Into<String>) -> Self {
+        let id = node_id.into();
+        if !id.trim().is_empty() {
+            self.pinned_node_id = Some(id.trim().to_owned());
+        }
+        self
+    }
+
     /// Merges explicit requirements with fallback constraints declared in `runs.resolved_spec`.
+    /// The run's isolation (missing means microVM) always becomes a
+    /// requirement, and a host run's chosen machine pins it.
     #[must_use]
     pub fn merged_with_resolved_spec(&self, resolved_spec: &Value) -> Self {
         let mut merged = self.clone();
+        if merged.required_isolation.is_none() {
+            merged.required_isolation = Some(run_isolation(resolved_spec).to_owned());
+        }
+        if merged.pinned_node_id.is_none()
+            && normalize_isolation(merged.required_isolation.as_deref().unwrap_or_default())
+                == BACKEND_HOST
+            && let Some(node) = run_host_node(resolved_spec)
+        {
+            merged.pinned_node_id = Some(node.to_owned());
+        }
         if merged.required_backend.is_none()
             && let Some(b) = resolved_spec
                 .get("required_backend")
@@ -371,9 +414,24 @@ pub fn node_matches_capability(node: &RunnerNode, required: &str) -> bool {
     })
 }
 
-/// Checks whether `node` satisfies all hard OS, arch, backend, and capability requirements.
+/// Checks whether `node` satisfies all hard isolation, pin, OS, arch, backend, and capability
+/// requirements. A host-class node never takes a microVM turn and vice versa.
 #[must_use]
 pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequirements) -> bool {
+    let want = normalize_isolation(reqs.required_isolation.as_deref().unwrap_or_default());
+    if node_isolation(&node.backends) != want {
+        return false;
+    }
+    if let Some(pin) = reqs
+        .pinned_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && node.id.trim() != pin
+    {
+        return false;
+    }
+
     if let Some(req_os) = reqs
         .required_os
         .as_deref()
@@ -1372,5 +1430,185 @@ mod tests {
                 "vm:mac".to_string(),
             ]
         );
+    }
+
+    fn host_node(id: &str, now: DateTime<Utc>) -> RunnerNode {
+        let mut n = sample_node(id, now);
+        n.os = "macos".into();
+        n.backends = vec!["host".into()];
+        n
+    }
+
+    #[test]
+    fn isolation_separates_host_and_microvm_nodes() {
+        let now = Utc::now();
+        let nodes = vec![
+            sample_node("vm-1", now),
+            host_node("mbp", now),
+            host_node("mini", now),
+        ];
+        let base = NodeScheduleRequirements::new();
+
+        // A missing isolation option means microVM: never a host node.
+        let microvm = base.merged_with_resolved_spec(&json!({}));
+        assert_eq!(microvm.required_isolation.as_deref(), Some("microvm"));
+        let d = evaluate_schedule_decision(&nodes, None, &microvm, now).unwrap();
+        assert_eq!(d.node.id, "vm-1");
+        assert!(!node_satisfies_requirements(&nodes[1], &microvm));
+        // Explicit requirements without a spec are microVM too.
+        assert!(!node_satisfies_requirements(&nodes[1], &base));
+
+        // A host run only goes to host-class nodes.
+        let host =
+            base.merged_with_resolved_spec(&json!({"harness_options": {"isolation": "host"}}));
+        let d = evaluate_schedule_decision(&nodes, None, &host, now).unwrap();
+        assert_ne!(d.node.id, "vm-1");
+        assert!(!node_satisfies_requirements(&nodes[0], &host));
+
+        // A pinned host run only goes to its machine.
+        let pinned = base.merged_with_resolved_spec(
+            &json!({"harness_options": {"isolation": "host", "host_node_id": "mini"}}),
+        );
+        assert_eq!(pinned.pinned_node_id.as_deref(), Some("mini"));
+        let d = evaluate_schedule_decision(&nodes, None, &pinned, now).unwrap();
+        assert_eq!(d.node.id, "mini");
+        // Warm affinity to another host machine doesn't override the pin.
+        let d = evaluate_schedule_decision(&nodes, Some("mbp"), &pinned, now).unwrap();
+        assert_eq!(d.node.id, "mini");
+        assert!(!d.warm_affinity);
+        // The pin is ignored on a microVM run.
+        let vm_pin =
+            base.merged_with_resolved_spec(&json!({"harness_options": {"host_node_id": "mini"}}));
+        assert_eq!(vm_pin.pinned_node_id, None);
+
+        // Warm affinity on a host node never keeps a microVM run there.
+        let d = evaluate_schedule_decision(&nodes, Some("mbp"), &microvm, now).unwrap();
+        assert_eq!(d.node.id, "vm-1");
+        assert!(d.hydrate_from_checkpoint);
+
+        // No host node online: a host run waits.
+        let only_vm = vec![sample_node("vm-1", now)];
+        assert!(evaluate_schedule_decision(&only_vm, None, &host, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn db_host_runs_only_claimed_by_host_nodes() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let ws = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Iso Agent', 'iso-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let enroll = |id: &'static str, backends: Vec<String>| RedeemEnrollmentParams {
+            node_id: id.into(),
+            name: id.into(),
+            hostname: format!("{id}.local"),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends,
+            capabilities: vec![],
+            slot_limit: 4,
+            power_state: "ac".into(),
+            ac_only: false,
+            tailscale_addrs: vec![],
+            disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+            version: "0.1.0".into(),
+        };
+        enroll_test_node(pool, ws, enroll("vm-node", vec!["microvm".into()])).await;
+        let new_run = |spec: Value| {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose) \
+                 VALUES ($1, $2, 'managed', 'running', $3, 'codex', 'test', 'chat') RETURNING id",
+            )
+            .bind(ws)
+            .bind(agent)
+            .bind(spec)
+            .fetch_one(pool)
+        };
+        let insert_turn = |run_id: Uuid| {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+                 VALUES ($1, 1, 'comment', 'hi', 'pending') RETURNING id",
+            )
+            .bind(run_id)
+            .fetch_one(pool)
+        };
+        let host_run =
+            new_run(json!({"harness_options": {"isolation": "host", "host_node_id": "mini"}}))
+                .await
+                .unwrap();
+        let host_turn = insert_turn(host_run).await.unwrap();
+        let reqs = NodeScheduleRequirements::new();
+
+        // Only a microVM node: the host turn stays pending, for both the
+        // node scheduler and the legacy claim.
+        assert!(
+            claim_turn_for_eligible_node(pool, &reqs, None, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            crate::store::runner::claim_pending_turn(pool, None, None, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "the legacy runner never claims a host turn"
+        );
+
+        // A host node that isn't the pinned one doesn't take it either.
+        enroll_test_node(pool, ws, enroll("mbp", vec!["host".into()])).await;
+        assert!(
+            claim_turn_for_eligible_node(pool, &reqs, None, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // A microVM run (no isolation option) is never claimed by a host node.
+        let vm_run = new_run(json!({})).await.unwrap();
+        let vm_turn = insert_turn(vm_run).await.unwrap();
+        let only_host = NodeScheduleRequirements::new().with_allowed_node_ids(["mbp"]);
+        assert!(
+            claim_turn_for_eligible_node(pool, &only_host, None, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let claimed = claim_turn_for_eligible_node(pool, &reqs, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.turn.id, vm_turn);
+        assert_eq!(claimed.decision.node.id, "vm-node");
+
+        // The pinned machine enrolls: it takes the host turn.
+        enroll_test_node(pool, ws, enroll("mini", vec!["host".into()])).await;
+        let claimed = claim_turn_for_eligible_node(pool, &reqs, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.turn.id, host_turn);
+        assert_eq!(claimed.decision.node.id, "mini");
+
+        db.close().await;
     }
 }

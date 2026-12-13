@@ -225,7 +225,7 @@ fn build_config(
             .get("VESPER_POLICY_HOOK_COMMAND")
             .map_or("", String::as_str);
         let settings = json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
-            {"type": "command", "command": command, "timeout": 20}
+            {"type": "command", "command": command, "timeout": ws.policy_hook_timeout(20)}
         ]}]}});
         files.insert(settings_file.clone(), serde_json::to_vec(&settings)?);
     } else {

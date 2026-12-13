@@ -14,6 +14,7 @@ pub mod codegraph;
 pub mod codemode;
 pub mod doctor;
 pub mod engine;
+pub mod execution;
 pub mod heartbeat;
 pub mod ingestguard;
 pub mod localmodel;

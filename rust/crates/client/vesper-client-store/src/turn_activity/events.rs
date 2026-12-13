@@ -436,6 +436,9 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
         "propose_pr_gate_settings" => {
             TaStatusInfo::new("persona", "proposing PR quality gate settings")
         }
+        "propose_execution_backend" => {
+            TaStatusInfo::new("persona", "asking where this chat should run")
+        }
 
         // Bookkeeping
         "whoami" => TaStatusInfo::new("thinking", "getting its bearings"),
@@ -657,6 +660,10 @@ pub fn target_of_tool(raw_tool: &str, input: &Value) -> Option<String> {
             .or_else(|| val_str(input, "persona"))
             .or_else(|| val_str(input, "repository"))
             .and_then(|t| trimmed_single_line(t, 48)),
+        "propose_execution_backend" => val_str(input, "backend").map(|b| match b {
+            "host" => "on your Mac".to_string(),
+            _ => "in a microVM".to_string(),
+        }),
         "validate_gates_yaml" => Some(".vesper/gates.yaml".to_string()),
         _ => None,
     }

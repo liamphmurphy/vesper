@@ -1,0 +1,1162 @@
+//! Tests of per-chat execution backends: resolution, which turns run on
+//! host, segment switches, the person's controls, personas' proposals, the
+//! host tool policy and the "## Where you run" note.
+
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use vesper_db::runner_nodes::{
+    MintEnrollmentTokenParams, RedeemEnrollmentParams, mint_enrollment_token,
+    redeem_enrollment_token,
+};
+use vesper_db::testdb;
+
+use super::*;
+use crate::engine::turn_compiler::{execution_note, turn_execution};
+use crate::policy::tool::{PolicyCaller, ToolCheck, ToolPolicyService, host_tool_allowed};
+use crate::runs::chat::{ChatInput, ChatMessageInput};
+use crate::runs::spaces::SpaceInput;
+use crate::store::chat_spaces::{CreateChatSpaceParams, create_chat_space};
+
+fn settings(
+    over: Option<&str>,
+    space_default: Option<&str>,
+    locked: Option<bool>,
+) -> ChatExecutionSettings {
+    ChatExecutionSettings {
+        backend_override: over.map(ToOwned::to_owned),
+        space_id: space_default.map(|_| Uuid::nil()),
+        space_default_backend: space_default.map(ToOwned::to_owned),
+        space_host_locked: locked,
+        ..ChatExecutionSettings::default()
+    }
+}
+
+#[test]
+fn resolution_precedence_and_lock() {
+    // No space: the override, else microVM.
+    assert_eq!(
+        resolve_execution_settings(&settings(None, None, None)).backend,
+        BACKEND_MICROVM
+    );
+    assert_eq!(
+        resolve_execution_settings(&settings(Some("host"), None, None)).backend,
+        BACKEND_HOST
+    );
+    // A space: the override wins over its default.
+    assert_eq!(
+        resolve_execution_settings(&settings(None, Some("host"), Some(false))).backend,
+        BACKEND_HOST
+    );
+    assert_eq!(
+        resolve_execution_settings(&settings(Some("microvm"), Some("host"), Some(false))).backend,
+        BACKEND_MICROVM
+    );
+    // A locked space is always microVM.
+    let r = resolve_execution_settings(&settings(Some("host"), Some("microvm"), Some(true)));
+    assert_eq!(r.backend, BACKEND_MICROVM);
+    assert!(r.locked);
+    assert_eq!(r.backend_override.as_deref(), Some("host"));
+    // Machine and approval mode: chat, else space, else any / prompt.
+    let mut s = settings(None, Some("host"), Some(false));
+    s.space_host_node_id = Some("studio".into());
+    s.space_host_approval_mode = Some("yolo".into());
+    let r = resolve_execution_settings(&s);
+    assert_eq!(r.host_node_id.as_deref(), Some("studio"));
+    assert_eq!(r.approval_mode, APPROVAL_YOLO);
+    s.chat_host_node_id = Some("mbp".into());
+    s.chat_host_approval_mode = Some("prompt".into());
+    let r = resolve_execution_settings(&s);
+    assert_eq!(r.host_node_id.as_deref(), Some("mbp"));
+    assert_eq!(r.approval_mode, APPROVAL_PROMPT);
+    assert_eq!(
+        resolve_execution_settings(&settings(None, None, None)).approval_mode,
+        APPROVAL_PROMPT
+    );
+}
+
+#[test]
+fn only_person_started_turns_run_on_host() {
+    let mut s = settings(Some("host"), None, None);
+    s.chat_host_node_id = Some("mbp".into());
+    let r = resolve_execution_settings(&s);
+    let d = desired_execution(&r, true, false);
+    assert_eq!(d.isolation, BACKEND_HOST);
+    assert_eq!(d.host_node_id.as_deref(), Some("mbp"));
+    assert_eq!(
+        desired_execution(&r, false, false).isolation,
+        BACKEND_MICROVM
+    );
+    assert_eq!(desired_execution(&r, true, true).isolation, BACKEND_MICROVM);
+
+    let mut spec = Resolved::default();
+    apply_execution_options(&mut spec, &d);
+    assert_eq!(spec.option(OPTION_ISOLATION), "host");
+    assert_eq!(spec.option(OPTION_HOST_NODE), "mbp");
+    assert_eq!(spec.option(OPTION_HOST_APPROVALS), "prompt");
+    let raw = serde_json::to_value(&spec).unwrap();
+    assert!(segment_matches(&raw, &d));
+    assert!(!segment_matches(&raw, &desired_execution(&r, false, false)));
+    let other = DesiredExecution {
+        host_node_id: Some("studio".into()),
+        ..d.clone()
+    };
+    assert!(!segment_matches(&raw, &other));
+    assert_eq!(
+        turn_execution(&raw),
+        ("host".to_owned(), crate::execution::HOST_APPROVAL_HOOK_SECS)
+    );
+
+    // A microVM turn writes no options at all.
+    apply_execution_options(&mut spec, &desired_execution(&r, false, false));
+    assert!(spec.harness_options.is_empty());
+    let raw = serde_json::to_value(&spec).unwrap();
+    assert!(segment_matches(&raw, &desired_execution(&r, false, false)));
+    assert_eq!(turn_execution(&raw), ("microvm".to_owned(), 0));
+    assert_eq!(
+        turn_execution(
+            &json!({"harness_options": {"isolation": "host", "host_approval_mode": "yolo"}})
+        ),
+        ("host".to_owned(), 0)
+    );
+}
+
+#[test]
+fn where_you_run_note() {
+    let names = vec!["Studio".to_owned()];
+    let vm = execution_note("microvm", false, &names, None);
+    assert!(vm.starts_with("\n\n## Where you run\n\n"));
+    assert!(vm.contains("isolated microVM"));
+    assert!(vm.contains("(Studio)"));
+    assert!(vm.contains("`propose_execution_backend` with backend `host`"));
+    assert_eq!(
+        execution_note("microvm", true, &names, None),
+        "\n\n## Where you run\n\nThis chat's Space never allows host access; don't propose switching.\n"
+    );
+    assert_eq!(execution_note("microvm", false, &[], None), "");
+    let host = execution_note("host", false, &[], Some("Studio"));
+    assert!(host.contains("runs directly on Studio, the person's own machine"));
+    assert!(host.contains("backend `microvm` (it applies without approval)"));
+}
+
+#[test]
+fn host_tool_allowances_match_one_plain_command() {
+    let allows = json!([{"tool": "Bash", "program": "spctl"}, {"tool": "Write", "program": ""}]);
+    let input = |cmd: &str| {
+        let mut m = Map::new();
+        m.insert("command".into(), Value::String(cmd.into()));
+        m
+    };
+    assert!(host_tool_allowed(&allows, "Bash", &input("spctl --status")));
+    assert!(host_tool_allowed(
+        &allows,
+        "Bash",
+        &input("/usr/sbin/spctl --status")
+    ));
+    assert!(!host_tool_allowed(
+        &allows,
+        "Bash",
+        &input("spctl --status && rm -rf ~")
+    ));
+    assert!(!host_tool_allowed(
+        &allows,
+        "Bash",
+        &input("spctl > /tmp/x")
+    ));
+    assert!(!host_tool_allowed(&allows, "Bash", &input("ls")));
+    assert!(host_tool_allowed(&allows, "Write", &Map::new()));
+    assert!(!host_tool_allowed(&allows, "Edit", &Map::new()));
+    assert_eq!(
+        crate::policy::tool::host_tool_program("Bash", &input("FOO=1 /bin/ls -la | wc")),
+        "ls"
+    );
+    assert_eq!(
+        crate::runs::approvals::add_host_tool_allow(
+            &allows,
+            json!({"tool": "Bash", "program": "spctl"})
+        ),
+        json!([{"tool": "Write", "program": ""}, {"tool": "Bash", "program": "spctl"}])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Database tests
+// ---------------------------------------------------------------------------
+
+struct Env {
+    svc: Service,
+    ws: Uuid,
+    user: Uuid,
+    _db: testdb::TestDb,
+}
+
+async fn env() -> Option<Env> {
+    let db = match testdb::new().await {
+        Ok(db) => db,
+        Err(e) if e.is_skip() => return None,
+        Err(e) => panic!("{e}"),
+    };
+    let pool = db.pool.clone();
+    vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), |p| {
+        Ok::<_, std::convert::Infallible>(p.to_string())
+    })
+    .await
+    .unwrap();
+    let me = vesper_db::identity::get_local_user(&pool)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut svc = Service::new(pool);
+    svc.poll = Some(Duration::from_millis(20));
+    Some(Env {
+        svc,
+        ws: me.workspace_id,
+        user: me.id,
+        _db: db,
+    })
+}
+
+impl Env {
+    fn pool(&self) -> &sqlx::PgPool {
+        &self.svc.pool
+    }
+
+    async fn enroll(&self, id: &str, backends: &[&str]) {
+        let minted = mint_enrollment_token(
+            self.pool(),
+            &MintEnrollmentTokenParams {
+                workspace_id: self.ws,
+                created_by_user_id: None,
+                label: id.into(),
+                ttl: Some(Duration::from_secs(300)),
+            },
+        )
+        .await
+        .unwrap();
+        redeem_enrollment_token(
+            self.pool(),
+            &minted.plaintext_token,
+            &RedeemEnrollmentParams {
+                node_id: id.into(),
+                name: format!("{id} name"),
+                hostname: format!("{id}.local"),
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                backends: backends.iter().map(|b| (*b).to_owned()).collect(),
+                capabilities: vec![],
+                slot_limit: 4,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec![],
+                disk_stats: json!({}),
+                version: "0.1.0".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn offline(&self, id: &str) {
+        sqlx::query("UPDATE runner_nodes SET last_heartbeat_at = now() - interval '10 minutes' WHERE id = $1")
+            .bind(id)
+            .execute(self.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn space(&self, default_backend: &str, locked: bool, node: Option<&str>) -> ChatSpace {
+        create_chat_space(
+            self.pool(),
+            &CreateChatSpaceParams {
+                workspace_id: self.ws,
+                user_id: self.user,
+                name: format!("Space {}", Uuid::new_v4()),
+                description: String::new(),
+                color: "green".into(),
+                instructions: String::new(),
+                persona_id: None,
+                connector_ids: vec![],
+                space_memory: false,
+                vm_deps: None,
+                pr_gates: None,
+                default_backend: Some(default_backend.into()),
+                host_node_id: node.map(ToOwned::to_owned),
+                host_locked: Some(locked),
+                host_approval_mode: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    /// A chat whose first message is the person's own.
+    async fn chat(&self, space: Option<Uuid>, body: &str) -> ChatSession {
+        self.svc
+            .start_chat(
+                self.ws,
+                self.user,
+                ChatInput {
+                    title: "Exec".into(),
+                    space_id: space,
+                    message: Some(
+                        ChatMessageInput {
+                            body: body.into(),
+                            ..ChatMessageInput::default()
+                        }
+                        .from_person(),
+                    ),
+                    ..ChatInput::default()
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, chat: Uuid) -> ChatSession {
+        qc::get_chat_session(self.pool(), chat, self.ws)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn post(&self, chat: Uuid, body: &str, person: bool) {
+        let mut input = ChatMessageInput {
+            body: body.into(),
+            ..ChatMessageInput::default()
+        };
+        if person {
+            input = input.from_person();
+        }
+        self.svc
+            .post_chat_message(self.ws, self.user, chat, input)
+            .await
+            .unwrap();
+    }
+
+    /// Finishes the chat's turn so the next message can arrive.
+    async fn release(&self, chat: Uuid) -> Uuid {
+        let run = self.get(chat).await.current_run_id.unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE run_id = $1")
+            .bind(run)
+            .execute(self.pool())
+            .await
+            .unwrap();
+        qc::set_chat_run_state(self.pool(), chat, Some(run), "idle")
+            .await
+            .unwrap()
+            .unwrap();
+        q::set_run_state(self.pool(), run, "waiting", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        run
+    }
+
+    async fn spec(&self, run: Uuid) -> Value {
+        q::get_run(self.pool(), run, self.ws)
+            .await
+            .unwrap()
+            .unwrap()
+            .resolved_spec
+    }
+
+    async fn current_spec(&self, chat: Uuid) -> (Uuid, Value) {
+        let run = self.get(chat).await.current_run_id.unwrap();
+        (run, self.spec(run).await)
+    }
+
+    async fn system_messages(&self, chat: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT body_md FROM chat_messages WHERE session_id = $1 AND role = 'system' ORDER BY seq",
+        )
+        .bind(chat)
+        .fetch_all(self.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn running(&self, chat: Uuid) -> Uuid {
+        let run = self.get(chat).await.current_run_id.unwrap();
+        q::set_run_state(self.pool(), run, "running", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        run
+    }
+}
+
+#[tokio::test]
+async fn person_messages_run_on_host_and_others_switch_to_microvm() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, Some("studio")).await;
+    let chat = e.chat(Some(sp.id), "check my keychain").await;
+    let (run1, spec1) = e.current_spec(chat.id).await;
+    assert_eq!(run_isolation(&spec1), BACKEND_HOST);
+    assert_eq!(run_host_node(&spec1), Some("studio"));
+    assert_eq!(spec1["harness_options"]["host_approval_mode"], "prompt");
+
+    // The person again: same segment.
+    e.release(chat.id).await;
+    e.post(chat.id, "and again", true).await;
+    assert_eq!(e.get(chat.id).await.current_run_id, Some(run1));
+
+    // An automated message (scheduled firing, bridge…): a microVM segment,
+    // ending the host one so the new one gets a handoff.
+    e.release(chat.id).await;
+    e.post(chat.id, "scheduled check", false).await;
+    let (run2, spec2) = e.current_spec(chat.id).await;
+    assert_ne!(run2, run1);
+    assert_eq!(run_isolation(&spec2), BACKEND_MICROVM);
+    assert!(spec2["harness_options"].get("isolation").is_none());
+    let ended: Option<String> = sqlx::query_scalar(
+        "SELECT payload->>'reason' FROM run_events WHERE run_id = $1 AND payload->>'state' = 'chat_segment_ended'",
+    )
+    .bind(run1)
+    .fetch_optional(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(ended.as_deref(), Some("execution_backend_changed"));
+    let prompt: String = sqlx::query_scalar(
+        "SELECT input_message FROM run_turns WHERE run_id = $1 ORDER BY seq LIMIT 1",
+    )
+    .bind(run2)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert!(
+        prompt.contains("check my keychain"),
+        "handoff carries the conversation: {prompt}"
+    );
+
+    // The person: back to host.
+    e.release(chat.id).await;
+    e.post(chat.id, "my turn", true).await;
+    let (run3, spec3) = e.current_spec(chat.id).await;
+    assert_ne!(run3, run2);
+    assert_eq!(run_isolation(&spec3), BACKEND_HOST);
+
+    // A chat outside a space, and one in a locked space, stay microVM.
+    let plain = e.chat(None, "hello").await;
+    assert_eq!(
+        run_isolation(&e.current_spec(plain.id).await.1),
+        BACKEND_MICROVM
+    );
+    let locked = e.space("microvm", true, None).await;
+    let lc = e.chat(Some(locked.id), "hello").await;
+    assert_eq!(
+        run_isolation(&e.current_spec(lc.id).await.1),
+        BACKEND_MICROVM
+    );
+
+    // Chat list support.
+    let m = chat_execution_backends(e.pool(), e.ws, &[chat.id, plain.id, lc.id])
+        .await
+        .unwrap();
+    assert_eq!(m[&chat.id], ("host".to_owned(), None));
+    assert_eq!(m[&plain.id], ("microvm".to_owned(), None));
+    assert_eq!(m[&lc.id], ("microvm".to_owned(), None));
+}
+
+#[tokio::test]
+async fn person_controls_backend_and_space_lock() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    e.enroll("vm-node", &["microvm"]).await;
+    let sp = e.space("microvm", false, None).await;
+    let chat = e.chat(Some(sp.id), "hi").await;
+
+    let v = e
+        .svc
+        .get_chat_execution(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(v.backend, "microvm");
+    assert_eq!(v.current_backend.as_deref(), Some("microvm"));
+    assert_eq!(v.host_nodes.len(), 1);
+    assert!(v.host_nodes[0].online);
+    let j = serde_json::to_value(&v).unwrap();
+    assert!(j.get("override").is_none());
+    assert_eq!(j["host_run_ids"], json!([]));
+
+    // A microVM node isn't a host machine.
+    let err = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                host_node_id: Some("vm-node".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "host_node_id"),
+        "{err:?}"
+    );
+
+    // Switch to host while the turn is running.
+    let v = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("host".into()),
+                host_node_id: Some("studio".into()),
+                approval_mode: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.backend, "host");
+    assert_eq!(v.backend_override.as_deref(), Some("host"));
+    assert_eq!(v.host_node.as_ref().unwrap().id, "studio");
+    assert_eq!(serde_json::to_value(&v).unwrap()["override"], "host");
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · studio name"
+    );
+
+    // Back to the space default.
+    let v = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("default".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.backend, "microvm");
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Following the Space default (microvm)"
+    );
+
+    // Override host again, then lock the space: the override clears.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("host".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    // Locked and defaulting to host is refused.
+    let err = e
+        .svc
+        .update_space(
+            e.ws,
+            e.user,
+            sp.id,
+            SpaceInput {
+                execution: SpaceExecutionPatch {
+                    default_backend: Some("host".into()),
+                    host_locked: Some(true),
+                    ..SpaceExecutionPatch::default()
+                },
+                ..SpaceInput::default()
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "default_backend"),
+        "{err:?}"
+    );
+    let up = e
+        .svc
+        .update_space(
+            e.ws,
+            e.user,
+            sp.id,
+            SpaceInput {
+                execution: SpaceExecutionPatch {
+                    host_locked: Some(true),
+                    ..SpaceExecutionPatch::default()
+                },
+                ..SpaceInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(up.host_locked);
+    assert_eq!(e.get(chat.id).await.backend_override, None);
+    let v = e
+        .svc
+        .get_chat_execution(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert!(v.locked);
+    assert_eq!(v.backend, "microvm");
+
+    // Host in a locked space conflicts.
+    let err = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("host".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), format!("{} never allows host", sp.name));
+
+    // Clearing the space machine and unlocking.
+    let up = e
+        .svc
+        .update_space(
+            e.ws,
+            e.user,
+            sp.id,
+            SpaceInput {
+                execution: SpaceExecutionPatch {
+                    host_locked: Some(false),
+                    default_backend: Some("host".into()),
+                    host_node_id: Some("studio".into()),
+                    host_approval_mode: Some("yolo".into()),
+                },
+                ..SpaceInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(up.default_backend, "host");
+    assert_eq!(up.host_node_id.as_deref(), Some("studio"));
+    assert_eq!(up.host_approval_mode, "yolo");
+    let up = e
+        .svc
+        .update_space(
+            e.ws,
+            e.user,
+            sp.id,
+            SpaceInput {
+                execution: SpaceExecutionPatch {
+                    host_node_id: Some(String::new()),
+                    ..SpaceExecutionPatch::default()
+                },
+                ..SpaceInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(up.host_node_id, None);
+    assert_eq!(e.svc.list_host_nodes(e.ws).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn proposals_apply_microvm_and_ask_for_host() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("microvm", false, None).await;
+    let chat = e.chat(Some(sp.id), "notarize my app").await;
+    let run = e.running(chat.id).await;
+
+    // Host: a reason is required.
+    let err = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "  ".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "reason"),
+        "{err:?}"
+    );
+    let first = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "notarytool needs the Keychain".into(),
+                host_node_id: Some("studio".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.state, "pending");
+    assert!(first.tell_the_person.contains("end your turn now"));
+    let second = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "still need it".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let props = e
+        .svc
+        .list_execution_backend_proposals(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(props.len(), 2);
+    assert_eq!(props[0].state, "superseded");
+    assert_eq!(props[0].host_node.as_ref().unwrap().id, "studio");
+    assert_eq!(props[1].id, second.proposal_id.unwrap());
+    assert_eq!(props[1].state, "pending");
+    assert!(props[1].proposed_by.is_some());
+
+    // Decline.
+    let d = e
+        .svc
+        .decide_execution_backend_proposal(e.ws, e.user, chat.id, props[1].id, false, None)
+        .await
+        .unwrap();
+    assert_eq!(d.state, "declined");
+    let err = e
+        .svc
+        .decide_execution_backend_proposal(e.ws, e.user, chat.id, props[1].id, true, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("already declined"), "{err}");
+
+    // Approve while the turn still runs: a follow-up is queued.
+    let third = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "please".into(),
+                host_node_id: Some("studio".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let busy_chat = e.get(chat.id).await;
+    assert_eq!(busy_chat.state, "running");
+    let d = e
+        .svc
+        .decide_execution_backend_proposal(
+            e.ws,
+            e.user,
+            chat.id,
+            third.proposal_id.unwrap(),
+            true,
+            Some("yolo".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.state, "approved");
+    assert_eq!(d.approval_mode, "yolo");
+    let c = e.get(chat.id).await;
+    assert_eq!(c.backend_override.as_deref(), Some("host"));
+    assert_eq!(c.host_node_id.as_deref(), Some("studio"));
+    assert_eq!(c.host_approval_mode.as_deref(), Some("yolo"));
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · studio name · approved by you"
+    );
+    let followups: Vec<String> =
+        sqlx::query_scalar("SELECT body FROM chat_followups WHERE session_id = $1")
+            .bind(chat.id)
+            .fetch_all(e.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        followups,
+        vec!["Continue on studio name: I approved the switch.".to_owned()]
+    );
+
+    // The persona switches back itself: applied at once.
+    let r = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "microvm".into(),
+                ..ProposeExecutionBackendInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, "applied");
+    assert_eq!(
+        e.get(chat.id).await.backend_override.as_deref(),
+        Some("microvm")
+    );
+    assert!(
+        e.system_messages(chat.id)
+            .await
+            .last()
+            .unwrap()
+            .starts_with("Switched to microVM · by ")
+    );
+}
+
+#[tokio::test]
+async fn approving_a_proposal_starts_a_host_turn_and_locked_spaces_refuse() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("microvm", false, None).await;
+    let chat = e.chat(Some(sp.id), "sign my build").await;
+    let run = e.running(chat.id).await;
+    let p = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "codesign needs the Keychain".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The persona ended its turn.
+    e.release(chat.id).await;
+    e.svc
+        .decide_execution_backend_proposal(
+            e.ws,
+            e.user,
+            chat.id,
+            p.proposal_id.unwrap(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let c = e.get(chat.id).await;
+    assert_eq!(c.state, "running");
+    let (new_run, spec) = e.current_spec(chat.id).await;
+    assert_ne!(new_run, run);
+    assert_eq!(run_isolation(&spec), BACKEND_HOST);
+    let prompt: String = sqlx::query_scalar(
+        "SELECT input_message FROM run_turns WHERE run_id = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(new_run)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert!(
+        prompt.contains("The person approved running this chat on studio name"),
+        "{prompt}"
+    );
+    // No fake user message.
+    let users: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM chat_messages WHERE session_id = $1 AND role = 'user'",
+    )
+    .bind(chat.id)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(users, 1);
+    let v = e
+        .svc
+        .get_chat_execution(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(v.current_backend.as_deref(), Some("host"));
+
+    // A locked space refuses and says so in the chat.
+    let locked = e.space("microvm", true, None).await;
+    let lc = e.chat(Some(locked.id), "hi").await;
+    let lrun = e.running(lc.id).await;
+    let err = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            lrun,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "need it".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "This chat's Space never allows host; keep working in the microVM"
+    );
+    assert_eq!(
+        e.system_messages(lc.id).await.last().unwrap(),
+        "Host request refused · Space is locked"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_waiting_for_an_offline_host_runs_in_microvm() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, Some("studio")).await;
+
+    // Never executed: the run itself moves.
+    e.offline("studio").await;
+    let chat = e.chat(Some(sp.id), "first").await;
+    let v = e
+        .svc
+        .get_chat_execution(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert!(v.waiting_for_host);
+    assert!(v.waiting_since.is_some());
+    let (run, _) = e.current_spec(chat.id).await;
+    let v = e
+        .svc
+        .run_pending_turn_in_microvm(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert!(!v.waiting_for_host);
+    assert_eq!(v.current_backend.as_deref(), Some("microvm"));
+    assert_eq!(e.get(chat.id).await.current_run_id, Some(run));
+    assert_eq!(run_isolation(&e.spec(run).await), BACKEND_MICROVM);
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Ran in microVM instead · studio name was offline"
+    );
+    let err = e
+        .svc
+        .run_pending_turn_in_microvm(e.ws, e.user, chat.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Conflict { .. }), "{err:?}");
+
+    // Executed before: the segment ends and a microVM one takes the message.
+    let chat2 = e.chat(Some(sp.id), "second").await;
+    let (run2, _) = e.current_spec(chat2.id).await;
+    e.release(chat2.id).await; // turn 1 done on host
+    sqlx::query("UPDATE runs SET harness_session_id = 'sess' WHERE id = $1")
+        .bind(run2)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    e.post(chat2.id, "follow-up while offline", true).await;
+    assert_eq!(e.get(chat2.id).await.current_run_id, Some(run2));
+    let v = e
+        .svc
+        .get_chat_execution(e.ws, e.user, chat2.id)
+        .await
+        .unwrap();
+    assert!(v.waiting_for_host);
+    assert_eq!(v.host_run_ids, vec![run2]);
+    let v = e
+        .svc
+        .run_pending_turn_in_microvm(e.ws, e.user, chat2.id)
+        .await
+        .unwrap();
+    assert!(!v.waiting_for_host);
+    let (run3, spec3) = e.current_spec(chat2.id).await;
+    assert_ne!(run3, run2);
+    assert_eq!(run_isolation(&spec3), BACKEND_MICROVM);
+    let old_state: String = sqlx::query_scalar("SELECT state FROM runs WHERE id = $1")
+        .bind(run2)
+        .fetch_one(e.pool())
+        .await
+        .unwrap();
+    assert_eq!(old_state, "completed");
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_turns WHERE run_id = $1 AND status = 'pending'",
+    )
+    .bind(run2)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(pending, 0);
+    let prompt: String = sqlx::query_scalar(
+        "SELECT input_message FROM run_turns WHERE run_id = $1 ORDER BY seq LIMIT 1",
+    )
+    .bind(run3)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert!(prompt.contains("follow-up while offline"), "{prompt}");
+}
+
+#[tokio::test]
+async fn host_tool_policy_asks_the_person() {
+    let Some(e) = env().await else { return };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(e.ws)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, None).await;
+    let chat = e.chat(Some(sp.id), "fix my dotfiles").await;
+    let run_id = e.running(chat.id).await;
+    let run = q::get_run(e.pool(), run_id, e.ws).await.unwrap().unwrap();
+    assert_eq!(run_isolation(&run.resolved_spec), BACKEND_HOST);
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run.agent_id,
+        run_id: Some(run_id),
+    };
+    let policy =
+        ToolPolicyService::new(e.pool().clone()).with_poll_interval(Duration::from_millis(20));
+    let check = |tool: &str, input: Value, wait_ms: u64| ToolCheck {
+        tool: tool.into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+        wait: Duration::from_millis(wait_ms),
+    };
+
+    // A pure read runs.
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Read", json!({"file_path": "/etc/hosts"}), 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow");
+
+    // A write waits for the person and expires.
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Write", json!({"file_path": "/Users/me/.zshrc"}), 100),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny");
+    assert!(d.reason.contains("didn't approve"), "{}", d.reason);
+    let summary: String = sqlx::query_scalar(
+        "SELECT action_summary FROM approval_requests WHERE run_id = $1 ORDER BY created_at LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(summary, "Write /Users/me/.zshrc");
+
+    // A shell command the person approves for the rest of the chat.
+    let svc = e.svc.clone();
+    let (ws, user, pool) = (e.ws, e.user, e.pool().clone());
+    let approver = tokio::spawn(async move {
+        loop {
+            let id: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, action_summary FROM approval_requests WHERE run_id = $1 AND state = 'pending' LIMIT 1",
+            )
+            .bind(run_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if let Some((id, summary)) = id {
+                svc.decide(ws, user, id, true, "", true).await.unwrap();
+                return summary;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "spctl --status"}), 5_000),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    assert_eq!(approver.await.unwrap(), "Run on your Mac: spctl --status");
+    let allows = e.get(chat.id).await.host_tool_allows;
+    assert_eq!(allows, json!([{"tool": "Bash", "program": "spctl"}]));
+    // Allowed now without asking (a zero wait would otherwise block for
+    // the host approval wait).
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "spctl --assess app"}), 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow");
+    // But not as part of a longer command.
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "spctl --status; rm -rf ~"}), 50),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny");
+
+    // Yolo allows everything.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                approval_mode: Some("yolo".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Write", json!({"file_path": "/Users/me/.zshrc"}), 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow");
+
+    // A microVM chat is unchanged: no approval asked.
+    let vm_chat = e.chat(None, "code").await;
+    let vm_run_id = e.running(vm_chat.id).await;
+    let vm_run = q::get_run(e.pool(), vm_run_id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let d = policy
+        .check_tool(
+            &PolicyCaller {
+                workspace_id: e.ws,
+                agent_id: vm_run.agent_id,
+                run_id: Some(vm_run_id),
+            },
+            &check("Write", json!({"file_path": "a.txt"}), 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    let asked: i64 = sqlx::query_scalar("SELECT count(*) FROM approval_requests WHERE run_id = $1")
+        .bind(vm_run_id)
+        .fetch_one(e.pool())
+        .await
+        .unwrap();
+    assert_eq!(asked, 0);
+}

@@ -41,6 +41,7 @@ fn sample_workspace() -> Workspace {
         policy_token: "vsp_policy_token".into(),
         container_sandbox: true,
         policy_hook_command: vec!["/opt/vesper/bin/vesper-harness".into()],
+        ..Workspace::default()
     }
 }
 

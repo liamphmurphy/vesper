@@ -13,6 +13,7 @@ pub mod desktop_plugins;
 pub mod desktops;
 pub mod dev_infra;
 pub mod dev_workbench;
+pub mod execution;
 pub mod folder_sync_remote;
 pub mod github_prs;
 pub mod instance_migrate;
@@ -44,6 +45,7 @@ pub fn router() -> Router<AppState> {
         .merge(personas_workflows::router())
         .merge(companion_auth::router())
         .merge(dev_infra::router())
+        .merge(execution::router())
         .merge(library_spaces::router())
         .merge(knowledge::router())
         .merge(comms::router())
@@ -76,6 +78,7 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(personas_workflows::OPENAPI_ROUTES);
     out.extend_from_slice(companion_auth::OPENAPI_ROUTES);
     out.extend_from_slice(dev_infra::OPENAPI_ROUTES);
+    out.extend_from_slice(execution::OPENAPI_ROUTES);
     out.extend_from_slice(library_spaces::OPENAPI_ROUTES);
     out.extend_from_slice(knowledge::OPENAPI_ROUTES);
     out.extend_from_slice(comms::OPENAPI_ROUTES);

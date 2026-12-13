@@ -127,6 +127,9 @@ pub struct ProcessTurnExecutorConfig {
     pub custom_command: Option<Vec<String>>,
     /// Host sandbox mode (`Process` or Linux `Bwrap`).
     pub sandbox_mode: NodeSandboxMode,
+    /// Extra environment for every harness/command child, applied after the
+    /// inherited env and before spec/adapter env (e.g. a login-shell `PATH`).
+    pub extra_env: BTreeMap<String, String>,
 }
 
 impl ProcessTurnExecutorConfig {
@@ -153,7 +156,14 @@ impl ProcessTurnExecutorConfig {
             binary_overrides,
             custom_command: None,
             sandbox_mode: NodeSandboxMode::from_env(),
+            extra_env: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_extra_env(mut self, env: BTreeMap<String, String>) -> Self {
+        self.extra_env = env;
+        self
     }
 
     #[must_use]
@@ -327,7 +337,10 @@ impl ProcessTurnExecutor {
             .cloned()
             .collect();
         sensitive.extend(spec.mcp_token.iter().filter(|v| v.len() >= 6).cloned());
-        let mut launch_env = launch_env_base.clone();
+        // Node-level extras (e.g. a login-shell PATH) layer over the inherited
+        // process env; credentials, spec and adapter env override them.
+        let mut launch_env = self.cfg.extra_env.clone();
+        launch_env.extend(launch_env_base.clone());
         launch_env.insert("VESPER_TURN_ID".to_string(), spec.turn_id.clone());
         launch_env.insert("VESPER_RUN_ID".to_string(), spec.run_id.clone());
         launch_env.insert("VESPER_TURN_PROMPT".to_string(), spec.prompt.clone());
@@ -378,6 +391,7 @@ impl ProcessTurnExecutor {
                     .to_string(),
                 container_sandbox: true,
                 policy_hook_command: Vec::new(),
+                policy_wait_secs: spec.approval_wait_secs,
             };
 
             let resolved_scopes = spec
@@ -1122,6 +1136,7 @@ impl ProcessTurnExecutor {
                 cmd.args(&argv[1..]);
             }
             cmd.current_dir(&workspace_dir)
+                .envs(&self.cfg.extra_env)
                 .envs(&payload.env)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())

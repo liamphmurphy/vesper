@@ -174,6 +174,9 @@ pub struct SpaceInput {
     pub coordinator_max_parallel: Option<i32>,
     pub vm_deps: Option<vmdeps::SpaceConfig>,
     pub pr_gates: Option<PrGatesPolicy>,
+    /// Where chats in the space run (validated by
+    /// [`super::execution::check_space_execution`]).
+    pub execution: super::execution::SpaceExecutionPatch,
     pub then: Option<SpaceThenFn>,
 }
 
@@ -329,6 +332,8 @@ impl Service {
             ));
         }
         let f = check_space(&mut tx, ws, user, &input).await?;
+        let x =
+            super::execution::check_space_execution(&mut tx, ws, None, &input.execution).await?;
         let mut arg = CreateChatSpaceParams {
             workspace_id: ws,
             user_id: user,
@@ -341,6 +346,10 @@ impl Service {
             space_memory: input.space_memory.unwrap_or(true),
             vm_deps: f.vm_deps,
             pr_gates: f.pr_gates,
+            default_backend: x.default_backend,
+            host_node_id: x.host_node_id.flatten(),
+            host_locked: x.host_locked,
+            host_approval_mode: x.host_approval_mode,
         };
         if let Some(d) = f.description {
             arg.description = d;
@@ -373,6 +382,13 @@ impl Service {
     ) -> Result<ChatSpace, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let f = check_space(&mut tx, ws, user, &input).await?;
+        let current = crate::store::chat_spaces::get_chat_space(&mut *tx, id, ws, user)
+            .await
+            .map_err(db)?
+            .ok_or_else(AppError::not_found)?;
+        let x =
+            super::execution::check_space_execution(&mut tx, ws, Some(&current), &input.execution)
+                .await?;
         let out = update_chat_space(
             &mut *tx,
             &UpdateChatSpaceParams {
@@ -386,6 +402,10 @@ impl Service {
                 space_memory: input.space_memory,
                 vm_deps: f.vm_deps,
                 pr_gates: f.pr_gates,
+                default_backend: x.default_backend,
+                host_node_id: x.host_node_id,
+                host_locked: x.host_locked,
+                host_approval_mode: x.host_approval_mode,
                 id,
                 workspace_id: ws,
                 user_id: user,

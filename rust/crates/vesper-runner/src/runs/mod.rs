@@ -30,6 +30,7 @@ pub mod chat_videos;
 pub mod chatrefs;
 pub mod coordinator;
 pub mod coordinator_spec;
+pub mod execution;
 pub mod files;
 pub mod handoff;
 pub mod handoff_artifacts;
