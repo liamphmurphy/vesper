@@ -1438,13 +1438,17 @@ mod tests {
             a.summary,
             "Batch payouts per merchant via the zephyr scheduler."
         );
-        let hits: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM artifacts WHERE workspace_id = $1 AND search @@ plainto_tsquery('english', 'zephyr')",
+        let hits: Vec<Uuid> = vesper_search::search(
+            &f.db.pool,
+            vesper_search::SearchRequest::new(f.ws, "zephyr")
+                .kinds([vesper_search::Kind::Artifact]),
         )
-        .bind(f.ws)
-        .fetch_all(&f.db.pool)
         .await
-        .expect("search");
+        .expect("search")
+        .hits
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
         assert_eq!(hits, vec![a.id], "full-text search over contents");
         f.close().await;
     }
@@ -1645,13 +1649,15 @@ mod tests {
         assert_eq!(v.content_type, "image/svg+xml");
         assert_eq!(v.review_state.as_deref(), Some("pending"));
         assert!(f.outline(a.id).await.is_empty(), "a mockup has no outline");
-        let hits: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM artifacts WHERE workspace_id = $1 AND search @@ plainto_tsquery('english', 'zorblax')",
+        let hits = vesper_search::search(
+            &f.db.pool,
+            vesper_search::SearchRequest::new(f.ws, "zorblax")
+                .kinds([vesper_search::Kind::Artifact]),
         )
-        .bind(f.ws)
-        .fetch_one(&f.db.pool)
         .await
-        .expect("search");
+        .expect("search")
+        .hits
+        .len();
         assert_eq!(hits, 1, "search over svg text");
 
         // An uploaded .svg is read into text like markdown.

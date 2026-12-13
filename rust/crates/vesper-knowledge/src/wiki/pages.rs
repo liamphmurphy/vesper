@@ -9,6 +9,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::pageview;
 use vesper_db::models::{Artifact, ArtifactVersion};
+use vesper_search::{Kind, SearchRequest};
 
 use super::queries::{db, get_artifact, get_artifact_version};
 use crate::artifacts::{Properties, decode_properties, normalize_properties};
@@ -114,6 +115,10 @@ struct QueryPagesRow {
     pending: i32,
 }
 
+/// How many pages the text filter takes from the index; the table pages
+/// through them newest first.
+const MAX_TEXT_MATCHES: usize = 2000;
+
 pub async fn query_pages(
     conn: &mut PgConnection,
     ws: Uuid,
@@ -143,6 +148,29 @@ pub async fn query_pages(
         None => Value::Object(Properties::new()),
         Some(p) => normalize_properties(p)?,
     };
+    // The text filter is the index's matches (partial words and typos too);
+    // the SQL below still decides who may see them and orders by recency.
+    let text = input.text.trim();
+    let text_ids: Option<Vec<Uuid>> = if text.is_empty() {
+        None
+    } else {
+        let mut req = SearchRequest::new(ws, text)
+            .kinds([Kind::Artifact])
+            .any_tags(["type:note".to_owned()])
+            .limit(MAX_TEXT_MATCHES)
+            .snippets(false)
+            .typing();
+        if let Some(u) = viewer.user_id {
+            req = req.viewer(u);
+        }
+        if !(input.include_agent || viewer.include_agent) {
+            req = req.exclude_tags(["audience:agent".to_owned()]);
+        }
+        let res = vesper_search::search_conn(conn, req)
+            .await
+            .map_err(AppError::internal)?;
+        Some(res.hits.into_iter().map(|h| h.id).collect())
+    };
     let rows = sqlx::query_as::<_, QueryPagesRow>(
         "SELECT a.id, a.workspace_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, a.sheet_workbook_id, v.properties, v.word_count,
   coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '')::text AS canvas_kind,
@@ -155,7 +183,7 @@ AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
 AND ($3::boolean OR a.audience <> 'agent')
 AND ($4::text = '' OR a.audience = $4)
 AND ($5::text = '' OR starts_with(a.path, $5::text || '/'))
-AND ($6::text = '' OR a.search @@ websearch_to_tsquery('english', $6) OR a.title ILIKE '%' || $6 || '%')
+AND ($6::uuid[] IS NULL OR a.id = ANY($6::uuid[]))
 AND ($7::text = '' OR EXISTS (SELECT 1 FROM page_tags t WHERE t.artifact_id = a.id AND t.tag = lower($7)))
 AND v.properties @> $8::jsonb
 AND ($9::timestamptz IS NULL OR a.updated_at >= $9)
@@ -174,7 +202,7 @@ LIMIT $16 OFFSET $15"
     .bind(input.include_agent || viewer.include_agent)
     .bind(&input.audience)
     .bind(input.folder.trim_matches('/'))
-    .bind(&input.text)
+    .bind(text_ids.as_deref())
     .bind(input.tag.strip_prefix('#').unwrap_or(&input.tag))
     .bind(props)
     .bind(input.after)

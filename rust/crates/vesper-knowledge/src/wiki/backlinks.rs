@@ -12,6 +12,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::pageview;
 use vesper_db::models::Artifact;
+use vesper_search::{Kind, SearchRequest};
 
 use super::notes::Save;
 use super::queries::{db, find_notes_by_title, get_artifact};
@@ -266,6 +267,9 @@ struct MentionCandidate {
     body_md: Option<String>,
 }
 
+/// How many pages the index offers per phrase before the SQL checks.
+const MENTION_CANDIDATES: usize = 200;
+
 /// Finds sources that name the target in plain text but don't link to it.
 pub async fn unlinked_mentions(
     conn: &mut PgConnection,
@@ -279,11 +283,38 @@ pub async fn unlinked_mentions(
     let v = pageview::from();
     let mut out = Vec::new();
     for p in &phrases {
+        // The index finds pages holding the words in order; the SQL keeps the
+        // visible ones whose text really has the phrase.
+        let quoted = p.replace('"', " ");
+        if !quoted.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let mut req = SearchRequest::new(ws, format!("\"{}\"", quoted.trim()))
+            .kinds([Kind::Artifact])
+            .limit(MENTION_CANDIDATES)
+            .snippets(false);
+        if let Some(u) = v.user_id {
+            req = req.viewer(u);
+        }
+        if !v.include_agent {
+            req = req.exclude_tags(["audience:agent".to_owned()]);
+        }
+        let ids: Vec<Uuid> = vesper_search::search_conn(&mut *conn, req)
+            .await
+            .map_err(AppError::internal)?
+            .hits
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
         let arts = sqlx::query_as::<_, MentionCandidate>(
             "SELECT ar.id, ar.type, ar.title, ar.path, ar.number, v.body_md
 FROM artifacts ar JOIN artifact_versions v ON v.id = ar.current_version_id
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ($3::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND v.body_md IS NOT NULL AND ar.type <> 'mockup' AND ar.id <> $4
-  AND (ar.search @@ phraseto_tsquery('english', $5) OR v.body_md ILIKE '%' || $5 || '%')
+  AND ar.id = ANY($6::uuid[]) AND v.body_md ILIKE '%' || $5 || '%'
+ORDER BY array_position($6::uuid[], ar.id)
 LIMIT 50",
         )
         .bind(ws)
@@ -291,6 +322,7 @@ LIMIT 50",
         .bind(v.include_agent)
         .bind(r.id)
         .bind(p)
+        .bind(&ids)
         .fetch_all(&mut *conn)
         .await
         .map_err(db)?;

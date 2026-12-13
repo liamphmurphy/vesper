@@ -6,7 +6,8 @@
 //! One file per Go file: `f16` (vector packing), `rrf` (rank fusion and
 //! chunkers), `embedder` (local embedders), `model_manager` (pinned neural
 //! models and their download), `pdf_text` (Library text extraction), `service`
-//! (index, cache, search, related), `fabric`, `recall`, and `living`;
+//! (index, cache, search, related), `indexer` (the change-driven background
+//! indexer fed by the search outbox), `fabric`, `recall`, and `living`;
 //! `store` holds the query port.
 //!
 //! # Stand-ins
@@ -34,6 +35,7 @@ pub mod bert;
 pub mod embedder;
 pub mod f16;
 pub mod fabric;
+pub mod indexer;
 pub mod living;
 pub mod model_manager;
 pub mod pdf_text;
@@ -55,6 +57,7 @@ pub use fabric::{
     KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SHEET, KIND_SPACE, SourceSettingInput,
     SourceSettingView, WorkspaceSearchQuery, valid_related_anchor_kind, valid_source_kind,
 };
+pub use indexer::IndexerConfig;
 pub use living::{
     INSIGHT_CONTRADICTION, INSIGHT_STALE, INSIGHT_SYNTHESIS, InsightCounts, InsightRef,
     MemoryFreshness, MemoryInsightView, SLEEP_CONSOLIDATOR_INTERVAL, SleepPassStats,

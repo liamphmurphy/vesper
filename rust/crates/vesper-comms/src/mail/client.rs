@@ -1372,6 +1372,30 @@ impl Service {
         let limit = if f.limit <= 0 { 50 } else { f.limit.min(200) };
         let offset = f.offset.max(0);
 
+        // Ranked candidates from the search index; the filters below re-check
+        // them (and the substring match) in SQL.
+        let q = f.query.trim();
+        let ranked: Vec<Uuid> = if q.is_empty() {
+            Vec::new()
+        } else {
+            let want = usize::try_from(limit.saturating_add(offset)).unwrap_or(0);
+            let mut req = vesper_search::SearchRequest::new(ws, q)
+                .kinds([vesper_search::Kind::Mail])
+                .viewer(user)
+                .snippets(false)
+                .limit(want.saturating_mul(4).clamp(50, 500));
+            if let Some(a) = f.account_id {
+                req = req.any_tags([format!("account:{a}")]);
+            }
+            vesper_search::search(&self.pool, req)
+                .await
+                .map_err(AppError::internal)?
+                .hits
+                .into_iter()
+                .map(|h| h.id)
+                .collect()
+        };
+
         let mut qb = QueryBuilder::<sqlx::Postgres>::new(format!(
             "SELECT {MESSAGE_ITEM_SELECT} {MESSAGE_ITEM_FROM} WHERE m.workspace_id = "
         ));
@@ -1407,24 +1431,19 @@ impl Service {
                 )",
             );
         }
-        let q = f.query.trim();
         if !q.is_empty() {
             let like = format!("%{q}%");
-            qb.push(
-                " AND (
-                    to_tsvector('english', m.subject || ' ' || m.from_name || ' ' || m.from_email || ' ' || m.snippet)
-                    @@ plainto_tsquery('english', ",
-            )
-            .push_bind(q.to_string())
-            .push(") OR m.subject ILIKE ")
-            .push_bind(like.clone())
-            .push(" OR m.from_name ILIKE ")
-            .push_bind(like.clone())
-            .push(" OR m.from_email ILIKE ")
-            .push_bind(like.clone())
-            .push(" OR m.snippet ILIKE ")
-            .push_bind(like)
-            .push(")");
+            qb.push(" AND (m.id = ANY(")
+                .push_bind(ranked)
+                .push(") OR m.subject ILIKE ")
+                .push_bind(like.clone())
+                .push(" OR m.from_name ILIKE ")
+                .push_bind(like.clone())
+                .push(" OR m.from_email ILIKE ")
+                .push_bind(like.clone())
+                .push(" OR m.snippet ILIKE ")
+                .push_bind(like)
+                .push(")");
         }
         qb.push(" ORDER BY m.date_utc DESC, m.imap_uid DESC LIMIT ")
             .push_bind(limit)

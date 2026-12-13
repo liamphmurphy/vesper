@@ -30,6 +30,9 @@ pub async fn serve(shutdown: Shutdown) -> anyhow::Result<()> {
     let cfg = Config::from_env()?;
     let pool = connect(&cfg, shutdown.clone()).await?;
     tracing::info!("migrations applied");
+    if let Err(err) = vesper_search::configure(&pool, cfg.search_index_dir.clone()).await {
+        tracing::warn!(err = %err, "search index directory not configured; using memory");
+    }
     let result = run(&cfg, pool.clone(), shutdown).await;
     pool.close().await;
     result

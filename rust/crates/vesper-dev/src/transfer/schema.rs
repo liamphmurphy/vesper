@@ -10,6 +10,14 @@ use sqlx::{PgConnection, Row};
 /// unless it is listed here, so a migration needs no change to this module.
 pub const EXCLUDED: &[(&str, &str)] = &[
     (
+        "search_outbox",
+        "transient queue for a rebuildable cache: the search index is rebuilt from the imported rows",
+    ),
+    (
+        "search_index_state",
+        "which search index build matches this database; leaving it out makes the target rebuild its index",
+    ),
+    (
         "goose_db_version",
         "migration history: the target's own migrations rebuild it",
     ),

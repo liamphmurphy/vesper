@@ -399,7 +399,20 @@ impl AppWorkers {
             ));
         }
 
-        // 9. Semantic indexer, sleep consolidator, and macOS neural model upgrade.
+        // 9. Keyword search index: opens (rebuilding if needed) and applies
+        //    the trigger-fed outbox as changes commit.
+        {
+            let pool = deps.pool.clone();
+            let cancel = cancel.clone();
+            tasks.push((
+                "search-index",
+                tokio::spawn(async move {
+                    vesper_search::run_worker(pool, cancel).await;
+                }),
+            ));
+        }
+
+        // 10. Semantic indexer, sleep consolidator, and macOS neural model upgrade.
         // These loops run until dropped, so each is wrapped in `tokio::select!`
         // against `cancel` and `semantic.close()` is called during `stop()`.
         let embedder =
@@ -431,7 +444,7 @@ impl AppWorkers {
                 tokio::spawn(async move {
                     tokio::select! {
                         () = cancel.cancelled() => {}
-                        () = sem.run_indexer() => {}
+                        () = sem.run_change_indexer() => {}
                     }
                 }),
             ));

@@ -324,3 +324,97 @@ async fn search_validates_input_and_returns_empty_for_blank_query() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+/// The unified index finds partial words and typos in any kind's title,
+/// never returns another person's things, and drops a hit the database no
+/// longer agrees with (an archived chat) even before the index catches up.
+#[tokio::test]
+async fn search_tolerates_typos_and_rechecks_every_hit() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let (ws, user) = user_ids(&f).await;
+
+    let agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bot', 'bot') RETURNING id",
+    )
+    .bind(ws)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (workspace_id, email, name, initials, password_hash)
+         VALUES ($1, 'other@example.com', 'Other', 'O', 'x') RETURNING id",
+    )
+    .bind(ws)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let new_chat = |owner: Uuid, title: &'static str| {
+        let pool = f.db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, effort)
+                 VALUES ($1, $2, $3, $4, 'codex', 'm', 'high') RETURNING id",
+            )
+            .bind(ws)
+            .bind(title)
+            .bind(owner)
+            .bind(agent)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let mine = new_chat(user, "Kubernetes migration").await;
+    let theirs = new_chat(other, "Kubernetes budget").await;
+
+    // A typo in the last word still finds the title.
+    let (st, body) = call(
+        &app,
+        Method::GET,
+        "/api/v1/search?q=kubernetse&kind=chat",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let ids: Vec<String> = body["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["target"]["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, vec![mine.to_string()], "{body}");
+    assert!(!ids.contains(&theirs.to_string()));
+
+    // semantic=false is accepted and returns the keyword hits.
+    let (st, body) = call(
+        &app,
+        Method::GET,
+        "/api/v1/search?q=kube&semantic=false",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["counts"]["chat"], 1, "{body}");
+
+    // Archived chats are re-checked out of the results.
+    sqlx::query("UPDATE chat_sessions SET archived = true WHERE id = $1")
+        .bind(mine)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (st, body) = call(
+        &app,
+        Method::GET,
+        "/api/v1/search?q=kubernetes",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body["hits"].as_array().unwrap().is_empty(), "{body}");
+    assert!(body["counts"].get("chat").is_none(), "{body}");
+}

@@ -71,6 +71,48 @@ use crate::workers::{AppWorkers, WorkerDeps};
 // ---------------------------------------------------------------------------
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct SearchArgs {
+    #[command(subcommand)]
+    pub command: SearchCommand,
+}
+
+#[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum SearchCommand {
+    /// Rebuild the search index from Postgres. Stop Vesper first: the
+    /// running server holds the index. `--data-dir` targets a desktop app's
+    /// index; otherwise SEARCH_INDEX_DIR (default beside BLOB_DIR).
+    Rebuild {
+        #[arg(long = "data-dir", value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+    },
+}
+
+/// `vesper search rebuild`.
+pub async fn run_search(args: SearchArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    let SearchCommand::Rebuild { data_dir } = args.command;
+    let cfg = Config::from_env()?;
+    let dir = data_dir
+        .map(|d| d.join("search-index"))
+        .unwrap_or_else(|| cfg.search_index_dir.clone());
+    let pool = tokio::select! {
+        r = vesper_db::open(&cfg.database_url, Duration::from_secs(60)) => r?,
+        () = shutdown.wait() => bail!("context canceled"),
+    };
+    let started = std::time::Instant::now();
+    let docs = vesper_search::rebuild(&pool, dir.clone())
+        .await
+        .map_err(|e| anyhow!("{e} (is Vesper still running? stop it first)"))?;
+    println!(
+        "rebuilt {} in {:.1}s: {docs} documents, {} KiB",
+        dir.display(),
+        started.elapsed().as_secs_f64(),
+        vesper_search::dir_size(&dir) / 1024
+    );
+    pool.close().await;
+    Ok(())
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct ExportArgs {
     /// Archive file to write, or "-" for stdout.
     #[arg(short = 'o', long = "output", value_name = "FILE|-")]
@@ -2542,8 +2584,14 @@ async fn run_app_with_db(
         buckets: cfg.blob.buckets.clone(),
     };
     cfg.no_sign_in = false;
+    // The index mirrors this database, so it lives with it in the data
+    // directory; a restore or import is caught by its generation check.
+    cfg.search_index_dir = data_dir.join("search-index");
 
     let pool = connect(&cfg, shutdown.clone()).await?;
+    if let Err(err) = vesper_search::configure(&pool, cfg.search_index_dir.clone()).await {
+        tracing::warn!(err = %err, "search index directory not configured; using memory");
+    }
     let blobs = Arc::new(blob::Store::new(&cfg.blob));
     tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
         .await

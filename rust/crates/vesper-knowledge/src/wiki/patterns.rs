@@ -17,6 +17,7 @@ use vesper_core::error::AppError;
 use vesper_core::pageview;
 use vesper_db::models::{Agent, Artifact};
 use vesper_harness::agentdef::{Mode, mode_for};
+use vesper_search::{Kind, SearchRequest};
 
 use super::notes::{MODE_CREATE, MODE_REPLACE, Save, SaveResult, current};
 use super::queries::{
@@ -299,8 +300,8 @@ struct FindPatternsRow {
     title: String,
     path: Option<String>,
     body_md: Option<String>,
-    snippet: String,
-    score: f64,
+    /// How much links to the page lift its score: 1 + ln(1 + linking pages).
+    boost: f64,
 }
 
 /// Searches published patterns (never proposals or other notes) with
@@ -331,48 +332,74 @@ async fn find_patterns_inner(
         Some(valid_topic(topic)?)
     };
     let v = pageview::from();
+    let text = text.trim();
+    // With text, the index ranks pages (typo-tolerant, title and path
+    // weighted) and the SQL below keeps the ones that are visible published
+    // patterns; without, it lists them by topic then title.
+    let mut found: HashMap<Uuid, (f32, String)> = HashMap::new();
+    let ids: Option<Vec<Uuid>> = if text.is_empty() {
+        None
+    } else {
+        let mut req = SearchRequest::new(ws, text)
+            .kinds([Kind::Artifact])
+            .any_tags(["type:note".to_owned()])
+            .limit(usize::try_from(limit.saturating_mul(4)).map_or(200, |n| n.clamp(200, 2000)))
+            .typing();
+        if let Some(u) = v.user_id {
+            req = req.viewer(u);
+        }
+        let res = vesper_search::search_conn(&mut *conn, req)
+            .await
+            .map_err(AppError::internal)?;
+        let ids = res.hits.iter().map(|h| h.id).collect();
+        found.extend(res.hits.into_iter().map(|h| (h.id, (h.score, h.snippet))));
+        Some(ids)
+    };
     let rows = sqlx::query_as::<_, FindPatternsRow>(
-        "WITH cand AS (
-  SELECT ar.id, ar.title, ar.path, ar.search, ar.search_text, v.body_md,
-    lower(ar.title) AS ltitle,
-    lower(coalesce(substring(v.body_md FROM '(?im)^tags:[ \\t]*(.*)$'), '')) AS ltags,
-    lower($4::text) AS lq,
-    websearch_to_tsquery('english', $4::text) AS tsq
-  FROM artifacts ar JOIN artifact_versions v ON v.id = ar.current_version_id
-  WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id = $5 AND ar.type = 'note' AND v.body_md IS NOT NULL
-    AND lower(ar.path) LIKE 'patterns/%/%' AND lower(ar.path) NOT LIKE 'patterns/proposed/%'
-    AND ($6::text IS NULL OR lower(split_part(ar.path, '/', 2)) = lower($6::text))
-), scored AS (
-  SELECT c.id, c.title, c.path, c.search, c.search_text, c.body_md, c.ltitle, c.ltags, c.lq, c.tsq,
-    greatest(word_similarity(c.lq, c.ltitle), similarity(c.lq, c.ltitle),
-             0.8 * word_similarity(c.lq, c.ltags), 0.5 * word_similarity(c.lq, lower(c.path))) AS sim,
-    CASE WHEN c.lq = '' THEN 0 ELSE ts_rank(c.search, c.tsq, 32) END AS fts,
-    (c.lq <> '' AND (c.search @@ c.tsq OR c.ltitle LIKE '%' || c.lq || '%' OR lower(c.path) LIKE '%' || c.lq || '%')) AS exact
-  FROM cand c
-)
-SELECT s.id, s.title, s.path, s.body_md,
-  CASE WHEN s.lq = '' THEN '' ELSE ts_headline('english', s.search_text, s.tsq,
-    'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»') END::text AS snippet,
-  ((s.sim + s.fts + CASE WHEN s.exact THEN 0.5 ELSE 0 END) *
-    (1 + ln(1 + (SELECT count(DISTINCT (l.source_kind, l.source_id)) FROM knowledge_links l LEFT JOIN artifacts src ON l.source_kind = 'artifact' AND src.id = l.source_id
-                 WHERE (l.source_kind <> 'artifact' OR (artifact_visible(src.audience, src.owner_user_id, $1::uuid) AND ($2::boolean OR src.audience <> 'agent'))) AND l.target_id = s.id AND l.target_kind IN ('artifact', 'section')))))::float8 AS score
-FROM scored s
-WHERE s.lq = '' OR s.exact OR s.sim >= 0.3
-ORDER BY score DESC, lower(split_part(s.path, '/', 2)), s.ltitle
+        "SELECT ar.id, ar.title, ar.path, v.body_md,
+  (1 + ln(1 + (SELECT count(DISTINCT (l.source_kind, l.source_id)) FROM knowledge_links l LEFT JOIN artifacts src ON l.source_kind = 'artifact' AND src.id = l.source_id
+               WHERE (l.source_kind <> 'artifact' OR (artifact_visible(src.audience, src.owner_user_id, $1::uuid) AND ($2::boolean OR src.audience <> 'agent'))) AND l.target_id = ar.id AND l.target_kind IN ('artifact', 'section'))))::float8 AS boost
+FROM artifacts ar JOIN artifact_versions v ON v.id = ar.current_version_id
+WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id = $5 AND ar.type = 'note' AND v.body_md IS NOT NULL
+  AND lower(ar.path) LIKE 'patterns/%/%' AND lower(ar.path) NOT LIKE 'patterns/proposed/%'
+  AND ($6::text IS NULL OR lower(split_part(ar.path, '/', 2)) = lower($6::text))
+  AND ($4::uuid[] IS NULL OR ar.id = ANY($4::uuid[]))
+ORDER BY lower(split_part(ar.path, '/', 2)), lower(ar.title)
 LIMIT $3",
     )
     .bind(v.user_id)
     .bind(v.include_agent)
-    .bind(limit as i32)
-    .bind(text.trim())
+    .bind(if ids.is_some() {
+        i32::MAX
+    } else {
+        limit as i32
+    })
+    .bind(ids.as_deref())
     .bind(ws)
     .bind(tp)
     .fetch_all(conn)
     .await
     .map_err(db)?;
+    // The stable sort keeps the topic-then-title order among equal scores.
+    let mut rows: Vec<(FindPatternsRow, f32, String)> = rows
+        .into_iter()
+        .filter_map(|r| {
+            if ids.is_none() {
+                return Some((r, 0.0, String::new()));
+            }
+            let (score, snippet) = found.remove(&r.id)?;
+            Some((r, score, snippet))
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let (sa, sb) = (f64::from(a.1) * a.0.boost, f64::from(b.1) * b.0.boost);
+        sb.total_cmp(&sa)
+    });
+    rows.truncate(usize::try_from(limit).unwrap_or(10));
     Ok(rows
         .into_iter()
-        .map(|r| {
+        .map(|(r, idx_score, snippet)| {
+            let score = f64::from(idx_score) * r.boost;
             let body = r.body_md.unwrap_or_default();
             let path = r.path.unwrap_or_default();
             let topic = parse_pattern_path(&path)
@@ -386,8 +413,8 @@ LIMIT $3",
                 topic,
                 tags,
                 summary: summary(&body),
-                snippet: r.snippet,
-                score: r.score,
+                snippet,
+                score,
             }
         })
         .collect())

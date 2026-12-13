@@ -1,8 +1,12 @@
 //! `GET /api/v1/search`: the ⌘K palette's search across pages, artifacts and
 //! the person's own chats, messages, personas, workflows, memories, Library,
-//! spaces, courses, scheduled tasks and canvases. Port of Go
-//! `Server.Search` (`httpapi/attention.go`), whose `{hits, counts}` body the
-//! native palette decodes as the OpenAPI `search` response.
+//! spaces, courses, scheduled tasks and canvases, as the `{hits, counts}`
+//! body the native palette decodes (the OpenAPI `search` response).
+//!
+//! Keyword matching is the unified search index (`vesper-search`): prefix on
+//! the word being typed, one typo tolerated, one ranking across types. Every
+//! hit is re-checked against Postgres before it is returned. The semantic
+//! pass blends in on-device matches unless `semantic=false`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -15,9 +19,9 @@ use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 use vesper_knowledge::links::Target;
 use vesper_knowledge::memory::{Owner, Scope};
-use vesper_knowledge::semantic::rrf::{DEFAULT_RRF_K, RankedId, fuse_rrf};
 use vesper_knowledge::semantic::{Match, Service as SemanticService, WorkspaceSearchQuery};
 use vesper_proto::error::ErrorCode;
+use vesper_search::{Kind, SearchRequest, SearchResults};
 
 use crate::error::{ApiError, json_response};
 use crate::{AppState, acting_user};
@@ -44,12 +48,11 @@ const SEARCH_TYPES: &[&str] = &[
 ];
 
 const MAX_QUERY_LEN: usize = 500;
-/// Each type is capped so a common one can't push the rest out of the
-/// palette; asking for one type lifts the cap so its chip can list them all.
+/// Each type is capped for display so a common one can't push the rest out
+/// of the palette; asking for one type lifts the cap so its chip can list
+/// them all. Ranking itself is one formula across types.
 const PER_KIND: i32 = 8;
 const PER_KIND_ONE_TYPE: i32 = 50;
-/// Below title matches: a word somewhere in a conversation is weak evidence.
-const MESSAGE_HIT_SCORE: f64 = 0.05;
 
 #[derive(Debug, Serialize)]
 struct SearchHit {
@@ -99,6 +102,9 @@ pub(super) async fn search(
         Some(_) => return Err(invalid("kind", "unknown type")),
     };
     let include_agent = q.get("include_agent").is_some_and(|v| v == "true");
+    // `semantic=false` returns keyword hits alone, so the palette can show
+    // them at once and ask again for the slower semantic blend.
+    let want_semantic = q.get("semantic").is_none_or(|v| v != "false");
     // The semantic pass doesn't depend on the lexical hits until they are
     // fused, so both run at once and a keystroke waits for the slower one
     // rather than the sum. Go skips the semantic pass when a type other than
@@ -106,7 +112,7 @@ pub(super) async fn search(
     let semantic = state
         .semantic
         .as_deref()
-        .filter(|_| text.len() >= 3 && matches!(kind, None | Some("chat")));
+        .filter(|_| want_semantic && text.len() >= 3 && matches!(kind, None | Some("chat")));
     let (lexical, semantic) = tokio::join!(
         vesper_core::pageview::include_agents(
             include_agent,
@@ -134,9 +140,34 @@ pub(super) async fn search(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Pages and artifacts, then the person's other things by title, then chat
-/// messages: everything but the semantic pass. The three searches are
-/// independent, so each runs on its own pooled connection at the same time.
+/// The index kinds behind a palette type (pages and artifacts come from the
+/// Knowledge search instead; a chat is found by title or by a message).
+fn index_kinds(kind: Option<&str>) -> Vec<Kind> {
+    match kind {
+        None => vec![
+            Kind::Chat,
+            Kind::Message,
+            Kind::Agent,
+            Kind::Workflow,
+            Kind::Persona,
+            Kind::Memory,
+            Kind::Library,
+            Kind::Space,
+            Kind::Course,
+            Kind::Scheduled,
+            Kind::Canvas,
+        ],
+        Some("chat") => vec![Kind::Chat, Kind::Message],
+        Some(k) => Kind::parse(k)
+            .filter(|k| !matches!(k, Kind::Artifact | Kind::Message))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Pages and artifacts (the Knowledge search), then everything else from the
+/// search index in one ranking (BM25, title ×3, a small recency boost), each
+/// hit re-checked against Postgres before it is returned.
 async fn lexical(
     pool: &PgPool,
     ws: Uuid,
@@ -163,22 +194,22 @@ async fn lexical(
             .map(Some)
             .map_err(|e| ApiError::internal("search palette pages", e))
     };
-    let targets = async {
-        if matches!(kind, Some("ticket" | "page" | "artifact")) {
-            return Ok(Vec::new());
+    let kinds = index_kinds(kind);
+    let indexed = async {
+        if kinds.is_empty() {
+            return Ok(SearchResults::default());
         }
-        search_attention_targets(pool, ws, user, text, kind, per_kind).await
-    };
-    // Message text is the costliest search, so it waits for a real word.
-    let messages = async {
-        if text.len() < 3 || kind.is_some_and(|k| k != "chat") {
-            return Ok(Vec::new());
-        }
-        vesper_runner::store::chat::search_chat_messages(pool, text, ws, user, per_kind)
+        let req = SearchRequest::new(ws, text)
+            .kinds(kinds.iter().copied())
+            .viewer(user)
+            .limit(usize::try_from(per_kind).unwrap_or(8))
+            .per_kind(true)
+            .typing();
+        vesper_search::search(pool, req)
             .await
-            .map_err(|e| ApiError::internal("search chat messages", e))
+            .map_err(|e| ApiError::internal("search index", e))
     };
-    let (pages, targets, messages) = tokio::try_join!(pages, targets, messages)?;
+    let (pages, indexed) = tokio::try_join!(pages, indexed)?;
 
     let mut out = SearchResponse::default();
     if let Some((hits, counts)) = pages {
@@ -191,58 +222,166 @@ async fn lexical(
         }));
         out.counts.extend(counts);
     }
+    let checked = verify(pool, ws, user, &indexed.hits).await?;
+    // Scores are BM25: scale them so the best keyword hit is 1.0, the range
+    // page hits and the semantic fusion below work in.
+    let top = indexed
+        .hits
+        .iter()
+        .map(|h| h.score)
+        .fold(0.0_f32, f32::max)
+        .max(f32::EPSILON);
 
+    let returned = |k: Kind| indexed.hits.iter().filter(|h| h.kind == k).count();
+    let mut shown: HashMap<Kind, i64> = HashMap::new();
     // Chats matched by title, so a chat whose messages also match is counted once.
     let mut titled: HashSet<Uuid> = HashSet::new();
-    for t in targets {
-        if t.kind == "chat" {
-            titled.insert(t.id);
+    let mut message_chats: HashSet<Uuid> = HashSet::new();
+    for h in &indexed.hits {
+        let key = (h.kind, h.id);
+        let Some(found) = checked.get(&key) else {
+            continue;
+        };
+        let score = f64::from(h.score / top);
+        match found {
+            Checked::Target(t) => {
+                if h.kind == Kind::Chat {
+                    titled.insert(h.id);
+                }
+                *shown.entry(h.kind).or_default() += 1;
+                out.hits.push(SearchHit {
+                    target: Target {
+                        kind: t.kind.clone(),
+                        id: Some(h.id),
+                        title: t.title.clone(),
+                        href: t.href.clone(),
+                        status: t.status.clone(),
+                        ..Target::default()
+                    },
+                    snippet: if h.title_match {
+                        String::new()
+                    } else {
+                        h.snippet.clone()
+                    },
+                    score,
+                    detail: non_empty(t.detail.clone()),
+                    updated_at: Some(t.at),
+                });
+            }
+            Checked::Message(m) => {
+                message_chats.insert(m.session_id);
+                let author = if m.role == "user" {
+                    "You".to_owned()
+                } else {
+                    m.persona_name
+                        .clone()
+                        .unwrap_or_else(|| "Assistant".to_owned())
+                };
+                // The chat is the target and the message its anchor, so the
+                // palette can list a chat's matching messages under it.
+                out.hits.push(SearchHit {
+                    target: Target {
+                        kind: "chat".to_owned(),
+                        id: Some(m.session_id),
+                        anchor: h.id.to_string(),
+                        title: m.chat_title.clone(),
+                        href: format!("/chat/{}?message={}", m.session_id, h.id),
+                        ..Target::default()
+                    },
+                    snippet: h.snippet.clone(),
+                    score,
+                    detail: Some(author),
+                    updated_at: Some(m.created_at),
+                });
+            }
         }
-        out.counts.insert(t.kind.clone(), i64::from(t.total));
-        out.hits.push(SearchHit {
-            target: Target {
-                kind: t.kind,
-                id: Some(t.id),
-                title: t.title,
-                href: t.href,
-                status: t.status,
-                ..Target::default()
-            },
-            snippet: String::new(),
-            score: t.score,
-            detail: non_empty(t.detail),
-            updated_at: Some(t.at),
-        });
     }
-
-    for m in messages {
-        if m.archived {
+    // Counts: the index's count is "how many matched" before the cap, but it
+    // can't see archived or hidden rows. When the cap wasn't reached every
+    // match was checked, so the checked number is exact.
+    for k in &kinds {
+        if *k == Kind::Message {
             continue;
         }
-        let author = if m.role == "user" {
-            "You".to_owned()
+        let indexed_count = indexed.counts.get(k.as_str()).copied().unwrap_or(0);
+        let exact = returned(*k) < usize::try_from(per_kind).unwrap_or(8);
+        let n = if exact {
+            shown.get(k).copied().unwrap_or(0)
         } else {
-            m.persona_name.unwrap_or_else(|| "Assistant".to_owned())
+            i64::try_from(indexed_count).unwrap_or(i64::MAX)
         };
-        if titled.insert(m.session_id) {
-            *out.counts.entry("chat".to_owned()).or_default() += 1;
+        if n > 0 {
+            out.counts.insert(k.as_str().to_owned(), n);
         }
-        // The chat is the target and the message its anchor, so the palette
-        // can list a chat's matching messages under it.
-        out.hits.push(SearchHit {
-            target: Target {
-                kind: "chat".to_owned(),
-                id: Some(m.session_id),
-                anchor: m.id.to_string(),
-                title: m.chat_title,
-                href: format!("/chat/{}?message={}", m.session_id, m.id),
-                ..Target::default()
-            },
-            snippet: m.snippet.replace('\u{e000}', "«").replace('\u{e001}', "»"),
-            score: MESSAGE_HIT_SCORE,
-            detail: Some(author),
-            updated_at: Some(m.created_at),
-        });
+    }
+    let extra = message_chats.difference(&titled).count() as i64;
+    if extra > 0 {
+        *out.counts.entry("chat".to_owned()).or_default() += extra;
+    }
+    Ok(out)
+}
+
+/// A hit that passed its re-check, with what the palette shows for it.
+enum Checked {
+    Target(AttentionTarget),
+    Message(CheckedMessage),
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CheckedMessage {
+    id: Uuid,
+    session_id: Uuid,
+    role: String,
+    created_at: DateTime<Utc>,
+    chat_title: String,
+    persona_name: Option<String>,
+}
+
+/// Re-checks index hits against Postgres by primary key, under the same
+/// rules the palette always had: everything but agents is the person's own;
+/// archived, hidden and temporary chats (and chats in app Spaces) are left
+/// out, as are retired memories and archived agents. A hit the database no
+/// longer agrees with is dropped, so a stale index entry never shows.
+async fn verify(
+    pool: &PgPool,
+    ws: Uuid,
+    user: Uuid,
+    hits: &[vesper_search::Hit],
+) -> Result<HashMap<(Kind, Uuid), Checked>, ApiError> {
+    let mut by_kind: BTreeMap<Kind, Vec<Uuid>> = BTreeMap::new();
+    for h in hits {
+        by_kind.entry(h.kind).or_default().push(h.id);
+    }
+    let mut out = HashMap::new();
+    if let Some(ids) = by_kind.remove(&Kind::Message) {
+        let rows = sqlx::query_as::<_, CheckedMessage>(
+            "SELECT m.id, m.session_id, m.role, m.created_at, c.title AS chat_title, p.name AS persona_name
+             FROM chat_messages m
+             JOIN chat_sessions c ON c.id = m.session_id
+             LEFT JOIN personas p ON p.id = COALESCE(m.persona_id, c.persona_id)
+             WHERE m.id = ANY($3) AND m.role IN ('user', 'assistant')
+               AND c.workspace_id = $1 AND c.created_by = $2
+               AND NOT c.archived AND NOT c.hidden AND NOT c.temporary
+               AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)",
+        )
+        .bind(ws)
+        .bind(user)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| ApiError::internal("check message hits", e))?;
+        for r in rows {
+            out.insert((Kind::Message, r.id), Checked::Message(r));
+        }
+    }
+    if by_kind.is_empty() {
+        return Ok(out);
+    }
+    let ids: Vec<Uuid> = by_kind.values().flatten().copied().collect();
+    for t in attention_targets(pool, ws, user, &ids).await? {
+        if let Some(k) = Kind::parse(&t.kind) {
+            out.insert((k, t.id), Checked::Target(t));
+        }
     }
     Ok(out)
 }
@@ -256,79 +395,61 @@ struct AttentionTarget {
     status: String,
     detail: String,
     at: DateTime<Utc>,
-    score: f64,
-    total: i32,
 }
 
-/// Go `SearchAttentionTargets` (`attention.sql`): best matches first, at most
-/// `per_kind` of each kind so many chats or agents can't crowd the rest out;
-/// `total` is how many of that kind matched before the cut. Partial words and
-/// typos match through trigrams. `detail` is the hit's context line (a chat's
-/// persona, a canvas's chat) and `at` when it last changed. Everything but
-/// agents is private to the person.
-async fn search_attention_targets<'e>(
+/// The palette rows for `ids` among the person's things (Go
+/// `SearchAttentionTargets`' shapes): `detail` is the hit's context line (a
+/// chat's persona, a canvas's chat) and `at` when it last changed.
+/// Everything but agents is private to the person.
+async fn attention_targets<'e>(
     db: impl PgExecutor<'e>,
     ws: Uuid,
     user: Uuid,
-    text: &str,
-    only_kind: Option<&str>,
-    per_kind: i32,
+    ids: &[Uuid],
 ) -> Result<Vec<AttentionTarget>, ApiError> {
     sqlx::query_as::<_, AttentionTarget>(
-        r#"WITH needle AS (SELECT lower(replace($1::text,'@','')) AS q)
-SELECT kind,id,title,href,status,detail,at,score::float8 AS score,total::int AS total FROM (
-SELECT *, row_number() OVER (PARTITION BY kind ORDER BY score DESC,id DESC) AS n, count(*) OVER (PARTITION BY kind) AS total FROM (
-SELECT c.*, greatest(word_similarity(needle.q,lower(c.haystack)),similarity(needle.q,lower(c.haystack))) AS score
-FROM needle CROSS JOIN LATERAL (
- SELECT 'agent'::text AS kind,a.id,a.name AS title,('/agents/'||a.handle)::text AS href,''::text AS status,('@'||a.handle)::text AS detail,a.updated_at::timestamptz AS at,(a.name||' '||a.handle)::text AS haystack
- FROM agents a WHERE a.workspace_id=$2 AND a.archived_at IS NULL
+        r#"SELECT kind,id,title,href,status,detail,at FROM (
+ SELECT 'agent'::text AS kind,a.id,a.name AS title,('/agents/'||a.handle)::text AS href,''::text AS status,('@'||a.handle)::text AS detail,a.updated_at::timestamptz AS at
+ FROM agents a WHERE a.workspace_id=$1 AND a.archived_at IS NULL AND a.id=ANY($3)
  UNION ALL
- SELECT 'chat',c.id,c.title,'/chat/'||c.id,'',coalesce(pe.name,''),coalesce(c.last_message_at,c.updated_at),c.title
+ SELECT 'chat',c.id,c.title,'/chat/'||c.id,'',coalesce(pe.name,''),coalesce(c.last_message_at,c.updated_at)
  FROM chat_sessions c LEFT JOIN personas pe ON pe.id=c.persona_id
- WHERE c.workspace_id=$2 AND c.created_by=$3 AND NOT c.archived AND NOT c.hidden
+ WHERE c.workspace_id=$1 AND c.created_by=$2 AND NOT c.archived AND NOT c.hidden AND NOT c.temporary AND c.id=ANY($3)
  AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id=c.space_id AND sp.app IS NOT NULL)
  UNION ALL
- SELECT 'workflow',w.id,w.name,'/workflows/'||w.id,'','',w.updated_at,w.name
- FROM workflows w WHERE w.workspace_id=$2 AND w.user_id=$3
+ SELECT 'workflow',w.id,w.name,'/workflows/'||w.id,'','',w.updated_at
+ FROM workflows w WHERE w.workspace_id=$1 AND w.user_id=$2 AND w.id=ANY($3)
  UNION ALL
- SELECT 'persona',pe.id,pe.name,'/settings?section=personas&persona='||pe.id,'','',pe.updated_at,pe.name
- FROM personas pe WHERE pe.workspace_id=$2 AND pe.user_id=$3
+ SELECT 'persona',pe.id,pe.name,'/settings?section=personas&persona='||pe.id,'','',pe.updated_at
+ FROM personas pe WHERE pe.workspace_id=$1 AND pe.user_id=$2 AND pe.id=ANY($3)
  UNION ALL
- SELECT 'memory',m.id,m.title,'/settings?section=memory&id='||m.id,'',m.summary,m.updated_at,m.title||' '||m.summary
- FROM memories m WHERE m.workspace_id=$2 AND m.user_id=$3 AND m.superseded_by IS NULL
+ SELECT 'memory',m.id,m.title,'/settings?section=memory&id='||m.id,'',m.summary,m.updated_at
+ FROM memories m WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.superseded_by IS NULL AND m.id=ANY($3)
  UNION ALL
- SELECT 'library',l.id,l.title,'/library?tab='||CASE l.kind WHEN 'audio' THEN 'audio' ELSE l.kind||'s' END||'&item='||l.id,'',l.kind,l.created_at,l.title
- FROM library_items l WHERE l.workspace_id=$2 AND l.user_id=$3
+ SELECT 'library',l.id,l.title,'/library?tab='||CASE l.kind WHEN 'audio' THEN 'audio' ELSE l.kind||'s' END||'&item='||l.id,'',l.kind,l.created_at
+ FROM library_items l WHERE l.workspace_id=$1 AND l.user_id=$2 AND l.id=ANY($3)
  UNION ALL
- SELECT 'space',sp.id,sp.name,'/spaces/'||sp.id,'','',sp.updated_at,sp.name
- FROM chat_spaces sp
- WHERE sp.workspace_id=$2 AND sp.user_id=$3 AND sp.app IS NULL
+ SELECT 'space',sp.id,sp.name,'/spaces/'||sp.id,'','',sp.updated_at
+ FROM chat_spaces sp WHERE sp.workspace_id=$1 AND sp.user_id=$2 AND sp.app IS NULL AND sp.id=ANY($3)
  UNION ALL
- SELECT 'course',lc.id,lc.topic,'/learn/'||lc.id,lc.state,lc.goal,coalesce(lc.ready_at,lc.created_at),lc.topic
- FROM learning_courses lc WHERE lc.workspace_id=$2 AND lc.user_id=$3
+ SELECT 'course',lc.id,lc.topic,'/learn/'||lc.id,lc.state,lc.goal,coalesce(lc.ready_at,lc.created_at)
+ FROM learning_courses lc WHERE lc.workspace_id=$1 AND lc.user_id=$2 AND lc.id=ANY($3)
  UNION ALL
- SELECT 'scheduled',st.id,st.name,coalesce('/chat/'||st.chat_id,'/scheduled'),'',st.frequency,st.updated_at,st.name
- FROM scheduled_tasks st WHERE st.workspace_id=$2 AND st.user_id=$3
+ SELECT 'scheduled',st.id,st.name,coalesce('/chat/'||st.chat_id,'/scheduled'),'',st.frequency,st.updated_at
+ FROM scheduled_tasks st WHERE st.workspace_id=$1 AND st.user_id=$2 AND st.id=ANY($3)
  UNION ALL
  -- Text and SVG canvases live in their chat; decks and designs are pages already.
- SELECT 'canvas',cv.id,cv.title,'/chat/'||cv.session_id||'?canvas='||cv.id||'&canvas_view=full','',coalesce(nullif(c.title,''),'Untitled chat'),cv.updated_at,cv.title
+ SELECT 'canvas',cv.id,cv.title,'/chat/'||cv.session_id||'?canvas='||cv.id||'&canvas_view=full','',coalesce(nullif(c.title,''),'Untitled chat'),cv.updated_at
  FROM chat_canvases cv JOIN chat_sessions c ON c.id=cv.session_id
- WHERE c.workspace_id=$2 AND c.created_by=$3 AND NOT c.archived AND NOT c.hidden AND cv.kind IN ('text','svg')
-) c
-WHERE ($4::text IS NULL OR c.kind=$4)
-AND (lower(c.haystack) LIKE '%'||needle.q||'%' OR word_similarity(needle.q,lower(c.haystack))>=0.3)
-) matches
-) results WHERE n<=$5::int ORDER BY score DESC,kind,title,id LIMIT $6"#,
+ WHERE c.workspace_id=$1 AND c.created_by=$2 AND NOT c.archived AND NOT c.hidden AND cv.kind IN ('text','svg') AND cv.id=ANY($3)
+) t"#,
     )
-    .bind(text)
     .bind(ws)
     .bind(user)
-    .bind(only_kind)
-    .bind(per_kind)
-    .bind(5 * per_kind)
+    .bind(ids)
     .fetch_all(db)
     .await
-    .map_err(|e| ApiError::internal("search attention targets", e))
+    .map_err(|e| ApiError::internal("check palette hits", e))
 }
 
 /// The palette kind a hit is fused under: notes are pages.
@@ -481,7 +602,7 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
     // Message hits (with an anchor) are left out so a chat matched by title
     // is the one boosted.
     let mut hit_idx: HashMap<String, usize> = HashMap::new();
-    let mut lex_by_kind: HashMap<String, Vec<RankedId>> = HashMap::new();
+    let mut lex_by_kind: HashMap<String, Vec<Uuid>> = HashMap::new();
     for (i, h) in out.hits.iter().enumerate() {
         let Some(id) = h.target.id else { continue };
         if !h.target.anchor.is_empty() {
@@ -491,10 +612,7 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
         let key = format!("{k}:{id}");
         if let std::collections::hash_map::Entry::Vacant(slot) = hit_idx.entry(key) {
             slot.insert(i);
-            lex_by_kind
-                .entry(k.to_owned())
-                .or_default()
-                .push(RankedId { id, score: h.score });
+            lex_by_kind.entry(k.to_owned()).or_default().push(id);
         }
     }
     for SemanticMatches {
@@ -506,21 +624,15 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
         if matches.is_empty() {
             continue;
         }
-        let ranked: Vec<RankedId> = matches
-            .iter()
-            .map(|m| RankedId {
-                id: m.id,
-                score: m.score,
-            })
-            .collect();
+        let ranked: Vec<Uuid> = matches.iter().map(|m| m.id).collect();
         let mut by_id: HashMap<Uuid, Match> = matches.into_iter().map(|m| (m.id, m)).collect();
         let lexical = lex_by_kind.get(k).map(Vec::as_slice).unwrap_or_default();
         let mut added = 0;
-        for f in fuse_rrf(lexical, &ranked, DEFAULT_RRF_K) {
-            let key = format!("{k}:{}", f.id);
+        for f in vesper_search::fuse(lexical, &ranked) {
+            let key = format!("{k}:{}", f.key);
             // Scale the RRF score (~0.015–0.033) into the palette's
             // [0.1..1.2] range so dual hits rise cleanly.
-            let boost = f.fused_score * 30.0;
+            let boost = f.score * 30.0;
             if let Some(&idx) = hit_idx.get(&key) {
                 if f.semantic_rank > 0 {
                     out.hits[idx].score += boost * 0.35;
@@ -530,7 +642,7 @@ fn fuse_semantic(semantic: Vec<SemanticMatches>, kind: Option<&str>, out: &mut S
             if added >= per_kind {
                 continue;
             }
-            let Some(m) = by_id.remove(&f.id) else {
+            let Some(m) = by_id.remove(&f.key) else {
                 continue;
             };
             out.hits.push(semantic_hit(k, source, m, boost));

@@ -25,6 +25,10 @@ pub struct Config {
     pub addr: String,
     pub database_url: String,
     pub blob: BlobConfig,
+    /// `SEARCH_INDEX_DIR`: the keyword search index (a rebuildable cache of
+    /// Postgres). Defaults to `search-index` beside `BLOB_DIR`, never inside
+    /// it: export treats every directory there as a bucket.
+    pub search_index_dir: PathBuf,
     pub seed: bool,
     pub version: String,
     /// The local user created when `SEED=false` (first boot only).
@@ -205,6 +209,7 @@ impl Config {
                 buckets: split_list(&env.str("BLOB_BUCKETS", "artifacts,run-logs")),
                 artifact_bucket: env.str("BLOB_ARTIFACT_BUCKET", "artifacts"),
             },
+            search_index_dir: PathBuf::new(),
             seed: false,
             version: env.str("VESPER_VERSION", &env.str("LAZYAGENTS_VERSION", "dev")),
             local_user_name: env.str("LOCAL_USER_NAME", "Local user"),
@@ -242,7 +247,20 @@ impl Config {
                 c.rollover_context_tokens
             )));
         }
+        c.search_index_dir = match lookup("SEARCH_INDEX_DIR").filter(|v| !v.trim().is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => default_search_index_dir(&c.blob.dir),
+        };
         Ok(c)
+    }
+}
+
+/// `search-index` beside the blob store (`.vesper-run/search-index` for the
+/// default `.vesper-run/blobs`).
+pub fn default_search_index_dir(blob_dir: &std::path::Path) -> PathBuf {
+    match blob_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join("search-index"),
+        _ => PathBuf::from("search-index"),
     }
 }
 
@@ -961,6 +979,22 @@ mod tests {
             .expect_err("qemu rejected")
             .to_string();
         assert!(err.contains("RUNNER_VM_DRIVER=\"qemu\""), "{err}");
+    }
+
+    #[test]
+    fn search_index_dir_defaults_beside_blobs() {
+        let c = load(&[("BLOB_DIR", "/tmp/vesper/blobs")]).expect("load");
+        assert_eq!(
+            c.search_index_dir,
+            PathBuf::from("/tmp/vesper/search-index")
+        );
+        let c = load(&[("SEARCH_INDEX_DIR", "/srv/idx")]).expect("load");
+        assert_eq!(c.search_index_dir, PathBuf::from("/srv/idx"));
+        let c = load(&[]).expect("load");
+        assert_eq!(
+            c.search_index_dir,
+            PathBuf::from(".vesper-run/search-index")
+        );
     }
 
     #[test]

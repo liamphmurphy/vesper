@@ -376,6 +376,21 @@ impl Service {
             keywords.join(" OR ")
         };
 
+        // Ranked candidates from the search index; a failed search leaves the
+        // substring match below to carry the hints.
+        let ranked: Vec<Uuid> = {
+            let want = usize::try_from(limit).unwrap_or(0);
+            let req = vesper_search::SearchRequest::new(ws, fts_query.as_str())
+                .kinds([vesper_search::Kind::Recording])
+                .viewer(user)
+                .snippets(false)
+                .limit(want.saturating_mul(4).clamp(50, 500));
+            vesper_search::search(&self.pool, req)
+                .await
+                .map(|r| r.hits.into_iter().map(|h| h.id).collect())
+                .unwrap_or_default()
+        };
+
         #[derive(sqlx::FromRow)]
         struct RecRow {
             id: Uuid,
@@ -393,7 +408,7 @@ impl Service {
                AND user_id = $2
                AND id <> $3
                AND (
-                 to_tsvector('english', title || ' ' || summary_md || ' ' || notes_md || ' ' || transcript_text) @@ websearch_to_tsquery('english', $4)
+                 id = ANY($4::uuid[])
                  OR title ILIKE $5 ESCAPE '\\'
                  OR summary_md ILIKE $5 ESCAPE '\\'
                  OR notes_md ILIKE $5 ESCAPE '\\'
@@ -405,7 +420,7 @@ impl Service {
         .bind(ws)
         .bind(user)
         .bind(exclude_id)
-        .bind(&fts_query)
+        .bind(&ranked)
         .bind(&like)
         .bind(limit)
         .fetch_all(&self.pool)

@@ -678,6 +678,28 @@ async fn list_artifacts(
         .get("q")
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    // The search box: the index finds the matching artifacts (partial words
+    // and typos too); the SQL below still decides who may see them.
+    let found: Option<Vec<Uuid>> = match &search {
+        None => None,
+        Some(text) => {
+            let mut req = vesper_search::SearchRequest::new(ws, text.as_str())
+                .kinds([vesper_search::Kind::Artifact])
+                .limit(2000)
+                .snippets(false)
+                .typing();
+            if let Some(u) = viewer.user_id {
+                req = req.viewer(u);
+            }
+            if !viewer.include_agent {
+                req = req.exclude_tags(["audience:agent".to_owned()]);
+            }
+            let res = vesper_search::search(&state.pool, req)
+                .await
+                .map_err(|e| ApiError::internal("search artifacts", e))?;
+            Some(res.hits.into_iter().map(|h| h.id).collect())
+        }
+    };
     // Go `ListArtifacts`.
     let rows = sqlx::query(
         "SELECT ar.id, ar.type, ar.title, ar.number, ar.summary, ar.author_type, ar.author_id, \
@@ -691,9 +713,7 @@ async fn list_artifacts(
          WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) \
            AND ($2::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $3 \
            AND (CASE WHEN $4::text IS NULL THEN ar.type <> 'note' ELSE ar.type = $4 END) \
-           AND ($5::text IS NULL \
-                OR ar.search @@ websearch_to_tsquery('english', $5) \
-                OR ar.title ILIKE '%' || $5 || '%') \
+           AND ($5::uuid[] IS NULL OR ar.id = ANY($5::uuid[])) \
          ORDER BY ar.updated_at DESC \
          LIMIT 500",
     )
@@ -701,7 +721,7 @@ async fn list_artifacts(
     .bind(viewer.include_agent)
     .bind(ws)
     .bind(&kind)
-    .bind(&search)
+    .bind(found.as_deref())
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list artifacts", e))?;
@@ -711,15 +731,13 @@ async fn list_artifacts(
          WHERE artifact_visible(audience, owner_user_id, $1::uuid) \
            AND ($2::boolean OR audience <> 'agent') AND workspace_id = $3 \
            AND current_version_id IS NOT NULL \
-           AND ($4::text IS NULL \
-                OR search @@ websearch_to_tsquery('english', $4) \
-                OR title ILIKE '%' || $4 || '%') \
+           AND ($4::uuid[] IS NULL OR id = ANY($4::uuid[])) \
          GROUP BY type",
     )
     .bind(viewer.user_id)
     .bind(viewer.include_agent)
     .bind(ws)
-    .bind(&search)
+    .bind(found.as_deref())
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("count artifacts", e))?;

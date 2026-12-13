@@ -36,7 +36,9 @@ use clap::{Parser, Subcommand};
 use commands::Shutdown;
 use migrate_cutover_cmd::MigrateArgs;
 use runner_node_cmd::RunnerCliArgs;
-use subcommands::{AppArgs, AppImportArgs, DoctorArgs, ExportArgs, ImportArgs, PackArgs};
+use subcommands::{
+    AppArgs, AppImportArgs, DoctorArgs, ExportArgs, ImportArgs, PackArgs, SearchArgs,
+};
 
 #[derive(Parser, Debug, PartialEq, Eq)]
 #[command(name = "vesper", about = "The Vesper server (Rust port)")]
@@ -83,6 +85,8 @@ enum Command {
     Doctor(DoctorArgs),
     /// Inspect, install, or export Vesper capability packs.
     Pack(PackArgs),
+    /// Manage the keyword search index (`search rebuild`).
+    Search(SearchArgs),
 }
 
 /// Go's `flag` package accepts single-dash long flags (e.g. `vesper app
@@ -194,6 +198,7 @@ fn main() -> ExitCode {
             Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
             Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
             Command::Pack(args) => subcommands::run_pack(args),
+            Command::Search(args) => subcommands::run_search(args, shutdown).await,
         };
         match result {
             Ok(()) => ExitCode::SUCCESS,

@@ -4,14 +4,14 @@
 //!
 //! Go's `*store.Queries` is the `PgPool` here, `*slog.Logger` is `tracing`,
 //! and `context.Context` cancellation is dropping a future: the two
-//! background loops ([`Service::run_indexer`], `run_sleep_consolidator`) run
+//! background loops ([`Service::run_change_indexer`] in `indexer.rs`,
+//! `run_sleep_consolidator`) run
 //! until the caller drops them (for example under `tokio::select!` with the
 //! shutdown signal).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -557,6 +557,17 @@ impl Service {
         }
     }
 
+    /// The workspaces whose loaded caches hold a chunk of one of `ids`: where
+    /// a deleted source lived, which its outbox change can no longer say.
+    /// Unloaded caches aren't searched (the indexer's sweep covers those).
+    pub(crate) fn cached_workspaces_of(&self, ids: &std::collections::BTreeSet<Uuid>) -> Vec<Uuid> {
+        self.caches_read()
+            .iter()
+            .filter(|(_, c)| c.loaded && c.entries.keys().any(|k| ids.contains(&k.id)))
+            .map(|(ws, _)| *ws)
+            .collect()
+    }
+
     fn invalidate_cache(&self, ws: Uuid) {
         self.caches_write().remove(&ws);
     }
@@ -577,35 +588,13 @@ impl Service {
     // Background Power-Aware Indexer
     // -------------------------------------------------------------------------
 
-    /// Incrementally embeds Knowledge pages, Memories, and non-temporary Chats
-    /// (and every other fabric source) across every workspace, forever.
-    /// Respects power throttling (Low Power Mode / battery).
-    pub async fn run_indexer(&self) {
-        // Small startup delay so app boot and migrations settle first.
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        loop {
-            let mut batch_limit = 48usize;
-            let mut interval = Duration::from_secs(25);
-            let throttled = self.is_throttled();
-            if throttled {
-                batch_limit = 6;
-                interval = Duration::from_secs(3 * 60);
-            }
-            match self.index_all_workspaces(batch_limit).await {
-                Err(err) => tracing::warn!(%err, "semantic indexer pass failed"),
-                Ok(embedded) if !throttled && embedded >= batch_limit => {
-                    // Still catching up (initial index or a new embedder
-                    // model); pace quickly on AC power without monopolizing
-                    // the CPU.
-                    interval = Duration::from_secs(2);
-                }
-                Ok(_) => {}
-            }
-            tokio::time::sleep(interval).await;
-        }
-    }
+    // The loop that drives these passes is `Service::run_change_indexer`
+    // (`indexer.rs`): it re-indexes the workspaces the search outbox reports
+    // as changed, with a full pass at startup and a slow safety sweep.
 
-    async fn index_all_workspaces(&self, max_embeds: usize) -> Result<usize, AppError> {
+    /// One budgeted pass over every workspace; returns how many chunks it
+    /// embedded (it stops early once `max_embeds` is spent).
+    pub(crate) async fn index_all_workspaces(&self, max_embeds: usize) -> Result<usize, AppError> {
         let ids = store::list_workspace_ids_for_semantic(&self.pool).await?;
         let mut remaining = max_embeds;
         let mut total = 0usize;
