@@ -637,16 +637,22 @@ pub async fn api_war_room_suggest_panel(
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiEvalAssertion {
     #[serde(default)]
+    #[uniffi(default = "")]
     pub kind: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub value: String,
     #[serde(default)]
+    #[uniffi(default = 0.0)]
     pub min: f64,
     #[serde(default)]
+    #[uniffi(default = 0.0)]
     pub max: f64,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub path: String,
     #[serde(default)]
+    #[uniffi(default = 0.0)]
     pub weight: f64,
 }
 
@@ -669,20 +675,28 @@ pub struct ApiEvalAssertionResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiEvalCase {
     #[serde(default)]
+    #[uniffi(default = "")]
     pub id: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub name: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub prompt: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub system_prompt: String,
     #[serde(default)]
+    #[uniffi(default = None)]
     pub source_chat_id: Option<String>,
     #[serde(default)]
+    #[uniffi(default = 0)]
     pub source_message_seq: i64,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub expected_output: String,
     #[serde(default)]
+    #[uniffi(default = [])]
     pub assertions: Vec<ApiEvalAssertion>,
 }
 
@@ -690,18 +704,25 @@ pub struct ApiEvalCase {
 pub struct ApiEvalSuite {
     pub id: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub workspace_id: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub user_id: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub name: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub description: String,
     #[serde(default)]
+    #[uniffi(default = [])]
     pub cases: Vec<ApiEvalCase>,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub created_at: String,
     #[serde(default)]
+    #[uniffi(default = "")]
     pub updated_at: String,
 }
 
@@ -1394,6 +1415,25 @@ pub async fn api_local_models_get_privacy_locks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eval_run_decodes_code_mode() {
+        let run: ApiEvalRun = serde_json::from_str(
+            r#"{"id":"run-1","suite_id":"suite-1","label":"ab-on","harness":"antigravity",
+            "model":"gemini-2.5-pro","effort":"high","persona_id":"persona-1","code_mode":true,
+            "status":"completed","summary":{"total_cases":5,"passed_cases":5,"failed_cases":0,
+            "pass_rate":1.0,"avg_score":1.0,"avg_latency_ms":1200,"total_latency_ms":6000,
+            "total_input_tokens":500,"total_output_tokens":250,"total_cache_read_tokens":1500,
+            "total_tokens":750,"cache_hit_rate":0.75,"total_est_cost_usd":0.012},
+            "created_at":"2026-12-11T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(run.id, "run-1");
+        assert_eq!(run.harness, "antigravity");
+        assert_eq!(run.persona_id.as_deref(), Some("persona-1"));
+        assert_eq!(run.code_mode, Some(true));
+    }
+
     use crate::client::ApiAuthMethod;
     use crate::transport::{ApiHttpRequest, ApiHttpResponse};
     use std::future::Future;
