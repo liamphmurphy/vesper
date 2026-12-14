@@ -4413,6 +4413,53 @@ structs:
         type: "[KnowledgeAttachment]"
         init_default: '[]'
         decode_fallback: '[]'
+  - name: "KnowledgeBase"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "name"
+        type: "String"
+      - name: "description"
+        type: "String"
+      - name: "folder"
+        type: "String"
+      - name: "viewType"
+        type: "KnowledgeBaseViewType"
+        json_key: "view_type"
+      - name: "spec"
+        type: "KnowledgeBaseSpec"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+  - name: "KnowledgeBaseBoardGroup"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "key"
+        type: "String"
+      - name: "label"
+        type: "String"
+      - name: "count"
+        type: "Int"
+      - name: "rows"
+        type: "[KnowledgeBaseRow]"
+        init_default: '[]'
+  - name: "KnowledgeBaseCellUpdate"
+    conformances: ["Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "pageId"
+        type: "String"
+      - name: "set"
+        type: "[String: JSONValue]?"
+        init_default: 'nil'
+      - name: "unset"
+        type: "[String]?"
+        init_default: 'nil'
   - name: "KnowledgeBaseColumn"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
@@ -4445,6 +4492,165 @@ structs:
       - name: "deleted"
         type: "Bool"
         init_default: "true"
+  - name: "KnowledgeBaseFilter"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "field"
+        type: "String"
+      - name: "op"
+        type: "String"
+      - name: "value"
+        type: "JSONValue?"
+        init_default: 'nil'
+  - name: "KnowledgeBaseInput"
+    conformances: ["Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "name"
+        type: "String"
+      - name: "description"
+        type: "String?"
+        init_default: 'nil'
+      - name: "folder"
+        type: "String?"
+        init_default: 'nil'
+      - name: "viewType"
+        type: "KnowledgeBaseViewType?"
+        init_default: 'nil'
+      - name: "spec"
+        type: "KnowledgeBaseSpec"
+        init_default: 'KnowledgeBaseSpec()'
+  - name: "KnowledgeBaseListResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "bases"
+        type: "[KnowledgeBase]"
+        init_default: '[]'
+  - name: "KnowledgeBasePatchCellsResponse"
+    conformances: ["Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "updated"
+        type: "[KnowledgeBaseRow]"
+        init_default: '[]'
+  - name: "KnowledgeBaseQueryResult"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    fields:
+      - name: "baseId"
+        type: "String?"
+        json_key: "base_id"
+      - name: "name"
+        type: "String?"
+      - name: "viewType"
+        type: "KnowledgeBaseViewType"
+        json_key: "view_type"
+      - name: "spec"
+        type: "KnowledgeBaseSpec"
+      - name: "columns"
+        type: "[KnowledgeBaseColumn]"
+      - name: "discoveredProperties"
+        type: "[String]"
+        json_key: "discovered_properties"
+      - name: "rows"
+        type: "[KnowledgeBaseRow]"
+      - name: "groups"
+        type: "[KnowledgeBaseBoardGroup]"
+      - name: "total"
+        type: "Int"
+      - name: "hasMore"
+        type: "Bool"
+        json_key: "has_more"
+  - name: "KnowledgeBaseRow"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String"
+      - name: "path"
+        type: "String"
+      - name: "folder"
+        type: "String"
+      - name: "audience"
+        type: "String"
+      - name: "summary"
+        type: "String"
+      - name: "kind"
+        type: "String"
+      - name: "properties"
+        type: "[String: JSONValue]"
+      - name: "computed"
+        type: "[String: JSONValue]"
+      - name: "tags"
+        type: "[String]"
+      - name: "wordCount"
+        type: "Int"
+        json_key: "word_count"
+      - name: "pending"
+        type: "Int"
+      - name: "unresolved"
+        type: "Int"
+      - name: "coverUrl"
+        type: "String?"
+        json_key: "cover_url"
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+      - name: "versionId"
+        type: "String?"
+        json_key: "version_id"
+  - name: "KnowledgeBaseSpec"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "folder"
+        type: "String?"
+        init_default: 'nil'
+      - name: "tag"
+        type: "String?"
+        init_default: 'nil'
+      - name: "audience"
+        type: "String?"
+        init_default: 'nil'
+      - name: "text"
+        type: "String?"
+        init_default: 'nil'
+      - name: "kind"
+        type: "String?"
+        init_default: 'nil'
+      - name: "includeAgent"
+        type: "Bool?"
+        json_key: "include_agent"
+        init_default: 'nil'
+      - name: "view"
+        type: "KnowledgeBaseViewType?"
+        init_default: 'nil'
+      - name: "filters"
+        type: "[KnowledgeBaseFilter]?"
+        init_default: 'nil'
+      - name: "sort"
+        type: "[KnowledgeBaseSort]?"
+        init_default: 'nil'
+      - name: "columns"
+        type: "[KnowledgeBaseColumn]?"
+        init_default: 'nil'
+      - name: "groupBy"
+        type: "String?"
+        json_key: "group_by"
+        init_default: 'nil'
+      - name: "boardColumns"
+        type: "[String]?"
+        json_key: "board_columns"
+        init_default: 'nil'
+      - name: "coverProperty"
+        type: "String?"
+        json_key: "cover_property"
+        init_default: 'nil'
+      - name: "limit"
+        type: "Int?"
+        init_default: 'nil'
   - name: "KnowledgeBaseSort"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
@@ -8811,6 +9017,79 @@ structs:
       - name: "name"
         type: "String?"
         init_default: "nil"
+  - name: "ReaderAnnotation"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "workspaceId"
+        type: "String"
+        json_key: "workspace_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "userId"
+        type: "String"
+        json_key: "user_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "sourceKind"
+        type: "String"
+        json_key: "source_kind"
+        init_default: '"pdf"'
+        decode_fallback: '"pdf"'
+      - name: "sourceId"
+        type: "String"
+        json_key: "source_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "sourceTitle"
+        type: "String"
+        json_key: "source_title"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "sourceUrl"
+        type: "String"
+        json_key: "source_url"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "quote"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "note"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "color"
+        type: "String"
+        init_default: 'ReaderHighlightColor.yellow.rawValue'
+        decode_fallback: 'ReaderHighlightColor.yellow.rawValue'
+      - name: "locator"
+        type: "[String: JSONValue]"
+        init_default: '[:]'
+        decode_fallback: '[:]'
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: '""'
+        decode_fallback: '""'
+  - name: "ReaderAnnotationListResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "annotations"
+        type: "[ReaderAnnotation]"
+        init_default: '[]'
+        decode_fallback: '[]'
   - name: "ReaderArticleView"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
@@ -8883,6 +9162,74 @@ structs:
         type: "String?"
         json_key: "updated_at"
         init_default: "nil"
+  - name: "ReaderTranscriptLine"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "start"
+        type: "Double"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "dur"
+        type: "Double"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "text"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "timestamp"
+        type: "String"
+        init_default: '"0:00"'
+        decode_fallback: 'klReaderFormatTimestamp(seconds: start)'
+  - name: "ReaderTranscriptView"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "itemId"
+        type: "String?"
+        json_key: "item_id"
+        init_default: 'nil'
+      - name: "videoId"
+        type: "String"
+        json_key: "video_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "url"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "title"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "channel"
+        type: "String?"
+        init_default: 'nil'
+      - name: "lengthSeconds"
+        type: "Int"
+        json_key: "length_seconds"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "language"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "autoGenerated"
+        type: "Bool"
+        json_key: "auto_generated"
+        init_default: 'false'
+        decode_fallback: 'false'
+      - name: "languages"
+        type: "[String]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "lines"
+        type: "[ReaderTranscriptLine]"
+        init_default: '[]'
+        decode_fallback: '[]'
   - name: "RecordWarRoomOutcomeRequest"
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
