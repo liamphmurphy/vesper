@@ -102,7 +102,6 @@ pub struct WorkerDeps {
     pub runs: Arc<vesper_runner::runs::Service>,
     pub pr_sync_interval_secs: i64,
     pub memory_consolidate_interval_secs: i64,
-    pub enable_local_disk_folder_sync: bool,
     pub cancel: CancellationToken,
 }
 
@@ -184,12 +183,7 @@ impl AppWorkers {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks: Vec<(&'static str, JoinHandle<()>)> = Vec::new();
 
-        // 1 & 2. Knowledge vault worker + Knowledge folder sync loop.
-        // Both `wiki::Service::run_vault_worker` and `FolderSyncService::run_loop`
-        // call into `vesper-knowledge` artifact writes that hold a `!Sync`
-        // `Box<dyn AsyncRead>` across an `.await`, so their futures are `!Send`.
-        // Run both concurrently on a dedicated lightweight current-thread Tokio
-        // runtime so they execute cleanly alongside the multi-threaded runtime.
+        // The vault worker holds non-Send reads across awaits. Keep its dedicated runtime.
         let (wiki_thread, folder_sync) = {
             let vault_artifacts = vesper_knowledge::artifacts::Service {
                 pool: deps.pool.clone(),
@@ -205,14 +199,8 @@ impl AppWorkers {
                 bucket: deps.artifact_bucket.clone(),
             };
             let sync_wiki = vesper_knowledge::wiki::Service::new(deps.pool.clone(), sync_artifacts);
-            // Shared with the MCP tools (one folder-sync service serves both
-            // the loop and the tools).
             let folder_sync = Arc::new(vesper_knowledge::wiki::FolderSyncService::new(sync_wiki));
-            let loop_sync = Arc::clone(&folder_sync);
-
-            let enable_local_disk_folder_sync = deps.enable_local_disk_folder_sync;
             let vault_cancel = cancel.clone();
-            let sync_cancel = cancel.clone();
             let handle = match std::thread::Builder::new()
                 .name("vesper-wiki-workers".to_owned())
                 .spawn(move || {
@@ -220,16 +208,7 @@ impl AppWorkers {
                         .enable_all()
                         .build()
                     {
-                        Ok(rt) => rt.block_on(async move {
-                            if enable_local_disk_folder_sync {
-                                tokio::join!(
-                                    vault_wiki.run_vault_worker(vault_cancel),
-                                    loop_sync.run_loop(sync_cancel),
-                                );
-                            } else {
-                                vault_wiki.run_vault_worker(vault_cancel).await;
-                            }
-                        }),
+                        Ok(rt) => rt.block_on(vault_wiki.run_vault_worker(vault_cancel)),
                         Err(err) => {
                             tracing::warn!(err = %err, "failed to build wiki workers runtime");
                         }
@@ -4316,7 +4295,6 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await;
@@ -4657,7 +4635,6 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await
@@ -5106,7 +5083,6 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await

@@ -2965,17 +2965,10 @@ async fn create_folder_sync(State(state): State<AppState>, ext: Extensions, body
     let uid = user.id;
     let req: FolderSyncCreateInput = read_json(body, MAX_JSON_BODY).await?;
     let svc = folder_sync_service(&state);
-    let mut created = svc.create_sync(ws, uid, req).await?;
-    let mut report = None;
-    if created.enabled
-        && let Ok((synced, rep)) = svc.sync_now(ws, uid, created.id).await
-    {
-        created = synced;
-        report = Some(rep);
-    }
+    let created = svc.create_sync(ws, uid, req).await?;
     Ok(json_response(
         StatusCode::CREATED,
-        &json!({ "sync": created, "report": report }),
+        &json!({ "sync": created, "report": null }),
     ))
 }
 

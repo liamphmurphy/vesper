@@ -2486,7 +2486,6 @@ async fn run_app_with_db(
         runs: Arc::clone(&state.runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
-        enable_local_disk_folder_sync: true,
         cancel: bg_cancel.clone(),
     })
     .await
@@ -3146,20 +3145,22 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
         drop_secrets: args.drop_secrets,
     };
 
-    let res: anyhow::Result<()> = if effective_archive.is_dir() {
-        importer.import_dir(&effective_archive).await?;
+    let res: anyhow::Result<()> = async {
+        if effective_archive.is_dir() {
+            importer.import_dir(&effective_archive).await?;
+        } else {
+            let data = fs::read(&effective_archive)?;
+            importer.import_bytes(&data, "").await?;
+        }
         Ok(())
-    } else {
-        let data = fs::read(&effective_archive)?;
-        importer.import_bytes(&data, "").await?;
-        Ok(())
-    };
+    }
+    .await;
 
     pool.close().await;
     if let Some(cluster) = pg_cluster
         && let Err(err) = cluster.stop(pgembed::STOP_GRACE).await
     {
-        tracing::warn!(err = %err, "embedded postgres shutdown warning");
+        return Err(anyhow::Error::from(err).context("stop imported Postgres cluster"));
     }
     res
 }
