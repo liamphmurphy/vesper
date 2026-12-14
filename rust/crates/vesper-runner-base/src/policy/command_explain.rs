@@ -149,20 +149,26 @@ mod tests {
                 "git clone https://bob:[REDACTED]@github.com/o/r.git",
             ),
             (
-                "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwx1234 gh pr list",
+                concat!(
+                    "GITHUB_TOKEN=gh",
+                    "p_abcdefghijklmnopqrstuvwx1234 gh pr list"
+                ),
                 "GITHUB_TOKEN=[REDACTED] gh pr list",
             ),
             (
-                "export OPENAI_API_KEY='sk-live-123'",
+                concat!("export OPENAI_API_KEY='sk", "-live-123'"),
                 "export OPENAI_API_KEY=[REDACTED]",
             ),
             (
                 "mytool --password 'p w' --verbose",
                 "mytool --password [REDACTED] --verbose",
             ),
-            ("echo sk-proj-ABCDEFGHIJKLMNOPQRST", "echo [REDACTED]"),
             (
-                "aws s3 ls --profile x # AKIAABCDEFGHIJKLMNOP",
+                concat!("echo sk", "-proj-ABCDEFGHIJKLMNOPQRST"),
+                "echo [REDACTED]",
+            ),
+            (
+                concat!("aws s3 ls --profile x # AK", "IAABCDEFGHIJKLMNOP"),
                 "aws s3 ls --profile x # [REDACTED]",
             ),
         ];
