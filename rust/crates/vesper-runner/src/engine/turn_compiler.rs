@@ -15,7 +15,6 @@ use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{
     HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill,
-    caps_of,
 };
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
@@ -1031,8 +1030,10 @@ impl TurnCompiler {
             trigger,
             Some(TRIGGER_IMAGE_FOLLOWUP | TRIGGER_PR_GATE_REMEDIATION)
         );
-        let generate = resolved_spec.option(OPTION_IMAGE_GENERATION) == "true"
-            && (workflow || (chat && !automatic));
+        // Frozen at chat creation, only for a harness that draws images
+        // itself; every other chat draws through generate_image.
+        let draws_inline = resolved_spec.option(OPTION_IMAGE_GENERATION) == "true";
+        let generate = draws_inline && (workflow || (chat && !automatic));
         if workflow {
             attachment_digests.extend(self.workflow_images(input.run_id).await?);
         }
@@ -1133,7 +1134,7 @@ impl TurnCompiler {
             });
         }
         if chat {
-            self.add_chat_references(&mut spec, input.run_id, generate, automatic)
+            self.add_chat_references(&mut spec, input.run_id, draws_inline, generate, automatic)
                 .await;
         }
         for file in context_files {
@@ -1501,10 +1502,10 @@ impl TurnCompiler {
         &self,
         spec: &mut PreparedTurnSpec,
         run_id: Uuid,
+        inline: bool,
         generate: bool,
         automatic: bool,
     ) {
-        let inline = caps_of(&spec.backend).chat_inline_image_gen;
         let store = self.blobs.clone().map(BlobStoreAdapter);
         // With no eligible reader the loader still blanks every old role/extension.
         let reader = store
