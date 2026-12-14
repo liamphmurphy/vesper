@@ -118,8 +118,9 @@ public enum CompanionActivityLogic {
     // MARK: - Changed files
 
     /// Files a run read and wrote, folded from its tool calls, changed files first. Paths are
-    /// shown relative to the run's workspace. Line counts come from each edit's old and new text,
-    /// and a whole-file write counts every line as added.
+    /// shown relative to the run's workspace. Line counts and hunks come from each edit's old and
+    /// new text, and a whole-file write counts every line as added. Pass the `tool_result` events
+    /// too: an edit's result is where its line numbers come from.
     public static func files(events: [API.RunEvent], workspacePath: String?) -> [RunFilesLogic.RunFileEntry] {
         let encoder = JSONEncoder()
         let inputs: [CcCompRunFileEventInput] = events.map { event in
@@ -134,7 +135,9 @@ public enum CompanionActivityLogic {
                 additions: Int(entry.additions),
                 deletions: Int(entry.deletions),
                 language: RunFilesLogic.language(forPath: entry.path),
-                snippets: []
+                snippets: [],
+                hunks: entry.hunks,
+                isNewFile: entry.isNewFile
             )
         }
     }

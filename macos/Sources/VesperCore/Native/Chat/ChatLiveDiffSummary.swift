@@ -1,30 +1,15 @@
 import Foundation
+import VesperClient
 
 /// The files the running turn has changed so far and their `+/−` line counts, folded from the
 /// turn's live run events. The live card's diff chip and the composer's diff dock both read it.
 public struct ChatLiveDiffSummary: Sendable, Equatable {
-    public struct File: Sendable, Equatable, Identifiable {
-        public var id: String { path }
-        public var path: String
-        public var fileName: String
-        public var directory: String
-        public var additions: Int
-        public var deletions: Int
+    public typealias Hunk = CcCompDiffHunk
+    public typealias Line = CcCompDiffLine
+    public typealias LineKind = CcCompDiffLineKind
 
-        public init(path: String, fileName: String, directory: String, additions: Int, deletions: Int) {
-            self.path = path
-            self.fileName = fileName
-            self.directory = directory
-            self.additions = additions
-            self.deletions = deletions
-        }
-
-        /// Share of this file's changed lines that were added, 0...1 (0 when nothing changed).
-        public var addedFraction: Double {
-            let total = additions + deletions
-            return total > 0 ? Double(additions) / Double(total) : 0
-        }
-    }
+    /// A changed file with its counts and hunks (`hunks`, `isNewFile`), as the run inspector folds it.
+    public typealias File = RunFilesLogic.RunFileEntry
 
     public var files: [File]
 
@@ -50,11 +35,23 @@ public struct ChatLiveDiffSummary: Sendable, Equatable {
     public static func fold(events: [ChatRunEvent], workspacePath: String? = nil) -> ChatLiveDiffSummary {
         guard events.contains(where: { $0.type == "tool_call" }) else { return ChatLiveDiffSummary() }
         let entries = CompanionActivityLogic.files(
-            events: events.filter { $0.type == "tool_call" }.map(CompanionChatLiveLogic.apiEvent),
+            events: events.filter(isFoldInput).map(CompanionChatLiveLogic.apiEvent),
             workspacePath: workspacePath
         )
-        return ChatLiveDiffSummary(files: entries.filter(\.isChanged).map {
-            File(path: $0.path, fileName: $0.fileName, directory: $0.directory, additions: $0.additions, deletions: $0.deletions)
-        })
+        return ChatLiveDiffSummary(files: entries.filter(\.isChanged))
+    }
+
+    /// Tool calls, plus the results of edits and writes (they carry the edit's line numbers).
+    /// Other results are skipped so their output isn't re-encoded on every event flush.
+    private static func isFoldInput(_ event: ChatRunEvent) -> Bool {
+        guard event.type == "tool_result", case .string(let tool)? = event.payload["tool"] else { return event.type == "tool_call" }
+        return ["Edit", "edit", "Write", "write"].contains { tool.hasSuffix($0) }
+    }
+}
+
+extension RunFilesLogic.RunFileEntry {
+    /// Share of this file's changed lines that were added, 0...1 (0 when nothing changed).
+    public var addedFraction: Double {
+        additions + deletions > 0 ? Double(additions) / Double(additions + deletions) : 0
     }
 }
