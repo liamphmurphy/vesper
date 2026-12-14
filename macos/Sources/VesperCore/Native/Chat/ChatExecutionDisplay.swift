@@ -25,7 +25,8 @@ public enum ChatExecutionDisplay {
         CcChatExecInput(backendHost: exec.backend == .host, hasOverride: exec.override != nil,
                         spaceDefaultHost: exec.spaceDefault == .host, locked: exec.locked,
                         hostNodeName: exec.hostNode.map { $0.name },
-                        hostAllowLabels: exec.hostToolAllows.map { $0.label })
+                        hostAllowLabels: exec.hostToolAllows.map { $0.label },
+                        allowAll: exec.approvalMode == .yolo)
     }
 
     /// The header pill for where the next turn runs.
@@ -60,6 +61,19 @@ public enum ChatExecutionDisplay {
     public static func approvalCard(for approval: API.Approval) -> ApprovalCard {
         ccHostApprovalCard(kind: commandKind(of: approval), persona: approval.agent.name,
                            allowLabel: approval.allowInChatLabel)
+    }
+
+    public typealias RiskTone = CcRiskTone
+    public typealias RiskFlag = CcRiskFlag
+    public typealias Explanation = CcHostExplanation
+
+    /// The card's EXPLANATION section (Vesper's risk flags, the fast model's summary, the
+    /// persona's own note); nil when it has none of them.
+    public static func explanation(for approval: API.Approval) -> Explanation? {
+        ccHostApprovalExplanation(
+            state: approval.explanationState?.rawValue, explanation: approval.explanation,
+            model: approval.explanationModel, persona: approval.agent.name,
+            agentNote: approval.agentNote, riskFlags: (approval.riskFlags ?? []).map(\.rawValue))
     }
 
     /// The compact row for a resolved install/sudo approval; nil keeps the standard card.
