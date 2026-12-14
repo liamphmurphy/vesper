@@ -139,10 +139,14 @@ pub fn host_read_roots(path_env: Option<&str>, home: Option<&Path>) -> Vec<ReadR
         "/opt/homebrew",
         "/opt/local",
         "/usr/local",
-        "/private/etc",
-        "/private/var/select",
-        "/private/var/db/xcode_select_link",
-        "/private/var/db/timezone",
+        // By the links tools reach them through (`/var` -> `/private/var`):
+        // Seatbelt must also allow the link itself, or every lookup through
+        // it fails (`xcode-select` reading `/var/select/developer_dir`, so
+        // every `/usr/bin` developer tool; `/etc/localtime`).
+        "/etc",
+        "/var/select",
+        "/var/db/xcode_select_link",
+        "/var/db/timezone",
         // The store only: /nix/var holds nix-daemon's socket, which builds
         // (and fetches) with the network the sandbox denies.
         "/nix/store",
@@ -435,7 +439,17 @@ fn bwrap_bin() -> String {
 
 /// The policy the helper applies for `launch`.
 pub fn policy_for(launch: &ContainedLaunch) -> ContainedPolicy {
-    let mut ro: Vec<PathBuf> = launch.roots.iter().map(|r| r.path.clone()).collect();
+    // macOS: a root goes to nono by the path it's reached through, so the
+    // Seatbelt profile allows the link (`/var`) as well as both paths. On
+    // Linux, bubblewrap recreates the links and Landlock sees resolved paths.
+    let mut ro: Vec<PathBuf> = launch
+        .roots
+        .iter()
+        .map(|r| match &r.alias {
+            Some(alias) if cfg!(target_os = "macos") => alias.clone(),
+            _ => r.path.clone(),
+        })
+        .collect();
     ro.extend(launch.ro.iter().cloned());
     let mut bridges = Vec::new();
     if let Some(_dir) = &launch.net.bridge_dir {
