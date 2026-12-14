@@ -25,7 +25,7 @@ use super::autorag::{AutoRagTurn, TurnRecall, auto_rag_for_turn};
 use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
 use super::execution::db;
 use super::prepare::{
-    ChatContextSources, chat_commit_author, chat_instructions, chat_space_files,
+    ChatContextSources, chat_commit_author, chat_instructions, chat_space_files, message_context,
     populate_harness_credentials_into,
 };
 use super::runner_lifecycle::short_id;
@@ -41,6 +41,7 @@ use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::repositories::canonical;
 use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
 use crate::runs::chat_personas::chat_speaker_id;
+use crate::runs::chatrefs::ChatRefs;
 use crate::runs::execution::resolve_execution_settings;
 use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
@@ -602,6 +603,7 @@ pub struct TurnCompiler {
     public_url: String,
     blobs: Option<Arc<blob::Store>>,
     artifact_bucket: String,
+    chat_refs: ChatRefs,
     /// The person's memory index, personas' memory, learned skills and the PR
     /// gate prompt, which live in crates this one doesn't depend on. Without
     /// them a chat's instructions leave those parts out.
@@ -668,6 +670,7 @@ impl TurnCompiler {
             public_url: public_url.into(),
             blobs: None,
             artifact_bucket: "artifacts".to_owned(),
+            chat_refs: ChatRefs::default(),
             chat_sources: None,
             recall: None,
         }
@@ -692,6 +695,13 @@ impl TurnCompiler {
     ) -> Self {
         self.blobs = Some(blobs);
         self.artifact_bucket = artifact_bucket.into();
+        self
+    }
+
+    /// Enables the same canvas references accepted at message submission.
+    #[must_use]
+    pub fn with_chat_refs(mut self, refs: ChatRefs) -> Self {
+        self.chat_refs = refs;
         self
     }
 
@@ -925,12 +935,25 @@ impl TurnCompiler {
             )
             .await?;
 
-        // 3. Resolve attachment blobs (including SHA-256 digests when present).
-        let (mut attachment_digests, attachment_note) = self
-            .resolve_turn_attachments(input.turn_id, input.seq.max(1))
-            .await?;
-        if !attachment_note.is_empty() {
-            input.prompt.push_str(&attachment_note);
+        // 3. Explicit references and uploads share the same user message.
+        let mut context_files = Vec::new();
+        let mut attachment_digests = Vec::new();
+        if let Some(msg) = qc::chat_message_for_turn(&self.pool, Some(input.turn_id))
+            .await
+            .map_err(db)?
+        {
+            let seq = input.seq.max(1);
+            if is_chat_purpose(&run_purpose) {
+                let mut conn = self.pool.acquire().await.map_err(db)?;
+                let (files, note) =
+                    message_context(&mut conn, &self.chat_refs, input.workspace_id, &msg, seq)
+                        .await?;
+                context_files = files;
+                input.prompt.push_str(&note);
+            }
+            let (digests, note) = self.resolve_turn_attachments(msg.id, seq).await?;
+            attachment_digests = digests;
+            input.prompt.push_str(&note);
         }
         // 3b. An image_followup turn carries what the previous turn's
         // generate_image jobs made (or why they failed).
@@ -1025,6 +1048,13 @@ impl TurnCompiler {
             policy_mode: input.policy_mode,
             timeout_secs,
         });
+        for file in context_files {
+            spec.rules_files.push(RulesFileSpec {
+                path: file.path,
+                content: String::from_utf8(file.body).map_err(AppError::internal)?,
+                executable: false,
+            });
+        }
         if let Some(val) = hydrate_override {
             spec.hydrate_from_checkpoint = val && spec.checkpoint_branch.is_some();
         }
@@ -1272,16 +1302,10 @@ impl TurnCompiler {
 
     async fn resolve_turn_attachments(
         &self,
-        turn_id: Uuid,
+        message_id: Uuid,
         seq: i32,
     ) -> Result<(Vec<AttachmentDigest>, String), AppError> {
-        let Some(msg) = qc::chat_message_for_turn(&self.pool, Some(turn_id))
-            .await
-            .map_err(db)?
-        else {
-            return Ok((Vec::new(), String::new()));
-        };
-        let attachments = qc::list_chat_attachments_for_messages(&self.pool, &[msg.id])
+        let attachments = qc::list_chat_attachments_for_messages(&self.pool, &[message_id])
             .await
             .map_err(db)?;
         if attachments.is_empty() {
