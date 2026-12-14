@@ -14,21 +14,6 @@ private func seRunSummary(from run: RunSummary) -> SeRunSummary {
     )
 }
 
-extension SeDesktopAlert {
-    var desktopAlert: DesktopAlert {
-        DesktopAlert(
-            title: title,
-            body: body,
-            href: href,
-            signature: signature,
-            kind: kind,
-            itemId: itemId,
-            runId: runId,
-            agentHandle: agentHandle
-        )
-    }
-}
-
 extension RunLogic {
     /// States in GET /runs?state=live.
     public static let liveStates: Set<String> = ["queued", "starting", "running", "waiting", "waiting_for_quota", "paused"]
@@ -47,7 +32,7 @@ extension RunLogic {
             notified: Array(notified)
         )
         notified = Set(result.notified)
-        return result.alerts.map(\.desktopAlert)
+        return result.alerts
     }
 
     /// Sent for every batch of a run's streamed output (up to every 50 ms while a persona works).
@@ -155,7 +140,7 @@ public final class RunMonitor {
             state = result.state
             latest = live
             onSnapshot?(live)
-            for alert in result.alerts { onFinished?(alert.desktopAlert) }
+            for alert in result.alerts { onFinished?(alert) }
         } catch {
             // Unreachable server: keep the last snapshot.
         }

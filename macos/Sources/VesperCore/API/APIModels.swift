@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A JSON value for the request bodies the policy builders produce (desktop `ApiRequest.body`).
 public enum APIValue: Sendable, Equatable, Codable {
@@ -166,30 +167,17 @@ public struct RunSummary: Sendable, Codable, Equatable {
 }
 
 /// An alert the shell may show as a notification.
-public struct DesktopAlert: Sendable, Equatable {
-    public var title: String
-    public var body: String
-    public var href: String
-    public var signature: String
-    /// Inbox kind, or "run_finished" for run-finished alerts.
-    public var kind: String
-    /// Inbox item id (e.g. "approval:<uuid>"); empty for run-finished alerts.
-    public var itemId: String
-    public var runId: String?
-    public var agentHandle: String?
+public typealias DesktopAlert = SeDesktopAlert
 
+extension SeDesktopAlert {
     public init(
         title: String, body: String, href: String, signature: String, kind: String, itemId: String,
-        runId: String? = nil, agentHandle: String? = nil
+        runId: String? = nil
     ) {
-        self.title = title
-        self.body = body
-        self.href = href
-        self.signature = signature
-        self.kind = kind
-        self.itemId = itemId
-        self.runId = runId
-        self.agentHandle = agentHandle
+        self.init(
+            title: title, body: body, href: href, signature: signature,
+            kind: kind, itemId: itemId, runId: runId, agentHandle: nil
+        )
     }
 }
 

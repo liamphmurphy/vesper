@@ -67,7 +67,7 @@ public final class VesperStore {
         )
         self.offlineQueue = OfflineActionQueue(
             store: rt.offlineQueue(),
-            legacyFileURL: legacyOfflineQueueURL ?? storageDirectory.appendingPathComponent("offline-queue.json")
+            runtime: rt
         )
         self.chatStreamStore = ChatStreamStore(core: rt.streamStore())
         refreshProfiles()
@@ -93,7 +93,7 @@ public final class VesperStore {
             snapshotCache: QuerySnapshotCache(cache: rt.snapshotCache()),
             staleAfter: staleAfter
         )
-        self.offlineQueue = OfflineActionQueue(store: rt.offlineQueue(), legacyFileURL: nil)
+        self.offlineQueue = OfflineActionQueue(store: rt.offlineQueue(), runtime: rt)
         self.chatStreamStore = ChatStreamStore(core: rt.streamStore())
         refreshProfiles()
     }
