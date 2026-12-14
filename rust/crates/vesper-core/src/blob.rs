@@ -279,6 +279,35 @@ impl Store {
         Ok(digest)
     }
 
+    /// Cache a derived attachment without creating another user-visible object.
+    pub async fn put_cas_bytes(
+        &self,
+        bytes: &[u8],
+        content_type: &str,
+    ) -> Result<String, BlobError> {
+        let digest = format_sha256(&Sha256::digest(bytes));
+        let ctx = || format!("blob: cache {digest}");
+        mkdir_all(&self.tmp_dir())
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        let (mut file, tmp) = self
+            .create_temp("derived-")
+            .await
+            .map_err(|e| io_err(ctx(), e))?;
+        file.write_all(bytes).await.map_err(|e| io_err(ctx(), e))?;
+        file.flush().await.map_err(|e| io_err(ctx(), e))?;
+        drop(file);
+        self.populate_cas_from_committed(
+            tmp.path(),
+            &digest,
+            content_type,
+            bytes.len() as u64,
+            &ctx,
+        )
+        .await?;
+        Ok(digest)
+    }
+
     /// Streams an object up to `max_bytes`, verifying its SHA-256 digest before
     /// atomically committing both `<bucket>/...` and `.cas/...`. On mismatch or
     /// size overflow, temp files are removed and zero files are committed.

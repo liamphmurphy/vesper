@@ -209,6 +209,7 @@ async fn resolve_chat_ref(
             d.title = a.title.clone();
             d.body = body_md;
             d.artifact_id = Some(a.id);
+            d.version_id = Some(v.id);
             if r.kind == "section" {
                 let Some(sec) = get_section_by_anchor(&mut *conn, v.id, &r.anchor)
                     .await

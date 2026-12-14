@@ -2,12 +2,13 @@
 //! [`vesper_proto::runner_node::PreparedTurnSpec`] payloads so compute nodes
 //! execute turns without `PgPool` or `SECRETS_KEY`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::Utc;
 use futures_util::future::BoxFuture;
 use sqlx::PgPool;
+use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 use vesper_core::blob;
 use vesper_core::error::AppError;
@@ -26,7 +27,7 @@ use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_f
 use super::execution::db;
 use super::prepare::{
     ChatContextSources, chat_commit_author, chat_instructions, chat_space_files, message_context,
-    populate_harness_credentials_into,
+    populate_harness_credentials_into, write_zip_attachment,
 };
 use super::runner_lifecycle::short_id;
 use super::vm_deps::load_chat_vm_deps;
@@ -39,7 +40,10 @@ use crate::localmodel::locality::{
 };
 use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::repositories::canonical;
-use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
+use crate::runs::attachments::{
+    CHAT_ATTACHMENT_ZIP_TYPE, MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_disk_name,
+    chat_attachment_name,
+};
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::chatrefs::ChatRefs;
 use crate::runs::execution::resolve_execution_settings;
@@ -51,6 +55,9 @@ use crate::store::{
     chat as qc, chat_image_jobs as qij, repositories as qrepo, runner as qr, runs as qs,
 };
 use crate::vmdeps;
+
+// Unpacked images are data files, not direct harness image inputs.
+const ZIP_MEMBER_TYPE: &str = "application/octet-stream";
 
 /// Error returned by [`TurnCompiler::compile`].
 pub type TurnCompileError = AppError;
@@ -741,7 +748,39 @@ impl TurnCompiler {
         &self,
         input: impl Into<CompileTurnInput>,
     ) -> Result<PreparedTurnSpec, TurnCompileError> {
-        let mut input = input.into();
+        self.compile_with_versions(input.into())
+            .await
+            .map(|(spec, _)| spec)
+    }
+
+    /// Keep delivered page versions on the control plane until assignment succeeds.
+    pub async fn compile_for_dispatch(
+        &self,
+        input: CompileTurnInput,
+        run: &Run,
+        turn: &RunTurn,
+    ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
+        let (mut spec, versions) = self.compile_with_versions(input).await?;
+        if run.rollover_requested {
+            use super::rollover::plan_step_prompt;
+            qr::consume_plan_rollover(
+                &self.pool,
+                turn,
+                &plan_step_prompt(&turn.input_message),
+                run.context_tokens,
+            )
+            .await
+            .map_err(db)?;
+            spec.resume_session_id = None;
+            spec.prompt = plan_step_prompt(&spec.prompt);
+        }
+        Ok((spec, versions))
+    }
+
+    async fn compile_with_versions(
+        &self,
+        mut input: CompileTurnInput,
+    ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
         let hydrate_override = input.hydrate_from_checkpoint_override;
         let loaded_run = qs::get_run(&self.pool, input.run_id, input.workspace_id)
             .await
@@ -937,6 +976,8 @@ impl TurnCompiler {
 
         // 3. Explicit references and uploads share the same user message.
         let mut context_files = Vec::new();
+        let mut context_versions = Vec::new();
+        let mut paths = Vec::new();
         let mut attachment_digests = Vec::new();
         if let Some(msg) = qc::chat_message_for_turn(&self.pool, Some(input.turn_id))
             .await
@@ -945,13 +986,17 @@ impl TurnCompiler {
             let seq = input.seq.max(1);
             if is_chat_purpose(&run_purpose) {
                 let mut conn = self.pool.acquire().await.map_err(db)?;
-                let (files, note) =
+                let (files, note, versions) =
                     message_context(&mut conn, &self.chat_refs, input.workspace_id, &msg, seq)
                         .await?;
+                paths.extend(files.iter().map(|f| f.path.clone()));
                 context_files = files;
+                context_versions = versions;
                 input.prompt.push_str(&note);
             }
-            let (digests, note) = self.resolve_turn_attachments(msg.id, seq).await?;
+            let (digests, note) = self
+                .resolve_turn_attachments(msg.id, seq, &mut paths)
+                .await?;
             attachment_digests = digests;
             input.prompt.push_str(&note);
         }
@@ -959,6 +1004,7 @@ impl TurnCompiler {
         // generate_image jobs made (or why they failed).
         let (followup_digests, followup_note) = self.resolve_image_followup(input.turn_id).await?;
         input.prompt.push_str(&followup_note);
+        paths.extend(followup_digests.iter().map(|a| a.disk_path.clone()));
         attachment_digests.extend(followup_digests);
 
         // 4. Resolve commit author identity for credentials & git env.
@@ -976,6 +1022,7 @@ impl TurnCompiler {
                 &run_purpose,
                 &resolved_spec,
                 chat_session.as_ref(),
+                &paths,
                 input.run_id,
                 input.workspace_id,
             )
@@ -1089,7 +1136,7 @@ impl TurnCompiler {
         {
             self.add_space_sources(&mut spec, chat).await?;
         }
-        Ok(spec)
+        Ok((spec, context_versions))
     }
 
     /// Appends Auto-RAG's `<relevant_context>` to a chat turn's prompt and
@@ -1304,6 +1351,7 @@ impl TurnCompiler {
         &self,
         message_id: Uuid,
         seq: i32,
+        paths: &mut Vec<String>,
     ) -> Result<(Vec<AttachmentDigest>, String), AppError> {
         let attachments = qc::list_chat_attachments_for_messages(&self.pool, &[message_id])
             .await
@@ -1346,10 +1394,56 @@ impl TurnCompiler {
                 ));
                 continue;
             }
+            if att.content_type == CHAT_ATTACHMENT_ZIP_TYPE
+                && let Some(store) = &self.blobs
+            {
+                if size_bytes > MAX_CHAT_ATTACHMENT_BYTES as u64 {
+                    note.push_str(&format!("- {:?}: archive too large\n", att.filename));
+                    continue;
+                }
+                let mut body = Vec::new();
+                store
+                    .get_cas(&sha256)
+                    .await
+                    .map_err(AppError::internal)?
+                    .body
+                    .take(MAX_CHAT_ATTACHMENT_BYTES as u64 + 1)
+                    .read_to_end(&mut body)
+                    .await
+                    .map_err(AppError::internal)?;
+                let filename = att.filename.clone();
+                let (inventory, files) = tokio::task::spawn_blocking(move || {
+                    let mut files = HashMap::new();
+                    let mut inventory = String::new();
+                    write_zip_attachment(&mut inventory, &mut files, &disk_path, &filename, &body);
+                    (inventory, BTreeMap::from_iter(files))
+                })
+                .await
+                .map_err(AppError::internal)?;
+                note.push_str(&inventory);
+                for (path, data) in files {
+                    let hash = store
+                        .put_cas_bytes(&data, ZIP_MEMBER_TYPE)
+                        .await
+                        .map_err(AppError::internal)?;
+                    let base = self.public_url.trim().trim_end_matches('/');
+                    digests.push(AttachmentDigest {
+                        attachment_id: att.id.to_string(),
+                        filename: path.rsplit('/').next().unwrap_or(&path).to_owned(),
+                        disk_path: path,
+                        content_type: ZIP_MEMBER_TYPE.into(),
+                        size_bytes: data.len() as u64,
+                        download_url: Some(format!("{base}/api/v1/runner-nodes/blobs/{hash}")),
+                        sha256: hash,
+                    });
+                }
+                continue;
+            }
             note.push_str(&format!(
                 "- `{disk_path}`: {:?} ({content_type})\n",
                 att.filename
             ));
+            paths.push(disk_path.clone());
             digests.push(AttachmentDigest {
                 attachment_id: att.id.to_string(),
                 filename: att.filename.clone(),
@@ -1492,6 +1586,7 @@ impl TurnCompiler {
         purpose: &str,
         spec: &Resolved,
         chat: Option<&ChatSession>,
+        paths: &[String],
         run_id: Uuid,
         workspace_id: Uuid,
     ) -> Result<(String, Vec<Skill>), AppError> {
@@ -1513,7 +1608,7 @@ impl TurnCompiler {
                 purpose,
                 chat,
                 base_spec,
-                &[],
+                paths,
             )
             .await
             .map_err(|(outcome, err)| {

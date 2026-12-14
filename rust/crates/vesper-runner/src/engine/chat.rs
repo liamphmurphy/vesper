@@ -667,10 +667,14 @@ pub async fn settle_node_chat_turn(
     .map_err(db)?;
     let mut opening = super::opening::OpeningLine::default();
     let mut tool_calls = 0i64;
+    let mut subagent_tool_calls = 0i64;
     let mut changes = Vec::new();
     for (typ, payload) in &events {
-        // Subagent lanes are their own activity, not the turn's.
+        // Keep helper usage separate from main-agent activity and opening text.
         if payload.get("subagent").and_then(Value::as_bool) == Some(true) {
+            if typ == "tool_call" {
+                subagent_tool_calls += 1;
+            }
             continue;
         }
         if typ == "lifecycle"
@@ -713,6 +717,7 @@ pub async fn settle_node_chat_turn(
             output_tokens: t.output_tokens,
             cached_tokens: t.cached_tokens,
             tool_calls,
+            subagent_tool_calls,
             cost_usd: t.cost_usd,
             cost_source: if t.cost_usd > 0.0 {
                 "harness".into()
