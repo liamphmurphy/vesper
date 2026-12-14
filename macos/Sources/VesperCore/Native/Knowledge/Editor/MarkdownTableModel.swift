@@ -6,27 +6,6 @@ import VesperClient
 /// GFM column alignment parsed from the delimiter row (`---`, `:---`, `:---:`, `---:`).
 public typealias MarkdownTableAlignment = KeTableAlignment
 
-extension KeTableAlignment: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .none: "none"
-        case .left: "left"
-        case .center: "center"
-        case .right: "right"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "none": self = .none
-        case "left": self = .left
-        case "center": self = .center
-        case "right": self = .right
-        default: return nil
-        }
-    }
-}
-
 /// 0-based coordinate into a `MarkdownTableModel` where `row == 0` is the header row and `row >= 1` are body rows.
 public struct TableCellCoordinate: Sendable, Equatable, Hashable, Comparable {
     public var row: Int

@@ -213,21 +213,7 @@ extension CcCompKnowledgeProperty: Identifiable {
 }
 
 extension CcCompLibraryFilter: Identifiable {
-    public var rawValue: String {
-        switch self {
-        case .all: "all"
-        case .images: "images"
-        case .links: "links"
-        case .videos: "videos"
-        case .audio: "audio"
-        case .files: "files"
-        case .documents: "documents"
-        case .diagrams: "diagrams"
-        case .exports: "exports"
-        }
-    }
-
-    public var id: String { rawValue }
+    public var id: Self { self }
     public var label: String { ccCompKnowledgeLibraryFilterLabel(filter: self) }
 
     /// The `kind` the list endpoint filters by; nil lists everything.

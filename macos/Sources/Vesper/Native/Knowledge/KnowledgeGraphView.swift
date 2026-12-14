@@ -6,7 +6,7 @@ struct KnowledgeGraphView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
-    @State private var filter = KnowledgeGraphFilter()
+    @State private var filter = KnowledgeGraphFilter(scope: .global)
     @State private var viewport = KnowledgeGraphViewport()
     @State private var dragStartViewport: KnowledgeGraphViewport?
     @State private var draggedNodeId: String?
@@ -19,7 +19,7 @@ struct KnowledgeGraphView: View {
     @State private var showFilters = true
 
     private var structuralFilterKey: String {
-        "\(filter.showOrphans)|\(filter.showUnresolved)|\(filter.includeAgent)|\(filter.audience?.rawValue ?? "all")|\(filter.scope.rawValue)|\(filter.focusPageId ?? "")|\(filter.hops)"
+        "\(filter.showOrphans)|\(filter.showUnresolved)|\(filter.includeAgent)|\(filter.audience?.rawValue ?? "all")|\(filter.scope.label())|\(filter.focusPageId ?? "")|\(filter.hops)"
     }
 
     private var networkRequest: APIRequest<KnowledgeNetwork> {
@@ -453,7 +453,7 @@ struct KnowledgeGraphView: View {
 
             Picker("Scope", selection: $filter.scope) {
                 ForEach(KnowledgeGraphScope.allCases) { scope in
-                    Text(scope.rawValue).tag(scope)
+                    Text(scope.label()).tag(scope)
                 }
             }
             .pickerStyle(.segmented)

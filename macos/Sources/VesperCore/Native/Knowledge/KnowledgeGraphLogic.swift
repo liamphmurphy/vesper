@@ -9,11 +9,7 @@ public typealias KnowledgeGraphInputLink = KlGraphInputLink
 
 public typealias KnowledgeGraphPlacedNode = KlGraphPlacedNode
 
-extension KlGraphPlacedNode: Identifiable {
-    public init(id: String, x: Double, y: Double, degree: Int) {
-        self.init(id: id, x: x, y: y, degree: Int64(degree))
-    }
-}
+extension KlGraphPlacedNode: Identifiable {}
 
 public typealias KnowledgeGraphBounds = KlGraphBounds
 
@@ -21,63 +17,15 @@ public typealias KnowledgeGraphGroup = KlGraphGroup
 
 extension KlGraphGroup: Identifiable {
     public var id: String { name }
-
-    public init(name: String, colorHex: String, count: Int) {
-        self.init(name: name, colorHex: colorHex, count: Int64(count))
-    }
 }
 
 public typealias KnowledgeGraphScope = KlGraphScope
 
-extension KlGraphScope: RawRepresentable, Identifiable {
-    public var rawValue: String {
-        switch self {
-        case .global: "Global"
-        case .local: "Local"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "Global": self = .global
-        case "Local": self = .local
-        default: return nil
-        }
-    }
-
-    public var id: String { rawValue }
+extension KlGraphScope: Identifiable {
+    public var id: Self { self }
 }
 
-public struct KnowledgeGraphFilter: Sendable, Equatable {
-    public var search: String
-    public var showOrphans: Bool
-    public var showUnresolved: Bool
-    public var includeAgent: Bool
-    public var audience: KnowledgeAudience?
-    public var scope: KnowledgeGraphScope
-    public var focusPageId: String?
-    public var hops: Int
-
-    public init(
-        search: String = "",
-        showOrphans: Bool = true,
-        showUnresolved: Bool = false,
-        includeAgent: Bool = false,
-        audience: KnowledgeAudience? = nil,
-        scope: KnowledgeGraphScope = .global,
-        focusPageId: String? = nil,
-        hops: Int = 1
-    ) {
-        self.search = search
-        self.showOrphans = showOrphans
-        self.showUnresolved = showUnresolved
-        self.includeAgent = includeAgent
-        self.audience = audience
-        self.scope = scope
-        self.focusPageId = focusPageId
-        self.hops = max(1, min(3, hops))
-    }
-}
+public typealias KnowledgeGraphFilter = KlGraphFilterInput
 
 public typealias KnowledgeGraphViewport = KlGraphViewport
 
@@ -186,23 +134,16 @@ public typealias KnowledgeGraphRenderEdge = KlGraphRenderEdge
 public typealias KnowledgeGraphSnapshot = KlGraphSnapshot
 
 extension KlGraphSnapshot {
-    public init(
-        placed: [KnowledgeGraphPlacedNode] = [],
-        nodes: [KnowledgeGraphRenderNode] = [],
-        edges: [KnowledgeGraphRenderEdge] = [],
-        groups: [KnowledgeGraphGroup] = [],
-        bounds: KnowledgeGraphBounds = KnowledgeGraphBounds(x: -100, y: -100, width: 200, height: 200),
-        unresolvedCount: Int = 0,
-        totalLinkCount: Int = 0
-    ) {
+    /// The empty graph shown before the network loads.
+    public init() {
         self.init(
-            placed: placed,
-            nodes: nodes,
-            edges: edges,
-            groups: groups,
-            bounds: bounds,
-            unresolvedCount: Int64(unresolvedCount),
-            totalLinkCount: Int64(totalLinkCount)
+            placed: [],
+            nodes: [],
+            edges: [],
+            groups: [],
+            bounds: KnowledgeGraphBounds(x: -100, y: -100, width: 200, height: 200),
+            unresolvedCount: 0,
+            totalLinkCount: 0
         )
     }
 }
@@ -245,18 +186,8 @@ public enum KnowledgeGraphLogic: Sendable {
         iterations: Int = 220
     ) -> KnowledgeGraphSnapshot {
         klGraphBuildSnapshot(
-            nodes: network.nodes.map { KlGraphNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
-            links: network.links.map { KlGraphNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) },
-            filter: KlGraphFilterInput(
-                search: filter.search,
-                showOrphans: filter.showOrphans,
-                showUnresolved: filter.showUnresolved,
-                includeAgent: filter.includeAgent,
-                audience: filter.audience?.rawValue,
-                scope: filter.scope,
-                focusPageId: filter.focusPageId,
-                hops: Int64(filter.hops)
-            ),
+            network: network,
+            filter: filter,
             hoveredNodeId: hoveredNodeId,
             selectedNodeId: selectedNodeId,
             viewport: viewport,

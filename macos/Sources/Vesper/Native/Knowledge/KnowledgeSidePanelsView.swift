@@ -293,7 +293,7 @@ struct KnowledgeSidePanelsView: View {
                     .font(.system(size: theme.pointSize(.small)))
                 Picker("Type", selection: $newPropType) {
                     ForEach(KnowledgePropertyType.allCases) { kind in
-                        Text(kind.rawValue).tag(kind)
+                        Text(kind.label()).tag(kind)
                     }
                 }
                 .labelsHidden()
@@ -328,7 +328,7 @@ struct KnowledgeSidePanelsView: View {
                 Text(field.key)
                     .font(.system(size: theme.pointSize(.small), weight: .semibold))
                     .foregroundStyle(p.secondaryText)
-                TonePill(label: field.type.rawValue, tone: "neutral")
+                TonePill(label: field.type.label(), tone: "neutral")
                 Spacer()
                 if field.type == .bool, case .bool(let current) = field.value {
                     Toggle("", isOn: Binding(

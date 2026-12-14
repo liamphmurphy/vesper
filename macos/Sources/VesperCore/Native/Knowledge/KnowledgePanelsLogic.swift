@@ -5,11 +5,7 @@ import VesperClient
 
 public typealias KnowledgeBacklinkItem = KlBacklinkItem
 
-extension KlBacklinkItem: Identifiable {
-    public init(id: String, title: String, path: String, audience: KnowledgeAudience = .private) {
-        self.init(id: id, title: title, path: path, audience: audience.rawValue)
-    }
-}
+extension KlBacklinkItem: Identifiable {}
 
 public typealias KnowledgeUnlinkedMention = KlUnlinkedMention
 
@@ -21,29 +17,8 @@ extension KlUnlinkedMention: Identifiable {
 
 public typealias KnowledgePropertyType = KlPropertyType
 
-extension KlPropertyType: RawRepresentable, Identifiable {
-    public var rawValue: String {
-        switch self {
-        case .text: "Text"
-        case .number: "Number"
-        case .bool: "Boolean"
-        case .date: "Date"
-        case .list: "List"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "Text": self = .text
-        case "Number": self = .number
-        case "Boolean": self = .bool
-        case "Date": self = .date
-        case "List": self = .list
-        default: return nil
-        }
-    }
-
-    public var id: String { rawValue }
+extension KlPropertyType: Identifiable {
+    public var id: Self { self }
 }
 
 public struct KnowledgePropertyField: Sendable, Equatable, Identifiable {
@@ -70,22 +45,7 @@ public enum KnowledgeQuerySortColumn: Sendable, Equatable, Hashable {
 
 public typealias KnowledgeQuerySortDirection = KlQuerySortDirection
 
-extension KlQuerySortDirection: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .ascending: "ascending"
-        case .descending: "descending"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "ascending": self = .ascending
-        case "descending": self = .descending
-        default: return nil
-        }
-    }
-
+extension KlQuerySortDirection {
     public var toggled: KlQuerySortDirection {
         self == .ascending ? .descending : .ascending
     }
@@ -95,34 +55,11 @@ extension KlQuerySortDirection: RawRepresentable {
 
 public typealias KnowledgeDiffLineKind = KlDiffLineKind
 
-extension KlDiffLineKind: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .unchanged: "unchanged"
-        case .removed: "removed"
-        case .added: "added"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "unchanged": self = .unchanged
-        case "removed": self = .removed
-        case "added": self = .added
-        default: return nil
-        }
-    }
-}
-
 public typealias KnowledgeDiffSegment = KlDiffSegment
 
 public typealias KnowledgeDiffLine = KlDiffLine
 
-extension KlDiffLine: Identifiable {
-    public init(id: Int, kind: KlDiffLineKind, text: String, segments: [KlDiffSegment] = []) {
-        self.init(id: Int64(id), kind: kind, text: text, segments: segments)
-    }
-}
+extension KlDiffLine: Identifiable {}
 
 public struct KnowledgePendingChange: Sendable, Equatable, Identifiable {
     public var id: String { "\(reviewId):\(changeIndex)" }
@@ -185,22 +122,14 @@ public enum KnowledgePanelsLogic: Sendable {
     // MARK: Backlinks & Mentions
 
     public static func backlinks(for pageId: String, in network: KnowledgeNetwork) -> [KnowledgeBacklinkItem] {
-        klPanelsBacklinks(
-            pageId: pageId,
-            nodes: network.nodes.map { KlNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
-            links: network.links.map { KlNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
-        )
+        klPanelsBacklinks(pageId: pageId, network: network)
     }
 
     public static func outgoingLinks(
         for pageId: String,
         in network: KnowledgeNetwork
     ) -> (resolved: [KnowledgeBacklinkItem], unresolved: [String]) {
-        let res = klPanelsOutgoingLinks(
-            pageId: pageId,
-            nodes: network.nodes.map { KlNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
-            links: network.links.map { KlNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
-        )
+        let res = klPanelsOutgoingLinks(pageId: pageId, network: network)
         return (res.resolved, res.unresolved)
     }
 
@@ -352,12 +281,7 @@ public enum KnowledgePanelsLogic: Sendable {
         for page: KnowledgePage,
         accept: Bool
     ) -> [(reviewId: String, decisions: [KnowledgeReviewDecision])] {
-        klPanelsBulkDecisions(reviews: toRustReviews(page.reviews), accept: accept).map { batch in
-            (
-                batch.reviewId,
-                batch.decisions.map { KnowledgeReviewDecision(index: Int($0.index), accept: $0.accept, reason: $0.reason) }
-            )
-        }
+        klPanelsBulkDecisions(reviews: toRustReviews(page.reviews), accept: accept).map { ($0.reviewId, $0.decisions) }
     }
 
     public static func singleDecision(
@@ -365,7 +289,6 @@ public enum KnowledgePanelsLogic: Sendable {
         accept: Bool,
         reason: String? = nil
     ) -> KnowledgeReviewDecision {
-        let d = klPanelsSingleDecision(changeIndex: Int64(item.changeIndex), accept: accept, reason: reason)
-        return KnowledgeReviewDecision(index: Int(d.index), accept: d.accept, reason: d.reason)
+        klPanelsSingleDecision(changeIndex: Int64(item.changeIndex), accept: accept, reason: reason)
     }
 }

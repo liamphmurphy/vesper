@@ -6,6 +6,11 @@ use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 use serde_json::{Map, Value};
+use vesper_client_api::generated::domain_schemas::{
+    DomainInt, KnowledgeNetwork, KnowledgeReviewDecision,
+};
+
+use crate::core::shell_ffi::audience_wire;
 
 const HIDDEN_PROPERTY_KEYS: [&str; 4] = ["tags", "query", "zettel_id", "title"];
 const HIDDEN_QUERY_COLUMNS: [&str; 5] = ["tags", "aliases", "query", "zettel_id", "title"];
@@ -33,7 +38,7 @@ pub struct KlUnlinkedMention {
     pub snippet: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct KlNetworkNode {
     pub id: String,
     pub title: String,
@@ -41,7 +46,7 @@ pub struct KlNetworkNode {
     pub audience: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct KlNetworkLink {
     pub source: String,
     pub target: Option<String>,
@@ -323,6 +328,21 @@ pub enum KlPropertyType {
     Bool,
     Date,
     List,
+}
+
+#[uniffi::export]
+impl KlPropertyType {
+    /// The type picker's and property pill's label.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Text => "Text",
+            Self::Number => "Number",
+            Self::Bool => "Boolean",
+            Self::Date => "Date",
+            Self::List => "List",
+        }
+        .to_string()
+    }
 }
 
 pub fn infer_property_type(value: &Value) -> KlPropertyType {
@@ -886,17 +906,10 @@ pub struct KlPendingChangeRef {
     pub is_stale: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlReviewDecisionOut {
-    pub index: i64,
-    pub accept: bool,
-    pub reason: Option<String>,
-}
-
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct KlBulkDecisionBatch {
     pub review_id: String,
-    pub decisions: Vec<KlReviewDecisionOut>,
+    pub decisions: Vec<KnowledgeReviewDecision>,
 }
 
 pub fn pending_changes(reviews: &[KlReviewInput]) -> Vec<KlPendingChangeRef> {
@@ -935,7 +948,7 @@ pub fn past_review_ids(reviews: &[KlReviewInput]) -> Vec<String> {
 pub fn bulk_decisions(reviews: &[KlReviewInput], accept: bool) -> Vec<KlBulkDecisionBatch> {
     let mut batches = Vec::new();
     for review in reviews {
-        let decisions: Vec<KlReviewDecisionOut> = review
+        let decisions: Vec<KnowledgeReviewDecision> = review
             .changes
             .iter()
             .enumerate()
@@ -943,8 +956,8 @@ pub fn bulk_decisions(reviews: &[KlReviewInput], accept: bool) -> Vec<KlBulkDeci
                 if change.state.as_deref().unwrap_or("").to_lowercase() != "pending" {
                     return None;
                 }
-                Some(KlReviewDecisionOut {
-                    index: change.index.unwrap_or(offset as i64),
+                Some(KnowledgeReviewDecision {
+                    index: DomainInt(change.index.unwrap_or(offset as i64)),
                     accept,
                     reason: None,
                 })
@@ -964,7 +977,7 @@ pub fn single_decision(
     change_index: i64,
     accept: bool,
     reason: Option<&str>,
-) -> KlReviewDecisionOut {
+) -> KnowledgeReviewDecision {
     let final_reason = if accept {
         None
     } else {
@@ -973,8 +986,8 @@ pub fn single_decision(
             .filter(|s| !s.is_empty())
             .map(String::from)
     };
-    KlReviewDecisionOut {
-        index: change_index,
+    KnowledgeReviewDecision {
+        index: DomainInt(change_index),
         accept,
         reason: final_reason,
     }
@@ -986,21 +999,38 @@ fn parse_props_map(json: &str) -> Map<String, Value> {
     serde_json::from_str::<Map<String, Value>>(json).unwrap_or_default()
 }
 
+fn network_graph(network: &KnowledgeNetwork) -> (Vec<KlNetworkNode>, Vec<KlNetworkLink>) {
+    let nodes = network
+        .nodes
+        .iter()
+        .map(|n| KlNetworkNode {
+            id: n.id.clone(),
+            title: n.title.clone(),
+            path: n.path.clone(),
+            audience: audience_wire(&n.audience).to_string(),
+        })
+        .collect();
+    let links = network
+        .links
+        .iter()
+        .map(|l| KlNetworkLink {
+            source: l.source.clone(),
+            target: l.target.clone(),
+            unresolved: l.unresolved.clone(),
+        })
+        .collect();
+    (nodes, links)
+}
+
 #[uniffi::export]
-pub fn kl_panels_backlinks(
-    page_id: String,
-    nodes: Vec<KlNetworkNode>,
-    links: Vec<KlNetworkLink>,
-) -> Vec<KlBacklinkItem> {
+pub fn kl_panels_backlinks(page_id: String, network: KnowledgeNetwork) -> Vec<KlBacklinkItem> {
+    let (nodes, links) = network_graph(&network);
     backlinks(&page_id, &nodes, &links)
 }
 
 #[uniffi::export]
-pub fn kl_panels_outgoing_links(
-    page_id: String,
-    nodes: Vec<KlNetworkNode>,
-    links: Vec<KlNetworkLink>,
-) -> KlOutgoingLinks {
+pub fn kl_panels_outgoing_links(page_id: String, network: KnowledgeNetwork) -> KlOutgoingLinks {
+    let (nodes, links) = network_graph(&network);
     outgoing_links(&page_id, &nodes, &links)
 }
 
@@ -1157,13 +1187,56 @@ pub fn kl_panels_single_decision(
     change_index: i64,
     accept: bool,
     reason: Option<String>,
-) -> KlReviewDecisionOut {
+) -> KnowledgeReviewDecision {
     single_decision(change_index, accept, reason.as_deref())
 }
 
 #[cfg(test)]
 mod tests {
+    use vesper_client_api::generated::domain_schemas::{
+        KnowledgeAudience, KnowledgeNetworkLink, KnowledgeNetworkNode,
+    };
+
     use super::*;
+
+    #[test]
+    fn property_type_labels_match_the_picker() {
+        assert_eq!(KlPropertyType::Bool.label(), "Boolean");
+        assert_eq!(KlPropertyType::List.label(), "List");
+    }
+
+    #[test]
+    fn backlinks_and_decisions_use_domain_records() {
+        let node = |id: &str, audience| KnowledgeNetworkNode {
+            id: id.into(),
+            title: id.to_uppercase(),
+            path: id.into(),
+            audience,
+        };
+        let network = KnowledgeNetwork {
+            nodes: vec![
+                node("a", KnowledgeAudience::Private),
+                node("b", KnowledgeAudience::Shared),
+            ],
+            links: vec![KnowledgeNetworkLink {
+                source: "b".into(),
+                target: Some("a".into()),
+                unresolved: None,
+            }],
+        };
+        let back = kl_panels_backlinks("a".into(), network.clone());
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].id, "b");
+        assert_eq!(back[0].audience, "shared");
+        assert_eq!(
+            kl_panels_outgoing_links("b".into(), network).resolved[0].id,
+            "a"
+        );
+
+        let rejected = kl_panels_single_decision(3, false, Some("  too long ".into()));
+        assert_eq!(rejected.index, DomainInt(3));
+        assert_eq!(rejected.reason.as_deref(), Some("too long"));
+    }
 
     #[test]
     fn unlinked_mentions_skip_protected_ranges_and_partial_words() {

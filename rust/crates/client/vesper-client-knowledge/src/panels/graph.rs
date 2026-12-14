@@ -3,6 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use vesper_client_api::generated::domain_schemas::{
+    DomainInt, KnowledgeAudience, KnowledgeNetwork,
+};
+
+use crate::core::shell_ffi::audience_wire;
+
 pub const PALETTE_HEX: [&str; 8] = [
     "#9B8CFF", "#3FC1B0", "#F0BF4C", "#4EA7FC", "#F48A98", "#F59E5B", "#6FCF97", "#C89BFF",
 ];
@@ -50,6 +56,18 @@ pub struct KlGraphGroup {
 pub enum KlGraphScope {
     Global,
     Local,
+}
+
+#[uniffi::export]
+impl KlGraphScope {
+    /// The scope picker's label.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Global => "Global",
+            Self::Local => "Local",
+        }
+        .to_string()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -239,7 +257,7 @@ pub struct KlGraphSnapshot {
     pub total_link_count: i64,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct KlGraphNetworkNode {
     pub id: String,
     pub title: String,
@@ -247,23 +265,31 @@ pub struct KlGraphNetworkNode {
     pub audience: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct KlGraphNetworkLink {
     pub source: String,
     pub target: Option<String>,
     pub unresolved: Option<String>,
 }
 
+/// The graph screen's filter bar, edited in place by the view; `hops` is clamped to 1...3 here.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct KlGraphFilterInput {
+    #[uniffi(default = "")]
     pub search: String,
+    #[uniffi(default = true)]
     pub show_orphans: bool,
+    #[uniffi(default = false)]
     pub show_unresolved: bool,
+    #[uniffi(default = false)]
     pub include_agent: bool,
-    pub audience: Option<String>,
+    #[uniffi(default = None)]
+    pub audience: Option<KnowledgeAudience>,
     pub scope: KlGraphScope,
+    #[uniffi(default = None)]
     pub focus_page_id: Option<String>,
-    pub hops: i64,
+    #[uniffi(default = 1)]
+    pub hops: DomainInt,
 }
 
 /// Deterministic force layout.
@@ -539,7 +565,7 @@ pub fn build_snapshot(
     let mut base_nodes: Vec<KlGraphNetworkNode> = nodes
         .iter()
         .filter(|node| {
-            if let Some(aud) = filter.audience.as_deref()
+            if let Some(aud) = filter.audience.as_ref().map(audience_wire)
                 && node.audience != aud
             {
                 return false;
@@ -597,7 +623,7 @@ pub fn build_snapshot(
         && let Some(focus_id) = filter.focus_page_id.as_deref()
         && allowed_ids.contains(focus_id)
     {
-        let hops = filter.hops.clamp(1, 3) as usize;
+        let hops = filter.hops.0.clamp(1, 3) as usize;
         let keep = neighborhood(focus_id, &input_links_all, hops);
         base_nodes.retain(|n| keep.contains(&n.id));
         allowed_ids = base_nodes.iter().map(|n| n.id.clone()).collect();
@@ -940,14 +966,32 @@ pub fn kl_graph_neighborhood(
 
 #[uniffi::export]
 pub fn kl_graph_build_snapshot(
-    nodes: Vec<KlGraphNetworkNode>,
-    links: Vec<KlGraphNetworkLink>,
+    network: KnowledgeNetwork,
     filter: KlGraphFilterInput,
     hovered_node_id: Option<String>,
     selected_node_id: Option<String>,
     viewport: KlGraphViewport,
     iterations: u32,
 ) -> KlGraphSnapshot {
+    let nodes: Vec<KlGraphNetworkNode> = network
+        .nodes
+        .into_iter()
+        .map(|n| KlGraphNetworkNode {
+            audience: audience_wire(&n.audience).to_string(),
+            id: n.id,
+            title: n.title,
+            path: n.path,
+        })
+        .collect();
+    let links: Vec<KlGraphNetworkLink> = network
+        .links
+        .into_iter()
+        .map(|l| KlGraphNetworkLink {
+            source: l.source,
+            target: l.target,
+            unresolved: l.unresolved,
+        })
+        .collect();
     build_snapshot(
         &nodes,
         &links,
@@ -1078,6 +1122,12 @@ pub fn kl_graph_viewport_ppu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_labels_match_the_picker() {
+        assert_eq!(KlGraphScope::Global.label(), "Global");
+        assert_eq!(KlGraphScope::Local.label(), "Local");
+    }
 
     #[test]
     fn layout_graph_matches_web_fixture_deterministically() {

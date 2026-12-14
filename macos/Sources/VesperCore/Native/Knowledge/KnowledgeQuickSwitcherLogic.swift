@@ -5,27 +5,8 @@ import VesperClient
 
 public typealias KnowledgeQuickSwitcherScope = KlQuickSwitcherScope
 
-extension KlQuickSwitcherScope: RawRepresentable, Identifiable {
-    public var rawValue: String {
-        switch self {
-        case .all: "All"
-        case .pages: "Docs"
-        case .headings: "Headings"
-        case .attachments: "Attachments"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "All": self = .all
-        case "Docs": self = .pages
-        case "Headings": self = .headings
-        case "Attachments": self = .attachments
-        default: return nil
-        }
-    }
-
-    public var id: String { rawValue }
+extension KlQuickSwitcherScope: Identifiable {
+    public var id: Self { self }
 }
 
 public enum KnowledgeQuickSwitcherTarget: Sendable, Equatable, Hashable {
@@ -89,48 +70,21 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
             query: rawQuery,
             scope: selectedScope,
             pages: pages.map { p in
-                let kindStr: String = switch p.kind {
-                case .sheet: "sheet"
-                case .deck: "deck"
-                case .design: "design"
-                case .document: "document"
-                }
-                return KlQsPageInput(
+                KlQsPageInput(
                     id: p.id,
                     displayTitle: KnowledgeShellLogic.displayTitle(for: p),
                     path: p.path,
                     folderDisplay: knShellFolderDisplay(path: p.path),
                     tags: KnowledgeShellLogic.tags(of: p.properties),
                     summary: p.summary,
-                    kind: kindStr
+                    kind: p.kind
                 )
             },
-            attachments: attachments.map {
-                KlQsAttachmentInput(
-                    id: $0.id,
-                    filename: $0.filename,
-                    path: $0.path,
-                    contentType: $0.contentType,
-                    usageSummary: $0.usageSummary,
-                    isOrphaned: $0.isOrphaned
-                )
-            },
-            vaultHeadings: vaultHeadings.map {
-                KlQsVaultHeadingInput(
-                    id: $0.id,
-                    pageId: $0.pageId,
-                    pageTitle: $0.pageTitle,
-                    pagePath: $0.pagePath,
-                    pageNameFallback: knShellNameOf(path: $0.pagePath),
-                    level: Int64($0.level),
-                    heading: $0.heading
-                )
-            },
+            attachments: attachments,
+            vaultHeadings: vaultHeadings,
             currentPageId: currentPageId,
             currentPageTitle: currentPageTitle,
-            currentHeadings: currentHeadings.map {
-                KlQsCurrentHeadingInput(index: Int64($0.index), level: Int64($0.level), text: $0.text)
-            },
+            currentHeadings: currentHeadings,
             limit: UInt32(max(0, limit))
         )
         let results = klQuickSwitcherSearch(input: input)

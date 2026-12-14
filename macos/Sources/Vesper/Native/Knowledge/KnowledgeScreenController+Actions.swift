@@ -223,7 +223,7 @@ extension KnowledgeShellController {
 
     func handleDrop(_ payload: String, ontoFolder destinationFolder: String, in context: NativeScreenContext) -> Bool {
         guard let item = knShellDragDecode(raw: payload),
-              let plan = KnowledgeShellLogic.planDrop(item: item, ontoFolder: destinationFolder, expanded: expandedFolders)
+              let plan = knShellPlanDrop(item: item, destinationFolder: destinationFolder, expanded: Array(expandedFolders))
         else { return false }
 
         Task {
@@ -240,7 +240,7 @@ extension KnowledgeShellController {
                         KnowledgeAPI.moveFolder(from: from, to: to, agent: viewMode == .agent),
                         invalidating: KnowledgeAPI.invalidation
                     )
-                    expandedFolders = updatedExpanded
+                    expandedFolders = Set(updatedExpanded)
                 }
             } catch {
                 showErrorToast(id: "knowledge.drop", title: "Couldn\u{2019}t move item", error: error, in: context)
@@ -369,7 +369,7 @@ extension KnowledgeShellController {
     private func cleanupDeletedIds(_ deleted: [String], in context: NativeScreenContext) {
         let gone = Set(deleted)
         pinnedPageIds.removeAll { gone.contains($0) }
-        if let active = activeDestination.activePageId, gone.contains(active) {
+        if let active = activeDestination.activePageId(), gone.contains(active) {
             context.navigate("/knowledge")
         }
     }

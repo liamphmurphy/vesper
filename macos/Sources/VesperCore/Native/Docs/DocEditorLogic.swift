@@ -5,23 +5,6 @@ import VesperClient
 
 public typealias DocReviewDecision = KlDocReviewDecision
 
-extension KlDocReviewDecision: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .accept: "accept"
-        case .reject: "reject"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "accept": self = .accept
-        case "reject": self = .reject
-        default: return nil
-        }
-    }
-}
-
 public enum DocReviewSegment: Sendable, Equatable, Identifiable {
     case same(index: Int, blocks: [String])
     case change(id: Int, before: [String], after: [String])

@@ -44,7 +44,7 @@ struct KnowledgeExplorerView: View {
             tree,
             expanded: effectiveExpanded,
             showAll: controller.showAllFolders,
-            activeAttachmentId: controller.activeDestination.activeAttachmentId
+            activeAttachmentId: controller.activeDestination.activeAttachmentId()
         )
         // While filtering, rows show full titles: the tree holds only matches, so a prefix
         // "shared by the folder" would come and go with each keystroke.
@@ -457,7 +457,7 @@ struct KnowledgeExplorerView: View {
 
     private func baseRow(_ base: KnowledgeBase) -> some View {
         let p = theme.palette
-        let active = controller.activeDestination.activeBaseId == base.id
+        let active = controller.activeDestination.activeBaseId() == base.id
         return Button {
             let newTab = context.currentEventModifiers.contains(.command)
             controller.openBase(id: base.id, in: context, newTab: newTab)
@@ -513,7 +513,7 @@ struct KnowledgeExplorerView: View {
 
     private func pinnedPageRow(_ page: KnowledgePageRow, allRows: [KnowledgePageRow], tree: KnowledgeTreeFolder) -> some View {
         let p = theme.palette
-        let active = controller.activeDestination.activePageId == page.id
+        let active = controller.activeDestination.activePageId() == page.id
         return Button {
             let newTab = context.currentEventModifiers.contains(.command)
             controller.openPage(page, in: context, newTab: newTab)
@@ -742,7 +742,7 @@ struct KnowledgeExplorerView: View {
         tree: KnowledgeTreeFolder
     ) -> some View {
         let p = theme.palette
-        let active = controller.activeDestination.activePageId == page.id
+        let active = controller.activeDestination.activePageId() == page.id
         let isSelected = controller.selection.selected.contains(rowId)
         let isRenaming = controller.inlineRenameRowId == rowId
         let parentFolder = knShellParentOf(path: page.path)
@@ -842,7 +842,7 @@ struct KnowledgeExplorerView: View {
     private func attachmentRow(_ attachment: KnowledgeAttachment, depth: Int) -> some View {
         let p = theme.palette
         let rowId = "a:\(attachment.id)"
-        let active = controller.activeDestination.activeAttachmentId == attachment.id
+        let active = controller.activeDestination.activeAttachmentId() == attachment.id
         let isRenaming = controller.inlineRenameRowId == rowId
         let symbol = KnowledgeAttachmentActions.sfSymbol(for: attachment.contentType, filename: attachment.filename)
 
