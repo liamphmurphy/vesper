@@ -16,7 +16,9 @@
 //! - an `isolated: true` helper subagent runs in its own git worktree with
 //!   `VESPER_SUBAGENT_JOB_ID` set and without the parent's MCP token, so it
 //!   can't start subagents of its own;
-//! - every turn's transcript reaches the blob store, redacted.
+//! - every turn's transcript reaches the blob store, redacted;
+//! - a push requested as a turn's last step is still staged after the turn
+//!   settles and its lease is gone (`may_stage_push`).
 //!
 //! Disk-budget eviction of Node Link workspaces (`workspace_volume IS NULL`)
 //! is pinned by `disk_budget_evicts_node_link_chat_without_workspace_volume`
@@ -437,6 +439,50 @@ async fn golden_spine_loopback_node_link_turns() {
             .unwrap_or_else(|err| panic!("transcript {key}: {err}"));
         assert!(obj.content_length > 0, "transcript {key} is empty");
     }
+
+    // A push requested as turn 2's last step reaches the dispatcher only
+    // after turn 2 settled: the run's node still stages it rather than
+    // leaving it in `staging` for good. The checkout has no origin, so the
+    // node's push refuses, which proves the job ran there.
+    let push_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests \
+             (workspace_id, user_id, chat_id, run_id, turn_id, agent_id, repo_url, branch, title) \
+         SELECT r.workspace_id, $2, $3, r.id, $4, r.agent_id, \
+                'https://github.com/example/spine.git', 'HEAD', 'Spine push' \
+         FROM runs r WHERE r.id = $1 \
+         RETURNING id",
+    )
+    .bind(run_id)
+    .bind(spine.user_id)
+    .bind(chat)
+    .bind(t2.id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("insert push request");
+    let (state, staging_ref, error): (String, Option<String>, Option<String>) =
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            loop {
+                let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+                    "SELECT state, staging_ref, error FROM push_requests WHERE id = $1",
+                )
+                .bind(push_id)
+                .fetch_one(&spine.pool)
+                .await
+                .expect("query push request");
+                if row.0 != "staging" {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("a push requested at the end of a turn is staged after it settles");
+    assert!(staging_ref.is_some(), "push was never claimed for staging");
+    assert_eq!(state, "failed", "push staging: {error:?}");
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("origin")),
+        "the node's push should refuse a checkout without origin: {error:?}"
+    );
 
     // Turn 3 holds the run open while an isolated helper subagent runs.
     spine.post(chat, "held").await;

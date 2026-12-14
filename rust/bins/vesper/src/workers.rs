@@ -1855,14 +1855,20 @@ async fn dispatch_mid_turn_jobs(
         repo_url: String,
         branch: String,
         node_id: String,
+        parent_settled: bool,
+        run_busy: bool,
     }
 
     let staging_candidates: Vec<StagingCandidateRow> = sqlx::query_as(
         "SELECT pr.id AS pr_id, pr.workspace_id, pr.chat_id, r.id AS run_id, pr.turn_id, \
-                pr.repo_url, pr.branch, coalesce(r.assigned_node_id, r.runner_id) AS node_id \
+                pr.repo_url, pr.branch, coalesce(r.assigned_node_id, r.runner_id) AS node_id, \
+                coalesce(pt.status = 'done', true) AS parent_settled, \
+                EXISTS (SELECT 1 FROM run_turns rt \
+                        WHERE rt.run_id = r.id AND rt.status = 'running') AS run_busy \
          FROM push_requests pr \
          JOIN chat_sessions cs ON cs.id = pr.chat_id \
          JOIN runs r ON r.id = coalesce(pr.run_id, cs.current_run_id) \
+         LEFT JOIN run_turns pt ON pt.id = pr.turn_id \
          WHERE pr.state = 'staging' \
            AND pr.staging_ref IS NULL \
            AND coalesce(r.assigned_node_id, r.runner_id) = ANY($1::text[]) \
@@ -1883,21 +1889,21 @@ async fn dispatch_mid_turn_jobs(
         repo_url,
         branch,
         node_id,
+        parent_settled,
+        run_busy,
     } in staging_candidates
     {
         if cancel.is_cancelled() || !leases.is_node_connected(&node_id) {
             continue;
         }
-        // Only the node holding the parent turn (or, when the request names no
-        // turn, a turn of the run) may stage the push.
-        let holds_parent = match turn_id {
-            Some(t) => leases
+        let holds_parent_turn = turn_id.is_some_and(|t| {
+            leases
                 .node_leased_turn_ids(&node_id)
                 .iter()
-                .any(|l| l == &t.to_string()),
-            None => leases.node_holds_run(&node_id, &run_id.to_string()),
-        };
-        if !holds_parent {
+                .any(|l| l == &t.to_string())
+        });
+        let holds_run = leases.node_holds_run(&node_id, &run_id.to_string());
+        if !may_stage_push(holds_parent_turn, holds_run, parent_settled, run_busy) {
             continue;
         }
         let staging_ref = vesper_dev::pushreq::staging_branch(pr_id);
@@ -1969,6 +1975,29 @@ async fn dispatch_mid_turn_jobs(
             );
         }
     }
+}
+
+/// Whether the run's node may stage a `push_requests` row now.
+///
+/// While the turn that asked is live, only the node holding its lease may
+/// stage it. Once that turn has settled (or the request names no turn), the
+/// run's node stages it: from the live environment if another turn of the
+/// run is running there, else from a job-scoped one. Requiring the lease
+/// after the turn ended left any push requested as a turn's last step stuck
+/// in `staging` for good.
+fn may_stage_push(
+    holds_parent_turn: bool,
+    holds_run: bool,
+    parent_settled: bool,
+    run_busy: bool,
+) -> bool {
+    if holds_parent_turn {
+        return true;
+    }
+    if !parent_settled {
+        return false;
+    }
+    !run_busy || holds_run
 }
 
 /// The workspace's `max_concurrent_subagents`, clamped like the legacy
@@ -3796,6 +3825,31 @@ mod tests {
             .execute(pool)
             .await
             .expect("add node lease column");
+        }
+    }
+
+    #[test]
+    fn push_staging_waits_only_while_its_turn_is_live_elsewhere() {
+        // (holds_parent_turn, holds_run, parent_settled, run_busy) -> stage?
+        let cases = [
+            // The node holds the asking turn: stage from its live env.
+            ((true, true, false, true), true),
+            // The asking turn is still live but not leased here: wait.
+            ((false, false, false, true), false),
+            ((false, true, false, true), false),
+            // The turn ended and the run is idle: the run's node stages it.
+            ((false, false, true, false), true),
+            // The turn ended and a later turn of the run is running: only
+            // the node holding that turn may stage it.
+            ((false, true, true, true), true),
+            ((false, false, true, true), false),
+        ];
+        for ((parent, run, settled, busy), want) in cases {
+            assert_eq!(
+                may_stage_push(parent, run, settled, busy),
+                want,
+                "holds_parent_turn={parent} holds_run={run} parent_settled={settled} run_busy={busy}"
+            );
         }
     }
 
