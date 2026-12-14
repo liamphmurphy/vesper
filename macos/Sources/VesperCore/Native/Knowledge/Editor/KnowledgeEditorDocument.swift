@@ -545,7 +545,7 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// Finds all occurrences of `query` across both prose segments and embedded table cells
     /// in strict document order.
     public func findMatches(query: String, caseSensitive: Bool = false) -> [DocumentFindMatch] {
-        guard FindLogic.shouldSearch(query: query) else { return [] }
+        guard shNavFindShouldSearch(query: query) else { return [] }
         return keDocumentFindMatches(
             segments: segments.map(Self.toKeSegmentInput),
             query: query,

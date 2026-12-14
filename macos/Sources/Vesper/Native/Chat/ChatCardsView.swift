@@ -406,8 +406,8 @@ struct ChatContextChipsView: View {
                     ForEach(Array(refs.enumerated()), id: \.offset) { _, ref in
                         let kindKey = ref.kind.rawValue
                         let label = ref.key ?? ref.id ?? kindKey
-                        let icon = RelatedContextLogic.kindIcon(kindKey)
-                        let kindName = RelatedContextLogic.kindDisplayName(kindKey)
+                        let icon = peSrchKindIcon(kind: kindKey)
+                        let kindName = peSrchKindDisplayName(kind: kindKey)
                         let href = contextHref(for: ref)
                         if let href {
                             Button {

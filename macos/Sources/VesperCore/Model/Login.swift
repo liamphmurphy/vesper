@@ -17,9 +17,4 @@ public enum Login {
             launchedAtLogin: launchedAtLogin
         )
     }
-
-    /// A sentence for Settings explaining the login item's state, or nil when nothing needs saying.
-    public static func statusMessage(wanted: Bool, status: LoginItemStatus) -> String? {
-        shBrLoginStatusMessage(wanted: wanted, status: status)
-    }
 }

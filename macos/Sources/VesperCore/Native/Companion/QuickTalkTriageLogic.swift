@@ -7,11 +7,6 @@ import VesperClient
 public enum QuickTalkTriageLogic {
     public typealias Command = CcCompQuickTalkCommand
 
-    /// Parses a spoken utterance into a deterministic triage or capture command.
-    public static func parse(_ raw: String) -> Command? {
-        ccCompQuickTalkParse(raw: raw)
-    }
-
     /// Formats pending *Needs You* items into a concise spoken readout.
     public static func spokenSummary(for items: [API.InboxItem]) -> String {
         ccCompQuickTalkSpokenSummary(

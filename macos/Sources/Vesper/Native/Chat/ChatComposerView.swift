@@ -197,7 +197,7 @@ struct ChatComposerView: View {
                     measuredHeight: $editorHeight,
                     placeholder: placeholderOverride
                         ?? (isRunning
-                            ? ChatHarnessCapabilityLogic.placeholder(sendModeWhileRunning, personaName: personaName, supportsSteer: harnessSupportsSteer)
+                            ? ccChatCapabilityPlaceholder(mode: sendModeWhileRunning, personaName: personaName, supportsSteer: harnessSupportsSteer)
                             : (session?.scheduledTask != nil
                                 ? "Follow up on today\u{2019}s brief, or type /schedule to adjust cadence\u{2026}"
                                 : ChatSendMode.send.placeholder(personaName: personaName))),
@@ -535,7 +535,7 @@ struct ChatComposerView: View {
                     .modifier(ChatComposerGhostPill(active: false))
             }
             .buttonStyle(.plain)
-            .help(ChatHarnessCapabilityLogic.attachmentHelpText(supportsVision: harnessSupportsVision))
+            .help(ccChatCapabilityAttachmentHelp(supportsVision: harnessSupportsVision))
             .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
 
             Button {
@@ -644,13 +644,13 @@ struct ChatComposerView: View {
                 )
                 Button(action: submit) {
                     Label(
-                        isSending ? "Sending…" : ChatHarnessCapabilityLogic.actionLabel(resolvedMode, supportsSteer: harnessSupportsSteer),
+                        isSending ? "Sending…" : ccChatCapabilityActionLabel(mode: resolvedMode, supportsSteer: harnessSupportsSteer),
                         systemImage: resolvedMode.sendButtonSystemImage
                     )
                 }
                 .buttonStyle(ChatSendButtonStyle(mode: resolvedMode))
                 .disabled(!canSubmit)
-                .help(ChatHarnessCapabilityLogic.modeHint(resolvedMode, supportsSteer: harnessSupportsSteer))
+                .help(ccChatCapabilityModeHint(mode: resolvedMode, supportsSteer: harnessSupportsSteer))
                 .keyboardShortcut(.return, modifiers: [.command])
                 .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
             }
@@ -699,7 +699,7 @@ struct ChatComposerView: View {
                     let wasListening = micWasListeningBeforePress
                     micPressStart = nil
                     micWasListeningBeforePress = false
-                    let action = ChatComposerDictationLogic.releaseAction(
+                    let action = ccChatDictationReleaseAction(
                         elapsedSeconds: elapsed,
                         wasListeningBeforePress: wasListening
                     )
@@ -732,8 +732,8 @@ struct ChatComposerView: View {
             ForEach(ChatSendMode.runningModes) { mode in
                 let isSelected = sendModeWhileRunning == mode
                 let colors = sendModeColors(for: mode)
-                let modeLabel = ChatHarnessCapabilityLogic.modeLabel(mode, supportsSteer: canSteerInFlight)
-                let modeHint = ChatHarnessCapabilityLogic.modeHint(mode, supportsSteer: canSteerInFlight)
+                let modeLabel = ccChatCapabilityModeLabel(mode: mode, supportsSteer: canSteerInFlight)
+                let modeHint = ccChatCapabilityModeHint(mode: mode, supportsSteer: canSteerInFlight)
                 let isDegradedSteer = mode == .steer && !canSteerInFlight
                 Button {
                     sendModeWhileRunning = mode

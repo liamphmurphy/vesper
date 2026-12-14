@@ -33,7 +33,7 @@ struct HarnessCharacterView: View {
             windowVisible: windowVisible
         )
         let animate = AnimationPolicy.shouldAnimate(working: working, context: context)
-        let frameRate = AnimationPolicy.displayLinkFrameRate(working: working, lowPowerMode: power.isLowPowerMode)
+        let frameRate = shNavAnimationDisplayLinkFps(working: working, lowPowerMode: power.isLowPowerMode)
         let redrawToken: Int = {
             var hasher = Hasher()
             hasher.combine(kind)

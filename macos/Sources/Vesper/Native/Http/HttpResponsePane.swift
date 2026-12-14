@@ -29,8 +29,8 @@ struct HttpResponsePane: View {
     @State private var copiedBody = false
 
     var body: some View {
-        let contentType = activeExecution.flatMap { HttpClientLogic.contentType(from: $0.responseHeaders) }
-        let preview = activeExecution.map { HttpClientLogic.formatBodyPreview($0.responseBody, contentType: contentType) }
+        let contentType = activeExecution.flatMap { enTlHttpContentType(headers: $0.responseHeaders) }
+        let preview = activeExecution.map { enTlHttpFormatBodyPreview(raw: $0.responseBody, contentType: contentType) }
         let displayText = activeExecution.map { prettyMode ? (preview?.formatted ?? $0.responseBody) : $0.responseBody } ?? ""
         let highlightTaskId = "\(activeExecution?.id ?? "none")|\(prettyMode)|\(theme.mode.rawValue)|\(theme.colors["viz-1"] ?? "")|\(displayText.utf8.count)"
 
@@ -434,7 +434,7 @@ struct HttpResponsePane: View {
             }
 
             if !exec.requestBody.isEmpty {
-                let prettySentBody = HttpClientLogic.formatJSON(exec.requestBody) ?? exec.requestBody
+                let prettySentBody = enTlHttpFormatJson(raw: exec.requestBody) ?? exec.requestBody
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("SENT BODY")

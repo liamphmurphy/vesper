@@ -51,7 +51,7 @@ struct SettingsAppearancePane: View {
         let colors = PaletteTokens.resolvedRawTokens(for: current, mode: editMode)
         let isCustom = current.palette == "custom"
         let overrides = editMode == .dark ? current.custom.dark : current.custom.light
-        let warnings = PaletteTokens.contrastWarnings(for: colors)
+        let warnings = shSetPaletteContrastWarnings(tokens: colors)
 
         SettingsScrollContainer {
             SettingsPaneHeader(
@@ -129,7 +129,7 @@ struct SettingsAppearancePane: View {
                         Slider(
                             value: Binding(
                                 get: { current.contentTextScale },
-                                set: { scale in updatePref { $0.contentTextScale = AppearancePreference.clampContentTextScale(scale) } }
+                                set: { scale in updatePref { $0.contentTextScale = shSetClampContentTextScale(value: scale) } }
                             ),
                             in: AppearancePreference.contentTextScaleRange,
                             step: 0.05
@@ -327,7 +327,7 @@ struct SettingsAppearancePane: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(PaletteTokens.tokenTitle(activeKey))
+                            Text(shSetPaletteTokenTitle(key: activeKey))
                                 .font(.headline)
                             Text(activeKey)
                                 .font(.caption.monospaced())
@@ -355,7 +355,7 @@ struct SettingsAppearancePane: View {
                                     .font(.callout.monospaced())
                                     .onChange(of: hexInput) { _, val in
                                         let normalized = val.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                                        if PaletteTokens.isOpaqueHex(normalized) {
+                                        if shSetPaletteIsOpaqueHex(value: normalized) {
                                             hexError = nil
                                             setOverride(key: activeKey, hex: normalized)
                                         } else {
@@ -470,7 +470,7 @@ struct SettingsAppearancePane: View {
                     .fill(Color(cssHex: hex) ?? .clear)
                     .frame(width: 14, height: 14)
                     .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
-                Text(PaletteTokens.tokenTitle(key))
+                Text(shSetPaletteTokenTitle(key: key))
                     .font(.caption)
                     .lineLimit(1)
                 if customized {

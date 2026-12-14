@@ -26,7 +26,7 @@ pub fn sh_nav_animation_clamp_fps(
 }
 
 /// Target display-link frame-rate profile for continuous vector canvases.
-#[uniffi::export]
+#[uniffi::export(default(low_power_mode = false))]
 pub fn sh_nav_animation_display_link_fps(
     working: bool,
     low_power_mode: bool,
@@ -53,7 +53,7 @@ pub fn sh_nav_animation_display_link_fps(
 }
 
 /// Target display-link frame-rate profile for authored frame-based loops (WebP/GIF).
-#[uniffi::export]
+#[uniffi::export(default(low_power_mode = false))]
 pub fn sh_nav_animation_target_fps(target_fps: f64, low_power_mode: bool) -> ShNavFrameRateProfile {
     let cap: f32 = if low_power_mode { 30.0 } else { 60.0 };
     let preferred = (target_fps.round() as f32).clamp(15.0, cap);

@@ -51,9 +51,9 @@ private struct ChatLiveEntityCardView: View {
 
     @ViewBuilder
     private func resolvedCard(_ target: API.LinkTarget, page: API.Artifact?) -> some View {
-        let destination = CompanionChatCardsLogic.destination(kind: target.kind.rawValue, id: target.id, href: target.href)
+        let destination = ccCompChatCardsEntityDestination(kind: target.kind.rawValue, id: target.id, href: target.href)
         let title = page?.title ?? target.title
-        let folder = ChatEntityRefExtractor.folderPath(from: page?.path ?? target.path)
+        let folder = ccChatEntityRefFolderPath(pagePath: page?.path ?? target.path)
         let row = HStack(spacing: 8) {
             Image(systemName: icon(target.kind))
                 .font(.caption)

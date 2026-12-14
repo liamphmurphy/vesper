@@ -29,9 +29,7 @@ extension KlGraphGroup: Identifiable {
 
 public typealias KnowledgeGraphScope = KlGraphScope
 
-extension KlGraphScope: RawRepresentable, CaseIterable, Identifiable {
-    public static let allCases: [KlGraphScope] = [.global, .local]
-
+extension KlGraphScope: RawRepresentable, Identifiable {
     public var rawValue: String {
         switch self {
         case .global: "Global"
@@ -177,15 +175,6 @@ extension KlGraphViewport {
         )
         return (pt.x, pt.y)
     }
-
-    public static func pixelsPerWorldUnit(
-        bounds: KnowledgeGraphBounds,
-        canvasWidth: Double,
-        canvasHeight: Double,
-        scale: Double
-    ) -> Double {
-        klGraphViewportPpu(bounds: bounds, canvasWidth: canvasWidth, canvasHeight: canvasHeight, scale: scale)
-    }
 }
 
 public typealias KnowledgeGraphRenderNode = KlGraphRenderNode
@@ -235,14 +224,6 @@ public enum KnowledgeGraphLogic: Sendable {
         iterations: Int = 220
     ) -> [KnowledgeGraphPlacedNode] {
         klGraphLayout(nodes: nodes, links: links, iterations: UInt32(max(0, iterations)))
-    }
-
-    public static func bounds(of placed: [KnowledgeGraphPlacedNode], margin: Double = 60) -> KnowledgeGraphBounds {
-        klGraphBounds(placed: placed, margin: margin)
-    }
-
-    public static func groupName(for path: String) -> String {
-        klGraphGroupName(path: path)
     }
 
     /// Breadth-first neighborhood of `nodeId` within `hops` undirected steps.

@@ -282,36 +282,4 @@ public enum EvalsLogic: Sendable {
     public static var availableHarnesses: [String] { catalog.availableHarnesses }
     public static var availableEfforts: [String] { catalog.availableEfforts }
     public static var assertionKinds: [String] { catalog.assertionKinds }
-
-    public static func formatPercent(_ ratio: Double) -> String {
-        peEvalFormatPercent(ratio: ratio)
-    }
-
-    public static func formatDeltaPercent(_ delta: Double) -> String {
-        peEvalFormatDeltaPercent(delta: delta)
-    }
-
-    public static func formatLatency(ms: Int64) -> String {
-        peEvalFormatLatency(ms: ms)
-    }
-
-    public static func formatDeltaLatency(ms: Int64) -> String {
-        peEvalFormatDeltaLatency(ms: ms)
-    }
-
-    public static func formatCostUSD(_ cost: Double) -> String {
-        peEvalFormatCostUsd(cost: cost)
-    }
-
-    public static func formatDeltaCostUSD(_ delta: Double) -> String {
-        peEvalFormatDeltaCostUsd(delta: delta)
-    }
-
-    public static func comparisonTone(for status: String) -> String {
-        peEvalComparisonTone(status: status)
-    }
-
-    public static func assertionKindLabel(_ kind: String) -> String {
-        peEvalAssertionKindLabel(kind: kind)
-    }
 }

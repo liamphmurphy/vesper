@@ -59,11 +59,6 @@ public struct LibrarySelection: Equatable, Sendable {
         klSelectionOrdered(state: rustState, ids: ids)
     }
 
-    /// Resolves how a click acts given whether Select mode is on and which modifier keys are held.
-    public static func tapModifier(selecting: Bool, command: Bool, shift: Bool) -> Modifier {
-        klSelectionTapModifier(selecting: selecting, command: command, shift: shift)
-    }
-
     /// Whether every currently visible item is selected.
     public func isAllSelected(in ids: [String]) -> Bool {
         klSelectionIsAllSelected(state: rustState, ids: ids)

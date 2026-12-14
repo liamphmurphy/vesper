@@ -34,17 +34,12 @@ public actor CodeHighlighter {
         _ = scriptURL
     }
 
-    /// Returns false for empty, oversized, or minified inputs exceeding the safety caps.
-    public static func canHighlight(_ code: String) -> Bool {
-        hlCanHighlight(code: code)
-    }
-
     /// Tokens for each line of `code` (lines split on "\n", highlighted as one snippet so
     /// multi-line strings and comments work), or nil for an unsupported language or oversized
     /// input. Results are cached per (code, language); both themes' colours come back at once, so
     /// the mode needs no key.
     public func highlight(_ code: String, language: String) -> [[CodeToken]]? {
-        guard Self.canHighlight(code) else { return nil }
+        guard hlCanHighlight(code: code) else { return nil }
         let key = Key(code: code, language: language)
         if let hit = cache[key] { return hit }
         guard let lines = hlHighlightCode(code: code, language: language) else { return nil }
@@ -53,7 +48,7 @@ public actor CodeHighlighter {
         return tokens
     }
 
-    /// The 26 canonical language IDs supported by the highlighter (as `MarkdownSource.language(fromFence:)` returns).
+    /// The 26 canonical language IDs supported by the highlighter (as `keMarkdownSourceLanguageFromFence(info: )` returns).
     public func languages() -> [String] {
         hlSupportedLanguages()
     }

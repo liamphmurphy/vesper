@@ -13,7 +13,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
     private func ids(_ entries: [ChatWorkLogEntry]) -> [String] { entries.map(\.id) }
 
     func testInterleavesThoughtsNotesAndStepsByTime() {
-        let entries = ChatWorkLogLogic.entries(
+        let entries = taWorkLogEntries(
             thoughts: [thought(1, at: 100), thought(2, at: 112)],
             notes: [
                 ChatWorkLogNote(id: "n1", text: "Looking at the views", tag: nil, at: 105),
@@ -26,7 +26,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
     }
 
     func testPlannedStepsSortAfterEverythingAndKeepOrder() {
-        let entries = ChatWorkLogLogic.entries(
+        let entries = taWorkLogEntries(
             thoughts: [thought(1, at: 50)],
             notes: [],
             steps: [step("done", at: 40), step("p1", at: nil, state: .planned), step("p2", at: nil, state: .planned)]
@@ -35,7 +35,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
     }
 
     func testNoteWithoutATimeGoesAfterStartedWork() {
-        let entries = ChatWorkLogLogic.entries(
+        let entries = taWorkLogEntries(
             thoughts: [],
             notes: [ChatWorkLogNote(id: "n", text: "hi", tag: nil, at: nil)],
             steps: [step("a", at: 10)]
@@ -44,7 +44,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
     }
 
     func testStepIntentThatRepeatsANoteIsHidden() {
-        let entries = ChatWorkLogLogic.entries(
+        let entries = taWorkLogEntries(
             thoughts: [],
             notes: [ChatWorkLogNote(id: "n", text: "Trying the other route", tag: .approach, at: 9)],
             steps: [
@@ -61,16 +61,16 @@ final class ChatWorkLogLogicTests: XCTestCase {
     }
 
     func testSummaryCountsAndPluralises() {
-        let entries = ChatWorkLogLogic.entries(
+        let entries = taWorkLogEntries(
             thoughts: [thought(1, at: 1)],
             notes: [ChatWorkLogNote(id: "n1", text: "a", tag: nil, at: 2), ChatWorkLogNote(id: "n2", text: "b", tag: nil, at: 3)],
             steps: [step("a", at: 4)]
         )
-        let counts = ChatWorkLogLogic.counts(entries)
+        let counts = taWorkLogCounts(entries: entries)
         XCTAssertEqual(counts, ChatWorkLogCounts(thoughts: 1, notes: 2, steps: 1))
-        XCTAssertEqual(ChatWorkLogLogic.summary(counts), "1 thought · 2 notes · 1 step")
-        XCTAssertEqual(ChatWorkLogLogic.summary(ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 3)), "3 steps")
-        XCTAssertEqual(ChatWorkLogLogic.summary(ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 0)), "")
+        XCTAssertEqual(taWorkLogSummary(counts: counts), "1 thought · 2 notes · 1 step")
+        XCTAssertEqual(taWorkLogSummary(counts: ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 3)), "3 steps")
+        XCTAssertEqual(taWorkLogSummary(counts: ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 0)), "")
         XCTAssertTrue(ChatWorkLogCounts(thoughts: 0, notes: 0, steps: 0).isEmpty)
     }
 
@@ -88,7 +88,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
     }
 
     func testChaptersGroupStepsUnderTheirNote() {
-        let entries = ChatWorkLogLogic.entries(
+        let entries = taWorkLogEntries(
             thoughts: [],
             notes: [
                 ChatWorkLogNote(id: "n1", text: "Checking the branch", tag: nil, at: 10),
@@ -96,7 +96,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
             ],
             steps: [step("a", at: 5), step("b", at: 10), step("c", at: 12), step("d", at: 20, state: .active)]
         )
-        let grouped = ChatWorkLogLogic.chapters(entries)
+        let grouped = taWorkLogChapters(entries: entries)
         XCTAssertEqual(grouped.chapters.map(\.id), ["chapter-start", "chapter-n1", "chapter-n2"])
         XCTAssertNil(grouped.chapters[0].note)
         XCTAssertEqual(grouped.chapters.map { ids($0.entries) }, [["step-a"], ["step-b", "step-c"], ["step-d"]])
@@ -105,7 +105,7 @@ final class ChatWorkLogLogicTests: XCTestCase {
         XCTAssertEqual(grouped.chapters[2].state, .active)
         XCTAssertNil(grouped.chapters[2].durationMs)
 
-        let flat = ChatWorkLogLogic.chapters(ChatWorkLogLogic.entries(thoughts: [], notes: [], steps: [step("a", at: 1)]))
+        let flat = taWorkLogChapters(entries: taWorkLogEntries(thoughts: [], notes: [], steps: [step("a", at: 1)]))
         XCTAssertTrue(flat.chapters.isEmpty)
     }
 

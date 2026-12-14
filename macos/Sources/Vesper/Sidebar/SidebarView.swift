@@ -152,7 +152,7 @@ private struct AreaBar: View {
     }
 
     private func activate(href: String) {
-        switch SidebarTree.areaClick(
+        switch shNavSidebarAreaClick(
             href: href,
             isAppsButton: false,
             hasApps: false,

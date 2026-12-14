@@ -380,7 +380,7 @@ struct ChatListView: View {
     }
 
     private func rename(_ chat: API.ChatSession, to draft: String) async {
-        guard let title = CompanionChatActionsLogic.renamedTitle(draft: draft, current: chat.title) else { return }
+        guard let title = ccChatCompanionRenamedTitle(draft: draft, current: chat.title) else { return }
         await updateChat(chat, patch: API.ChatPatch(revision: chat.revision, title: title)) { list in
             if let idx = list.chats.firstIndex(where: { $0.id == chat.id }) {
                 list.chats[idx].title = title
@@ -450,7 +450,7 @@ private struct SearchHitRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text(CompanionChatFilterLogic.cleanSearchSnippet(hit.snippet))
+            Text(ccChatCompanionCleanSearchSnippet(raw: hit.snippet))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

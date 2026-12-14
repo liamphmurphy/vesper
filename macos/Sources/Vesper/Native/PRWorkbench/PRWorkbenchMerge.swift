@@ -63,11 +63,11 @@ extension PRWorkbenchScreen {
                 presenting: pendingMerge
             ) { confirm in
                 Button("Cancel", role: .cancel) { pendingMerge = nil }
-                Button(PRMergeLogic.methodLabel(confirm.method)) {
+                Button(enPrMergeMethodLabel(method: confirm.method)) {
                     Task { await executeMerge(target: target, confirm) }
                 }
             } message: { confirm in
-                Text("\(PRMergeLogic.methodLabel(confirm.method)) #\(confirm.number): \(confirm.headRef) at \(String(confirm.headSha.prefix(7))) into \(confirm.baseRef) on GitHub. This can't be undone from Vesper.")
+                Text("\(enPrMergeMethodLabel(method: confirm.method)) #\(confirm.number): \(confirm.headRef) at \(String(confirm.headSha.prefix(7))) into \(confirm.baseRef) on GitHub. This can't be undone from Vesper.")
             }
         }
     }
@@ -87,7 +87,7 @@ extension PRWorkbenchScreen {
             context.showToast(ToastItemModel(
                 id: "pr.merged",
                 title: "Merged #\(confirm.number) into \(confirm.baseRef)",
-                description: res.sha.isEmpty ? PRMergeLogic.methodLabel(confirm.method) : "\(PRMergeLogic.methodLabel(confirm.method)) \u{00B7} \(String(res.sha.prefix(7)))",
+                description: res.sha.isEmpty ? enPrMergeMethodLabel(method: confirm.method) : "\(enPrMergeMethodLabel(method: confirm.method)) \u{00B7} \(String(res.sha.prefix(7)))",
                 tone: .success
             ))
             // The queue caches GitHub's list for a while; ask for a fresh one so the merged PR leaves it.
@@ -167,7 +167,7 @@ struct PRMergePanel: View {
 
             Picker("Method", selection: $method) {
                 ForEach(PRMergeLogic.methods(pr), id: \.self) { m in
-                    Text(PRMergeLogic.methodLabel(m)).tag(m)
+                    Text(enPrMergeMethodLabel(method: m)).tag(m)
                 }
             }
             .pickerStyle(.menu)
@@ -176,7 +176,7 @@ struct PRMergePanel: View {
             Button {
                 onMerge(method)
             } label: {
-                Label(PRMergeLogic.methodLabel(method), systemImage: "arrow.triangle.merge")
+                Label(enPrMergeMethodLabel(method: method), systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.vesper(.primary))
@@ -197,7 +197,7 @@ struct PRCheckRunIcon: View {
             if check.status.lowercased() != "completed" {
                 return ("clock.fill", theme.swiftUIColor("state-human", fallback: .orange))
             }
-            if PRWorkbenchLogic.isCheckFailure(conclusion) {
+            if enPrWbIsCheckFailure(conclusion: conclusion) {
                 return ("xmark.circle.fill", theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
             if conclusion == "success" {

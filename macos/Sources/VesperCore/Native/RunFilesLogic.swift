@@ -129,13 +129,6 @@ public enum RunFilesLogic {
         }
     }
 
-    // MARK: - Language Detection
-
-    /// Shiki language id for a file path, or nil when plain text.
-    public static func language(forPath path: String) -> String? {
-        enTlRfLanguageForPath(path: path)
-    }
-
     // MARK: - Unified Diff Hunk Parsing
 
     /// Starting old/new line numbers from a `@@ -a,b +c,d @@` header, or nil if not a hunk header.

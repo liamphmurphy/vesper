@@ -126,7 +126,7 @@ pub fn sh_br_inbox_partition_items(
     }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(has_run = true))]
 pub fn sh_br_inbox_action(kind: String, has_run: bool) -> ShBrInboxTrayAction {
     if kind == "approval" {
         return ShBrInboxTrayAction::Approve;

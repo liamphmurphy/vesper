@@ -4,9 +4,7 @@ import VesperClient
 /// Interactive deliberation phase shown in the War Room 3-step stepper.
 public typealias WarRoomPhase = PeWrPhase
 
-extension PeWrPhase: CaseIterable {
-    public static var allCases: [PeWrPhase] { [.blind, .redTeam, .synthesis] }
-
+extension PeWrPhase {
     public var rawValue: String {
         switch self {
         case .blind: "blind"
@@ -33,9 +31,7 @@ extension PeWrPhase: CaseIterable {
 /// Filter modes for the Calibrated Decision Ledger.
 public typealias WarRoomDecisionFilter = PeWrDecisionFilter
 
-extension PeWrDecisionFilter: CaseIterable {
-    public static var allCases: [PeWrDecisionFilter] { [.all, .due, .open, .reviewed] }
-
+extension PeWrDecisionFilter {
     public var rawValue: String {
         switch self {
         case .all: "all"
@@ -63,9 +59,7 @@ extension PeWrDecisionFilter: CaseIterable {
 /// Graded outcome options for a committed decision.
 public typealias WarRoomOutcome = PeWrOutcome
 
-extension PeWrOutcome: CaseIterable {
-    public static var allCases: [PeWrOutcome] { [.succeeded, .mixed, .failed] }
-
+extension PeWrOutcome {
     public var rawValue: String {
         switch self {
         case .succeeded: "succeeded"
@@ -209,11 +203,6 @@ public enum WarRoomLogic: Sendable {
 
     // MARK: - Model Selection Specs
 
-    /// Formats a `(harness, model)` pair as `"harness:model"`.
-    public static func formatModelSpec(harness: String, model: String) -> String {
-        peWrFormatModelSpec(harness: harness, model: model)
-    }
-
     /// Splits a `"harness:model"` spec into its harness and model IDs.
     public static func parseModelSpec(_ spec: String) -> (harness: String, model: String)? {
         guard let parsed = peWrParseModelSpec(spec: spec) else { return nil }
@@ -265,14 +254,6 @@ public enum WarRoomLogic: Sendable {
     }
 
     // MARK: - Calibration & Brier Formatting
-
-    public static func brierScoreText(_ score: Double?) -> String {
-        peWrBrierScoreText(score: score)
-    }
-
-    public static func percentText(_ value: Double) -> String {
-        peWrPercentText(value: value)
-    }
 
     /// Computes a human-readable calibration grade if the server did not return one.
     public static func calibrationGrade(for stats: WarRoomCalibrationStats) -> String {

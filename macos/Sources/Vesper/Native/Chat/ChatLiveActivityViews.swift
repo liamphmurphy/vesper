@@ -630,7 +630,7 @@ struct ChatFinishedTurnCardView: View {
         let cutoff = fold.earlier > 0 ? fold.shown.first?.startedAt : nil
         let thoughts = (showsThinking ? turn.thinkingBlocks : []).filter { cutoff == nil || $0.at >= cutoff! }
         let shownNotes = notes.filter { cutoff == nil || ($0.at ?? .infinity) >= cutoff! - ChatWorkLogLogic.noteLead }
-        let entries = ChatWorkLogLogic.entries(thoughts: thoughts, notes: shownNotes, steps: fold.shown)
+        let entries = taWorkLogEntries(thoughts: thoughts, notes: shownNotes, steps: fold.shown)
 
         if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
@@ -1030,13 +1030,13 @@ struct ChatLiveActivityCardView: View {
         // The pinned bar folds persisted events only; dedupe only once it can show the plan.
         let deduplicatePlanSteps = activity.planned && pinsPlanBar && {
             let pinned = ChatTurnActivity.fold(events: persistedEvents, since: since, now: now)
-            return ChatTurnActivity.planProgress(steps: pinned.steps, planned: pinned.planned) != nil
+            return taPlanProgress(steps: pinned.steps, planned: pinned.planned) != nil
         }()
 
         // The work log: reasoning, the notes the persona has said so far, and tool steps, in order.
         // It folds to one line as soon as the reply starts.
         let isReplying = isDraftingProse || isSettling || activity.timingPhase == .writingReply
-        let settledNotes = ChatLiveCaptionLogic.streamBlocks(
+        let settledNotes = ccChatLiveCaptionStreamBlocks(
             closedSegments: streamTurn?.closedSegments ?? [],
             liveText: streamTurn?.rawText ?? "",
             confirmedOpening: activity.openingLine
@@ -1047,7 +1047,7 @@ struct ChatLiveActivityCardView: View {
             : []
         let logNotes = ChatWorkLogLogic.liveNotes(settled: settledNotes, seenAt: noteSeenAt)
             .filter { foldedCutoff == nil || ($0.at ?? .infinity) >= foldedCutoff! - ChatWorkLogLogic.noteLead }
-        let logEntries = ChatWorkLogLogic.entries(
+        let logEntries = taWorkLogEntries(
             thoughts: logThoughts,
             notes: logNotes,
             // The pinned plan bar already shows the plan's steps.

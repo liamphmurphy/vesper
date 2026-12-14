@@ -80,7 +80,7 @@ enum ImageUploadHelper {
     /// Returns a copy of `photo` with only `fileName` updated to a sanitized version of `preferredName`,
     /// preserving the full-resolution `data`, `mime`, and `thumbnail` intact.
     static func renaming(_ photo: PreparedPhoto, preferredName: String) -> PreparedPhoto {
-        let renamed = CompanionShareLogic.sanitizedUploadFileName(
+        let renamed = ccCompShareSanitizedUploadFilename(
             preferredName: preferredName,
             originalFileName: photo.fileName,
             mime: photo.mime

@@ -30,25 +30,6 @@ public enum PrintDocumentBuilder {
         klPrintFormatPropertyValue(valueJson: encodeJSON(v, fallback: "null"))
     }
 
-    /// Replaces `[[target|label]]` with `label` and `[[folder/Page]]` with `Page`.
-    public static func stripWikiBrackets(_ text: String) -> String {
-        klPrintStripWikiBrackets(text: text)
-    }
-
-    /// Drops a leading `# Title` line when it repeats the document's own title header.
-    public static func stripDuplicateLeadingHeading(_ md: String, title: String) -> String {
-        klPrintStripDuplicateLeadingHeading(md: md, title: title)
-    }
-
-    /// Strips Obsidian `^block-id` suffixes outside fenced code blocks and inline code spans.
-    public static func stripObsidianBlockIds(_ md: String) -> String {
-        klPrintStripObsidianBlockIds(md: md)
-    }
-
-    public static func embedFallbackLabel(_ raw: String) -> String {
-        klPrintEmbedFallbackLabel(raw: raw)
-    }
-
     // MARK: - Knowledge Print Segmentation
 
     public static func prepareKnowledgePrint(
@@ -133,7 +114,7 @@ public enum PrintDocumentBuilder {
         bodyMarkdown: String
     ) -> PrintDocument {
         let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled" : title
-        let ownTitle = stripDuplicateLeadingHeading(bodyMarkdown, title: displayTitle) != bodyMarkdown
+        let ownTitle = klPrintStripDuplicateLeadingHeading(md: bodyMarkdown, title: displayTitle) != bodyMarkdown
         let metaLine = [versionLabel, authorName, createdAt].filter { !$0.isEmpty }.joined(separator: " · ")
         let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let header = PrintHeader(
@@ -161,7 +142,7 @@ public enum PrintDocumentBuilder {
         guard let e = embed, e.available else {
             return .notice("Embedded reference unavailable: \(fallbackLabel)")
         }
-        if let url = e.url, !url.isEmpty, e.kind == "image" || (e.contentType?.hasPrefix("image/") ?? false), isPrintableImageURL(url) {
+        if let url = e.url, !url.isEmpty, e.kind == "image" || (e.contentType?.hasPrefix("image/") ?? false), klPrintIsPrintableImageUrl(url: url) {
             return .image(url: url, alt: e.title ?? fallbackLabel)
         }
         if e.kind == "page", let markdown = e.markdown {
@@ -195,12 +176,6 @@ public enum PrintDocumentBuilder {
         }
         return klPrintQueryTable(rows: rustRows, hasMore: table.hasMore)
     }
-
-    /// Images the printout can fetch: the server's own paths, the web and inline data. Anything
-    /// else (a `file:` URL in pasted markdown) prints as its alt text.
-    public static func isPrintableImageURL(_ url: String) -> Bool {
-        klPrintIsPrintableImageUrl(url: url)
-    }
 }
 
 extension KlCalloutTone: RawRepresentable {
@@ -223,10 +198,6 @@ extension KlCalloutTone: RawRepresentable {
         case "quote": self = .quote
         default: return nil
         }
-    }
-
-    public static func from(type: String) -> KlCalloutTone {
-        klPrintCalloutTone(rawType: type)
     }
 }
 
@@ -257,7 +228,7 @@ public struct PrintDocument: Sendable, Equatable {
             for block in blocks {
                 switch block {
                 case .markdown(let doc), .callout(_, _, let doc):
-                    for url in doc.imageURLs where PrintDocumentBuilder.isPrintableImageURL(url) && seen.insert(url).inserted { out.append(url) }
+                    for url in doc.imageURLs where klPrintIsPrintableImageUrl(url: url) && seen.insert(url).inserted { out.append(url) }
                 case .image(let url, _):
                     if seen.insert(url).inserted { out.append(url) }
                 case .page(_, let nested):

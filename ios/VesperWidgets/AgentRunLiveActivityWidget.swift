@@ -16,8 +16,8 @@ struct AgentRunLiveActivityWidget: Widget {
             .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
             let tint = statusTint(for: context.state)
-            let symbol = CompanionLiveActivityLogic.statusSymbol(
-                for: context.state,
+            let symbol = ccCompLiveActivityStatusSymbol(
+                state: context.state,
                 harness: context.attributes.harness
             )
 
@@ -29,7 +29,7 @@ struct AgentRunLiveActivityWidget: Widget {
                             Text(displayAgentName(context.attributes))
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
-                            Text(CompanionActivityLogic.harnessLabel(context.attributes.harness))
+                            Text(ccCompActivityHarnessLabel(harness: context.attributes.harness))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -91,7 +91,7 @@ struct AgentRunLiveActivityWidget: Widget {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
             } compactTrailing: {
-                if let badge = CompanionLiveActivityLogic.compactTrailingBadge(for: context.state) {
+                if let badge = ccCompLiveActivityCompactTrailingBadge(state: context.state) {
                     Text(badge)
                         .font(.caption2.monospacedDigit().weight(.semibold))
                         .foregroundStyle(tint)
@@ -120,7 +120,7 @@ private struct LockScreenLiveActivityView: View {
 
     var body: some View {
         let tint = statusTint(for: state)
-        let symbol = CompanionLiveActivityLogic.statusSymbol(for: state, harness: attributes.harness)
+        let symbol = ccCompLiveActivityStatusSymbol(state: state, harness: attributes.harness)
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {

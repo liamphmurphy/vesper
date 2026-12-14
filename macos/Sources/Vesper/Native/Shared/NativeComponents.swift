@@ -28,7 +28,7 @@ struct WorkPersonaAvatarView: View {
         let fill = Color(cssHex: persona?.color) ?? theme.swiftUIColor("agent-\(hue)", fallback: .gray)
         let fallbackHex = theme.colors["agent-\(hue)"] ?? "#64748b"
         let characterColor = persona.flatMap { $0.color.isEmpty ? nil : $0.color } ?? fallbackHex
-        let face = WorkPersona.face(avatarUrl: persona?.avatarUrl, characterSvg: persona?.characterSvg, preferCharacter: preferCharacter)
+        let face = shWsWorkPersonaFace(avatarUrl: persona?.avatarUrl, characterSvg: persona?.characterSvg, preferCharacter: preferCharacter)
         let photoUrl: String? = switch face {
         case .photo(let url): url
         case .initial, .character: nil

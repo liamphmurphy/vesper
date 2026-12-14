@@ -356,7 +356,7 @@ struct ChatStatblockCardView: View {
                     TabFlowLayout(spacing: 5) {
                         ForEach(w.properties, id: \.self) { property in
                             TabTag(text: property, color: ink.muted)
-                                .help(TabRules.weaponPropertyHelp(property) ?? property)
+                                .help(ccChatTabWeaponPropertyHelp(property: property) ?? property)
                         }
                         if let m = w.mastery {
                             let known = TabRules.mastery(m)
@@ -405,7 +405,7 @@ private struct TabRollableText: View {
     let onRoll: (TabDiceExpression, String, String?) -> Void
 
     var body: some View {
-        let segments = TabRollText.segments(text, bareBonuses: bareBonuses)
+        let segments = ccChatTabRollSegments(text: text, bareBonuses: bareBonuses)
         Text(attributed(segments))
             .font(.system(size: size, design: .serif))
             .foregroundStyle(ink.text)

@@ -100,11 +100,6 @@ public enum InspectorLogic {
         Int(shNavInspectorDividerIndex(hasSidebar: hasSidebar))
     }
 
-    /// Extracts the dock tab id from a `dock.tab:<id>` rail button identifier.
-    public static func railDockTabId(from railItemId: String) -> String? {
-        shNavInspectorRailDockTabId(railItemId: railItemId)
-    }
-
     /// Encodes a `/inspector-panel` spec with deterministic sorted-key JSON so `InspectorModel` equality stays stable.
     public static func makePanelSpec(kind: String, key: String, props: [String: JSONValue]) -> InspectorPanelSpec {
         let encoder = JSONEncoder()

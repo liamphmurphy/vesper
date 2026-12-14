@@ -299,7 +299,7 @@ struct ChatParticipantsPopoverView: View {
         let orderedNames = allPersonas
             .filter { roundtableIds.contains($0.id) }
             .map(\.name)
-        switch ChatRoundtableLogic.buildPrompt(selectedNames: orderedNames, topic: roundtableTopic) {
+        switch ccChatComposerRoundtableBuildSelected(selectedNames: orderedNames, topic: roundtableTopic) {
         case .error(let msg):
             errorMessage = msg
         case .prompt(let prompt):

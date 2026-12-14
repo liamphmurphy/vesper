@@ -36,7 +36,7 @@ public enum RecorderNav: Sendable {
             icon: isRecording ? "record" : "mic",
             badge: isRecording ? NavBadge(text: "REC", tone: .danger) : nil,
             status: isRecording ? .danger : nil,
-            trailing: isRecording ? RecordingsLogic.formatDuration(ms: elapsedMs) : nil
+            trailing: isRecording ? peRecFormatDuration(ms: elapsedMs) : nil
         )
 
         var sections: [NavSection] = [
@@ -55,7 +55,7 @@ public enum RecorderNav: Sendable {
                     title: hit.title.isEmpty ? "Untitled Recording" : hit.title,
                     subtitle: hit.snippet.isEmpty ? nil : hit.snippet,
                     icon: "search",
-                    trailing: hit.segment.map { RecordingsLogic.formatTimestamp(ms: $0.startMs) }
+                    trailing: hit.segment.map { peRecFormatTimestamp(ms: $0.startMs) }
                 )
             }
             sections.append(
@@ -85,7 +85,7 @@ public enum RecorderNav: Sendable {
                     subtitle: parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} "),
                     icon: iconName(for: rec.parsedSourceKind),
                     status: rec.knowledgePagePath.isEmpty ? nil : .done,
-                    trailing: RecordingsLogic.formatDuration(ms: rec.durationMs),
+                    trailing: peRecFormatDuration(ms: rec.durationMs),
                     contextMenu: [
                         MenuItem(id: deleteRecordingMenuId, label: "Delete Recording", icon: "trash", destructive: true),
                     ]

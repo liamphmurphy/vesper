@@ -226,11 +226,6 @@ public enum ReaderRetentionLogic: Sendable {
         return klReaderRetrievabilityPercent(r: r)
     }
 
-    /// Computes FSRS-5 power-law forgetting curve R(t, S) in Rust.
-    public static func fsrsRetrievability(elapsedDays: Double, stability: Double) -> Double {
-        klReaderFsrsRetrievability(elapsedDays: elapsedDays, stability: stability)
-    }
-
     /// Formats a scheduling duration in seconds as `"1m"`, `"10m"`, `"2d"`, `"1.4mo"`, or `"1.2y"`.
     public static func formatInterval(seconds: Double) -> String {
         let safe = seconds.isFinite ? seconds : 0
@@ -255,10 +250,5 @@ public enum ReaderRetentionLogic: Sendable {
     /// Extracts saved PDF highlight rectangles `[x, y, w, h]` from an annotation locator.
     public static func pdfRects(from locator: [String: JSONValue]) -> [[Double]] {
         klReaderPdfRects(locatorJson: encodeLocatorJSON(locator))
-    }
-
-    /// Formats a clean prompt for asking a persona about a highlighted passage and optional margin note.
-    public static func askPersonaPrompt(sourceTitle: String, quote: String, note: String?) -> String {
-        klReaderAskPersonaPrompt(sourceTitle: sourceTitle, quote: quote, note: note)
     }
 }

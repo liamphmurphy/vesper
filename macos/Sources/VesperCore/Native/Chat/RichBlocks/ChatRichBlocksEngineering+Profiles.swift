@@ -196,9 +196,7 @@ public struct ChatFlameSpec: ChatRichBlockSpec {
 /// Log lines worth scanning by level.
 public typealias ChatLogsSpec = RbLogs
 
-extension RbLogLevel: CaseIterable, Comparable {
-    public static let allCases: [RbLogLevel] = [.trace, .debug, .info, .warn, .error, .fatal]
-
+extension RbLogLevel: Comparable {
     public var rawValue: String {
         switch self {
         case .trace: "trace"

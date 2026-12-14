@@ -47,26 +47,8 @@ public enum AppsHomeLogic {
         ),
     ]
 
-    public static func resolveIcon(_ icon: String?) -> String {
-        shWsAppsResolveIcon(icon: icon)
-    }
-
-    public static func slugify(_ name: String) -> String {
-        shWsAppsSlugify(name: name)
-    }
-
-    public static func validateSlug(_ slug: String) -> String? {
-        shWsAppsValidateSlug(slug: slug)
-    }
-
     public static func formatBytes(_ bytes: Int) -> String {
         ChatCodeReviewLogic.formatBytes(bytes)
-    }
-
-    /// Where a retired route now lives. `/apps` was the Custom Apps hub; its apps, tools and
-    /// "New app" action moved into Home's sidebar, so old links land there.
-    public static func legacyRedirectPath(for path: String) -> String? {
-        shWsAppsLegacyRedirectPath(path: path)
     }
 
     // MARK: - Tools
@@ -134,10 +116,6 @@ public enum AppsHomeLogic {
 public enum LandingLogic {
     public static func needsWizard(me: API.User?) -> Bool {
         OnboardingLogic.needsWizard(me: me)
-    }
-
-    public static func needsProfileSetup(name: String, email: String) -> Bool {
-        shWsLandingNeedsProfileSetup(name: name, email: email)
     }
 
     public static func mostUsedPersona(personas: [API.Persona], fallback: String?) -> String? {

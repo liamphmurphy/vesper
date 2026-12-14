@@ -32,20 +32,6 @@ public enum CanvasScrollLogic: Sendable {
 
 public typealias CanvasBackdropColor = KlCanvasBackdropColor
 
-public enum CanvasBackdropLogic: Sendable {
-    /// Resolves the infinite canvas backdrop color. When a design page does not declare an explicit
-    /// `background`, falls back to Vesper's current theme (`surface-sunken`) rather than the
-    /// document's content token `mode`, so canvases stay dark on dark themes.
-    public static func resolveDesignBackdrop(pageBackgroundHex: String?) -> CanvasBackdropColor {
-        klCanvasResolveDesignBackdrop(pageBackgroundHex: pageBackgroundHex)
-    }
-
-    /// Returns true when an RGB/RRGGBB/RRGGBBAA hex color has perceived luminance below 0.5.
-    public static func isHexDark(_ hex: String) -> Bool {
-        klCanvasIsHexDark(hex: hex)
-    }
-}
-
 // MARK: - Design Infinite Canvas Camera
 
 public typealias DesignCamera = KlDesignCamera

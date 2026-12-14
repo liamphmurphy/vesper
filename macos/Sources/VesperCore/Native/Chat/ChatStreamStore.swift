@@ -92,32 +92,6 @@ public enum ChatStreamingMarkdownLogic {
     /// streaming (no placeholder card, no raw fence flash) and stripped once closed.
     public static let silentFenceLanguages: Set<String> = ["followups"]
 
-    public static func prepareForDisplay(_ raw: String) -> StreamingMarkdownDisplay {
-        rbStreamingPrepareForDisplay(raw: raw)
-    }
-
-    public static func canonicalKind(for kind: String) -> String {
-        rbStreamingCanonicalKind(kind: kind)
-    }
-
-    public static func visualCategory(for kind: String) -> StreamingRichBlockVisualCategory {
-        rbStreamingVisualCategory(kind: kind)
-    }
-
-    /// Stable target height in points for the streaming placeholder card so the transcript
-    /// avoids jarring scroll jumps when the finished visual mounts.
-    public static func preferredPlaceholderHeight(for kind: String) -> Double {
-        rbStreamingPreferredPlaceholderHeight(kind: kind)
-    }
-
-    public static func badgeLabel(for kind: String) -> String {
-        rbStreamingBadgeLabel(kind: kind)
-    }
-
-    public static func placeholderLabel(for kind: String) -> String {
-        rbStreamingPlaceholderLabel(kind: kind)
-    }
-
     /// Incrementally peeks structural metadata (title, subtype, byte/line counts, and progressive
     /// field chips) from an unclosed rich block body. Linear-time and safe on arbitrary partial input.
     public static func inspectPendingRichBlock(
@@ -231,7 +205,7 @@ public final class ChatStreamingTurn {
         if let prepared = storeCore?.flushTurn(chatId: chatId) {
             next = prepared
         } else {
-            next = ChatStreamingMarkdownLogic.prepareForDisplay(rawText)
+            next = rbStreamingPrepareForDisplay(raw: rawText)
         }
         if display != next {
             display = next
@@ -451,29 +425,6 @@ public final class ChatStreamStore {
             chatId: chatId,
             runId: runId,
             messages: Self.mapMessages(messages)
-        )
-    }
-
-    /// Whether the transcript should keep rendering the live turn row across an idle transition
-    /// while waiting for `API.listChatMessages` to deliver the persisted reply row.
-    ///
-    /// Because `API.getChat` and `API.listChatMessages` refetch independently after `chat.updated`,
-    /// `isRunning` can flip `false` while `messages` is still stale (`messagesAuthoritative == false`).
-    /// Holding the live turn mounted until either the persisted reply matches (`streamSuperseded`)
-    /// or `messagesAuthoritative` confirms no reply arrived prevents the vanish-and-reappear flash.
-    public static func shouldKeepLiveTurnMounted(
-        isRunning: Bool,
-        wasShowingLiveTurn: Bool,
-        hasActiveStream: Bool,
-        streamSuperseded: Bool,
-        messagesAuthoritative: Bool
-    ) -> Bool {
-        csShouldKeepLiveTurnMounted(
-            isRunning: isRunning,
-            wasShowingLiveTurn: wasShowingLiveTurn,
-            hasActiveStream: hasActiveStream,
-            streamSuperseded: streamSuperseded,
-            messagesAuthoritative: messagesAuthoritative
         )
     }
 

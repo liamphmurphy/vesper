@@ -25,7 +25,7 @@ struct AppEmbedView: View {
 
     var body: some View {
         let owner = owner
-        let height = ChatApp.height(pool.heights[owner])
+        let height = emAppHeight(h: pool.heights[owner])
         let live = pool.live.contains(owner)
         let wantsLive = view == "App" && visible && !pool.parked.contains(owner)
         EmbedFrame(icon: "play", label: "Interactive app", views: ["App", "Code"], view: $view) {
@@ -52,7 +52,7 @@ struct AppEmbedView: View {
                             .clipped()
                             .accessibilityLabel("Interactive app (paused)")
                     }
-                    AppWebViewHost(owner: owner, document: ChatApp.document(source), active: wantsLive)
+                    AppWebViewHost(owner: owner, document: emAppDocument(source: source), active: wantsLive)
                     if !live {
                         parkedOverlay(owner)
                     }
@@ -359,7 +359,7 @@ final class AppWebViewPool {
         let content = config.userContentController
         content.add(rules)
         content.addUserScript(WKUserScript(
-            source: ChatApp.resizeScript(handler: Self.heightHandlerName),
+            source: emAppResizeScript(handler: Self.heightHandlerName),
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world
         ))
         content.add(heightHandler, contentWorld: Self.world, name: Self.heightHandlerName)

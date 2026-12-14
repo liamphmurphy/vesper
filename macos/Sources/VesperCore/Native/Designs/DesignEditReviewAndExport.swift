@@ -179,24 +179,24 @@ public enum DesignEditLogic: Sendable {
     }
 
     public static func newFrame(_ b: DesignBox, preset: String? = nil, name: String = "Frame") -> DesignNode {
-        DesignNode(id: DesignSchema.newId(prefix: "n"), type: .frame, name: name, x: b.x, y: b.y, w: b.w, h: b.h, fill: .color("#FFFFFF"), children: [], clip: true, preset: preset)
+        DesignNode(id: dsNewId(prefix: "n"), type: .frame, name: name, x: b.x, y: b.y, w: b.w, h: b.h, fill: .color("#FFFFFF"), children: [], clip: true, preset: preset)
     }
 
     public static func newShape(_ shape: String, _ b: DesignBox) -> DesignNode {
-        DesignNode(id: DesignSchema.newId(prefix: "n"), type: .shape, name: shape == "ellipse" ? "Ellipse" : "Rectangle", x: b.x, y: b.y, w: b.w, h: b.h, fill: .color("#D9D9E3"), shape: shape)
+        DesignNode(id: dsNewId(prefix: "n"), type: .shape, name: shape == "ellipse" ? "Ellipse" : "Rectangle", x: b.x, y: b.y, w: b.w, h: b.h, fill: .color("#D9D9E3"), shape: shape)
     }
 
     public static func newText(x: Double, y: Double, text: String = "Text", size: Double = 16) -> DesignNode {
-        DesignNode(id: DesignSchema.newId(prefix: "n"), type: .text, name: "Text", x: x, y: y, w: max(60, Double(text.count) * size * 0.6), h: size * 1.4, sizing: DesignSizing(w: "hug", h: "hug"), paragraphs: [DesignParagraph(runs: [DesignRun(text: text, size: size)])])
+        DesignNode(id: dsNewId(prefix: "n"), type: .text, name: "Text", x: x, y: y, w: max(60, Double(text.count) * size * 0.6), h: size * 1.4, sizing: DesignSizing(w: "hug", h: "hug"), paragraphs: [DesignParagraph(runs: [DesignRun(text: text, size: size)])])
     }
 
     public static func newSticky(x: Double, y: Double, text: String = "", author: String? = nil) -> DesignNode {
-        DesignNode(id: DesignSchema.newId(prefix: "n"), type: .sticky, x: x, y: y, w: 200, h: 200, stickyText: text, stickyColor: "yellow", author: author)
+        DesignNode(id: dsNewId(prefix: "n"), type: .sticky, x: x, y: y, w: 200, h: 200, stickyText: text, stickyColor: "yellow", author: author)
     }
 
     public static func newSection(in design: DesignDocument, _ b: DesignBox, name: String = "Section") -> DesignNode {
         let fill = design.mode == .dark ? "#1B1A27" : "#F6F5FA"
-        return DesignNode(id: DesignSchema.newId(prefix: "n"), type: .section, name: name, x: b.x, y: b.y, w: b.w, h: b.h, fill: .color(fill), children: [])
+        return DesignNode(id: dsNewId(prefix: "n"), type: .section, name: name, x: b.x, y: b.y, w: b.w, h: b.h, fill: .color(fill), children: [])
     }
 }
 
@@ -439,10 +439,5 @@ public enum DesignExporters {
         }
         ctx.closePDF()
         return data as Data
-    }
-
-    /// Exports ops within `box` to a clean standalone SVG document (backed by rust/vesper-client).
-    public static func exportSVG(box: DesignBox, ops: [DesignDrawOp], background: String?) -> String {
-        dsExportSvg(b: box, ops: ops, background: background)
     }
 }

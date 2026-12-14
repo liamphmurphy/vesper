@@ -121,7 +121,7 @@ struct KnowledgeGraphView: View {
             Canvas { gc, size in
                 let w = Double(size.width)
                 let h = Double(size.height)
-                let ppu = KnowledgeGraphViewport.pixelsPerWorldUnit(
+                let ppu = klGraphViewportPpu(
                     bounds: snapshot.bounds,
                     canvasWidth: w,
                     canvasHeight: h,
@@ -273,7 +273,7 @@ struct KnowledgeGraphView: View {
                         canvasWidth: Double(proxy.size.width),
                         canvasHeight: Double(proxy.size.height)
                     )
-                    let minHit = max(8.0, 12.0 / KnowledgeGraphViewport.pixelsPerWorldUnit(
+                    let minHit = max(8.0, 12.0 / klGraphViewportPpu(
                         bounds: snapshot.bounds,
                         canvasWidth: Double(proxy.size.width),
                         canvasHeight: Double(proxy.size.height),
@@ -297,7 +297,7 @@ struct KnowledgeGraphView: View {
                                 canvasWidth: canvasW,
                                 canvasHeight: canvasH
                             )
-                            let minHit = max(8.0, 12.0 / KnowledgeGraphViewport.pixelsPerWorldUnit(
+                            let minHit = max(8.0, 12.0 / klGraphViewportPpu(
                                 bounds: snapshot.bounds,
                                 canvasWidth: canvasW,
                                 canvasHeight: canvasH,
@@ -373,7 +373,7 @@ struct KnowledgeGraphView: View {
                             canvasWidth: Double(proxy.size.width),
                             canvasHeight: Double(proxy.size.height)
                         )
-                        let minHit = max(8.0, 12.0 / KnowledgeGraphViewport.pixelsPerWorldUnit(
+                        let minHit = max(8.0, 12.0 / klGraphViewportPpu(
                             bounds: snapshot.bounds,
                             canvasWidth: Double(proxy.size.width),
                             canvasHeight: Double(proxy.size.height),
@@ -382,7 +382,7 @@ struct KnowledgeGraphView: View {
                         if let hit = KnowledgeGraphLogic.hitTest(worldPoint: world, nodes: snapshot.nodes, minHitRadius: minHit) {
                             selectedNodeId = hit.id
                             if !hit.isUnresolved {
-                                context.navigate(KnowledgeShellLogic.pageHref(id: hit.id, title: hit.title))
+                                context.navigate(knShellPageHref(id: hit.id, title: hit.title))
                             }
                         } else {
                             selectedNodeId = nil

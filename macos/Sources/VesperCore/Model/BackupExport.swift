@@ -146,13 +146,13 @@ public enum TimeMachine {
     /// True when every folder reads back as it should (excluded when `exclude`, included otherwise).
     public static func apply(dataDirectory: URL, exclude: Bool) async -> Bool {
         var all = true
-        for dir in Backups.timeMachineTargets(dataDirectory: dataDirectory.path) {
+        for dir in shSetBackupsTimeMachineTargets(dataDirectory: dataDirectory.path) {
             do {
                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
                 let env = ProcessInfo.processInfo.environment
                 // addexclusion can take ~10 s, so only change what isn't already the way it should be.
                 func excluded() async throws -> Bool? {
-                    Backups.parseIsExcluded(try await BackupImport.run(executable: tmutil, arguments: ["isexcluded", dir], environment: env, timeout: 15).stdout)
+                    shSetBackupsParseIsExcluded(stdout: try await BackupImport.run(executable: tmutil, arguments: ["isexcluded", dir], environment: env, timeout: 15).stdout)
                 }
                 if try await excluded() != exclude {
                     _ = try await BackupImport.run(executable: tmutil, arguments: [exclude ? "addexclusion" : "removeexclusion", dir], environment: env, timeout: 60)

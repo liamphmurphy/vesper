@@ -145,11 +145,6 @@ public enum KnowledgeInspectorLogic {
         }
     }
 
-    /// Parses the `chatId` carried by `knowledge.chat`'s `generalChat` panel event payload.
-    public static func parseGeneralChatId(from payloadJson: String?) -> String? {
-        klInspectorParseGeneralChatId(payloadJson: payloadJson)
-    }
-
     /// Builds the complete `InspectorModel` for the current Knowledge destination.
     public static func buildInspectorModel(
         destination: KnowledgeDestination,

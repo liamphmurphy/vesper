@@ -131,7 +131,7 @@ extension PRWorkbenchScreen {
                                 comments: active.comments,
                                 threads: pr.threads,
                                 mode: diffMode,
-                                notesInMargin: PRDiffReadingLogic.notesFitInMargin(width: Double(diffAreaWidth) - 32, split: diffMode == .split),
+                                notesInMargin: enPrDiffNotesFitInMargin(width: Double(diffAreaWidth) - 32, split: diffMode == .split),
                                 focusedAnchor: focusedAnchor(in: file),
                                 commentRequest: commentRequest,
                                 actions: diffActions(target: target, pr: pr, active: active)
@@ -233,7 +233,7 @@ extension PRWorkbenchScreen {
                     Text(directory + "/")
                         .foregroundStyle(p.tertiaryText)
                 }
-                Text(ChatCodeReviewLogic.baseName(file.filename))
+                Text(enPrCrBaseName(path: file.filename))
                     .fontWeight(.semibold)
                     .foregroundStyle(p.text)
             }
@@ -246,12 +246,12 @@ extension PRWorkbenchScreen {
                 if guideFile.category == PRGuideLogic.categoryMechanical {
                     TonePill(label: guideFile.mechanicalReason.isEmpty ? "Needs no reading" : guideFile.mechanicalReason, tone: "neutral")
                 } else {
-                    let tone = PRGuideLogic.levelTone(guideFile.level)
+                    let tone = enPrGuideLevelTone(level: guideFile.level)
                     HStack(spacing: 5) {
                         Circle()
                             .fill(theme.swiftUIColor("pill-\(tone)-fg", fallback: p.secondaryText))
                             .frame(width: 7, height: 7)
-                        Text(PRGuideLogic.levelLabel(guideFile.level))
+                        Text(enPrGuideLevelLabel(level: guideFile.level))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(p.secondaryText)
                     }
@@ -372,7 +372,7 @@ extension PRWorkbenchScreen {
             .buttonStyle(.plain)
             .help("Jump to line \(stop.line)")
 
-            TonePill(label: PRGuideLogic.levelLabel(stop.level), tone: PRGuideLogic.levelTone(stop.level))
+            TonePill(label: enPrGuideLevelLabel(level: stop.level), tone: enPrGuideLevelTone(level: stop.level))
 
             VStack(alignment: .leading, spacing: 3) {
                 if !stop.reasons.isEmpty {
@@ -382,9 +382,9 @@ extension PRWorkbenchScreen {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(stop.evidence.enumerated()), id: \.offset) { _, evidence in
-                    Label(evidence.label, systemImage: PRGuideLogic.evidenceSymbol(evidence.kind))
+                    Label(evidence.label, systemImage: enPrGuideEvidenceSymbol(kind: evidence.kind))
                         .font(.system(size: 11))
-                        .foregroundStyle(theme.swiftUIColor("pill-\(PRGuideLogic.evidenceTone(evidence.kind))-fg", fallback: .secondary))
+                        .foregroundStyle(theme.swiftUIColor("pill-\(enPrGuideEvidenceTone(kind: evidence.kind))-fg", fallback: .secondary))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -392,7 +392,7 @@ extension PRWorkbenchScreen {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(PRGuideLogic.levelLabel(stop.level)) at line \(stop.line). \(stop.reasons.joined(separator: ", "))")
+        .accessibilityLabel("\(enPrGuideLevelLabel(level: stop.level)) at line \(stop.line). \(stop.reasons.joined(separator: ", "))")
     }
 
     // MARK: Up next
@@ -417,7 +417,7 @@ extension PRWorkbenchScreen {
                     } else if guideFile.view == PRGuideLogic.viewViewed {
                         TonePill(label: "Viewed", tone: "done")
                     } else {
-                        TonePill(label: PRGuideLogic.levelLabel(guideFile.level), tone: PRGuideLogic.levelTone(guideFile.level))
+                        TonePill(label: enPrGuideLevelLabel(level: guideFile.level), tone: enPrGuideLevelTone(level: guideFile.level))
                     }
                 }
                 Spacer(minLength: 8)

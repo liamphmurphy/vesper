@@ -1195,7 +1195,7 @@ struct ChatPushRequestCardView: View {
             let errN = max(1, request.gateReport?.errorCount ?? 1)
             return "\(request.branch) · 0 code failures · \(errN) env error\(errN == 1 ? "" : "s")"
         }
-        if let sha = PRGatePipeline.shortSHA(request.headSha), !request.branch.isEmpty {
+        if let sha = ccChatPrGateShortSha(sha: request.headSha), !request.branch.isEmpty {
             return baseSummary.replacingOccurrences(of: request.branch, with: "\(request.branch) @ \(sha)")
         }
         return baseSummary

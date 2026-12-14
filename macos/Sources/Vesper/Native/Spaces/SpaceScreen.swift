@@ -388,7 +388,7 @@ struct SpaceScreen: View {
                         .font(.system(size: theme.pointSize(.title) + 1, weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
-                    Text(SpaceBoardLogic.headerSubtitle(
+                    Text(shWsSpaceBoardHeaderSubtitle(
                         description: space.description,
                         repoUrls: repos.map(\.repoUrl),
                         personaName: space.persona?.name
@@ -508,7 +508,7 @@ struct SpaceScreen: View {
                             contextChip(
                                 skipReposForChat
                                     ? "Repos skipped"
-                                    : repos.map { ChatCodeReviewLogic.repoName($0.repoUrl) }.joined(separator: ", "),
+                                    : repos.map { enPrCrRepoName(url: $0.repoUrl) }.joined(separator: ", "),
                                 icon: "chevron.left.forwardslash.chevron.right",
                                 included: !skipReposForChat,
                                 help: skipReposForChat ? "Click to include Space repos" : "Click to skip repos for a brainstorm chat",
@@ -576,7 +576,7 @@ struct SpaceScreen: View {
 
     private func spaceTile(name: String, color: API.ChatSpaceColor, size: CGFloat) -> some View {
         let bg = Color(cssHex: SpacesLogic.colorHex(for: color)) ?? .green
-        return Text(SpacesLogic.initial(for: name))
+        return Text(shWsSpacesInitial(name: name))
             .font(.system(size: size * 0.48, weight: .bold))
             .foregroundStyle(Color.black.opacity(0.75))
             .frame(width: size, height: size)

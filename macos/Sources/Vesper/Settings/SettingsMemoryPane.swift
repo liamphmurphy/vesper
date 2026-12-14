@@ -112,7 +112,7 @@ struct SettingsMemoryPane: View {
                     Picker("Type", selection: $typeFilter) {
                         Text("All types").tag("")
                         ForEach(MemoryUIHelpers.personaMemoryTypes, id: \.self) { t in
-                            Text(MemoryUIHelpers.typeLabel(t)).tag(t)
+                            Text(shSetMemoryTypeLabel(t: t)).tag(t)
                         }
                     }
                     .frame(width: 140)
@@ -236,7 +236,7 @@ struct SettingsMemoryPane: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(m.title).font(.headline)
-                        SettingsBadge(label: MemoryUIHelpers.typeLabel(m.type), tone: .neutral)
+                        SettingsBadge(label: shSetMemoryTypeLabel(t: m.type), tone: .neutral)
                         if let personaName {
                             SettingsBadge(label: personaName, tone: .human)
                         }
@@ -427,7 +427,7 @@ struct SettingsMemoryPane: View {
                             }
                         }
                         HStack(spacing: 6) {
-                            Text(RelatedContextLogic.modelDisplayName(status?.model ?? ""))
+                            Text(peSrchModelDisplayName(model: status?.model ?? ""))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\u{00B7} \(totalDocs) docs \u{00B7} \(totalChunks) vectors on-device")
@@ -492,14 +492,14 @@ struct SettingsMemoryPane: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(tint.opacity(src.enabled ? 0.14 : 0.06))
                         .frame(width: 28, height: 28)
-                    Image(systemName: RelatedContextLogic.kindIcon(src.sourceKind))
+                    Image(systemName: peSrchKindIcon(kind: src.sourceKind))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(src.enabled ? tint : .secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        Text(src.label.isEmpty ? RelatedContextLogic.kindDisplayName(src.sourceKind) : src.label)
+                        Text(src.label.isEmpty ? peSrchKindDisplayName(kind: src.sourceKind) : src.label)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(src.enabled ? .primary : .secondary)
                         Text("\(src.docs) docs \u{00B7} \(src.chunks) chunks")
@@ -975,7 +975,7 @@ private struct MemoryEditorSheet: View {
                 Picker("Type", selection: $type) {
                     let choices = selectedPersonaId.isEmpty ? MemoryUIHelpers.memoryTypes : MemoryUIHelpers.personaMemoryTypes
                     ForEach(choices, id: \.self) { t in
-                        Text(MemoryUIHelpers.typeLabel(t)).tag(t)
+                        Text(shSetMemoryTypeLabel(t: t)).tag(t)
                     }
                 }
                 TextField("Tags (comma separated)", text: $tagsText)
@@ -1023,7 +1023,7 @@ private struct MemoryEditorSheet: View {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tags = MemoryUIHelpers.parseTags(tagsText)
+        let tags = shSetMemoryParseTags(text: tagsText)
         let pid = selectedPersonaId.isEmpty ? nil : selectedPersonaId
         Task {
             defer { saving = false }

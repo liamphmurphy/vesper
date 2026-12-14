@@ -29,7 +29,7 @@ struct SetupScreen: View {
         let secrets = context.store.entry(Self.secretsRequest).data?.secrets ?? []
 
         let me = boot?.me
-        let ready = me.map { !LandingLogic.needsProfileSetup(name: $0.name, email: $0.email) } ?? false
+        let ready = me.map { !shWsLandingNeedsProfileSetup(name: $0.name, email: $0.email) } ?? false
         let reposCount = spaces.reduce(0) { $0 + ($1.repoCount ?? $1.repositories?.count ?? 0) }
         let firstWorkSpaceId = spaces.first(where: { ($0.repoCount ?? $0.repositories?.count ?? 0) > 0 })?.id ?? spaces.first?.id
         let harnessSecretSet = secrets.contains { $0.name.hasPrefix("harness:") }

@@ -36,7 +36,7 @@ struct ChatFollowupTrayView: View {
         let accentSoft = theme.swiftUIColor("accent-soft", fallback: p.selected)
         let tintColor = isHeld ? heldColor : p.accent
         let badgeBg = isHeld ? heldBg : accentSoft
-        let header = ChatFollowupLogic.header(speakerName: speakerName, running: isRunning, held: isHeld)
+        let header = ccChatFollowupHeader(speakerName: speakerName, running: isRunning, held: isHeld)
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
@@ -120,8 +120,8 @@ struct ChatFollowupTrayView: View {
     }
 
     private func rowView(followup: API.ChatFollowup, index: Int, p: NativePalette) -> some View {
-        let fullText = ChatFollowupLogic.displayBody(followup.body)
-        let preview = ChatFollowupLogic.previewText(followup.body)
+        let fullText = ccChatFollowupDisplayBody(rawBody: followup.body)
+        let preview = ccChatFollowupPreviewText(rawBody: followup.body)
         let rowBusy = busyFollowupId == followup.id
 
         return HStack(spacing: 8) {
@@ -153,7 +153,7 @@ struct ChatFollowupTrayView: View {
             .fixedSize()
             .disabled(disabled || isMutating)
             .opacity(disabled || isMutating ? 0.5 : 1)
-            .help(ChatFollowupLogic.sendNowTooltip(speakerName: speakerName, running: isRunning))
+            .help(ccChatFollowupSendNowTooltip(speakerName: speakerName, running: isRunning))
 
             Button {
                 Task { await edit(followup) }
@@ -200,7 +200,7 @@ struct ChatFollowupTrayView: View {
         actionError = nil
         defer { busyFollowupId = nil }
 
-        let body = ChatFollowupLogic.displayBody(followup.body)
+        let body = ccChatFollowupDisplayBody(rawBody: followup.body)
         if let err = await onSendNow(body) {
             actionError = err
             return
@@ -216,7 +216,7 @@ struct ChatFollowupTrayView: View {
 
         let deleted = await deleteFollowup(id: followup.id, ignoreNotFound: false)
         if deleted, chatId == originChatId {
-            onEdit(ChatFollowupLogic.displayBody(followup.body))
+            onEdit(ccChatFollowupDisplayBody(rawBody: followup.body))
         }
     }
 

@@ -184,12 +184,12 @@ struct ChatPRGatesLivePipelineCardView: View {
     private func subtitleText(pipeline: PRGatePipeline) -> String {
         var parts: [String] = []
         if let branch = state.branch, !branch.isEmpty {
-            if let sha = PRGatePipeline.shortSHA(state.headSHA) {
+            if let sha = ccChatPrGateShortSha(sha: state.headSHA) {
                 parts.append("\(branch) @ \(sha)")
             } else {
                 parts.append(branch)
             }
-        } else if let sha = PRGatePipeline.shortSHA(state.headSHA) {
+        } else if let sha = ccChatPrGateShortSha(sha: state.headSHA) {
             parts.append(sha)
         }
         if let preset = state.preset, !preset.isEmpty {

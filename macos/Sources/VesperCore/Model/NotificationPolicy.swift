@@ -47,10 +47,6 @@ public enum NotificationLogic {
         return (Int(res.badgeCount), alerts)
     }
 
-    public static func shouldRefreshInbox(forEvent type: String) -> Bool {
-        shSetNotifShouldRefreshInbox(eventType: type)
-    }
-
     // MARK: Quiet hours, grouping, actions
 
     /// Whether `now` (local time) falls in the quiet window. The window may cross midnight. Equal

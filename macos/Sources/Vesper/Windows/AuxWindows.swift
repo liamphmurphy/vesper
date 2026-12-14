@@ -150,7 +150,7 @@ final class AuxWindows {
 
     /// Opens a Custom App in its dedicated standalone window, focusing it if already open.
     func openCustomAppWindow(slug: String) {
-        guard AppsHomeLogic.validateSlug(slug) == nil, let app else { return }
+        guard shWsAppsValidateSlug(slug: slug) == nil, let app else { return }
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if let existing = customAppWindows[slug] {
             existing.focus()
@@ -184,11 +184,11 @@ final class AuxWindows {
 
     /// Focuses an app's standalone window when open, otherwise opens it in the main window.
     func focusCustomAppOrOpenInMain(slug: String) {
-        guard AppsHomeLogic.validateSlug(slug) == nil else { return }
+        guard shWsAppsValidateSlug(slug: slug) == nil else { return }
         if let existing = customAppWindows[slug] {
             existing.focus()
         } else {
-            openInMainWindow(CustomAppStandaloneLogic.workbenchPath(slug: slug))
+            openInMainWindow(shWsCustomAppWorkbenchPath(slug: slug))
         }
     }
 
@@ -242,7 +242,7 @@ final class AuxWindows {
         case .notFound: status = .notFound
         @unknown default: status = .unknown
         }
-        state.loginMessage = Login.statusMessage(wanted: wanted, status: status)
+        state.loginMessage = shBrLoginStatusMessage(wanted: wanted, status: status)
     }
 
     // MARK: Shortcuts
@@ -295,7 +295,7 @@ final class AuxWindows {
     /// Installs or removes "Send to Vesper" / "Send Text to Vesper". Only the person flipping the
     /// setting calls this; it needs the packaged app (the workflows run `open -a <Vesper.app>`).
     func setQuickActions(installed: Bool) -> String? {
-        guard let bundle = QuickActions.appBundlePath(executablePath: Bundle.main.executablePath ?? ""), !Self.isScratchRun else {
+        guard let bundle = shSetServicesAppBundlePath(executablePath: Bundle.main.executablePath ?? ""), !Self.isScratchRun else {
             return "Quick Actions need the packaged Vesper.app."
         }
         do {
@@ -309,7 +309,7 @@ final class AuxWindows {
     }
 
     var quickActionsAvailable: Bool {
-        QuickActions.appBundlePath(executablePath: Bundle.main.executablePath ?? "") != nil && !Self.isScratchRun
+        shSetServicesAppBundlePath(executablePath: Bundle.main.executablePath ?? "") != nil && !Self.isScratchRun
     }
 
     // MARK: Backups

@@ -1157,7 +1157,7 @@ private struct AddConnectorSheet: View {
         let sortedSpaceIds = selectedSpaceIds.isEmpty ? nil : selectedSpaceIds.sorted()
         let body: API.NewConnector
         if !isManaged {
-            let scopes = APISecretsHelpers.splitScopes(oauthScopes)
+            let scopes = shSetApiSecretSplitScopes(raw: oauthScopes)
             body = API.NewConnector(
                 authKind: authKind,
                 kind: .remoteHttp,

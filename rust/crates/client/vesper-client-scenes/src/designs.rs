@@ -182,7 +182,7 @@ pub fn ds_simple_route(fb: DsBox, fa: String, tb: DsBox, ta: String) -> Vec<DsPt
         .collect()
 }
 
-#[uniffi::export]
+#[uniffi::export(default(obstacles = []))]
 pub fn ds_route_orthogonal(
     fb: DsBox,
     fa: String,
@@ -203,7 +203,7 @@ pub fn ds_clip_end(end: DsPt, prev: DsPt, b: DsBox, outline: String) -> DsPt {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[uniffi::export]
+#[uniffi::export(default(from_outline = "box", to_outline = "box", straight = false, stored_points = None, obstacles = []))]
 pub fn ds_connector_path(
     fb: DsBox,
     tb: DsBox,

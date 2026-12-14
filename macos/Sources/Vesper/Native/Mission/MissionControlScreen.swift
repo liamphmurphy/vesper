@@ -1144,7 +1144,7 @@ struct MissionControlScreen: View {
         let isUndone = entry.undoneAt?.value != nil
         let canUndo = entry.action == .move && !entry.dryRun && !isUndone
         let targetFolder = !entry.targetFolder.isEmpty ? entry.targetFolder : (account?.defaultFolder ?? "Archive")
-        let domain = MissionControlLogic.senderDomain(from: entry.fromEmail)
+        let domain = shWsMissionSenderDomain(email: entry.fromEmail)
 
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
@@ -1467,7 +1467,7 @@ struct MissionControlScreen: View {
 
     private func openItem(_ item: MissionControlLogic.QueueItem) {
         guard let href = item.openHref else { return }
-        if InboxLogic.isExternalHref(href) {
+        if shWsInboxIsExternalHref(href: href) {
             context.openExternal(href)
         } else {
             context.navigate(href)

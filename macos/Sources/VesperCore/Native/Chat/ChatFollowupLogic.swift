@@ -26,31 +26,6 @@ public enum ChatFollowupLogic {
         return ccChatFollowupIsHeld(state: rustState, lastMessageRole: rustRole)
     }
 
-    /// Header shown at the top of the queued follow-up tray.
-    public static func header(speakerName: String, running: Bool, held: Bool) -> String {
-        ccChatFollowupHeader(speakerName: speakerName, running: running, held: held)
-    }
-
-    /// Tooltip for the per-row "Send now" button.
-    public static func sendNowTooltip(speakerName: String, running: Bool) -> String {
-        ccChatFollowupSendNowTooltip(speakerName: speakerName, running: running)
-    }
-
-    /// Clean user-facing text for editing or re-sending, stripping appended dock context blocks.
-    public static func displayBody(_ rawBody: String) -> String {
-        ccChatFollowupDisplayBody(rawBody: rawBody)
-    }
-
-    /// Single-line preview for a tray row, collapsing line breaks so multi-line messages read cleanly.
-    public static func previewText(_ rawBody: String) -> String {
-        ccChatFollowupPreviewText(rawBody: rawBody)
-    }
-
-    /// Merges a follow-up removed for editing back into the composer draft.
-    public static func mergeIntoDraft(_ body: String, existingDraft: String) -> String {
-        ccChatFollowupMergeIntoDraft(body: body, existingDraft: existingDraft)
-    }
-
     /// Returns a `ChatFollowupList` with `followup` appended (deduplicated by `id`).
     public static func appending(
         _ followup: API.ChatFollowup,

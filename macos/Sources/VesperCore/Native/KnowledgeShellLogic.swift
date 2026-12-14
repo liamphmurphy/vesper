@@ -5,9 +5,7 @@ import VesperClient
 
 public typealias KnowledgeViewMode = KnViewMode
 
-extension KnViewMode: CaseIterable, RawRepresentable {
-    public static var allCases: [KnViewMode] { [.yours, .agent] }
-
+extension KnViewMode: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .yours: "yours"
@@ -167,10 +165,6 @@ extension KnDragItem {
 
     public func encodeDragPayload() -> String {
         knShellDragEncode(item: self)
-    }
-
-    public static func decodeDragPayload(_ raw: String) -> KnowledgeDragItem? {
-        knShellDragDecode(raw: raw)
     }
 }
 
@@ -392,11 +386,7 @@ extension KnUnresolvedTarget: Identifiable {
 public typealias KnowledgePageContentTarget = KnPageContentTarget
 
 public typealias KnowledgeImportFilter = KnImportFilter
-extension KnImportFilter: CaseIterable, RawRepresentable {
-    public static var allCases: [KnImportFilter] {
-        [.all, .renamed, .conflicts, .unresolved, .files, .skipped]
-    }
-
+extension KnImportFilter: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .all: "all"
@@ -716,30 +706,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static let attachmentsFolderName = "attachments"
 
-    public static func attachmentRoute(id: String) -> String {
-        knShellAttachmentRoute(id: id)
-    }
-
-    public static func baseRoute(id: String) -> String {
-        knShellBaseRoute(id: id)
-    }
-
-    public static func folderBaseRoute(folder: String) -> String {
-        knShellFolderBaseRoute(folder: folder)
-    }
-
-    public static func markdownEmbedBlock(for refs: [String]) -> String {
-        knShellMarkdownEmbedBlock(refs: refs)
-    }
-
-    /// Formats a sidebar drag item dropped into a Knowledge markdown editor:
-    /// - `.page` -> `[[path]]` (or `![[path]]` when `optionHeld` is true)
-    /// - `.attachment` -> `![[ref]]`
-    /// - `.folder` -> `nil`
-    public static func droppedMarkdown(for item: KnowledgeDragItem, optionHeld: Bool = false) -> String? {
-        knShellDroppedMarkdown(item: item, optionHeld: optionHeld)
-    }
-
     /// Formats a word count compactly for the Knowledge explorer sidebar (e.g. `42`, `1.2k`, `125k`, `1.2M`).
     /// Returns an empty string for `<= 0` so empty pages, decks, designs, and attachments stay uncluttered.
     public static func formatWordCount(_ count: Int) -> String {
@@ -794,14 +760,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Explorer Row Decor
 
-    public static func sharedTitlePrefix(of titles: [String]) -> String? {
-        knShellSharedTitlePrefix(titles: titles)
-    }
-
-    public static func explorerTitle(_ title: String, droppingPrefix prefix: String?) -> String {
-        knShellExplorerTitle(title: title, droppingPrefix: prefix)
-    }
-
     public static func explorerDecor(for root: KnowledgeTreeFolder) -> KnowledgeExplorerDecor {
         knShellExplorerDecor(rootNodes: KnShellAdapters.fromTree(root))
     }
@@ -823,58 +781,12 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Paths, Slugs, Rename, Duplicate & Drag-to-Move
 
-    public static func slug(_ title: String) -> String {
-        knShellSlug(title: title)
-    }
-
-    public static func pageHref(id: String, title: String = "") -> String {
-        knShellPageHref(id: id, title: title)
-    }
-
     public static func pageHref(for row: KnowledgePageRow) -> String {
         knShellPageHrefForRow(row: KnShellAdapters.fromPageRow(row))
     }
 
-    public static func normalizeFolderPath(_ path: String) -> String {
-        knShellNormalizeFolderPath(path: path)
-    }
-
-    public static func parentOf(_ path: String) -> String {
-        knShellParentOf(path: path)
-    }
-
-    public static func nameOf(_ path: String) -> String {
-        knShellNameOf(path: path)
-    }
-
-    public static func joinPath(_ folder: String, _ name: String) -> String {
-        knShellJoinPath(folder: folder, name: name)
-    }
-
-    public static func ancestors(of path: String?) -> [String] {
-        knShellAncestors(path: path)
-    }
-
     public static func folderPaths(in root: KnowledgeTreeFolder) -> [String] {
         knShellFolderPaths(rootNodes: KnShellAdapters.fromTree(root))
-    }
-
-    public static func nameError(_ name: String) -> String? {
-        knShellNameError(name: name)
-    }
-
-    /// Rewrites `path` when folder `from` moves to `to`; sibling paths with matching prefix (`NPCs2`) stay put.
-    public static func movedPath(_ path: String, from: String, to: String) -> String {
-        knShellMovedPath(path: path, from: from, to: to)
-    }
-
-    public static func moveTargets(
-        folders: [String],
-        path: String,
-        isFolder: Bool,
-        filter: String = ""
-    ) -> [String] {
-        knShellMoveTargets(folders: folders, path: path, isFolder: isFolder, filter: filter)
     }
 
     public static func planDrop(
@@ -1008,20 +920,12 @@ public enum KnowledgeShellLogic: Sendable {
         knShellGreeting(hour: Int32(calendar.component(.hour, from: date)))
     }
 
-    public static func firstName(from fullName: String?) -> String? {
-        knShellFirstName(fullName: fullName)
-    }
-
     public static func isoDay(_ date: Date, calendar: Calendar = .current) -> String {
         knShellIsoDay(
             year: Int32(calendar.component(.year, from: date)),
             month: Int32(calendar.component(.month, from: date)),
             day: Int32(calendar.component(.day, from: date))
         )
-    }
-
-    public static func isISODate(_ value: String) -> Bool {
-        knShellIsIsoDate(value: value)
     }
 
     public static func relativeAgo(
@@ -1052,16 +956,8 @@ public enum KnowledgeShellLogic: Sendable {
         )
     }
 
-    public static func isUntitled(_ title: String) -> Bool {
-        knShellIsUntitled(title: title)
-    }
-
     public static func displayTitle(for row: KnowledgePageRow) -> String {
         knShellDisplayTitle(row: KnShellAdapters.fromPageRow(row))
-    }
-
-    public static func folderDisplay(of path: String) -> String {
-        knShellFolderDisplay(path: path)
     }
 
     public static func pageSymbol(for row: KnowledgePageRow) -> String {
@@ -1105,10 +1001,6 @@ public enum KnowledgeShellLogic: Sendable {
         )
     }
 
-    static func isDefaultKindTitle(_ title: String) -> Bool {
-        knShellIsDefaultKindTitle(title: title)
-    }
-
     public static func isResumable(_ row: KnowledgePageRow) -> Bool {
         knShellIsResumable(row: KnShellAdapters.fromPageRow(row))
     }
@@ -1141,25 +1033,9 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Start & Capture Helpers
 
-    public static func isDeckBrief(_ s: String) -> Bool {
-        knShellIsDeckBrief(s: s)
-    }
-
-    public static func isDesignBrief(_ s: String) -> Bool {
-        knShellIsDesignBrief(s: s)
-    }
-
-    public static func designBriefTitle(_ s: String) -> String {
-        knShellDesignBriefTitle(s: s)
-    }
-
     public static func splitOutline(_ outline: String, title: String) -> (title: String, slides: String) {
         let resp = knShellSplitOutline(outline: outline, title: title)
         return (title: resp.title, slides: resp.slides)
-    }
-
-    public static func namedTemplates(from templates: [String: String]) -> [String] {
-        knShellNamedTemplates(templates: templates)
     }
 
     public static func captureInput(from rawText: String) -> KnowledgePageInput? {
@@ -1185,10 +1061,6 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     // MARK: Obsidian Vault Import Helpers
-
-    public static func normalizeImportFolder(_ raw: String) -> String {
-        knShellNormalizeImportFolder(raw: raw)
-    }
 
     public static func importStep(for job: KnowledgeImportJob?) -> KnowledgeImportStep {
         knShellImportStep(state: job?.state)
@@ -1237,9 +1109,5 @@ public enum KnowledgeShellLogic: Sendable {
             skippedOrFailed: Int(resp.skippedOrFailed),
             failures: resp.failures.map { KnowledgeImportResult(source: $0.source, status: $0.status, reason: $0.reason) }
         )
-    }
-
-    public static func formatByteCount(_ bytes: Int64) -> String {
-        knShellFormatByteCount(bytes: bytes)
     }
 }

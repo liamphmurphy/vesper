@@ -51,7 +51,7 @@ final class PersonaCharacterWebKitParityTests: XCTestCase {
         for character in Self.characters {
             let rig = try XCTUnwrap(PersonaCharacterRig(svg: character.svg, color: "#d97757"), character.name)
             for state in CharacterState.allCases {
-                let html = try XCTUnwrap(PersonaCharacterSanitizer.renderHTML(svg: character.svg, color: "#d97757", state: state))
+                let html = try XCTUnwrap(renderPersonaCharacterHtml(svg: character.svg, color: "#d97757", state: state))
                 try await load(html)
                 var firstNative: CGImage?, moved = false
                 for t in Self.times {

@@ -16,11 +16,7 @@ extension CharacterSpeed {
 
 public typealias CharacterState = ScCharacterState
 
-extension ScCharacterState: CaseIterable, RawRepresentable {
-    public static let allCases: [CharacterState] = [
-        .staticState, .idle, .working, .thinking, .reading, .coding, .creating, .needsYou,
-    ]
-
+extension ScCharacterState: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .staticState: "static"
@@ -118,10 +114,6 @@ public enum PersonaCharacterSanitizer {
         return parsePersonaCharacterDelay(raw: raw)
     }
 
-    public static func isValidCharacterShow(_ raw: String) -> Bool {
-        isValidPersonaCharacterShow(raw: raw)
-    }
-
     public static func resolveCharacterNodeStyle(
         _ attrs: [String: String],
         state: CharacterState
@@ -165,20 +157,6 @@ public enum PersonaCharacterSanitizer {
     public static func safeHexColor(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return isValidHex6(trimmed) ? trimmed : "#64748b"
-    }
-
-    /// Renders a self-contained HTML document with strict CSP (`default-src 'none'; style-src 'unsafe-inline'`)
-    /// and the exact `.persona-character` keyframes from the old web CSS: the page WebKit used to
-    /// animate characters in the app. `PersonaCharacterRig` draws it natively, and
-    /// `PersonaCharacterWebKitParityTests` loads this page as the reference it must match.
-    public static func renderHTML(
-        svg: String,
-        color: String,
-        state: CharacterState,
-        clipped: Bool = false,
-        reduceMotion: Bool = false
-    ) -> String? {
-        renderPersonaCharacterHtml(svg: svg, color: color, state: state, clipped: clipped, reduceMotion: reduceMotion)
     }
 
     private static func isValidHex6(_ s: String) -> Bool {

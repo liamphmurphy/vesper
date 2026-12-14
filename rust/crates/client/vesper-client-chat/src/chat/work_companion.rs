@@ -75,7 +75,7 @@ pub fn cc_chat_work_companion_welcome() -> CcChatDockedWelcome {
     }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(unsaved_draft = None, saved_body = None))]
 pub fn cc_chat_work_companion_knowledge_context_body(
     body: String,
     page_path: Option<String>,

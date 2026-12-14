@@ -89,7 +89,7 @@ struct TabStripView: View {
                         .frame(minWidth: geo.size.width, alignment: .leading)
                     }
                     .onScrollGeometryChange(for: TabStripLogic.Overflow.self) { scrollGeo in
-                        TabStripLogic.overflow(
+                        shNavTabStripOverflow(
                             contentWidth: scrollGeo.contentSize.width,
                             containerWidth: scrollGeo.containerSize.width,
                             contentOffsetX: scrollGeo.contentOffset.x

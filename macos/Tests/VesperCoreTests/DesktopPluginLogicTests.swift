@@ -31,16 +31,16 @@ final class DesktopPluginLogicTests: XCTestCase {
             "WORKSPACE_PATH": "/Users/dev/workspace",
         ]
         XCTAssertEqual(
-            DesktopPluginLogic.interpolateVariables("--root=${WORKTREE_LOCAL_PATH} --ws=${WORKSPACE_PATH}", variables: vars),
+            wbDesktopPluginInterpolateVars(input: "--root=${WORKTREE_LOCAL_PATH} --ws=${WORKSPACE_PATH}", variables: vars),
             "--root=/Users/dev/worktrees/feat-1 --ws=/Users/dev/workspace"
         )
         XCTAssertEqual(
-            DesktopPluginLogic.interpolateVariables("${WORKTREE_LOCAL_PATH}/${UNKNOWN_VAR}", variables: vars),
+            wbDesktopPluginInterpolateVars(input: "${WORKTREE_LOCAL_PATH}/${UNKNOWN_VAR}", variables: vars),
             "/Users/dev/worktrees/feat-1/${UNKNOWN_VAR}"
         )
         XCTAssertEqual(
-            DesktopPluginLogic.interpolateVariables(
-                "${WORKTREE_LOCAL_PATH}",
+            wbDesktopPluginInterpolateVars(
+                input: "${WORKTREE_LOCAL_PATH}",
                 variables: [
                     "WORKTREE_LOCAL_PATH": "${WORKSPACE_PATH}",
                     "WORKSPACE_PATH": "/should/not/expand",
@@ -129,22 +129,22 @@ final class DesktopPluginLogicTests: XCTestCase {
             "a/util.js": "export const x = 1;\n",
             "server.js": "console.log(\"hi\");\n",
         ]
-        let shaA = DesktopPluginLogic.computeBundleSHA256(spec: spec, files: filesA)
-        let shaB = DesktopPluginLogic.computeBundleSHA256(spec: spec, files: filesB)
+        let shaA = wbDesktopPluginComputeBundleSha256(spec: spec, files: filesA)
+        let shaB = wbDesktopPluginComputeBundleSha256(spec: spec, files: filesB)
         XCTAssertEqual(shaA, shaB)
         XCTAssertEqual(shaA, "afaf2062b1fc6096dfed14cec3d5a575d0bdd33e3649b04f7040e3b9d4d89eb9")
     }
 
     func testValidateBundleRelativePathAndClassifyWriteTool() {
-        XCTAssertTrue(DesktopPluginLogic.validateBundleRelativePath("src/tools/index.ts"))
-        XCTAssertFalse(DesktopPluginLogic.validateBundleRelativePath("../escape"))
-        XCTAssertFalse(DesktopPluginLogic.validateBundleRelativePath("/etc/passwd"))
-        XCTAssertFalse(DesktopPluginLogic.validateBundleRelativePath("dir\\file.js"))
+        XCTAssertTrue(wbDesktopPluginValidateBundlePath(path: "src/tools/index.ts"))
+        XCTAssertFalse(wbDesktopPluginValidateBundlePath(path: "../escape"))
+        XCTAssertFalse(wbDesktopPluginValidateBundlePath(path: "/etc/passwd"))
+        XCTAssertFalse(wbDesktopPluginValidateBundlePath(path: "dir\\file.js"))
 
-        XCTAssertFalse(DesktopPluginLogic.classifyWriteTool(name: "delete_file", readOnlyHint: true))
-        XCTAssertTrue(DesktopPluginLogic.classifyWriteTool(name: "get_status", readOnlyHint: false))
-        XCTAssertFalse(DesktopPluginLogic.classifyWriteTool(name: "tail_logs", readOnlyHint: nil))
-        XCTAssertTrue(DesktopPluginLogic.classifyWriteTool(name: "run_scene", readOnlyHint: nil))
+        XCTAssertFalse(wbDesktopPluginClassifyWriteTool(name: "delete_file", readOnlyHint: true))
+        XCTAssertTrue(wbDesktopPluginClassifyWriteTool(name: "get_status", readOnlyHint: false))
+        XCTAssertFalse(wbDesktopPluginClassifyWriteTool(name: "tail_logs", readOnlyHint: nil))
+        XCTAssertTrue(wbDesktopPluginClassifyWriteTool(name: "run_scene", readOnlyHint: nil))
     }
 
     func testWebSocketURLAndReconnectBackoff() {

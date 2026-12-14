@@ -33,16 +33,8 @@ public enum SpacesLogic {
         shWsSpacesColorLabel(color: color.rawValue)
     }
 
-    public static func initial(for name: String) -> String {
-        shWsSpacesInitial(name: name)
-    }
-
     public static func formatTokens(_ n: Int, precise: Bool = false) -> String {
         shWsSpacesFormatTokens(n: Int64(n), precise: precise)
-    }
-
-    public static func bareURL(_ raw: String) -> String {
-        shWsSpacesBareUrl(raw: raw)
     }
 
     public static func sourceKindLabel(_ kind: API.ChatSpaceSourceKind) -> String {
@@ -280,7 +272,7 @@ public enum SpacesLogic {
                     origin: origin
                 )
             } else {
-                rowAvatar = Avatar(initials: initial(for: sp.name), color: colorHex(for: sp.color))
+                rowAvatar = Avatar(initials: shWsSpacesInitial(name: sp.name), color: colorHex(for: sp.color))
             }
 
             var children: [NavItem]?
@@ -425,11 +417,6 @@ public enum SpacesLogic {
     }
 
     // MARK: - Connectors & Memory helpers
-
-    /// Toggles `connectorId` in a space's connector list, preserving order and avoiding duplicates.
-    public static func toggledConnectorIds(_ current: [String], toggling connectorId: String) -> [String] {
-        shWsSpacesToggledConnectorIds(current: current, connectorId: connectorId)
-    }
 
     /// Formats a space's saved memory count, or nil when zero.
     public static func memoryCountLabel(_ count: Int) -> String? {

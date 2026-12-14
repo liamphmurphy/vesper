@@ -126,7 +126,7 @@ public struct ChatScriptRun: Sendable, Equatable, Identifiable {
 
     /// Whether `call` returned outside content, which the agent must treat as data.
     public func isUntrusted(_ call: ChatScriptCall) -> Bool {
-        taintSources.contains(ChatTurnActivity.bareTool(call.tool))
+        taintSources.contains(taBareTool(tool: call.tool))
     }
 
     /// Milliseconds the script has run: its reported duration once finished, else since it started.

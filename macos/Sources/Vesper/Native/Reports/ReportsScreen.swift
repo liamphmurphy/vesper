@@ -146,7 +146,7 @@ struct ReportsScreen: View {
     @ViewBuilder
     private func costsContent(entry: QueryEntry<API.CostReport>) -> some View {
         let p = theme.palette
-        if let err = ReportsLogic.rangeError(from: activeRange.from, to: activeRange.to) {
+        if let err = shWsReportsRangeError(from: activeRange.from, to: activeRange.to) {
             Text(err).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
         } else if entry.data == nil && entry.error == nil {
             SkeletonBar(height: 220)
@@ -174,7 +174,7 @@ struct ReportsScreen: View {
                 } else {
                     Chart(points) { pt in
                         BarMark(
-                            x: .value("Day", ReportsLogic.formatUTCShortDay(pt.date)),
+                            x: .value("Day", shWsReportsFormatUtcShortDay(ymd: pt.date)),
                             y: .value("USD", pt.dollars)
                         )
                         .foregroundStyle(by: .value("Series", pt.seriesLabel))
@@ -342,7 +342,7 @@ struct ReportsScreen: View {
             return req.key
         }
         var next: [QueryKey] = []
-        if ReportsLogic.rangeError(from: activeRange.from, to: activeRange.to) == nil {
+        if shWsReportsRangeError(from: activeRange.from, to: activeRange.to) == nil {
             next.append(tab == .costs ? start(costsRequest) : start(highlightsRequest))
         }
         watched = next

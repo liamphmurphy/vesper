@@ -14,7 +14,7 @@ enum LibraryFiles {
     /// The file at an API path, downloaded once and named `filename` (sanitised, with an extension).
     static func localFile(path: String, filename: String, contentType: String? = nil, client: APIClient) async throws -> URL {
         let ext = contentType.flatMap { UTType(mimeType: $0)?.preferredFilenameExtension }
-        let name = QuickLookLogic.safeFilename(filename: filename, fallbackTitle: filename, urlPathComponent: nil, preferredExtension: ext)
+        let name = shNavQuicklookSafeFilename(filename: filename, fallbackTitle: filename, urlPathComponent: nil, preferredExtension: ext)
         let key = SHA256.hash(data: Data("\(client.baseURL.absoluteString)\(path)".utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let directory = folder.appendingPathComponent(key, isDirectory: true)
         let url = directory.appendingPathComponent(name)

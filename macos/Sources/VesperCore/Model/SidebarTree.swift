@@ -73,20 +73,4 @@ public enum SidebarTree {
     }
 
     public typealias AreaClickOutcome = ShNavAreaClickOutcome
-
-    /// What clicking a left-sidebar area button does: ⌘-click always opens in a new tab;
-    /// clicking Apps opens its menu when custom apps or tools exist, else navigates to `/apps`.
-    public static func areaClick(
-        href: String,
-        isAppsButton: Bool = false,
-        hasApps: Bool = false,
-        commandClick: Bool
-    ) -> AreaClickOutcome {
-        shNavSidebarAreaClick(
-            href: href,
-            isAppsButton: isAppsButton,
-            hasApps: hasApps,
-            commandClick: commandClick
-        )
-    }
 }

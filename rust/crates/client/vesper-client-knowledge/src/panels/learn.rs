@@ -714,7 +714,7 @@ pub fn kl_learn_citations_markdown(numbers: Option<Vec<i64>>) -> String {
     citations_markdown(numbers.as_deref())
 }
 
-#[uniffi::export]
+#[uniffi::export(default(lang = None))]
 pub fn kl_learn_code_fence_markdown(code: String, lang: Option<String>) -> String {
     code_fence_markdown(&code, lang.as_deref())
 }

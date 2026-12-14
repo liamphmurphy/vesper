@@ -337,7 +337,7 @@ private struct PromptTemplateEditorSheet: View {
                     .disabled(saving)
                 Button(saving ? "Saving…" : "Save") { submit() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(saving || ChatPromptTemplateLogic.normalizeSlug(slug).isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || ccChatPromptTemplateNormalizeSlug(raw: slug).isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
@@ -345,7 +345,7 @@ private struct PromptTemplateEditorSheet: View {
     }
 
     private func submit() {
-        let normSlug = ChatPromptTemplateLogic.normalizeSlug(slug)
+        let normSlug = ccChatPromptTemplateNormalizeSlug(raw: slug)
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)

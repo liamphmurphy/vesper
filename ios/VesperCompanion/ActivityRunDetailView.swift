@@ -188,7 +188,7 @@ struct ActivityRunDetailView: View {
 
     @ViewBuilder
     private func stats(_ run: API.Run) -> some View {
-        LabeledContent("Harness", value: [CompanionActivityLogic.harnessLabel(run.harness), run.model]
+        LabeledContent("Harness", value: [ccCompActivityHarnessLabel(harness: run.harness), run.model]
             .filter { !$0.isEmpty }.joined(separator: " · "))
         LabeledContent(run.endedAt == nil ? "Running for" : "Took", value: APIDate.duration(since: run.startedAt, until: run.endedAt))
         LabeledContent("Tool calls", value: "\(run.toolCalls)")

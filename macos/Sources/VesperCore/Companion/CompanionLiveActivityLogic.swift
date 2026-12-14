@@ -318,22 +318,6 @@ public enum CompanionLiveActivityLogic {
         ccCompLiveActivityContentState(run: rustRunSnapshot(run), nowEpochSecs: now.timeIntervalSince1970)
     }
 
-    /// Compares two content states ignoring `updatedAtEpoch` so foreground polling doesn't
-    /// issue redundant ActivityKit updates when nothing visible changed.
-    public static func visiblyEqual(_ a: AgentRunLiveActivityState, _ b: AgentRunLiveActivityState) -> Bool {
-        ccCompLiveActivityVisiblyEqual(a: a, b: b)
-    }
-
-    /// Compact trailing label for the Dynamic Island pill when not showing a live timer.
-    public static func compactTrailingBadge(for state: AgentRunLiveActivityState) -> String? {
-        ccCompLiveActivityCompactTrailingBadge(state: state)
-    }
-
-    /// SF Symbol for a run's current state (falls back to the harness symbol while active).
-    public static func statusSymbol(for state: AgentRunLiveActivityState, harness: String) -> String {
-        ccCompLiveActivityStatusSymbol(state: state, harness: harness)
-    }
-
     /// Deep link opened when tapping the Lock Screen Live Activity or Dynamic Island.
     public static func deepLinkURL(runID: String, chatID: String?) -> URL {
         URL(string: ccCompLiveActivityDeepLink(runId: runID, chatId: chatID)) ?? URL(string: "vesper://mission")!

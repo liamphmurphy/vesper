@@ -54,21 +54,10 @@ public enum Updates {
     public static let dmgAssetName = "Vesper-arm64.dmg"
     public static let dmgSHA256AssetName = "Vesper-arm64.dmg.sha256"
 
-    /// True when `raw` is an HTTPS URL on GitHub's release asset hosts or the feed's own host.
-    public static func isTrustedAssetURL(_ raw: String, feedHost: String?) -> Bool {
-        shSetUpdatesIsTrustedAssetUrl(raw: raw, feedHost: feedHost)
-    }
-
     /// Parses a `shasum -a 256` checksum file (`<64-hex>  Vesper-arm64.dmg` or bare `<64-hex>`).
     /// Returns the lowercased 64-character hex digest, or nil if malformed or mismatched filename.
     public static func parseSHA256Checksum(_ content: String, expectedFileName: String = dmgAssetName) -> String? {
         shSetUpdatesParseSha256Checksum(content: content, expectedFileName: expectedFileName)
-    }
-
-    /// Extracts a non-empty Apple Developer TeamIdentifier from `codesign -dv --verbose=4` output.
-    /// Returns nil for ad-hoc builds (`TeamIdentifier=not set`) or unparseable output.
-    public static func parseCodesignTeamIdentifier(_ output: String) -> String? {
-        shSetUpdatesParseCodesignTeamId(output: output)
     }
 
     /// True when the running app is a Developer ID signed `.app` outside read-only volumes/translocation

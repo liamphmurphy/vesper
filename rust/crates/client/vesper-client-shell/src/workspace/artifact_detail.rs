@@ -163,7 +163,7 @@ pub fn sh_ws_artifact_wiki_redirect_path(
     Some(format!("/wiki/{}", encoded.join("/")))
 }
 
-#[uniffi::export]
+#[uniffi::export(default(download = false))]
 pub fn sh_ws_artifact_content_path(
     artifact_id: String,
     version_id: String,
@@ -191,7 +191,7 @@ pub fn sh_ws_artifact_is_inline_video(content_type: String) -> bool {
     content_type.eq_ignore_ascii_case("video/mp4")
 }
 
-#[uniffi::export]
+#[uniffi::export(default(filename = None))]
 pub fn sh_ws_artifact_is_pdf(content_type: String, filename: Option<String>) -> bool {
     let lower = content_type.to_ascii_lowercase();
     if lower == "application/pdf" || lower.starts_with("application/pdf;") {

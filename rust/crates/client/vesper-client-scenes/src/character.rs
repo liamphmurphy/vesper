@@ -149,7 +149,7 @@ pub fn sanitize_persona_character_svg(svg: String, prefix: String) -> ScSanitize
 
 /// The self-contained, strict-CSP HTML page with the web's `.persona-character` keyframes, or
 /// None when the sanitizer rejects the SVG.
-#[uniffi::export]
+#[uniffi::export(default(clipped = false, reduce_motion = false))]
 pub fn render_persona_character_html(
     svg: String,
     color: String,

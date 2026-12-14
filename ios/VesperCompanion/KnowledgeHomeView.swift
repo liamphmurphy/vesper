@@ -181,7 +181,7 @@ struct KnowledgePageRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(row.title.isEmpty ? KnowledgeShellLogic.nameOf(row.path) : row.title)
+            Text(row.title.isEmpty ? knShellNameOf(path: row.path) : row.title)
                 .font(.body)
                 .lineLimit(2)
             if showsSummary, !row.summary.isEmpty {
@@ -191,7 +191,7 @@ struct KnowledgePageRowView: View {
                     .lineLimit(2)
             }
             HStack(spacing: 6) {
-                let folder = KnowledgeShellLogic.parentOf(row.path)
+                let folder = knShellParentOf(path: row.path)
                 if showsFolder, !folder.isEmpty {
                     Label(folder, systemImage: "folder")
                         .lineLimit(1)
@@ -249,7 +249,7 @@ struct KnowledgeFolderView: View {
                 ContentUnavailableView("Folder Not Found", systemImage: "folder.badge.questionmark")
             }
         }
-        .navigationTitle(folder.isEmpty ? "Folders" : KnowledgeShellLogic.nameOf(folder))
+        .navigationTitle(folder.isEmpty ? "Folders" : knShellNameOf(path: folder))
         .refreshable { await store.load() }
     }
 }

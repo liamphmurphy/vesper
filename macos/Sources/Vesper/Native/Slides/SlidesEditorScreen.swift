@@ -96,7 +96,7 @@ struct SlidesEditorView: View {
         let headDeck: SlideDeck? = head.flatMap { try? SlideSchema.parseDeck($0.body) }
         let reviewChanges: [SlideReviewChange] = {
             guard let baseDeck, let headDeck else { return [] }
-            return SlideReviewLogic.deckChanges(base: baseDeck, head: headDeck)
+            return slDeckChanges(base: baseDeck, head: headDeck)
         }()
         let isSuggesting = wantsReview && !reviewChanges.isEmpty
 
@@ -378,7 +378,7 @@ struct SlidesEditorView: View {
                                 mutateDeck(chatId: chatId) { d in
                                     guard !d.slides.isEmpty else { return }
                                     let idx = clampedSlideIndex(activeSlideIndex, in: d)
-                                    d.slides[idx] = SlideSchema.relayout(d.slides[idx], to: layout)
+                                    d.slides[idx] = slRelayout(slide: d.slides[idx], layout: layout)
                                 }
                             } label: {
                                 if slide.layout == layout { Label(layout.label, systemImage: "checkmark") }
@@ -818,7 +818,7 @@ struct SlidesEditorView: View {
             savedSeq = head.seq
             saveState = .saved
             activeSlideIndex = min(activeSlideIndex, max(0, parsed.slides.count - 1))
-        } else if let base = savedDeck, let cur = deck, let merged = SlideReviewLogic.mergeDecks(base: base, mine: cur, theirs: parsed) {
+        } else if let base = savedDeck, let cur = deck, let merged = slMergeDecks(base: base, mine: cur, theirs: parsed) {
             deck = merged
             savedDeck = parsed
             savedSeq = head.seq
@@ -891,7 +891,7 @@ struct SlidesEditorView: View {
             let refreshed = await context.store.refetch(canvasRequest(chatId: chatId))
             if let fresh = refreshed.data,
                let theirs = try? SlideSchema.parseDeck(fresh.body) {
-                if let base = savedDeck, let merged = SlideReviewLogic.mergeDecks(base: base, mine: cur, theirs: theirs) {
+                if let base = savedDeck, let merged = slMergeDecks(base: base, mine: cur, theirs: theirs) {
                     deck = merged
                     savedDeck = theirs
                     savedSeq = fresh.seq
@@ -910,7 +910,7 @@ struct SlidesEditorView: View {
     // MARK: - Element & Slide Helpers
 
     private func addSlide(layout: SlideLayoutKind, chatId: String) {
-        let s = SlideSchema.newSlide(layout: layout)
+        let s = slNewSlide(layout: layout)
         mutateDeck(chatId: chatId) { d in
             let at = min(max(0, activeSlideIndex + 1), d.slides.count)
             d.slides.insert(s, at: at)
@@ -923,7 +923,7 @@ struct SlidesEditorView: View {
         mutateDeck(chatId: chatId) { d in
             guard d.slides.indices.contains(idx) else { return }
             var copy = d.slides[idx]
-            copy.id = SlideSchema.newId(prefix: "s")
+            copy.id = slNewId(prefix: "s")
             copy.elements = SlideArrangeLogic.duplicate(copy.elements, ids: Set(copy.elements.map(\.id)), offset: 0).elements.suffix(copy.elements.count).map { $0 }
             d.slides.insert(copy, at: idx + 1)
             activeSlideIndex = idx + 1
@@ -950,7 +950,7 @@ struct SlidesEditorView: View {
 
     private func insertTextBox(chatId: String) {
         let el = SlideElement.text(SlideTextElement(
-            id: SlideSchema.newId(prefix: "e"),
+            id: slNewId(prefix: "e"),
             frame: SlideFrame(x: 360, y: 380, w: 720, h: 160),
             paragraphs: [SlideParagraph(runs: [SlideRun(text: "Text", size: 48, color: "text", font: "body")])],
             valign: "top"
@@ -965,7 +965,7 @@ struct SlidesEditorView: View {
 
     private func insertShape(_ kind: SlideShapeKind, chatId: String) {
         let el = SlideElement.shape(SlideShapeElement(
-            id: SlideSchema.newId(prefix: "e"),
+            id: slNewId(prefix: "e"),
             frame: SlideFrame(x: 710, y: 390, w: 500, h: 300),
             shape: kind,
             fill: .solid("accent"),
@@ -980,7 +980,7 @@ struct SlidesEditorView: View {
 
     private func insertLine(chatId: String) {
         let el = SlideElement.line(SlideLineElement(
-            id: SlideSchema.newId(prefix: "e"),
+            id: slNewId(prefix: "e"),
             frame: SlideFrame(x: 560, y: 540, w: 800, h: 0),
             stroke: "accent",
             strokeWidth: 6,
@@ -1009,7 +1009,7 @@ struct SlidesEditorView: View {
                 assetCache.store(assetId: asset.id, data: data)
                 let frame = slot?.frame ?? SlideFrame(x: 460, y: 200, w: 1000, h: 680)
                 let imgEl = SlideElement.image(SlideImageElement(
-                    id: slot?.id ?? SlideSchema.newId(prefix: "e"),
+                    id: slot?.id ?? slNewId(prefix: "e"),
                     frame: frame,
                     placeholder: slot?.placeholder,
                     asset: asset.id
@@ -1078,14 +1078,14 @@ struct SlidesEditorView: View {
             uniquingKeysWith: { _, latest in latest }
         )
         let target: SlideBox = frames.count >= 2
-            ? (SlideArrangeLogic.unionBox(Array(frames.values)) ?? SlideBox(l: 0, t: 0, r: deck.size.w, b: deck.size.h))
+            ? (slUnionBox(frames: Array(frames.values)) ?? SlideBox(l: 0, t: 0, r: deck.size.w, b: deck.size.h))
             : SlideBox(l: 0, t: 0, r: deck.size.w, b: deck.size.h)
-        let aligned = SlideArrangeLogic.align(frames, op: op, to: target)
+        let aligned = slAlignFrames(frames: frames, op: op, target: target)
         mutateDeck(chatId: chatId) { d in
             guard !d.slides.isEmpty else { return }
             let idx = clampedSlideIndex(activeSlideIndex, in: d)
             d.slides[idx].elements = d.slides[idx].elements.map { el in
-                aligned[el.id].map { SlideArrangeLogic.withFrame(el, frame: $0) } ?? el
+                aligned[el.id].map { slWithFrame(element: el, frame: $0) } ?? el
             }
         }
     }
@@ -1096,12 +1096,12 @@ struct SlidesEditorView: View {
             slide.elements.filter { selectedIds.contains($0.id) }.map { ($0.id, $0.frame) },
             uniquingKeysWith: { _, latest in latest }
         )
-        let dist = SlideArrangeLogic.distribute(frames, horizontal: horizontal)
+        let dist = slDistributeFrames(frames: frames, horizontal: horizontal)
         mutateDeck(chatId: chatId) { d in
             guard !d.slides.isEmpty else { return }
             let idx = clampedSlideIndex(activeSlideIndex, in: d)
             d.slides[idx].elements = d.slides[idx].elements.map { el in
-                dist[el.id].map { SlideArrangeLogic.withFrame(el, frame: $0) } ?? el
+                dist[el.id].map { slWithFrame(element: el, frame: $0) } ?? el
             }
         }
     }
@@ -1228,7 +1228,7 @@ struct SlidesEditorView: View {
         await saveNow(chatId: chatId)
         let data = SlideExporters.exportPDF(deck: deck, images: assetCache.images)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = DocEditorLogic.sanitizedFileName(title, ext: "pdf")
+        panel.nameFieldStringValue = klDocSanitizedFileName(title: title, ext: "pdf")
         panel.allowedContentTypes = [.pdf]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? data.write(to: url, options: .atomic)
@@ -1239,7 +1239,7 @@ struct SlidesEditorView: View {
         await saveNow(chatId: chatId)
         let data = SlideExporters.exportPPTX(deck: deck, assetBytes: assetCache.rawBytes)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = DocEditorLogic.sanitizedFileName(title, ext: "pptx")
+        panel.nameFieldStringValue = klDocSanitizedFileName(title: title, ext: "pptx")
         panel.allowedContentTypes = [UTType(filenameExtension: "pptx") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? data.write(to: url, options: .atomic)
@@ -1253,7 +1253,7 @@ struct SlidesEditorView: View {
         let bytes = isPdf
             ? SlideExporters.exportPDF(deck: deck, images: assetCache.images)
             : SlideExporters.exportPPTX(deck: deck, assetBytes: assetCache.rawBytes)
-        let name = DocEditorLogic.sanitizedFileName(title, ext: kind)
+        let name = klDocSanitizedFileName(title: title, ext: kind)
         let mime = isPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         var form = APIMultipartForm()
         form.addFile("file", filename: name, contentType: mime, data: bytes)

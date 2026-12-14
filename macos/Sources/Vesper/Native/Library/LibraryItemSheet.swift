@@ -49,7 +49,7 @@ struct LibraryItemSheet: View {
                     .fixedSize()
             }
             Button {
-                let ql = QuickLookItem(url: LibraryLogic.contentPath(item.id), title: item.title, filename: item.filename, contentType: item.contentType)
+                let ql = QuickLookItem(url: klLibraryContentPath(id: item.id), title: item.title, filename: item.filename, contentType: item.contentType)
                 context.showQuickLook([ql], index: 0)
             } label: { Label("Quick Look", systemImage: "eye") }
                 .buttonStyle(.vesper())
@@ -85,7 +85,7 @@ struct LibraryItemSheet: View {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                     GridRow {
                         Text("Format").foregroundStyle(theme.palette.tertiaryText)
-                        Text(LibraryLogic.audioFormat(contentType: item.contentType, filename: item.filename))
+                        Text(klLibraryAudioFormat(contentType: item.contentType, filename: item.filename))
                     }
                     if let method = item.method {
                         GridRow {
@@ -110,10 +110,10 @@ struct LibraryItemSheet: View {
                     .font(.system(size: theme.pointSize(.reading)))
                     .foregroundStyle(theme.palette.secondaryText)
                 ExportSourceLine(item: item)
-                if LibraryLogic.isPDF(item.contentType) { LibraryPDFPane(item: item) } else { Spacer(minLength: 0) }
+                if klLibraryIsPdf(contentType: item.contentType) { LibraryPDFPane(item: item) } else { Spacer(minLength: 0) }
             }
         default:
-            LibraryImageView(path: LibraryLogic.contentPath(item.id), maxPixel: nil, fill: false)
+            LibraryImageView(path: klLibraryContentPath(id: item.id), maxPixel: nil, fill: false)
                 .padding(item.kind == .diagram ? 12 : 0)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
@@ -243,7 +243,7 @@ private struct LibraryFilePreview: View {
     private var request: APIRequest<API.LibraryFilePreview> { API.getLibraryFilePreview(itemId: item.id) }
 
     var body: some View {
-        if LibraryLogic.isPDF(item.contentType) {
+        if klLibraryIsPdf(contentType: item.contentType) {
             LibraryPDFPane(item: item)
         } else {
             let entry = context.store.entry(request)
@@ -346,7 +346,7 @@ private struct LibraryPDFPane: View {
             .frame(minHeight: 420, maxHeight: .infinity)
             .task(id: item.id) {
                 await model.load(
-                    path: LibraryLogic.contentPath(item.id),
+                    path: klLibraryContentPath(id: item.id),
                     client: context.store.client,
                     sourceId: item.id,
                     sourceTitle: item.title
@@ -357,7 +357,7 @@ private struct LibraryPDFPane: View {
     private func load() {
         Task {
             await model.load(
-                path: LibraryLogic.contentPath(item.id),
+                path: klLibraryContentPath(id: item.id),
                 client: context.store.client,
                 sourceId: item.id,
                 sourceTitle: item.title
@@ -377,7 +377,7 @@ private final class LibraryMediaFile {
         guard url == nil else { return }
         guard let client else { error = APIError.unauthorized.userMessage; return }
         do {
-            url = try await LibraryFiles.localFile(path: LibraryLogic.contentPath(item.id), filename: item.filename,
+            url = try await LibraryFiles.localFile(path: klLibraryContentPath(id: item.id), filename: item.filename,
                                                    contentType: item.contentType, client: client)
         } catch is CancellationError {
             return
@@ -464,7 +464,7 @@ private struct LibraryAudioPlayer: View {
                     Text(error).font(.system(size: theme.pointSize(.small))).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                 }
                 Button("\(rate.formatted())\u{00D7}") {
-                    rate = LibraryLogic.nextSpeed(rate)
+                    rate = klLibraryNextSpeed(rate: rate)
                     if playing { player?.rate = Float(rate) }
                 }
                 .buttonStyle(.vesper())

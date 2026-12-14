@@ -115,23 +115,4 @@ public enum PRGuideLogic: Sendable {
     public static func progressFraction(_ guide: PRReviewGuide) -> Double {
         enPrGuideProgressFraction(files: guide.files.map(rustFile))
     }
-
-    /// Pill tone (`TonePill`) for a risk level.
-    public static func levelTone(_ level: String) -> String {
-        enPrGuideLevelTone(level: level)
-    }
-
-    public static func levelLabel(_ level: String) -> String {
-        enPrGuideLevelLabel(level: level)
-    }
-
-    /// Pill tone for a piece of evidence: a covering test reassures, a missing
-    /// one and a finding warn.
-    public static func evidenceTone(_ kind: String) -> String {
-        enPrGuideEvidenceTone(kind: kind)
-    }
-
-    public static func evidenceSymbol(_ kind: String) -> String {
-        enPrGuideEvidenceSymbol(kind: kind)
-    }
 }

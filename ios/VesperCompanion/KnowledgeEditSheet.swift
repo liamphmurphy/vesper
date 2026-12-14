@@ -142,11 +142,11 @@ struct KnowledgeFileCaptureSheet: View {
                             .textInputAutocapitalization(.words)
                             .autocorrectionDisabled()
                         Button("File") {
-                            if let folder = CompanionKnowledgeLogic.Pages.fileFolder(newFolder) {
+                            if let folder = ccCompKnowledgeFileFolder(raw: newFolder) {
                                 Task { await file(into: folder) }
                             }
                         }
-                        .disabled(CompanionKnowledgeLogic.Pages.fileFolder(newFolder) == nil || filing)
+                        .disabled(ccCompKnowledgeFileFolder(raw: newFolder) == nil || filing)
                     }
                 }
                 let targets = CompanionKnowledgeLogic.Pages.fileTargets(store.pages)

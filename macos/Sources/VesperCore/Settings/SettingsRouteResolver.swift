@@ -61,11 +61,6 @@ public enum SettingsRouteResolver {
         resolve(url.absoluteString)
     }
 
-    /// True when every whitespace-separated word in `query` matches `label` or `extra` (case-insensitive).
-    public static func matchesFilter(_ query: String, label: String, extra: String? = nil) -> Bool {
-        shSetRouteMatchesFilter(query: query, label: label, extra: extra)
-    }
-
     /// Returns whether every word in `query` matches the pane's title or its indexed keywords.
     public static func matchesPane(_ pane: SettingsPane, title: String, query: String) -> Bool {
         shSetRouteMatchesPane(pane: pane.rawValue, title: title, query: query)

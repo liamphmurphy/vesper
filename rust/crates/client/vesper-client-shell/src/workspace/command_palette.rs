@@ -273,7 +273,7 @@ pub fn sh_ws_cp_strip_type_filters(query: String) -> String {
         .join(" ")
 }
 
-#[uniffi::export]
+#[uniffi::export(default(project = None))]
 pub fn sh_ws_cp_ticket_key_from(query: String, project: Option<String>) -> Option<String> {
     let text = query.trim();
     if text.is_empty() {
@@ -559,7 +559,7 @@ pub fn sh_ws_cp_project_of_key(key: String) -> String {
     }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(search = None))]
 pub fn sh_ws_cp_project_from_route(path: String, search: Option<String>) -> Option<String> {
     let inline_q = path.split_once('?').map(|(_, q)| q).unwrap_or("");
     let q = search.as_deref().unwrap_or(inline_q);

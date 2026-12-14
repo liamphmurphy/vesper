@@ -284,7 +284,7 @@ struct ChatComposerView: View {
                 Picker("Mid-turn mode", selection: $midTurnMode) {
                     ForEach(CompanionChatFilterLogic.MidTurnSendMode.allCases) { mode in
                         let sendMode: ChatSendMode = mode == .steer ? .steer : .queue
-                        Text(ChatHarnessCapabilityLogic.modeLabel(sendMode, supportsSteer: supportsSteer)).tag(mode)
+                        Text(ccChatCapabilityModeLabel(mode: sendMode, supportsSteer: supportsSteer)).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -303,7 +303,7 @@ struct ChatComposerView: View {
             }
 
             if midTurnMode == .steer && !supportsSteer {
-                Text(ChatHarnessCapabilityLogic.modeHint(.steer, supportsSteer: false))
+                Text(ccChatCapabilityModeHint(mode: .steer, supportsSteer: false))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -458,7 +458,7 @@ struct ChatComposerView: View {
                                 Image(systemName: item.mime == "application/pdf" ? "doc.richtext.fill" : "doc.fill")
                                     .font(.title3)
                                     .foregroundStyle(.secondary)
-                                Text(ChatAttachmentRules.badge(for: item.fileName))
+                                Text(ccChatComposerAttachmentBadge(filename: item.fileName))
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(.secondary)
                             }
@@ -487,8 +487,8 @@ struct ChatComposerView: View {
         let placeholderText: String = {
             if isRunning {
                 let sendMode: ChatSendMode = midTurnMode == .steer ? .steer : .queue
-                return ChatHarnessCapabilityLogic.placeholder(
-                    sendMode,
+                return ccChatCapabilityPlaceholder(
+                    mode: sendMode,
                     personaName: CompanionChatActionsLogic.speakerName(session),
                     supportsSteer: supportsSteer
                 )
@@ -519,7 +519,7 @@ struct ChatComposerView: View {
                 }
                 if !supportsVision {
                     Divider()
-                    Text(ChatHarnessCapabilityLogic.attachmentHelpText(supportsVision: false))
+                    Text(ccChatCapabilityAttachmentHelp(supportsVision: false))
                 }
             } label: {
                 Image(systemName: "plus.circle.fill")
@@ -527,7 +527,7 @@ struct ChatComposerView: View {
                     .foregroundStyle(.secondary)
             }
             .disabled(sending || isRunning || connection.apiClient == nil)
-            .accessibilityLabel(ChatHarnessCapabilityLogic.attachmentHelpText(supportsVision: supportsVision))
+            .accessibilityLabel(ccChatCapabilityAttachmentHelp(supportsVision: supportsVision))
 
             TextField(
                 placeholderText,
@@ -617,7 +617,7 @@ struct ChatComposerView: View {
             do {
                 let data = try Data(contentsOf: url)
                 let name = url.lastPathComponent
-                add(ChatComposerAttachmentItem(fileName: name, mime: ChatAttachmentRules.mimeType(for: name), data: data))
+                add(ChatComposerAttachmentItem(fileName: name, mime: ccChatComposerAttachmentMimeType(filename: name), data: data))
             } catch {
                 onError("\(url.lastPathComponent): \(error.localizedDescription)")
             }

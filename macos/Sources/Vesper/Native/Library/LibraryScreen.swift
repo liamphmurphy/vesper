@@ -321,7 +321,7 @@ struct KeepsakesScreen: View {
             findHit: findHit,
             onTap: {
                 let flags = NSEvent.modifierFlags
-                let modifier = LibrarySelection.tapModifier(
+                let modifier = klSelectionTapModifier(
                     selecting: model.selecting,
                     command: flags.contains(.command),
                     shift: flags.contains(.shift)
@@ -347,7 +347,7 @@ struct KeepsakesScreen: View {
             LibraryTile(item: item, actions: actions, open: { open(item, autoPlay: true) })
         }
         .onDrag {
-            LibraryFiles.dragProvider(path: LibraryLogic.contentPath(item.id), filename: item.filename,
+            LibraryFiles.dragProvider(path: klLibraryContentPath(id: item.id), filename: item.filename,
                                       contentType: item.contentType, client: context.store.client)
         }
         .contextMenu { contextMenu(item, items: items, ids: ids) }
@@ -457,7 +457,7 @@ struct KeepsakesScreen: View {
     private func quickLook(_ chosen: [String], items: [API.LibraryItem]) {
         let pool = chosen.count > 1 ? items.filter { chosen.contains($0.id) } : items
         let focus = chosen.count > 1 ? (model.selection.focused ?? chosen[0]) : chosen[0]
-        let list = pool.map { QuickLookItem(url: LibraryLogic.contentPath($0.id), title: $0.title, filename: $0.filename, contentType: $0.contentType) }
+        let list = pool.map { QuickLookItem(url: klLibraryContentPath(id: $0.id), title: $0.title, filename: $0.filename, contentType: $0.contentType) }
         context.showQuickLook(list, index: pool.firstIndex { $0.id == focus })
     }
 
@@ -604,14 +604,14 @@ struct LibraryItemActions {
     }
 
     func download(_ item: API.LibraryItem) {
-        LibraryFiles.saveCopy(path: LibraryLogic.contentPath(item.id, download: true), filename: item.filename,
+        LibraryFiles.saveCopy(path: klLibraryContentPath(id: item.id, download: true), filename: item.filename,
                               contentType: item.contentType, client: context.store.client, context: context)
     }
 
     /// The item's address, as the web's Copy link gave it.
     func copyLink(_ item: API.LibraryItem) {
         guard let base = context.store.client?.baseURL,
-              let url = URL(string: LibraryLogic.contentPath(item.id), relativeTo: base)?.absoluteURL else { return }
+              let url = URL(string: klLibraryContentPath(id: item.id), relativeTo: base)?.absoluteURL else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
         context.showToast(ToastItemModel(id: "library.link.\(item.id)", title: "Link copied", tone: .success))
@@ -629,7 +629,7 @@ struct LibraryItemActions {
         guard let client = context.store.client else { return }
         Task {
             do {
-                let url = try await LibraryFiles.localFile(path: LibraryLogic.contentPath(item.id), filename: item.filename,
+                let url = try await LibraryFiles.localFile(path: klLibraryContentPath(id: item.id), filename: item.filename,
                                                            contentType: item.contentType, client: client)
                 NSWorkspace.shared.open(url)
             } catch {

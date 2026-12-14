@@ -217,7 +217,7 @@ struct QuickTalkTriageView: View {
         phase = .processing
         statusLine = "Handling\u{2026}"
         let spoken = await recognizer.finish().value
-        guard let command = QuickTalkTriageLogic.parse(spoken) else {
+        guard let command = ccCompQuickTalkParse(raw: spoken) else {
             startUtterance()
             return
         }

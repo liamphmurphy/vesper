@@ -44,7 +44,7 @@ struct ChatEmbeddedBlockView: View {
     // MARK: - SVG Image
 
     private var svgImageCard: some View {
-        let title = ChatSVG.title(source) ?? "Diagram"
+        let title = emSvgTitle(source: source) ?? "Diagram"
         let frame = nativeFrame(source, step: nil)
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -73,7 +73,7 @@ struct ChatEmbeddedBlockView: View {
         let clamped = min(max(1, currentStep), total)
         let frame = nativeFrame(parsed.svg, step: clamped)
         let caption = clamped <= parsed.captions.count ? parsed.captions[clamped - 1] : nil
-        let title = ChatSVG.title(parsed.svg) ?? "Step-by-Step Diagram"
+        let title = emSvgTitle(source: parsed.svg) ?? "Step-by-Step Diagram"
 
         return VStack(alignment: .leading, spacing: 8) {
             cardHeader(icon: "rectangle.stack", title: "\(title) (\(clamped)/\(total))", canExpand: frame != nil)
@@ -130,14 +130,14 @@ struct ChatEmbeddedBlockView: View {
 
     /// A frame compiled by the native renderer (cached like the Mac's), nil when it can't be drawn.
     private func nativeFrame(_ svg: String, step: Int?) -> ChatSVGFrame? {
-        let themed = ChatSVG.isThemed(svg)
+        let themed = emSvgIsThemed(source: svg)
         let key = EmbedCacheKey(kind: kind, messageID: "ios", theme: themed ? vizPalette.fingerprint : "plain", source: svg, variant: step.map(String.init) ?? "")
         return ChatSVGNative.frame(key, source: ChatSVGNative.frameSource(svg, palette: vizPalette, themed: themed, step: step))
     }
 
     /// The palette's surface behind a themed SVG; white behind one that brings its own colours.
     private func svgBackground(_ svg: String) -> Color {
-        ChatSVG.isThemed(svg) ? surfaceColor : .white
+        emSvgIsThemed(source: svg) ? surfaceColor : .white
     }
 
     /// The palette's surface, which diagrams laid out in the palette (mermaid) sit on.
@@ -445,7 +445,7 @@ private struct SandboxedHTMLView: UIViewRepresentable {
 
     private static func document(for source: String, allowCDN: Bool) -> String {
         if allowCDN {
-            return ChatApp.document(source)
+            return emAppDocument(source: source)
         }
         let body = source.replacingOccurrences(of: "^\\s*<!doctype[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
         let escapedCSP = offlineCSP

@@ -135,7 +135,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
         )
         let folded = ChatTurnActivity.foldSteps(activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown
-        let planProgress = ChatTurnActivity.planProgress(steps: activity.steps, planned: activity.planned)
+        let planProgress = taPlanProgress(steps: activity.steps, planned: activity.planned)
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
         let effectiveHasVisibleText = hasVisibleText
             || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
@@ -915,7 +915,7 @@ struct ChatLiveScriptView: View {
                         }
                     }
                     .frame(width: 14)
-                    Text(ChatTurnActivity.bareTool(call.tool))
+                    Text(taBareTool(tool: call.tool))
                         .font(.caption2.monospaced())
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -979,7 +979,7 @@ struct ChatFinishedScriptView: View {
     /// "get_pr_diff 140ms · list_pr_checks 220ms", tight enough for one phone line.
     private var callList: String {
         script.calls.map { call in
-            let tool = ChatTurnActivity.bareTool(call.tool)
+            let tool = taBareTool(tool: call.tool)
             guard let ms = call.durationMs else { return tool }
             return "\(tool) \(ChatScriptRun.formatMs(ms).replacingOccurrences(of: " ", with: ""))"
         }

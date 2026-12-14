@@ -5,10 +5,6 @@ import VesperClient
 
 public typealias CaptureKind = ShBrCaptureKind
 
-extension ShBrCaptureKind: CaseIterable {
-    public static var allCases: [Self] { [.note, .message] }
-}
-
 public struct CaptureInput: Sendable {
     public var kind: CaptureKind
     public var text: String
@@ -70,20 +66,6 @@ public enum Capture {
         } catch {
             return .failure(CaptureError(error.localizedDescription))
         }
-    }
-
-    /// Renders an accelerator with macOS symbols for display (⌥⇧Space).
-    public static func formatAccelerator(_ accelerator: String) -> String {
-        shBrCaptureFormatAccelerator(accelerator: accelerator)
-    }
-
-    public static func canonicalModifier(_ m: String) -> String {
-        shBrCaptureCanonicalModifier(modifier: m)
-    }
-
-    /// The system feature that owns this shortcut, or nil.
-    public static func systemShortcutConflict(_ accelerator: String) -> String? {
-        shBrCaptureSystemShortcutConflict(accelerator: accelerator)
     }
 }
 

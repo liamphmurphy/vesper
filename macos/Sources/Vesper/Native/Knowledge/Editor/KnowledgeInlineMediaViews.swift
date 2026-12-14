@@ -765,7 +765,7 @@ struct KnowledgeInlineAudioCard: View {
                         .fixedSize()
 
                     Button("\(rate.formatted())\u{00D7}") {
-                        rate = LibraryLogic.nextSpeed(rate)
+                        rate = klLibraryNextSpeed(rate: rate)
                         if isPlaying {
                             player?.rate = Float(rate)
                         }
@@ -1188,13 +1188,13 @@ struct KnowledgeAttachmentDetailView: View {
                         HStack(spacing: 6) {
                             ForEach(attachment.usedIn) { doc in
                                 Button {
-                                    context.navigate(KnowledgeShellLogic.pageHref(id: doc.id, title: doc.title))
+                                    context.navigate(knShellPageHref(id: doc.id, title: doc.title))
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "doc.text")
                                             .font(.system(size: 10))
                                             .foregroundStyle(p.accent)
-                                        Text(doc.title.isEmpty ? KnowledgeShellLogic.nameOf(doc.path) : doc.title)
+                                        Text(doc.title.isEmpty ? knShellNameOf(path: doc.path) : doc.title)
                                             .font(.system(size: theme.pointSize(.micro) + 1, weight: .medium))
                                             .foregroundStyle(p.text)
                                             .lineLimit(1)

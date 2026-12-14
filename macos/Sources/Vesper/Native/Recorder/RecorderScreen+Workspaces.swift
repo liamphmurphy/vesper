@@ -90,7 +90,7 @@ extension RecorderScreen {
                     .buttonStyle(.vesper())
                 }
 
-                Text(RecordingsLogic.formatDuration(ms: engine.elapsedMs))
+                Text(peRecFormatDuration(ms: engine.elapsedMs))
                     .font(.system(size: 18, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(theme.palette.text)
@@ -284,7 +284,7 @@ extension RecorderScreen {
                         }
                         if !engine.partialText.isEmpty {
                             HStack(alignment: .top, spacing: 10) {
-                                Text(RecordingsLogic.formatTimestamp(ms: engine.elapsedMs))
+                                Text(peRecFormatTimestamp(ms: engine.elapsedMs))
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(theme.palette.tertiaryText)
                                 Text(engine.partialText)
@@ -369,7 +369,7 @@ extension RecorderScreen {
 
                     HStack(spacing: 8) {
                         pill(text: rec.parsedSourceKind.label, icon: rec.parsedSourceKind.symbolName, accent: true)
-                        pill(text: RecordingsLogic.formatDuration(ms: rec.durationMs), icon: "clock", accent: false)
+                        pill(text: peRecFormatDuration(ms: rec.durationMs), icon: "clock", accent: false)
                         if rec.hasSystemAudio {
                             pill(text: "System Audio", icon: "speaker.wave.2", accent: false)
                         }
@@ -835,7 +835,7 @@ extension RecorderScreen {
                 .tint(theme.palette.accent)
                 .disabled(!player.isLoaded)
 
-                Text("\(RecordingsLogic.formatDuration(ms: Int64(player.currentTime * 1000))) / \(RecordingsLogic.formatDuration(ms: Int64(totalSeconds * 1000)))")
+                Text("\(peRecFormatDuration(ms: Int64(player.currentTime * 1000))) / \(peRecFormatDuration(ms: Int64(totalSeconds * 1000)))")
                     .font(.system(size: 11, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(theme.palette.secondaryText)
@@ -1101,7 +1101,7 @@ extension RecorderScreen {
             Button {
                 onSeek?()
             } label: {
-                Text(RecordingsLogic.formatTimestamp(ms: segment.startMs))
+                Text(peRecFormatTimestamp(ms: segment.startMs))
                     .font(.system(size: 11, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(canSeek ? theme.palette.accent : theme.palette.tertiaryText)

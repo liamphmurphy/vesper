@@ -17,7 +17,7 @@ enum ChatExportHelper {
             eventsByRunId: eventsByRunId,
             includeToolTraces: includeToolTraces
         )
-        let defaultName = ChatExportLogic.defaultFileName(title: ChatNav.chatTitle(session.title), ext: "md")
+        let defaultName = ccChatExportDefaultFilename(title: shNavChatTitle(raw: session.title), ext: "md")
         return try SettingsFilePanels.saveText(
             md,
             defaultName: defaultName,
@@ -35,12 +35,12 @@ enum ChatExportHelper {
         includeDebugTrace: Bool
     ) async throws -> URL? {
         let messages = try await ChatExportLogic.loadAllMessages(chatId: session.id, client: client)
-        let title = ChatNav.chatTitle(session.title)
+        let title = shNavChatTitle(raw: session.title)
         guard includeDebugTrace else {
             let md = ChatExportLogic.exportMarkdown(session: session, messages: messages)
             return try SettingsFilePanels.saveText(
                 md,
-                defaultName: ChatExportLogic.defaultFileName(title: title, ext: "md"),
+                defaultName: ccChatExportDefaultFilename(title: title, ext: "md"),
                 contentType: .plainText,
                 title: "Export Chat Transcript"
             )
@@ -73,7 +73,7 @@ enum ChatExportHelper {
         )
         return try SettingsFilePanels.saveText(
             md,
-            defaultName: ChatExportLogic.defaultFileName(title: "\(title) debug", ext: "md"),
+            defaultName: ccChatExportDefaultFilename(title: "\(title) debug", ext: "md"),
             contentType: .plainText,
             title: "Export Debug Transcript"
         )
@@ -86,7 +86,7 @@ enum ChatExportHelper {
         eventsByRunId: [String: [API.RunEvent]],
         includeToolTraces: Bool = false
     ) throws -> URL? {
-        let defaultName = ChatExportLogic.defaultFileName(title: ChatNav.chatTitle(session.title), ext: "pdf")
+        let defaultName = ccChatExportDefaultFilename(title: shNavChatTitle(raw: session.title), ext: "pdf")
         guard let url = SettingsFilePanels.pickSaveURL(
             defaultName: defaultName,
             contentTypes: [.pdf],

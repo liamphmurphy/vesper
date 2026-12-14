@@ -238,7 +238,7 @@ struct SpacesHomeScreen: View {
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
-                        Text(ChatCodeReviewLogic.repoName(b.repoUrl))
+                        Text(enPrCrRepoName(url: b.repoUrl))
                             .font(.system(size: 11))
                             .foregroundStyle(p.tertiaryText)
                         Text(SpacesLogic.branchStatusLabel(for: b))
@@ -369,7 +369,7 @@ struct SpacesHomeScreen: View {
 
     private func spaceTile(name: String, color: API.ChatSpaceColor, size: CGFloat) -> some View {
         let bg = Color(cssHex: SpacesLogic.colorHex(for: color)) ?? .green
-        return Text(SpacesLogic.initial(for: name))
+        return Text(shWsSpacesInitial(name: name))
             .font(.system(size: size * 0.48, weight: .bold))
             .foregroundStyle(Color.black.opacity(0.75))
             .frame(width: size, height: size)

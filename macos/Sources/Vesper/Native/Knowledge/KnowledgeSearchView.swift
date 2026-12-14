@@ -361,7 +361,7 @@ struct KnowledgeSearchView: View {
                         }
                     }
 
-                    Text(KnowledgeShellLogic.folderDisplay(of: row.path) + (row.summary.isEmpty ? "" : " \u{00B7} \(row.summary)"))
+                    Text(knShellFolderDisplay(path: row.path) + (row.summary.isEmpty ? "" : " \u{00B7} \(row.summary)"))
                         .vesperText(.small, theme)
                         .foregroundStyle(p.secondaryText)
                         .lineLimit(2)

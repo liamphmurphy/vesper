@@ -227,11 +227,7 @@ public enum CompanionNeedsYouLogic {
     }
 }
 
-extension CcCompNeedsYouKind: CaseIterable, Identifiable {
-    public static let allCases: [Self] = [
-        .inbox, .pushes, .prReviews, .mailDrafts, .calendar, .knowledge, .decisions,
-    ]
-
+extension CcCompNeedsYouKind: Identifiable {
     public var rawValue: String {
         switch self {
         case .inbox: "inbox"

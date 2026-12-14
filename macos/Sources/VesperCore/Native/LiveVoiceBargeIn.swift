@@ -12,12 +12,6 @@ public enum LiveVoiceBargeIn {
     /// Peak microphone level (0…1, the Live Voice meter's scale) the person's speech must reach.
     public static let minimumLevel: Float = 0.35
 
-    /// Whether what the microphone picked up during the answer is the person speaking over it.
-    /// `peakLevel` is the loudest the microphone has been since it opened for the answer.
-    public static func shouldInterrupt(transcript: String, peakLevel: Float) -> Bool {
-        ccCompLiveVoiceBargeInShouldInterrupt(transcript: transcript, peakLevel: peakLevel)
-    }
-
     static func words(in transcript: String) -> Int {
         Int(ccCompLiveVoiceBargeInWords(transcript: transcript))
     }

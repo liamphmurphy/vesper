@@ -67,12 +67,6 @@ public enum KnowledgeMarkdownFormatting {
         EditResult(keFormattingApplyLink(text: text, selection: toKeRange(selection), url: url))
     }
 
-    /// Returns a normalized single-line URL string if `raw` looks like a link suitable
-    /// for wrapping selected text on Cmd+V paste (e.g. `https://...`, `http://...`, `mailto:...`).
-    public static func pastableURL(from raw: String) -> String? {
-        keFormattingPastableUrl(raw: raw)
-    }
-
     /// When text is selected and the pasted string is a valid URL, wraps the selection as
     /// `[selected](url)` with the caret placed immediately after the closing `)`.
     /// Returns `nil` when selection is collapsed, empty/whitespace, already a URL, inside code/frontmatter,
@@ -99,10 +93,10 @@ public enum KnowledgeMarkdownFormatting {
         title: String? = nil
     ) -> EditResult? {
         guard selection.location >= 0, selection.length == 0,
-              let id = LibraryLogic.libraryItemID(fromURL: pastedString) else {
+              let id = klLibraryItemIdFromUrl(raw: pastedString) else {
             return nil
         }
-        let replacement = LibraryLogic.embedMarkdown(id: id, title: title)
+        let replacement = klLibraryEmbedMarkdown(id: id, title: title)
         return keFormattingPasteLibraryEmbed(
             text: text,
             selection: toKeRange(selection),

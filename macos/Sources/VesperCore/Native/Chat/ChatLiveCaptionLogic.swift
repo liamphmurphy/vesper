@@ -23,35 +23,6 @@ public enum ChatLiveCaptionLogic {
     /// Longest line (trimmed characters) the caption holds before it moves under the card.
     public static let maxCaptionCharacters = 170
 
-    /// True when `text` reads as a reply rather than a one-line remark: it's longer than a
-    /// caption, or has a paragraph break, a fence, or a block (list, heading, quote, table).
-    /// It only flips from false to true as text is appended, so a line graduates at most once.
-    public static func outgrowsCaption(_ text: String) -> Bool {
-        ccChatLiveCaptionOutgrows(text: text)
-    }
-
-    /// Places a turn's text.
-    public static func voice(closedSegments: [String], liveText: String, confirmedOpening: String?) -> ChatLiveVoice {
-        ccChatLiveCaptionVoice(
-            closedSegments: closedSegments,
-            liveText: liveText,
-            confirmedOpening: confirmedOpening
-        )
-    }
-
-    /// Builds the ordered text-first blocks rendered above the bottom activity diorama (3B).
-    public static func streamBlocks(
-        closedSegments: [String],
-        liveText: String,
-        confirmedOpening: String?
-    ) -> ChatLiveStreamBlocks {
-        ccChatLiveCaptionStreamBlocks(
-            closedSegments: closedSegments,
-            liveText: liveText,
-            confirmedOpening: confirmedOpening
-        )
-    }
-
     /// Character count at which an active prose segment (without an explicit `writing_reply`
     /// lifecycle event) is considered substantive drafting rather than a brief opening line before
     /// a tool call.

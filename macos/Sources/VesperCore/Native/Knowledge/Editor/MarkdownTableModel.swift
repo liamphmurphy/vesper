@@ -6,11 +6,7 @@ import VesperClient
 /// GFM column alignment parsed from the delimiter row (`---`, `:---`, `:---:`, `---:`).
 public typealias MarkdownTableAlignment = KeTableAlignment
 
-extension KeTableAlignment: CaseIterable, RawRepresentable {
-    public static var allCases: [KeTableAlignment] {
-        [.none, .left, .center, .right]
-    }
-
+extension KeTableAlignment: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .none: "none"

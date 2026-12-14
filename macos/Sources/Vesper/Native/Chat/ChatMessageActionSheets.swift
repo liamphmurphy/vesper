@@ -37,7 +37,7 @@ struct ChatForkSheetView: View {
         self.fromAside = fromAside
         self.onClose = onClose
         if fromAside {
-            _title = State(initialValue: CompanionChatActionsLogic.asideForkDefaultTitle(asideTitle: defaultTitle))
+            _title = State(initialValue: ccChatAsideForkDefaultTitle(asideTitle: defaultTitle))
         } else {
             _title = State(initialValue: defaultTitle.isEmpty ? "Forked chat" : "Fork of \(defaultTitle)")
         }
@@ -346,7 +346,7 @@ struct ChatSaveTemplateSheetView: View {
                     .buttonStyle(.vesper(.primary))
                     .disabled(
                         isSubmitting
-                            || ChatPromptTemplateLogic.normalizeSlug(slug).isEmpty
+                            || ccChatPromptTemplateNormalizeSlug(raw: slug).isEmpty
                             || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
@@ -357,7 +357,7 @@ struct ChatSaveTemplateSheetView: View {
     }
 
     private func submit() {
-        let normSlug = ChatPromptTemplateLogic.normalizeSlug(slug)
+        let normSlug = ccChatPromptTemplateNormalizeSlug(raw: slug)
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)

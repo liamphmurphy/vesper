@@ -9,14 +9,14 @@ struct PrintDocumentBuilderTests {
 
     @Test func stripDuplicateLeadingHeadingMatchesIgnoringCaseAndTrailingHashes() {
         let md = "\n# Project Plan ##\n\nBody text here."
-        #expect(PrintDocumentBuilder.stripDuplicateLeadingHeading(md, title: "project plan") == "Body text here.")
-        #expect(PrintDocumentBuilder.stripDuplicateLeadingHeading("# Different\n\nBody", title: "Project Plan") == "# Different\n\nBody")
-        #expect(PrintDocumentBuilder.stripDuplicateLeadingHeading("## Project Plan\n\nBody", title: "Project Plan") == "## Project Plan\n\nBody")
+        #expect(klPrintStripDuplicateLeadingHeading(md: md, title: "project plan") == "Body text here.")
+        #expect(klPrintStripDuplicateLeadingHeading(md: "# Different\n\nBody", title: "Project Plan") == "# Different\n\nBody")
+        #expect(klPrintStripDuplicateLeadingHeading(md: "## Project Plan\n\nBody", title: "Project Plan") == "## Project Plan\n\nBody")
     }
 
     @Test func embedFallbackLabelStripsLibraryUUIDPrefix() {
-        #expect(PrintDocumentBuilder.embedFallbackLabel("![[library:11111111-2222-4333-8444-555555555555/Harbour map]]") == "Harbour map")
-        #expect(PrintDocumentBuilder.embedFallbackLabel("![[library:Harbour map]]") == "Harbour map")
+        #expect(klPrintEmbedFallbackLabel(raw: "![[library:11111111-2222-4333-8444-555555555555/Harbour map]]") == "Harbour map")
+        #expect(klPrintEmbedFallbackLabel(raw: "![[library:Harbour map]]") == "Harbour map")
     }
 
     @Test func stripObsidianBlockIdsSkipsCodeBlocksAndInlineCode() {
@@ -27,7 +27,7 @@ struct PrintDocumentBuilderTests {
         fenced ^keep-3
         ```
         """
-        let got = PrintDocumentBuilder.stripObsidianBlockIds(md)
+        let got = klPrintStripObsidianBlockIds(md: md)
         #expect(got.contains("Regular paragraph"))
         #expect(!got.contains("^abc-123"))
         #expect(got.contains("`inline ^keep-1`"))

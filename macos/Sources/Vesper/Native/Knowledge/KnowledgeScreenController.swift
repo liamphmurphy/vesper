@@ -150,7 +150,7 @@ final class KnowledgeShellController {
     }
 
     func openBase(id: String, in context: NativeScreenContext, newTab: Bool = false) {
-        let href = KnowledgeShellLogic.baseRoute(id: id)
+        let href = knShellBaseRoute(id: id)
         if newTab {
             context.openInNewTab(href)
         } else {
@@ -159,7 +159,7 @@ final class KnowledgeShellController {
     }
 
     func openFolderBase(folder: String, in context: NativeScreenContext, newTab: Bool = false) {
-        let href = KnowledgeShellLogic.folderBaseRoute(folder: folder)
+        let href = knShellFolderBaseRoute(folder: folder)
         if newTab {
             context.openInNewTab(href)
         } else {
@@ -180,7 +180,7 @@ final class KnowledgeShellController {
     }
 
     func openAttachment(_ attachment: KnowledgeAttachment, in context: NativeScreenContext, newTab: Bool = false) {
-        let href = KnowledgeShellLogic.attachmentRoute(id: attachment.id)
+        let href = knShellAttachmentRoute(id: attachment.id)
         if newTab {
             context.openInNewTab(href)
         } else {
@@ -304,7 +304,7 @@ final class KnowledgeShellController {
     }
 
     func jumpToVaultHeading(_ row: KnowledgeHeadingRow, in context: NativeScreenContext, newTab: Bool = false) {
-        let href = KnowledgeShellLogic.pageHref(id: row.pageId, title: row.pageTitle)
+        let href = knShellPageHref(id: row.pageId, title: row.pageTitle)
         if newTab {
             context.openInNewTab(href)
             return
@@ -324,8 +324,8 @@ final class KnowledgeShellController {
         if let exact = headings.first(where: { $0.text.caseInsensitiveCompare(text) == .orderedSame }) {
             return exact
         }
-        let targetSlug = KnowledgeShellLogic.slug(anchor.isEmpty ? text : anchor)
-        return headings.first { KnowledgeShellLogic.slug($0.text) == targetSlug }
+        let targetSlug = knShellSlug(title: anchor.isEmpty ? text : anchor)
+        return headings.first { knShellSlug(title: $0.text) == targetSlug }
     }
 
     func uploadDroppedFilesToAttachments(_ urls: [URL], in context: NativeScreenContext) {
@@ -404,9 +404,9 @@ final class KnowledgeShellController {
     }
 
     func reveal(folder: String) {
-        let clean = KnowledgeShellLogic.normalizeFolderPath(folder)
+        let clean = knShellNormalizeFolderPath(path: folder)
         guard !clean.isEmpty else { return }
-        for ancestor in KnowledgeShellLogic.ancestors(of: "\(clean)/page") {
+        for ancestor in knShellAncestors(path: "\(clean)/page") {
             expandedFolders.insert(ancestor)
         }
     }
@@ -444,7 +444,7 @@ final class KnowledgeShellController {
         case .page(let id):
             let rows = self.rows(in: context)
             if let matchRow = rows.first(where: { $0.id == id }) {
-                reveal(folder: KnowledgeShellLogic.parentOf(matchRow.path))
+                reveal(folder: knShellParentOf(path: matchRow.path))
                 syncViewModeIfNeeded(pageId: id, audience: matchRow.audience)
             }
         case .attachment:
@@ -459,7 +459,7 @@ final class KnowledgeShellController {
 
     func syncLoadedPage(_ page: KnowledgePage, in context: NativeScreenContext) {
         if let path = page.path {
-            reveal(folder: KnowledgeShellLogic.parentOf(path))
+            reveal(folder: knShellParentOf(path: path))
         }
         syncViewModeIfNeeded(pageId: page.id, audience: page.audience)
         publishChrome(for: context, loadedPage: page)
@@ -520,8 +520,8 @@ final class KnowledgeShellController {
                     KnowledgeAPI.dailyNote(date: date),
                     invalidating: KnowledgeAPI.invalidation
                 )
-                reveal(folder: KnowledgeShellLogic.parentOf(page.path ?? "Daily/"))
-                context.navigate(KnowledgeShellLogic.pageHref(id: page.id, title: page.title))
+                reveal(folder: knShellParentOf(path: page.path ?? "Daily/"))
+                context.navigate(knShellPageHref(id: page.id, title: page.title))
             } catch {
                 showErrorToast(id: "knowledge.daily", title: "Couldn\u{2019}t open today\u{2019}s note", error: error, in: context)
             }
@@ -536,7 +536,7 @@ final class KnowledgeShellController {
         legacyResolutionError = nil
         do {
             let resolved = try await client.send(KnowledgeAPI.resolveLegacy(path: path))
-            let dest = resolved.url.isEmpty ? KnowledgeShellLogic.pageHref(id: resolved.id) : resolved.url
+            let dest = resolved.url.isEmpty ? knShellPageHref(id: resolved.id) : resolved.url
             context.navigate(dest)
         } catch {
             legacyResolutionError = (error as? APIError)?.userMessage ?? error.localizedDescription
@@ -569,7 +569,7 @@ final class KnowledgeShellController {
     private func printPage(id: String, style: KnowledgePrintStyle, in context: NativeScreenContext) {
         Task {
             await saveEditor(pageId: id)
-            context.openInNewTab(KnowledgePrintLogic.printPath(pageId: id, style: style))
+            context.openInNewTab(knPrintPath(pageId: id, style: style))
         }
     }
 
@@ -581,7 +581,7 @@ final class KnowledgeShellController {
             pageId: page.id,
             prefill: ChatComposerPrefill(
                 token: chatPrefillToken,
-                text: KnowledgePrintLogic.personaPdfPrompt(path: page.path, title: page.title)
+                text: knPrintPersonaPdfPrompt(path: page.path, title: page.title)
             )
         )
         inspectorTabId = KnowledgeInspectorLogic.chatTabId
@@ -709,7 +709,7 @@ final class KnowledgeShellController {
             )
         case .folderBase(let folder):
             context.chrome = NativeChrome(
-                title: folder.isEmpty ? "All Notes" : KnowledgeShellLogic.nameOf(folder),
+                title: folder.isEmpty ? "All Notes" : knShellNameOf(path: folder),
                 subtitle: folder.isEmpty ? "Knowledge Base" : folder,
                 toolbarItems: [
                     ShellToolbarItem(id: "kn.home", label: "Home", icon: "home", kind: .button),
@@ -731,7 +731,7 @@ final class KnowledgeShellController {
             )
         case .legacyWiki(let path):
             context.chrome = NativeChrome(
-                title: KnowledgeShellLogic.nameOf(path),
+                title: knShellNameOf(path: path),
                 subtitle: "Wiki",
                 inspector: inspector
             )
@@ -769,7 +769,7 @@ final class KnowledgeShellController {
             ]
             context.chrome = NativeChrome(
                 title: title,
-                subtitle: KnowledgeShellLogic.folderDisplay(of: path),
+                subtitle: knShellFolderDisplay(path: path),
                 toolbarItems: [
                     ShellToolbarItem(
                         id: "kn.page.audience",
@@ -821,7 +821,7 @@ final class KnowledgeShellController {
         case .panelEvent(let tabId, let event, let payloadJson):
             if tabId == KnowledgeInspectorLogic.chatTabId,
                event == "generalChat",
-               let chatId = KnowledgeInspectorLogic.parseGeneralChatId(from: payloadJson),
+               let chatId = klInspectorParseGeneralChatId(payloadJson: payloadJson),
                chatId != generalChatId {
                 generalChatId = chatId
                 publishChrome(for: context)
@@ -880,7 +880,7 @@ final class KnowledgeShellController {
             case "page.delete": sheet = .delete(target: .page(row))
             case KnowledgePrintLogic.askPersonaItemId: askPersonaForPdf(page: row, in: context)
             default:
-                if let style = KnowledgePrintLogic.style(fromMenuItemId: menuItemId) {
+                if let style = knPrintStyleFromMenuItemId(id: menuItemId) {
                     printPage(id: row.id, style: style, in: context)
                 }
             }

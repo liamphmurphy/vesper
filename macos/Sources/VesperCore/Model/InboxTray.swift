@@ -6,10 +6,6 @@ import VesperClient
 
 public typealias InboxTrayTab = ShBrInboxTrayTab
 
-extension ShBrInboxTrayTab: CaseIterable {
-    public static var allCases: [Self] { [.needs, .updates] }
-}
-
 /// What a tray row offers inline: approve/deny, a reply box, a Start button, or a labelled link.
 public typealias InboxTrayAction = ShBrInboxTrayAction
 
@@ -71,18 +67,9 @@ public enum InboxTray {
         return InboxTrayItems(needs: needs, updates: updates, unread: order.unreadIds)
     }
 
-    public static func action(kind: String, hasRun: Bool = true) -> InboxTrayAction {
-        shBrInboxAction(kind: kind, hasRun: hasRun)
-    }
-
     /// Opens directly onto Updates when nothing needs action and there are unread updates (e.g. finished scheduled runs).
     public static func defaultTab(for tray: InboxTrayItems) -> InboxTrayTab {
         shBrInboxDefaultTab(needsEmpty: tray.needs.isEmpty, unreadEmpty: tray.unread.isEmpty)
-    }
-
-    /// An item's href is an app route, except a GitHub pull request's, which is a full URL.
-    public static func isExternalHref(_ href: String) -> Bool {
-        shBrInboxIsExternalHref(href: href)
     }
 
     private static func decodeAPICall(_ call: ShBrApiCall) -> APICall {

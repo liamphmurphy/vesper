@@ -216,6 +216,7 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
         Int(keRichBlockMinimumSafeFenceLength(body: body, fenceChar: String(char)))
     }
 
+    // Stays in Swift: UniFFI 0.33 writes a string default like "\n" into Swift unescaped.
     /// Formats a fenced markdown block with a fence marker guaranteed not to collide with `body`.
     public static func fencedMarkdown(tag: String, body: String, lineEnding: String = "\n") -> String {
         keRichBlockFencedMarkdown(tag: tag, body: body, lineEnding: lineEnding)
@@ -223,14 +224,9 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
 
     // MARK: Tag Classification & Payload Parsing
 
-    /// Returns `true` if `info` names a rich block fence supported in Knowledge and Docs.
-    public static func isSupportedFenceInfo(_ info: String?) -> Bool {
-        keRichBlockIsSupportedFenceInfo(info: info)
-    }
-
     /// Parses `body` according to `info`, returning `nil` if `info` is not a supported rich block tag.
     public static func parsePayload(info: String?, body: String) -> KnowledgeRichBlockPayload? {
-        guard isSupportedFenceInfo(info) else { return nil }
+        guard keRichBlockIsSupportedFenceInfo(info: info) else { return nil }
         let word = ChatFenceParsers.firstWord(of: info)
         guard !word.isEmpty else { return nil }
 
@@ -241,11 +237,11 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
         default: break
         }
 
-        if let embedded = EmbeddedBlockKind.classify(info: info) {
+        if let embedded = emBlockClassify(info: info) {
             return .embedded(embedded)
         }
 
-        if let richKind = ChatRichBlockKind.classify(info: info) {
+        if let richKind = ccChatRichBlockClassify(info: info) {
             guard richKind != .ask else { return nil }
             switch ChatRichBlock.parse(kind: richKind, source: body) {
             case .success(let block): return .richBlock(block)

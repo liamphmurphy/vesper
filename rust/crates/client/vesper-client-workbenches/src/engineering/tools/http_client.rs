@@ -880,7 +880,7 @@ pub fn en_tl_http_content_type(headers: HashMap<String, Vec<String>>) -> Option<
     content_type(&headers)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(content_type = None))]
 pub fn en_tl_http_format_body_preview(
     raw: String,
     content_type: Option<String>,

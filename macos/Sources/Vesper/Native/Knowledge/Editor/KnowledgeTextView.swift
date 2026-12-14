@@ -1203,7 +1203,7 @@ final class LivePreviewNSTextView: NSTextView {
         if range.length == 0,
            let pastedText = pb.string(forType: .string),
            KnowledgeMarkdownFormatting.pasteLibraryEmbed(text: string, selection: range, pastedString: pastedText) != nil,
-           let libraryID = LibraryLogic.libraryItemID(fromURL: pastedText) {
+           let libraryID = klLibraryItemIdFromUrl(raw: pastedText) {
             onPasteLibraryItemID?(libraryID, range)
             return
         }
@@ -1248,7 +1248,7 @@ final class LivePreviewNSTextView: NSTextView {
         // Skip TIFF if non-URL plain text is also on the pasteboard so rich-text copies paste as text.
         if let tiffData = pasteboard.data(forType: .tiff), !tiffData.isEmpty {
             let plain = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let plainIsIgnorable = plain.isEmpty || KnowledgeMarkdownFormatting.pastableURL(from: plain) != nil
+            let plainIsIgnorable = plain.isEmpty || keFormattingPastableUrl(raw: plain) != nil
             if plainIsIgnorable,
                let rep = NSBitmapImageRep(data: tiffData),
                let pngData = rep.representation(using: .png, properties: [:]),
@@ -1267,7 +1267,7 @@ final class LivePreviewNSTextView: NSTextView {
 
     private func draggedKnowledgeItem(from sender: NSDraggingInfo) -> KnowledgeDragItem? {
         guard let raw = sender.draggingPasteboard.string(forType: .string),
-              let item = KnowledgeDragItem.decodeDragPayload(raw),
+              let item = knShellDragDecode(raw: raw),
               item.kind == .page || item.kind == .attachment else {
             return nil
         }

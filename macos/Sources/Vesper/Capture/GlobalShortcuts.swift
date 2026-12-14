@@ -89,9 +89,9 @@ final class GlobalShortcuts {
         switch Capture.validateGlobalShortcut(raw) {
         case .failure(let e): return .failure(e)
         case .success(let acc):
-            let label = Capture.formatAccelerator(acc)
+            let label = shBrCaptureFormatAccelerator(accelerator: acc)
             if let ours = taken[acc] { return .failure(CaptureError("\(ours) already uses \(label). Pick another shortcut.")) }
-            if let owner = Capture.systemShortcutConflict(acc) { return .failure(CaptureError("\(label) belongs to \(owner). Pick another shortcut.")) }
+            if let owner = shBrCaptureSystemShortcutConflict(accelerator: acc) { return .failure(CaptureError("\(label) belongs to \(owner). Pick another shortcut.")) }
             guard GlobalShortcut.binding(for: acc) != nil else { return .failure(CaptureError("\(label) can't be used as a global shortcut.")) }
             return .success(acc)
         }
@@ -100,7 +100,7 @@ final class GlobalShortcuts {
     private func register(_ kind: Kind, accelerator: String) -> String? {
         guard let binding = GlobalShortcut.binding(for: accelerator) else { return "That shortcut isn't valid." }
         installEventHandlerIfNeeded()
-        let label = Capture.formatAccelerator(accelerator)
+        let label = shBrCaptureFormatAccelerator(accelerator: accelerator)
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(binding.keyCode, binding.modifiers, EventHotKeyID(signature: Self.signature, id: kind.hotKeyID),
                                          GetApplicationEventTarget(), 0, &ref)

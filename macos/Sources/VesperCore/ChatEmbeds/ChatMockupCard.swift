@@ -23,13 +23,6 @@ extension ChatMockupCard {
         self.init(artifactId: artifactID, versionId: versionID, title: title)
     }
 
-    /// The card a fence body names, or nil when it isn't one: JSON with an `artifact_id` and a
-    /// `version_id` that are UUIDs (a persona types the fence, so its ids go into API paths only
-    /// once they're known to be ids). The title is optional.
-    public static func parse(_ body: String) -> ChatMockupCard? {
-        emMockupParse(body: body)
-    }
-
     /// Where the card's version stands, from the artifact's versions as (id, label, review state) and
     /// the current version's id.
     public static func standing(
@@ -42,12 +35,6 @@ extension ChatMockupCard {
             currentVersionId: currentVersionID,
             versions: versions.map { EmMockupVersion(id: $0.id, label: $0.label, review: $0.review) }
         )
-    }
-
-    /// Whether a decision can be sent: changes need a note saying what should change (the server
-    /// refuses them without one), an approval doesn't.
-    public static func canSend(changesRequested: Bool, note: String) -> Bool {
-        emMockupCanSend(changesRequested: changesRequested, note: note)
     }
 }
 

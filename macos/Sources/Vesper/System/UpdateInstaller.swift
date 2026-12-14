@@ -27,7 +27,7 @@ enum UpdateInstaller {
         guard let output = try? runTool("/usr/bin/codesign", ["-dv", "--verbose=4", bundlePath]) else {
             return nil
         }
-        return Updates.parseCodesignTeamIdentifier(output.combined)
+        return shSetUpdatesParseCodesignTeamId(output: output.combined)
     }
 
     /// Downloads the release DMG and its `.sha256` checksum, verifies the digest, mounts the DMG
@@ -110,7 +110,7 @@ enum UpdateInstaller {
 
         let infoResult = try runTool("/usr/bin/codesign", ["-dv", "--verbose=4", mountedApp.path])
         guard infoResult.status == 0,
-              let mountedTeamID = Updates.parseCodesignTeamIdentifier(infoResult.combined),
+              let mountedTeamID = shSetUpdatesParseCodesignTeamId(output: infoResult.combined),
               mountedTeamID == runningTeamID else {
             throw InstallError("Downloaded Vesper.app was signed by a different Team ID. Update aborted.")
         }

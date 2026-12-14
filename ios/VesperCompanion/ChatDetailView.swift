@@ -1022,13 +1022,13 @@ private struct ChatLiveTurnSection: View {
             if let pending = display.pendingRichBlock {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Text(ChatStreamingMarkdownLogic.badgeLabel(for: pending.kind))
+                        Text(rbStreamingBadgeLabel(kind: pending.kind))
                             .font(.caption2.weight(.semibold).monospaced())
                             .foregroundStyle(Color.accentColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
-                        Text(pending.title ?? ChatStreamingMarkdownLogic.placeholderLabel(for: pending.kind))
+                        Text(pending.title ?? rbStreamingPlaceholderLabel(kind: pending.kind))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(pending.title == nil ? .secondary : .primary)
                             .lineLimit(1)

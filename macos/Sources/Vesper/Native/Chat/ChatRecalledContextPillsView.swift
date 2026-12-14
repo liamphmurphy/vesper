@@ -96,7 +96,7 @@ struct ChatRecalledContextPillsView: View {
                         .strikethrough(isMuted)
                         .lineLimit(1)
                     if !isPinned && item.score > 0 && !isMuted {
-                        Text(RelatedContextLogic.similarityBadge(item.score))
+                        Text(peSrchSimilarityBadge(score: item.score))
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.tertiaryText)
                     }
@@ -371,11 +371,11 @@ struct ChatRecalledContextPillsView: View {
     }
 
     private func icon(for kind: String) -> String {
-        RelatedContextLogic.kindIcon(kind)
+        peSrchKindIcon(kind: kind)
     }
 
     private func kindLabel(_ kind: String) -> String {
-        kind == "chat" ? "Past Chat" : RelatedContextLogic.kindDisplayName(kind)
+        kind == "chat" ? "Past Chat" : peSrchKindDisplayName(kind: kind)
     }
 
     private func tint(for kind: String, palette p: NativePalette) -> Color {

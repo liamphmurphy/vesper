@@ -59,7 +59,7 @@ private struct ChatLiveResolvedPageCardView: View {
         let p = theme.palette
         let pageReq = target.path.flatMap { !$0.isEmpty ? API.getWikiPage(path: $0) : nil }
         let artifact = pageReq.flatMap { context.store.entry($0).data }
-        let folder = ChatEntityRefExtractor.folderPath(from: artifact?.path ?? target.path)
+        let folder = ccChatEntityRefFolderPath(pagePath: artifact?.path ?? target.path)
         let edited = artifact.map { APIDate.shortAgo($0.updatedAt) }
 
         Button {

@@ -2,10 +2,6 @@ import CoreGraphics
 import Foundation
 import VesperClient
 
-extension EmErColumn: CaseIterable {
-    public static var allCases: [EmErColumn] { [.type, .name, .keys, .comment] }
-}
-
 extension EmErAttribute {
     var type: String {
         get { attrType }

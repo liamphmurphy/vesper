@@ -75,7 +75,7 @@ final class StackHealthTests: XCTestCase {
         XCTAssertEqual(dlPrep?.percentInt, 50)
         XCTAssertEqual(dlPrep?.rateText, "20.0 MB/s")
         XCTAssertEqual(dlPrep?.etaText, "~52s")
-        XCTAssertEqual(StackHealthLogic.formatETA(downloadedBytes: 0, totalBytes: 125 * (1 << 20), bytesPerSecond: 1 << 20), "~2m 5s")
+        XCTAssertEqual(shBrStackFormatEta(downloadedBytes: 0, totalBytes: 125 * (1 << 20), bytesPerSecond: 1 << 20), "~2m 5s")
 
         let verifyPrep = StackHealthLogic.sandboxPrep(health: h, image: verifyingImg, runnerOnline: false, runnerStarting: true)
         XCTAssertEqual(verifyPrep?.stage, .verifying)
@@ -116,7 +116,7 @@ final class StackHealthTests: XCTestCase {
     }
 
     func testClassifyFallsBackToGenericCrash() {
-        XCTAssertEqual(StackHealthLogic.classifyStackError("").title, "Stack stopped")
+        XCTAssertEqual(shBrStackClassifyError(text: "").title, "Stack stopped")
     }
 
     func testAutoRestartAllowsThreePerTenMinutes() {
@@ -131,8 +131,8 @@ final class StackHealthTests: XCTestCase {
     func testDarwinMajorFormatBytesAndReadLogTail() throws {
         XCTAssertEqual(StackHealthLogic.darwinMajor(release: "24.1.0"), 24)
         XCTAssertNil(StackHealthLogic.darwinMajor(release: "garbage"))
-        XCTAssertEqual(StackHealthLogic.formatBytes(1536 * 1024 * 1024), "1.5 GB")
-        XCTAssertEqual(StackHealthLogic.formatBytes(5 * 1024 * 1024), "5 MB")
+        XCTAssertEqual(shBrStackFormatBytes(n: 1536 * 1024 * 1024), "1.5 GB")
+        XCTAssertEqual(shBrStackFormatBytes(n: 5 * 1024 * 1024), "5 MB")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-log-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

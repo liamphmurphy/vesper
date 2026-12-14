@@ -364,7 +364,7 @@ struct WarRoomLauncherForm: View {
                             Text(msg)
                         }
                         ForEach(group.models, id: \.id) { model in
-                            let spec = WarRoomLogic.formatModelSpec(harness: group.harness.rawValue, model: model.id)
+                            let spec = peWrFormatModelSpec(harness: group.harness.rawValue, model: model.id)
                             Button {
                                 selection.wrappedValue = spec
                             } label: {

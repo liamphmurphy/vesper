@@ -165,7 +165,7 @@ private struct ChatActivityGraphPane: View {
         let keep: Set<String> = selectedId.map { [$0] } ?? []
         let layout = RunGraphLogic.layoutRunGraph(graph, expanded: expanded, keep: keep)
         let doc: NodeGraphDocument = {
-            var d = RunGraphLogic.buildDocument(from: layout, selectedId: selectedId)
+            var d = ngRunGraphBuildDocument(layout: layout, selectedId: selectedId)
             if useELKLayout, let elkLayout { d.applyELKLayout(elkLayout) }
             return d
         }()

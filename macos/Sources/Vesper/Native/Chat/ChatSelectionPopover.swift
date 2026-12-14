@@ -19,7 +19,7 @@ final class ChatSelectionPopoverPresenter {
         onAction: @escaping @MainActor (ChatSelectionAction, String) -> Void
     ) {
         dismiss()
-        guard let cleaned = ChatSelectionLogic.cleanSelection(selection) else { return }
+        guard let cleaned = ccChatSelectionClean(raw: selection) else { return }
 
         let parentWindow = anchor.window ?? NSApp.keyWindow
         let visibleFrame = (parentWindow?.screen ?? NSScreen.main)?.visibleFrame

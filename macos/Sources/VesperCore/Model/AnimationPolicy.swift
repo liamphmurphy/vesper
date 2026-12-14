@@ -33,19 +33,6 @@ public enum AnimationPolicy {
     /// stays unit-testable inside `VesperCore` without QuartzCore/AppKit dependencies.
     public typealias FrameRateProfile = ShNavFrameRateProfile
 
-    /// Target `CADisplayLink` frame-rate profile for continuous vector canvases (`ActivitySceneView`,
-    /// `HarnessCharacterView`, `PersonaCharacterView`).
-    public static func displayLinkFrameRate(working: Bool, lowPowerMode: Bool = false) -> FrameRateProfile {
-        shNavAnimationDisplayLinkFps(working: working, lowPowerMode: lowPowerMode)
-    }
-
-    /// Target `CADisplayLink` frame-rate profile for authored frame-based loops (Animated WebP/GIF)
-    /// whose native cadence is slower than 120 Hz, keeping frame swaps phase-locked to VSync
-    /// without beat judder or wasted intermediate wakeups.
-    public static func displayLinkFrameRate(forTargetFPS targetFPS: Double, lowPowerMode: Bool = false) -> FrameRateProfile {
-        shNavAnimationTargetFps(targetFps: targetFPS, lowPowerMode: lowPowerMode)
-    }
-
     /// Whether an animation should tick in the given visibility and power context.
     public static func shouldAnimate(working: Bool, context: Context) -> Bool {
         shNavAnimationShouldAnimate(

@@ -179,7 +179,7 @@ pub fn sh_nav_session_state_active_index(has_url: Vec<bool>, active_index: i64) 
 }
 
 /// Computes horizontal overflow fade flags for `TabStripView`.
-#[uniffi::export]
+#[uniffi::export(default(threshold = 4.0))]
 pub fn sh_nav_tab_strip_overflow(
     content_width: f64,
     container_width: f64,

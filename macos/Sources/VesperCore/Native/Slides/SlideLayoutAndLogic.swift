@@ -39,14 +39,6 @@ public enum SlideLayoutEngine: Sendable {
         return base
     }
 
-    public static func lineHeight(for p: SlideParagraph) -> Double {
-        slLineHeight(paragraph: p)
-    }
-
-    public static func textFrame(for element: SlideElement) -> SlideFrame {
-        slTextFrame(element: element)
-    }
-
     public static func imageSource(for img: SlideImageElement, asset: SlideAsset) -> SlideFrame {
         slImageSource(
             frame: img.frame,
@@ -78,9 +70,9 @@ public enum SlideLayoutEngine: Sendable {
 
     public static func layoutSlide(deck: SlideDeck, slide: Slide, measure: MeasureFn = coreTextMeasure) -> LaidSlide {
         var boxes: [(SlideTextBox, SlideFrame)] = []
-        for el in SlideArrangeLogic.flatten(slide.elements) {
+        for el in slFlatten(elements: slide.elements) {
             if let tb = el.textBox {
-                boxes.append((tb, textFrame(for: el)))
+                boxes.append((tb, slTextFrame(element: el)))
             }
         }
         let measured = collectMeasuredWidths(theme: deck.theme, boxes: boxes, measure: measure)
@@ -125,7 +117,7 @@ public enum SlideLayoutEngine: Sendable {
             for p in box.paragraphs {
                 let left = p.bullet != nil ? SlideConstants.bulletIndent * Double((p.level ?? 0) + 1) : 0
                 for r in p.runs {
-                    let slot = SlideSchema.slotOf(theme, font: r.font)
+                    let slot = slSlotOf(theme: theme, font: r.font)
                     let bold = r.bold ?? false
                     let italic = r.italic ?? false
                     for chunk in splitKeepingTrailingSpace(r.text) where !chunk.isEmpty {
@@ -226,14 +218,6 @@ public extension SlAlignOp {
 }
 
 public enum SlideArrangeLogic: Sendable {
-    public static func boxOf(_ f: SlideFrame) -> SlideBox {
-        slBoxOf(frame: f)
-    }
-
-    public static func unionBox(_ frames: [SlideFrame]) -> SlideBox? {
-        slUnionBox(frames: frames)
-    }
-
     public static func reorder(_ elements: [SlideElement], ids: Set<String>, op: SlideZOrder) -> [SlideElement] {
         slReorder(elements: elements, ids: Array(ids), op: op)
     }
@@ -241,14 +225,6 @@ public enum SlideArrangeLogic: Sendable {
     public static func duplicate(_ elements: [SlideElement], ids: Set<String>, offset: Double = 40) -> (elements: [SlideElement], ids: [String]) {
         let res = slDuplicate(elements: elements, ids: Array(ids), offset: offset)
         return (res.elements, res.ids)
-    }
-
-    public static func align(_ frames: [String: SlideFrame], op: SlideAlignOp, to target: SlideBox) -> [String: SlideFrame] {
-        slAlignFrames(frames: frames, op: op, target: target)
-    }
-
-    public static func distribute(_ frames: [String: SlideFrame], horizontal: Bool) -> [String: SlideFrame] {
-        slDistributeFrames(frames: frames, horizontal: horizontal)
     }
 
     public static func snapMove(box: SlideBox, slideWidth: Double, slideHeight: Double, others: [SlideFrame], threshold: Double = 14) -> (dx: Double, dy: Double, guidesX: [Double], guidesY: [Double]) {
@@ -260,14 +236,6 @@ public enum SlideArrangeLogic: Sendable {
             threshold: threshold
         )
         return (res.dx, res.dy, res.guidesX, res.guidesY)
-    }
-
-    public static func fitGroup(_ g: SlideGroupElement) -> SlideGroupElement {
-        slFitGroup(group: g)
-    }
-
-    public static func withFrame(_ element: SlideElement, frame: SlideFrame) -> SlideElement {
-        slWithFrame(element: element, frame: frame)
     }
 
     public static func groupElements(_ elements: [SlideElement], ids: Set<String>) -> (elements: [SlideElement], id: String)? {
@@ -291,21 +259,11 @@ public enum SlideArrangeLogic: Sendable {
                 let kids = g.elements.map { ids.contains($0.id) ? transform($0) : $0 }
                 if kids != g.elements {
                     g.elements = kids
-                    n = .group(value: fitGroup(g))
+                    n = .group(value: slFitGroup(group: g))
                 }
             }
             return n
         }
-    }
-
-    public static func flatten(_ elements: [SlideElement]) -> [SlideElement] {
-        slFlatten(elements: elements)
-    }
-
-    /// Replaces a text box's paragraphs with plain newline-delimited lines, preserving per-paragraph
-    /// formatting and falling back safely when the text box has zero paragraphs.
-    public static func applyingPlainText(_ text: String, to box: SlideTextBox) -> [SlideParagraph] {
-        slApplyingPlainText(text: text, textBox: box)
     }
 }
 
@@ -344,19 +302,11 @@ public extension SlReviewChangeKind {
 }
 
 public enum SlideReviewLogic: Sendable {
-    public static func deckChanges(base: SlideDeck, head: SlideDeck) -> [SlideReviewChange] {
-        slDeckChanges(base: base, head: head)
-    }
-
     public static func resolveDeck(base: SlideDeck, head: SlideDeck, changes: [SlideReviewChange], decisions: [Int: DocReviewDecision]) -> SlideDeck {
         let slDecisions = decisions.map { (id, decision) in
             SlReviewDecisionEntry(id: Int64(id), decision: decision == .reject ? .reject : .accept)
         }
         return slResolveDeck(base: base, head: head, changes: changes, decisions: slDecisions)
-    }
-
-    public static func mergeDecks(base: SlideDeck, mine: SlideDeck, theirs: SlideDeck) -> SlideDeck? {
-        slMergeDecks(base: base, mine: mine, theirs: theirs)
     }
 }
 

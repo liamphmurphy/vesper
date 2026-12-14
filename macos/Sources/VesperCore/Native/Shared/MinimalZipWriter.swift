@@ -35,11 +35,6 @@ public enum MinimalZipWriter {
         return klZipArchive(entries: payload)
     }
 
-    /// Standard IEEE 802.3 CRC-32.
-    public static func crc32(_ data: Data) -> UInt32 {
-        klZipCrc32(data: data)
-    }
-
     private static func deflateRaw(_ data: Data) -> Data? {
         guard !data.isEmpty else { return Data() }
         let capacity = max(64, data.count + 64)

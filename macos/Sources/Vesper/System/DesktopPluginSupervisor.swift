@@ -719,12 +719,12 @@ actor ManagedPluginProcessRunner {
         let files = try decodeFilesMap(from: payload["files"])
 
         for path in files.keys {
-            guard DesktopPluginLogic.validateBundleRelativePath(path) else {
+            guard wbDesktopPluginValidateBundlePath(path: path) else {
                 throw DesktopPluginError.invalidBundlePath(path)
             }
         }
 
-        let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: spec.wbSpec, files: files)
+        let actualSha = wbDesktopPluginComputeBundleSha256(spec: spec.wbSpec, files: files)
         guard actualSha == expectedSha else {
             throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
         }
@@ -763,11 +763,11 @@ actor ManagedPluginProcessRunner {
         if let filesValue = payload["files"], case .object = filesValue {
             let files = try decodeFilesMap(from: filesValue)
             for path in files.keys {
-                guard DesktopPluginLogic.validateBundleRelativePath(path) else {
+                guard wbDesktopPluginValidateBundlePath(path: path) else {
                     throw DesktopPluginError.invalidBundlePath(path)
                 }
             }
-            let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: spec.wbSpec, files: files)
+            let actualSha = wbDesktopPluginComputeBundleSha256(spec: spec.wbSpec, files: files)
             guard actualSha == expectedSha else {
                 throw DesktopPluginError.bundleChecksumMismatch(expected: expectedSha, actual: actualSha)
             }
@@ -987,7 +987,7 @@ actor ManagedPluginProcessRunner {
             }
             if dict["is_write"] == nil {
                 dict["is_write"] = .bool(
-                    DesktopPluginLogic.classifyWriteTool(name: name, readOnlyHint: readOnlyHint)
+                    wbDesktopPluginClassifyWriteTool(name: name, readOnlyHint: readOnlyHint)
                 )
             }
             return .object(dict)
@@ -1219,11 +1219,11 @@ actor ManagedPluginProcessRunner {
         }
         let files = try decodeFilesMap(from: filesVal)
         for path in files.keys {
-            guard DesktopPluginLogic.validateBundleRelativePath(path) else {
+            guard wbDesktopPluginValidateBundlePath(path: path) else {
                 throw DesktopPluginError.invalidBundlePath(path)
             }
         }
-        let actualSha = DesktopPluginLogic.computeBundleSHA256(spec: config.spec.wbSpec, files: files)
+        let actualSha = wbDesktopPluginComputeBundleSha256(spec: config.spec.wbSpec, files: files)
         if let expectedSha = payload["bundle_sha256"]?.stringValue ?? payload["sha256"]?.stringValue,
            !expectedSha.isEmpty,
            actualSha != expectedSha
@@ -1257,7 +1257,7 @@ actor ManagedPluginProcessRunner {
 
         let canonicalRoot = targetDir.standardizedFileURL.path
         for (relativePath, content) in files {
-            guard DesktopPluginLogic.validateBundleRelativePath(relativePath) else {
+            guard wbDesktopPluginValidateBundlePath(path: relativePath) else {
                 throw DesktopPluginError.invalidBundlePath(relativePath)
             }
             let fileURL = targetDir.appendingPathComponent(relativePath, isDirectory: false)
@@ -1273,7 +1273,7 @@ actor ManagedPluginProcessRunner {
     }
 
     private func validateConnectorIdPathComponent(_ connectorId: String) throws {
-        guard DesktopPluginLogic.validateBundleRelativePath(connectorId),
+        guard wbDesktopPluginValidateBundlePath(path: connectorId),
               !connectorId.contains("/")
         else {
             throw DesktopPluginError.invalidBundlePath(connectorId)

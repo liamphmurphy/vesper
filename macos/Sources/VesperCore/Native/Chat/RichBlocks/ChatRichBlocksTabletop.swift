@@ -36,7 +36,7 @@ extension RbStatblockCreature {
     public var experience: Int? { xp.map(Int.init) ?? cr.flatMap(TabRules.experience(cr:)) }
 
     /// The hit dice as an expression, for rolling hit points.
-    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(TabDiceExpression.parse) }
+    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(ccChatTabParseDice(raw:)) }
 
     /// "Medium Undead, Neutral Evil".
     public var descriptor: String? {
@@ -242,7 +242,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
         case .spell: "Spells"
         case .item: "Items"
         }
-        return ChatRichBlockKnowledgePath.path(explicit: path, defaultFolder: folder, name: name)
+        return ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: folder, name: name)
     }
 
     /// The page "Save to Knowledge" creates at `knowledgePath`.
@@ -292,9 +292,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
 
 // MARK: - initiative
 
-extension RbInitiativeSide: CaseIterable, Codable {
-    public static var allCases: [RbInitiativeSide] { [.party, .ally, .enemy, .neutral] }
-
+extension RbInitiativeSide: Codable {
     public var rawValue: String {
         switch self {
         case .party: "party"
@@ -396,8 +394,7 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
 
 // MARK: - handout
 
-extension RbHandoutStyle: CaseIterable {
-    public static var allCases: [RbHandoutStyle] { [.parchment, .letter, .wanted, .newspaper, .shard, .note, .telegram] }
+extension RbHandoutStyle {
     public var rawValue: String {
         switch self {
         case .parchment: "parchment"

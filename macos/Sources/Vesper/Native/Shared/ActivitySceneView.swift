@@ -48,7 +48,7 @@ struct ActivitySceneView: View {
                 windowVisible: windowVisible
             )
         )
-        let frameRate = AnimationPolicy.displayLinkFrameRate(working: true, lowPowerMode: power.isLowPowerMode)
+        let frameRate = shNavAnimationDisplayLinkFps(working: true, lowPowerMode: power.isLowPowerMode)
 
         Group {
             switch resolvedStageStyle {

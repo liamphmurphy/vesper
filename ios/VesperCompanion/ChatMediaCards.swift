@@ -19,9 +19,9 @@ enum ChatMediaFiles {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let folder = caches
             .appendingPathComponent("chat-media", isDirectory: true)
-            .appendingPathComponent(CompanionChatCardsLogic.localFilename(cacheKey, fallbackStem: "item", contentType: ""), isDirectory: true)
+            .appendingPathComponent(ccCompChatCardsLocalFilename(filename: cacheKey, fallbackStem: "item", contentType: ""), isDirectory: true)
         let file = folder.appendingPathComponent(
-            CompanionChatCardsLogic.localFilename(filename, fallbackStem: cacheKey, contentType: contentType)
+            ccCompChatCardsLocalFilename(filename: filename, fallbackStem: cacheKey, contentType: contentType)
         )
         if FileManager.default.fileExists(atPath: file.path) { return file }
         if let running = inFlight[file.path] { return try await running.value }
@@ -296,7 +296,7 @@ struct ChatAttachmentCardView: View {
     @State private var preview: ChatMediaPreview?
 
     private var kind: CompanionChatCardsLogic.MediaKind {
-        CompanionChatCardsLogic.mediaKind(contentType: attachment.contentType, filename: attachment.filename)
+        ccCompChatCardsMediaKind(contentType: attachment.contentType, filename: attachment.filename)
     }
 
     private var contentPath: String {
@@ -331,7 +331,7 @@ struct ChatAttachmentCardView: View {
     private func fileHeader(trailing: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
-                Image(systemName: CompanionChatCardsLogic.symbol(for: kind))
+                Image(systemName: ccCompChatCardsMediaSymbol(kind: kind))
                     .font(.title3)
                     .foregroundStyle(kind == .pdf ? Color.red : Color.accentColor)
                     .frame(width: 26)

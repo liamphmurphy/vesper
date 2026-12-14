@@ -9,12 +9,16 @@
 [defaults.bindings.swift]
 ffi_module_name = "vesper_clientFFI"
 generate_module_map = false
+# Fieldless enums get `CaseIterable` in declaration order, so Swift never re-lists their cases.
+generate_case_iterable_conformance = true
 
 [crates.vesper_client_foundation.bindings.swift]
 ffi_module_filename = "vesper_client_foundationFFI"
 
 [crates.vesper_client_api.bindings.swift]
 ffi_module_filename = "vesper_client_apiFFI"
+# VesperAPI's generated Domain+Schemas.swift already adds CaseIterable to rust_owned String enums.
+generate_case_iterable_conformance = false
 
 # Rust-owned domain records carry Swift `Int` fields as `DomainInt(i64)`; Swift keeps seeing `Int`.
 [crates.vesper_client_api.bindings.swift.custom_types.DomainInt]

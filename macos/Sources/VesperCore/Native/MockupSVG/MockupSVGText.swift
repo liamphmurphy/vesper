@@ -128,7 +128,7 @@ struct MockupSVGTextLayout: @unchecked Sendable {
         if style.lineThrough { s.lineThrough = true }
         let keep = n.attribute("xml:space").map { $0 == "preserve" } ?? preserve
         func len(_ name: String, _ base: Double) -> Double? {
-            n.attribute(name).flatMap { MockupSVGValues.length($0, percent: true) }?.resolve(base)
+            n.attribute(name).flatMap { msParseLength(raw: $0, percent: true) }?.resolve(base)
         }
         var first = Segment(text: "", style: s, x: len("x", viewBox.width), y: len("y", viewBox.height),
                             dx: len("dx", 0) ?? 0, dy: len("dy", 0) ?? 0, preserve: keep)

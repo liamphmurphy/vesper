@@ -4,9 +4,7 @@ import VesperClient
 /// What a stored MetricKit report holds; the tag in its file name.
 public typealias DiagnosticsKind = ShBrDiagnosticsKind
 
-extension ShBrDiagnosticsKind: CaseIterable {
-    public static let allCases: [Self] = [.diagnostic, .metric]
-
+extension ShBrDiagnosticsKind {
     public var rawValue: String {
         switch self {
         case .diagnostic: "diagnostic"

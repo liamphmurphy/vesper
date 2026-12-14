@@ -23,12 +23,6 @@ public enum ChatNav {
     public static let hitPrefix = "hit:"
     public static let spacePrefix = "space:"
 
-    /// `persona_id` for GET /chats from the sidebar's persona pick. The "All" pick ("") must send
-    /// `all` explicitly: the server reads an omitted `persona_id` as the caller's default persona.
-    public static func listPersonaQuery(_ selectedPersonaId: String) -> String {
-        shNavChatListPersonaQuery(selectedPersonaId: selectedPersonaId)
-    }
-
     public enum MenuAction {
         public static let openInNewTab = "open-new-tab"
         public static let rename = "rename"
@@ -249,10 +243,6 @@ public enum ChatNav {
 
     // MARK: - Helpers
 
-    public static func chatTitle(_ raw: String) -> String {
-        shNavChatTitle(raw: raw)
-    }
-
     /// Running wins over unread; the currently open chat never shows an unread dot.
     public static func rowMark(state: String, unread: Int, isOpen: Bool) -> RowMark? {
         shNavChatRowMark(state: state, unread: Int64(unread), isOpen: isOpen).flatMap(RowMark.init(rawValue:))
@@ -316,11 +306,7 @@ public enum ChatNav {
             guard !raw.isEmpty else { return nil }
             return URL(string: raw, relativeTo: origin)?.absoluteURL.absoluteString
         }
-        return Avatar(initials: initials(name), color: literal, imageUrl: resolvedImage)
-    }
-
-    public static func initials(_ name: String) -> String {
-        shNavChatInitials(name: name)
+        return Avatar(initials: shNavChatInitials(name: name), color: literal, imageUrl: resolvedImage)
     }
 
     public static func chatMenu(archived: Bool, pinned: Bool) -> [MenuItem] {
@@ -418,7 +404,7 @@ public enum ChatNav {
 
         return NavItem(
             id: chat.id,
-            title: chatTitle(chat.title),
+            title: shNavChatTitle(raw: chat.title),
             subtitle: subtitle.isEmpty ? nil : subtitle,
             icon: icon,
             avatar: nil,
@@ -448,7 +434,7 @@ public enum ChatNav {
 
         return NavItem(
             id: chat.id,
-            title: chatTitle(chat.title),
+            title: shNavChatTitle(raw: chat.title),
             subtitle: sub.isEmpty ? nil : sub.joined(separator: " · "),
             avatar: nil,
             badge: mark == .unread ? NavBadge(text: "\(chat.unread)", tone: .human) : nil,
@@ -464,7 +450,7 @@ public enum ChatNav {
         let cleanSnippet = shNavChatCleanSnippet(snippet: hit.snippet)
         return NavItem(
             id: "\(hitPrefix)\(hit.messageId)",
-            title: chatTitle(hit.chatTitle),
+            title: shNavChatTitle(raw: hit.chatTitle),
             subtitle: cleanSnippet,
             badge: hit.archived ? NavBadge(text: "Archived") : nil,
             trailing: hit.role == "user" ? "You" : (hit.personaName ?? "Assistant"),

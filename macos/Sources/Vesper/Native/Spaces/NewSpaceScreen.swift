@@ -42,7 +42,7 @@ struct NewSpaceScreen: View {
                         Text("Name").font(.caption).foregroundStyle(p.secondaryText)
                         HStack(spacing: 12) {
                             let bg = Color(cssHex: SpacesLogic.colorHex(for: color)) ?? .green
-                            Text(SpacesLogic.initial(for: name))
+                            Text(shWsSpacesInitial(name: name))
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(Color.black.opacity(0.75))
                                 .frame(width: 34, height: 34)
@@ -113,9 +113,9 @@ struct NewSpaceScreen: View {
                                     Toggle(isOn: Binding(
                                         get: { selectedConnectorIds.contains(connector.id) },
                                         set: { _ in
-                                            selectedConnectorIds = SpacesLogic.toggledConnectorIds(
-                                                selectedConnectorIds,
-                                                toggling: connector.id
+                                            selectedConnectorIds = shWsSpacesToggledConnectorIds(
+                                                current: selectedConnectorIds,
+                                                connectorId: connector.id
                                             )
                                         }
                                     )) {
@@ -175,7 +175,7 @@ struct NewSpaceScreen: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     let bg = Color(cssHex: SpacesLogic.colorHex(for: sp.color)) ?? .green
-                                    Text(SpacesLogic.initial(for: sp.name))
+                                    Text(shWsSpacesInitial(name: sp.name))
                                         .font(.system(size: 12, weight: .bold))
                                         .foregroundStyle(Color.black.opacity(0.75))
                                         .frame(width: 26, height: 26)

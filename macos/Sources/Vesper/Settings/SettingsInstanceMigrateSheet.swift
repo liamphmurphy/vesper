@@ -667,7 +667,7 @@ final class InstanceMigrateWizardModel {
         let fullOut = outAcc.finish()
         let fullErr = errAcc.finish()
         guard exitCode == 0 else {
-            let extracted = BackupImport.extractCLIError(
+            let extracted = shSetBackupImportExtractCliError(
                 stdout: fullOut,
                 stderr: fullErr,
                 fallback: "vesper migrate exited with status \(exitCode)."

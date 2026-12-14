@@ -95,7 +95,7 @@ struct KnowledgeNewFolderSheet: View {
 
     var body: some View {
         let p = theme.palette
-        let liveError = name.isEmpty ? nil : KnowledgeShellLogic.nameError(name)
+        let liveError = name.isEmpty ? nil : knShellNameError(name: name)
         VStack(alignment: .leading, spacing: 14) {
             Text("New folder")
                 .vesperText(.heading, theme)
@@ -121,7 +121,7 @@ struct KnowledgeNewFolderSheet: View {
                 Spacer()
                 Button(submitting ? "Creating\u{2026}" : "Create folder") { submit() }
                     .buttonStyle(.vesper(.primary))
-                    .disabled(submitting || KnowledgeShellLogic.nameError(name) != nil)
+                    .disabled(submitting || knShellNameError(name: name) != nil)
             }
         }
         .padding(20)
@@ -132,7 +132,7 @@ struct KnowledgeNewFolderSheet: View {
 
     private func submit() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard KnowledgeShellLogic.nameError(trimmed) == nil else { return }
+        guard knShellNameError(name: trimmed) == nil else { return }
         submitting = true
         errorMessage = nil
         Task {
@@ -169,7 +169,7 @@ struct KnowledgeRenameSheet: View {
     var body: some View {
         let p = theme.palette
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let liveError = trimmed != initialName && !name.isEmpty ? KnowledgeShellLogic.nameError(trimmed) : nil
+        let liveError = trimmed != initialName && !name.isEmpty ? knShellNameError(name: trimmed) : nil
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
                 .vesperText(.heading, theme)
@@ -192,7 +192,7 @@ struct KnowledgeRenameSheet: View {
                 Spacer()
                 Button(submitting ? "Renaming\u{2026}" : "Rename") { submit() }
                     .buttonStyle(.vesper(.primary))
-                    .disabled(submitting || trimmed.isEmpty || KnowledgeShellLogic.nameError(trimmed) != nil)
+                    .disabled(submitting || trimmed.isEmpty || knShellNameError(name: trimmed) != nil)
             }
         }
         .padding(20)
@@ -207,7 +207,7 @@ struct KnowledgeRenameSheet: View {
             dismiss()
             return
         }
-        guard KnowledgeShellLogic.nameError(trimmed) == nil else { return }
+        guard knShellNameError(name: trimmed) == nil else { return }
         submitting = true
         errorMessage = nil
         Task {
@@ -243,7 +243,7 @@ struct KnowledgeMoveSheet: View {
         let folders = KnowledgeShellLogic.folderPaths(in: tree)
         let options: [String] = sourcePath.isEmpty
             ? ([""] + folders).filter { filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.localizedCaseInsensitiveContains(filter) }
-            : KnowledgeShellLogic.moveTargets(folders: folders, path: sourcePath, isFolder: isFolder, filter: filter)
+            : knShellMoveTargets(folders: folders, path: sourcePath, isFolder: isFolder, filter: filter)
 
         VStack(alignment: .leading, spacing: 12) {
             Text(title)

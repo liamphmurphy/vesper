@@ -32,7 +32,7 @@ final class CustomAppWindowController: NSWindowController, NSWindowDelegate, NST
 
         let match = NativeRouteMatch(
             screen: .customApp,
-            path: CustomAppStandaloneLogic.standalonePath(slug: slug),
+            path: shWsCustomAppStandalonePath(slug: slug),
             params: ["slug": slug],
             query: ["standalone": "1"]
         )
@@ -88,7 +88,7 @@ final class CustomAppWindowController: NSWindowController, NSWindowDelegate, NST
         window.contentViewController = hosting
         _ = hosting.view
 
-        let autosaveName = CustomAppStandaloneLogic.frameAutosaveName(slug: slug)
+        let autosaveName = shWsCustomAppFrameAutosaveName(slug: slug)
         if !window.setFrameUsingName(autosaveName) {
             window.setContentSize(initialRect.size)
             window.center()
@@ -194,7 +194,7 @@ final class CustomAppWindowController: NSWindowController, NSWindowDelegate, NST
 
     @objc private func openInVesper(_ sender: Any?) {
         permissionsPopover?.performClose(nil)
-        app.aux.openInMainWindow(CustomAppStandaloneLogic.workbenchPath(slug: slug))
+        app.aux.openInMainWindow(shWsCustomAppWorkbenchPath(slug: slug))
     }
 
     private func makePermissionsViewController() -> NSHostingController<CustomAppPermissionsPopoverView> {

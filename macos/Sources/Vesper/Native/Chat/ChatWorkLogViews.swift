@@ -103,7 +103,7 @@ struct ChatWorkLogView: View {
     }
 
     private var accessibilityTitle: String {
-        let summary = ChatWorkLogLogic.summary(ChatWorkLogLogic.counts(entries))
+        let summary = taWorkLogSummary(counts: taWorkLogCounts(entries: entries))
         return summary.isEmpty ? title : "\(title), \(summary)"
     }
 
@@ -184,7 +184,7 @@ struct ChatWorkLogView: View {
             }
             return isThinking ? (thinkingDetail ?? "Thinking…") : "Starting…"
         case .finished:
-            let summary = ChatWorkLogLogic.summary(ChatWorkLogLogic.counts(entries))
+            let summary = taWorkLogSummary(counts: taWorkLogCounts(entries: entries))
             return summary.isEmpty ? nil : summary
         }
     }
@@ -214,7 +214,7 @@ struct ChatWorkLogView: View {
                             .padding(.bottom, 8)
                     }
                     let showsTail = isThinking && live
-                    let grouped = ChatWorkLogLogic.chapters(entries)
+                    let grouped = taWorkLogChapters(entries: entries)
                     if grouped.chapters.isEmpty {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             let isLast = index == entries.count - 1 && !showsTail && subagents.isEmpty

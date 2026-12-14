@@ -328,7 +328,7 @@ struct ChatLiveStreamCanvasView: View {
         let turn = chatLiveStream(context, chatId: chatId, runId: runId)
         // Build `key` in body before inspecting `rawText` so reading `rawTextRevision` subscribes
         // this leaf view to every token delta while `rawText` stays `@ObservationIgnored`.
-        let placed = ChatLiveCaptionLogic.streamBlocks(
+        let placed = ccChatLiveCaptionStreamBlocks(
             closedSegments: turn?.closedSegments ?? [],
             liveText: turn?.rawText ?? "",
             confirmedOpening: confirmedOpening

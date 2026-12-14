@@ -27,7 +27,7 @@ struct InboxDetailPane: View {
                 HStack(spacing: 12) {
                     if let agent = item.agent { WorkPersonaAvatarView(agent: agent, size: 24) }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(InboxLogic.headline(kind: item.kind.rawValue, agent: item.agent?.name ?? "An agent") ?? item.title)
+                        Text(shWsInboxHeadline(kind: item.kind.rawValue, agent: item.agent?.name ?? "An agent") ?? item.title)
                             .vesperText(.heading, theme)
                             .foregroundStyle(kind.tone == .blocked ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
                                 : kind.tone == .human ? theme.swiftUIColor("pill-human-fg", fallback: .orange) : theme.palette.text)
@@ -53,7 +53,7 @@ struct InboxDetailPane: View {
     }
 
     private func follow(_ href: String) {
-        if InboxLogic.isExternalHref(href) { context.openExternal(href) } else { context.navigate(href) }
+        if shWsInboxIsExternalHref(href: href) { context.openExternal(href) } else { context.navigate(href) }
     }
 }
 
@@ -273,7 +273,7 @@ private struct InboxConnectorApprovalPane: View {
     @State private var decide = PaneAction()
 
     var body: some View {
-        let chatId = InboxLogic.chatId(fromHref: item.href)
+        let chatId = shWsInboxChatIdFromHref(href: item.href)
         let approvalId = InboxLogic.connectorApprovalId(item.id)
         let listEntry = chatId.map { context.store.entry(API.listConnectorApprovals(id: $0)) }
         let approval = listEntry?.data?.approvals.first { $0.id == approvalId }
@@ -373,7 +373,7 @@ private struct InboxSecretApprovalPane: View {
     @State private var decide = PaneAction()
 
     var body: some View {
-        let chatId = InboxLogic.chatId(fromHref: item.href)
+        let chatId = shWsInboxChatIdFromHref(href: item.href)
         let approvalId = InboxLogic.secretApprovalId(item.id)
         let listEntry = chatId.map { context.store.entry(API.listApiSecretApprovals(id: $0)) }
         let approval = listEntry?.data?.approvals.first { $0.id == approvalId }
@@ -479,7 +479,7 @@ private struct InboxVMDepApprovalPane: View {
     @State private var decide = PaneAction()
 
     var body: some View {
-        let chatId = InboxLogic.chatId(fromHref: item.href)
+        let chatId = shWsInboxChatIdFromHref(href: item.href)
         let reqId = InboxLogic.vmDepApprovalId(item.id)
         let entry = chatId.map { context.store.entry(API.listChatVMDependencies(id: $0)) }
         let req = entry?.data?.requests.first { $0.id == reqId }
@@ -724,7 +724,7 @@ private struct InboxPRFeedbackPane: View {
 
     var body: some View {
         let isCI = item.kind.rawValue == "pr_ci_failed"
-        let pushId = InboxLogic.pushRequestId(item.id)
+        let pushId = shWsInboxPushRequestId(itemId: item.id)
         let open = InboxLogic.isOpen(item)
         PaneSection(label: isCI ? "Failing checks" : "Unresolved review threads") {
             PaneQuote(text: item.summary, blocked: isCI)
@@ -744,7 +744,7 @@ private struct InboxPRFeedbackPane: View {
     }
 
     private func follow(_ href: String) {
-        if InboxLogic.isExternalHref(href) { context.openExternal(href) } else { context.navigate(href) }
+        if shWsInboxIsExternalHref(href: href) { context.openExternal(href) } else { context.navigate(href) }
     }
 
     private func fix(isCI: Bool, pushId: String) {
@@ -825,8 +825,8 @@ private struct InboxInfoPane: View {
         HStack(spacing: 8) {
             if InboxLogic.isOpen(item) { DoneButton { actions.markDone([item.id]) } }
             Spacer()
-            Button(InboxLogic.openLabel(kind: item.kind.rawValue)) {
-                if InboxLogic.isExternalHref(item.href) { context.openExternal(item.href) } else { context.navigate(item.href) }
+            Button(shWsInboxOpenLabel(kind: item.kind.rawValue)) {
+                if shWsInboxIsExternalHref(href: item.href) { context.openExternal(item.href) } else { context.navigate(item.href) }
             }
             .buttonStyle(.vesper(.primary))
         }

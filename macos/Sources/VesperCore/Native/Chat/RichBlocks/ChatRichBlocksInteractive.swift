@@ -98,12 +98,6 @@ enum ActDay {
 /// Several questions answered together and sent back as one reply.
 public typealias ChatAskSpec = RbAsk
 
-extension RbAskFieldKind: CaseIterable {
-    public static let allCases: [RbAskFieldKind] = [
-        .single, .multi, .text, .longtext, .number, .slider, .date, .toggle,
-    ]
-}
-
 extension RbAskField: Identifiable {
     public var type: RbAskFieldKind { kind }
 

@@ -321,7 +321,7 @@ struct ChatVMDependencyCardView: View {
                         .foregroundStyle(p.secondaryText)
                 }
                 if !request.flakeRef.isEmpty {
-                    Label("nixpkgs \(VMDepsDisplay.shortFlakeRev(request.flakeRef))", systemImage: "pin")
+                    Label("nixpkgs \(enTlVmShortFlakeRev(flakeRef: request.flakeRef))", systemImage: "pin")
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .foregroundStyle(p.tertiaryText)
                 }
@@ -363,7 +363,7 @@ struct ChatVMDependencyCardView: View {
                             .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
                             .foregroundStyle(p.text)
 
-                        if let cacheLabel = VMDepsDisplay.cacheStateLabel(prog?.cacheState) {
+                        if let cacheLabel = enTlVmCacheStateLabel(raw: prog?.cacheState) {
                             Text(cacheLabel)
                                 .font(.system(size: 9, weight: .medium))
                                 .foregroundStyle(cacheLabel == "cached"
@@ -380,7 +380,7 @@ struct ChatVMDependencyCardView: View {
 
             HStack(spacing: 10) {
                 if !request.flakeRef.isEmpty {
-                    Label("nixpkgs \(VMDepsDisplay.shortFlakeRev(request.flakeRef))", systemImage: "pin")
+                    Label("nixpkgs \(enTlVmShortFlakeRev(flakeRef: request.flakeRef))", systemImage: "pin")
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .foregroundStyle(p.tertiaryText)
                 }
@@ -437,7 +437,7 @@ struct ChatVMDependencyCardView: View {
     @ViewBuilder
     private var settledReceiptRow: some View {
         let p = theme.palette
-        let scope = VMDepsDisplay.scopeBadge(request.decisionScope)
+        let scope = enTlVmScopeBadge(scope: request.decisionScope)
         let dur = VMDepsDisplay.formatDuration(ms: request.progress.durationMs)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -581,7 +581,7 @@ struct ChatVMHeaderPillView: View {
                                 .font(.system(size: theme.pointSize(.mono), design: .monospaced))
                                 .foregroundStyle(p.text)
                             Spacer()
-                            Text(VMDepsDisplay.scopeBadge(grant.scope))
+                            Text(enTlVmScopeBadge(scope: grant.scope))
                                 .font(.system(size: theme.pointSize(.micro)))
                                 .foregroundStyle(p.tertiaryText)
                         }
@@ -603,7 +603,7 @@ struct ChatVMHeaderPillView: View {
                                 .font(.system(size: theme.pointSize(.small), weight: .medium))
                                 .foregroundStyle(p.text)
                             Spacer()
-                            Text(VMDepsDisplay.scopeBadge(cap.scope))
+                            Text(enTlVmScopeBadge(scope: cap.scope))
                                 .font(.system(size: theme.pointSize(.micro)))
                                 .foregroundStyle(p.tertiaryText)
                         }
@@ -786,7 +786,7 @@ private struct ChatVMDependencyReceiptChipView: View {
         let p = theme.palette
         let isCap = request.kind == .capability
         let pkgProgress = Dictionary(uniqueKeysWithValues: (request.progress.packages ?? []).map { ($0.name, $0) })
-        let scope = VMDepsDisplay.scopeBadge(request.decisionScope)
+        let scope = enTlVmScopeBadge(scope: request.decisionScope)
         let dur = VMDepsDisplay.formatDuration(ms: request.progress.durationMs)
         let cacheSummary = VMDepsDisplay.receiptCacheSummary(for: request)
 
@@ -826,7 +826,7 @@ private struct ChatVMDependencyReceiptChipView: View {
                             Text(pkg)
                                 .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
                                 .foregroundStyle(p.text)
-                            if let label = VMDepsDisplay.cacheStateLabel(prog?.cacheState) {
+                            if let label = enTlVmCacheStateLabel(raw: prog?.cacheState) {
                                 Text(label)
                                     .font(.system(size: 9, weight: .medium))
                                     .foregroundStyle(label == "cached"
@@ -860,7 +860,7 @@ private struct ChatVMDependencyReceiptChipView: View {
                         metaRow(label: "Scope", value: scope, mono: false)
                     }
                     if !request.flakeRef.isEmpty {
-                        metaRow(label: "Pin", value: "nixpkgs \(VMDepsDisplay.shortFlakeRev(request.flakeRef))", mono: true)
+                        metaRow(label: "Pin", value: "nixpkgs \(enTlVmShortFlakeRev(flakeRef: request.flakeRef))", mono: true)
                     }
                     if !request.repoKey.isEmpty {
                         metaRow(label: "Repo", value: request.repoKey, mono: true)
