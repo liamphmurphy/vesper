@@ -231,7 +231,8 @@ public enum SpacesLogic {
         allSpaceChats: [API.ChatSession] = [],
         viewedChatId: String? = nil,
         personas: [API.Persona] = [],
-        origin: URL? = nil
+        origin: URL? = nil,
+        activeGoalChatIds: Set<String> = []
     ) -> NavModel {
         let personaById = Dictionary(personas.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let sortedChats = sortChats(chats, sort: .newest)
@@ -284,10 +285,10 @@ public enum SpacesLogic {
                         id: "\(chatPrefix)\(chat.id)",
                         title: chat.title.isEmpty ? "New chat" : chat.title,
                         subtitle: sched.map { ScheduledLogic.compactCadence($0) },
-                        icon: (!isRunning && sched != nil) ? "clock" : nil,
+                        icon: activeGoalChatIds.contains(chat.id) ? "target" : ((!isRunning && sched != nil) ? "clock" : nil),
                         badge: chat.unread > 0 && chat.id != viewedChatId
                             ? NavBadge(text: "\(chat.unread)", tone: .human)
-                            : nil,
+                            : (activeGoalChatIds.contains(chat.id) ? NavBadge(text: "Goal", tone: .human) : nil),
                         status: isRunning ? .done : nil,
                         href: "/chat/\(chat.id)",
                         contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]

@@ -68,6 +68,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     ("mockup", "Mockups", &["mockup"]),
     ("planning", "Proposals", &["planning"]),
     ("budget_paused", "Budget paused", &["budget_paused"]),
+    ("goal_paused", "Paused goals", &["goal_paused"]),
     (
         "space_memory_proposal",
         "Space memory",
@@ -108,6 +109,7 @@ pub fn sh_ws_inbox_kind_meta(name: String) -> ShWsInboxKindMeta {
         "vm_dep_approval" => ("VM Deps", "human"),
         "secret_expiring" => ("Expiring", "human"),
         "budget_paused" => ("Budget paused", "human"),
+        "goal_paused" => ("Goal paused", "human"),
         "space_memory_proposal" => ("Space memory", "human"),
         "skill_proposal" => ("Learned skill", "human"),
         "merged" => ("Merged", "info"),
@@ -270,12 +272,23 @@ pub fn sh_ws_inbox_push_request_id(item_id: String) -> Option<String> {
 }
 
 #[uniffi::export]
+pub fn sh_ws_inbox_goal_paused_id(item_id: String) -> Option<String> {
+    let rest = item_id.strip_prefix("goal_paused:")?;
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest.to_string())
+    }
+}
+
+#[uniffi::export]
 pub fn sh_ws_inbox_headline(kind: String, agent: String) -> Option<String> {
     let s = match kind.as_str() {
         "approval" => format!("{agent} is waiting for your approval"),
         "question" => format!("{agent} is asking you"),
         "blocked" => format!("{agent}\u{2019}s run failed"),
         "stalled" => format!("{agent} has been quiet"),
+        "goal_paused" => format!("{agent}\u{2019}s goal needs you"),
         "pr_ci_failed" => "Pull request checks failed".to_string(),
         "pr_review_comments" => "New pull request review comments".to_string(),
         "mockup" => format!("{agent} needs a mockup decision"),
@@ -297,6 +310,7 @@ pub fn sh_ws_inbox_open_label(kind: String) -> String {
             "Review \u{2197}"
         }
         "scheduled" => "Open result \u{2197}",
+        "goal_paused" => "Open goal \u{2197}",
         "planning" => "Review drafts \u{2197}",
         "suggestion" => "Review wiki edit \u{2197}",
         "review" | "dispatch" | "mention" => "Open ticket \u{2197}",

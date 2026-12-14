@@ -543,6 +543,7 @@ extension ChatScreen {
                 model.inspectorTabId = ChatInspectorLogic.turnTabId
                 model.inspectorOpen = true
             } else if [
+                ChatInspectorLogic.goalTabId,
                 ChatInspectorLogic.runsTabId,
                 ChatInspectorLogic.designTabId,
                 ChatInspectorLogic.canvasTabId,
@@ -567,6 +568,16 @@ extension ChatScreen {
                 return AnyView(
                     SpaceCoordinatorRailView(spaceId: spaceId, compact: true)
                         .id("coordinator:\(spaceId)")
+                        .environment(context)
+                        .environment(\.vesperTheme, model.theme)
+                        .environment(\.colorScheme, model.colorScheme)
+                )
+            }
+            if tabId == ChatInspectorLogic.goalTabId,
+               let currentChatId = context.match.params["id"] {
+                return AnyView(
+                    ChatGoalInspectorView(chatId: currentChatId)
+                        .id("goal:\(currentChatId)")
                         .environment(context)
                         .environment(\.vesperTheme, model.theme)
                         .environment(\.colorScheme, model.colorScheme)

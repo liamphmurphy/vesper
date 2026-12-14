@@ -56,6 +56,7 @@ use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::chatrefs::ChatRefs;
 use crate::runs::execution::resolve_execution_settings;
+use crate::runs::goals::{TRIGGER_GOAL_VERIFIER, TRIGGER_GOAL_WORKER};
 use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::workflow_images::workflow_step_input_images;
 use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
@@ -769,13 +770,50 @@ impl TurnCompiler {
     /// Keep delivered page versions on the control plane until assignment succeeds.
     pub async fn compile_for_dispatch(
         &self,
-        input: CompileTurnInput,
+        mut input: CompileTurnInput,
         run: &Run,
         turn: &RunTurn,
     ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
+        let is_goal_turn = matches!(
+            turn.trigger.as_str(),
+            TRIGGER_GOAL_WORKER | TRIGGER_GOAL_VERIFIER
+        );
+        if is_goal_turn {
+            // Goal mode runs every worker iteration and verifier pass in a fresh context.
+            input.resume_session_id = None;
+            if turn.trigger == TRIGGER_GOAL_VERIFIER
+                && let Some(chat) = match input.chat_id {
+                    Some(cid) => qc::get_chat_session(&self.pool, cid, input.workspace_id)
+                        .await
+                        .map_err(db)?,
+                    None => qs::chat_session_of_run(&self.pool, input.run_id)
+                        .await
+                        .map_err(db)?,
+                }
+                && let Some(goal) =
+                    crate::store::goals::get_active_goal_run_for_chat(&self.pool, chat.id)
+                        .await
+                        .map_err(db)?
+            {
+                if !goal.verifier_harness.trim().is_empty() {
+                    input.harness = goal.verifier_harness.clone();
+                }
+                if !goal.verifier_model.trim().is_empty() {
+                    input.model = Some(goal.verifier_model.clone());
+                } else {
+                    input.model = None;
+                }
+                if !goal.verifier_effort.trim().is_empty() {
+                    input.effort = Some(goal.verifier_effort.clone());
+                }
+            }
+        }
         let (mut spec, versions) = self
             .compile_with_versions(input, Some(&turn.trigger))
             .await?;
+        if is_goal_turn {
+            spec.resume_session_id = None;
+        }
         if run.rollover_requested {
             use super::rollover::plan_step_prompt;
             qr::consume_plan_rollover(
@@ -1028,7 +1066,12 @@ impl TurnCompiler {
         let workflow = run_purpose == PURPOSE_WORKFLOW;
         let automatic = matches!(
             trigger,
-            Some(TRIGGER_IMAGE_FOLLOWUP | TRIGGER_PR_GATE_REMEDIATION)
+            Some(
+                TRIGGER_IMAGE_FOLLOWUP
+                    | TRIGGER_PR_GATE_REMEDIATION
+                    | TRIGGER_GOAL_WORKER
+                    | TRIGGER_GOAL_VERIFIER
+            )
         );
         // Frozen at chat creation, only for a harness that draws images
         // itself; every other chat draws through generate_image.

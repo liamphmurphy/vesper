@@ -13,6 +13,7 @@ pub mod dock_chats;
 pub mod entity_ref;
 pub mod execution_display;
 pub mod followup;
+pub mod goals;
 pub mod inspector;
 pub mod keyboard_export;
 pub mod live_caption;

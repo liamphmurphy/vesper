@@ -80,6 +80,10 @@ const ORCHESTRATOR_POLL_INTERVAL: Duration = Duration::from_secs(10);
 const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const NODE_DISPATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+#[cfg(not(test))]
+const GOAL_COUNTDOWN_POLL_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const GOAL_COUNTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const NODE_TURN_CLAIM_TTL_SECS: i64 = 90;
 
 /// Claims expiring before this are renewed; later ones are left alone so a
@@ -552,6 +556,31 @@ impl AppWorkers {
                     tokio::select! {
                         () = cancel.cancelled() => {}
                         () = sem.run_sleep_consolidator() => {}
+                    }
+                }),
+            ));
+        }
+
+        // 11. Goal mode auto-continue countdown sweeper.
+        {
+            let runs = Arc::clone(&deps.runs);
+            let cancel = cancel.clone();
+            tasks.push((
+                "goal-countdown-sweeper",
+                tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(GOAL_COUNTDOWN_POLL_INTERVAL);
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        tokio::select! {
+                            () = cancel.cancelled() => return,
+                            _ = ticker.tick() => {
+                                if let Err(err) = runs.advance_due_goal_countdowns().await
+                                    && !cancel.is_cancelled()
+                                {
+                                    tracing::warn!(err = %err, "goal countdown sweeper");
+                                }
+                            }
+                        }
                     }
                 }),
             ));

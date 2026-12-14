@@ -10,6 +10,7 @@ pub mod customapps;
 pub mod desktop_copilot;
 pub mod dev_tools;
 pub mod dev_workbench;
+pub mod goals;
 pub mod knowledge;
 pub mod parity;
 pub mod runs_coord;
@@ -996,6 +997,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     comms::register(reg);
     customapps::register(reg);
     dev_workbench::register(reg);
+    goals::register(reg);
     desktop_copilot::register(reg);
     parity::register(reg);
 }

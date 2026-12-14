@@ -222,6 +222,7 @@ public enum ChatNav {
         public var scheduledChats: [ChatRow] = []
         /// Total enabled scheduled tasks (including workflows/custom apps), shown on the `All Schedules` footer item.
         public var activeScheduledTaskCount: Int = 0
+        public var activeGoalChatIds: Set<String> = []
         public var viewedChatId: String?
         public var viewedSpaceId: String?
         public var spaces: [SpaceRow] = []
@@ -422,7 +423,8 @@ public enum ChatNav {
         origin: URL?,
         now: Date,
         calendar: Calendar,
-        archived: Bool
+        archived: Bool,
+        hasGoal: Bool = false
     ) -> NavItem {
         let isOpen = chat.id == viewedChatId
         let mark = rowMark(state: chat.state, unread: chat.unread, isOpen: isOpen)
@@ -436,8 +438,9 @@ public enum ChatNav {
             id: chat.id,
             title: shNavChatTitle(raw: chat.title),
             subtitle: sub.isEmpty ? nil : sub.joined(separator: " · "),
+            icon: hasGoal ? "target" : nil,
             avatar: nil,
-            badge: mark == .unread ? NavBadge(text: "\(chat.unread)", tone: .human) : nil,
+            badge: mark == .unread ? NavBadge(text: "\(chat.unread)", tone: .human) : (hasGoal ? NavBadge(text: "Goal", tone: .human) : nil),
             status: mark == .running ? .done : nil,
             trailing: mark == .unread ? nil : APIDate.shortAgo(chat.lastMessageAt ?? chat.createdAt, now: now, calendar: calendar),
             href: archived ? "/chat/\(chat.id)?view=archived" : "/chat/\(chat.id)",
@@ -525,7 +528,7 @@ public enum ChatNav {
                     id: group.bucket.sectionId,
                     title: group.bucket.rawValue,
                     items: group.chats.map {
-                        chatItem($0, viewedChatId: input.viewedChatId, origin: input.origin, now: input.now, calendar: input.calendar, archived: false)
+                        chatItem($0, viewedChatId: input.viewedChatId, origin: input.origin, now: input.now, calendar: input.calendar, archived: false, hasGoal: input.activeGoalChatIds.contains($0.id))
                     }
                 )
             }

@@ -552,6 +552,8 @@ struct ChatTranscriptView: View {
                                 failedBanner(sessionError)
                             }
 
+                            ChatGoalThreadSlot(chatId: chatId, personas: personas, harnessModels: harnessModels)
+
                             ChatTranscriptProposalsSlot(chatId: chatId, canvases: canvases)
 
                             if let suggestedPromptError {
