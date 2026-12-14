@@ -4,6 +4,10 @@
 
 use std::collections::BTreeSet;
 
+use vesper_client_store::turn_activity::{TaPrGateCheck, TaPrGateCheckStatus, TaPrGateLiveState};
+
+use super::turn_activity_display::live_summary;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcChatPrGateTone {
     Pending,
@@ -13,14 +17,9 @@ pub enum CcChatPrGateTone {
     Warning,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatPrGateCheckStatus {
-    Pending,
-    Running,
-    Passed,
-    Failed,
-    Skipped,
-}
+/// Gate statuses are the turn activity fold's (`TaPrGateCheckStatus`), so cells and folded
+/// checks share one enum across FFI.
+pub use vesper_client_store::turn_activity::TaPrGateCheckStatus as CcChatPrGateCheckStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatPrGateStage {
@@ -71,7 +70,8 @@ pub struct CcChatPrGatePipeline {
     pub settled_summary: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// The fields of a gate check the pipeline reads, taken from a `TaPrGateCheck`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CcChatPrGateCheckInput {
     pub id: String,
     pub name: String,
@@ -88,7 +88,8 @@ pub struct CcChatPrGateCheckInput {
     pub deferred_subcommands: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// The fields of a live gate run the pipeline reads, taken from a `TaPrGateLiveState`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CcChatPrGateLiveStateInput {
     pub is_running: bool,
     pub duration_ms: Option<i64>,
@@ -118,7 +119,7 @@ pub struct CcChatPrGateSelfCheckInput {
     pub checks: Vec<CcChatPrGateSelfCheckGateInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CcChatPrGateReportInput {
     pub status: CcChatPrGateCheckStatus,
     pub duration_ms: Option<i64>,
@@ -132,8 +133,61 @@ pub struct CcChatPrGateReportInput {
     pub verdict: Option<String>,
     pub error_count: i64,
     pub deferred_count: i64,
-    pub checks: Vec<CcChatPrGateCheckInput>,
+    pub checks: Vec<TaPrGateCheck>,
     pub self_check: Option<CcChatPrGateSelfCheckInput>,
+}
+
+impl From<&TaPrGateCheck> for CcChatPrGateCheckInput {
+    fn from(c: &TaPrGateCheck) -> Self {
+        let deferred = |outcome: &Option<String>| {
+            outcome
+                .as_deref()
+                .is_some_and(|o| o.eq_ignore_ascii_case("deferred"))
+        };
+        Self {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            tier: c.tier,
+            status: c.status,
+            duration_ms: c.duration_ms,
+            reused: c.reused,
+            progress_label: c.progress_label.clone(),
+            command: c.command.clone(),
+            outcome: c.outcome.clone(),
+            cause_code: c.cause_code.clone(),
+            retried: c.retried,
+            subcommand_names: c
+                .subcommands
+                .iter()
+                .filter(|s| !deferred(&s.outcome))
+                .map(|s| s.name.clone())
+                .collect(),
+            deferred_subcommands: c
+                .subcommands
+                .iter()
+                .filter(|s| deferred(&s.outcome))
+                .map(|s| s.name.clone())
+                .collect(),
+        }
+    }
+}
+
+impl From<&TaPrGateLiveState> for CcChatPrGateLiveStateInput {
+    fn from(s: &TaPrGateLiveState) -> Self {
+        let summary = live_summary(s);
+        Self {
+            is_running: summary.is_running,
+            duration_ms: s.duration_ms,
+            passed_count: s.passed_count,
+            failed_count: s.failed_count,
+            completed_count: summary.completed_count,
+            total_count: s.total_count,
+            verdict: s.verdict.clone(),
+            error_count: s.error_count,
+            deferred_count: s.deferred_count,
+            checks: s.checks.iter().map(Into::into).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -343,10 +397,14 @@ fn compute_summary(
     }
 }
 
+/// The 3-stage pipeline while `run_pr_gates` runs (or just finished) mid-turn, before
+/// `request_push` creates a push request.
 #[uniffi::export]
-pub fn cc_chat_pr_gate_pipeline_from_live(
-    live: CcChatPrGateLiveStateInput,
-) -> CcChatPrGatePipeline {
+pub fn cc_chat_pr_gate_pipeline_from_live(live: TaPrGateLiveState) -> CcChatPrGatePipeline {
+    pipeline_from_live(CcChatPrGateLiveStateInput::from(&live))
+}
+
+fn pipeline_from_live(live: CcChatPrGateLiveStateInput) -> CcChatPrGatePipeline {
     let summary = compute_summary(
         &live.checks,
         SummaryCounts {
@@ -417,10 +475,14 @@ pub fn cc_chat_pr_gate_pipeline_from_live(
 pub fn cc_chat_pr_gate_pipeline_from_report(
     report: CcChatPrGateReportInput,
     push_state_raw: Option<String>,
-    live_self_check: Option<CcChatPrGateLiveStateInput>,
+    live_self_check: Option<TaPrGateLiveState>,
 ) -> CcChatPrGatePipeline {
+    let live_self_check = live_self_check
+        .as_ref()
+        .map(CcChatPrGateLiveStateInput::from);
+    let checks: Vec<CcChatPrGateCheckInput> = report.checks.iter().map(Into::into).collect();
     let summary = compute_summary(
-        &report.checks,
+        &checks,
         SummaryCounts {
             verdict: report.verdict.as_deref(),
             passed: report.passed_count,
@@ -438,7 +500,7 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
         .map(ToString::to_string);
     let staging_running = report.status == CcChatPrGateCheckStatus::Running
         || report.running_count > 0
-        || report.checks.iter().any(|c| {
+        || checks.iter().any(|c| {
             matches!(
                 c.status,
                 CcChatPrGateCheckStatus::Running | CcChatPrGateCheckStatus::Pending
@@ -456,8 +518,7 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
                 summary.is_inconclusive,
             ),
         ];
-        let rows = report
-            .checks
+        let rows = checks
             .iter()
             .map(|check| {
                 let gate = sc.checks.iter().find(|g| g.id == check.id);
@@ -519,8 +580,7 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
                 summary.is_inconclusive,
             ),
         ];
-        let rows = report
-            .checks
+        let rows = checks
             .iter()
             .map(|check| {
                 let live_gate = live.checks.iter().find(|g| g.id == check.id);
@@ -569,8 +629,7 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
             summary.is_inconclusive,
         ),
     ];
-    let rows = report
-        .checks
+    let rows = checks
         .iter()
         .map(|check| CcChatPrGateRow {
             id: check.id.clone(),
@@ -780,7 +839,7 @@ fn staging_stage(
         } else if let Some(first) = report
             .checks
             .iter()
-            .find(|c| c.status == CcChatPrGateCheckStatus::Running)
+            .find(|c| c.status == TaPrGateCheckStatus::Running)
         {
             if let Some(prog) = first.progress_label.as_deref().filter(|p| !p.is_empty()) {
                 format!("{} · {prog}", first.name)
@@ -1076,27 +1135,61 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
 mod tests {
     use super::*;
 
-    fn mk_check(
-        id: &str,
-        name: &str,
-        tier: i64,
-        status: CcChatPrGateCheckStatus,
-    ) -> CcChatPrGateCheckInput {
-        CcChatPrGateCheckInput {
+    use vesper_client_store::turn_activity::TaPrGateSubcommand;
+
+    fn mk_check(id: &str, name: &str, tier: i64, status: CcChatPrGateCheckStatus) -> TaPrGateCheck {
+        TaPrGateCheck {
             id: id.into(),
             name: name.into(),
             tier,
+            category: "verification".into(),
             status,
-            duration_ms: None,
-            reused: false,
-            progress_label: None,
+            summary: None,
+            detail: None,
             command: None,
+            source: None,
+            duration_ms: None,
+            blocking: true,
+            started_at: None,
+            last_output_at: None,
+            progress_label: None,
+            progress_done: None,
+            progress_total: None,
+            active_detail: None,
+            tail_lines: Vec::new(),
+            tail_total_lines: 0,
+            reused: false,
+            subcommands: Vec::new(),
             outcome: None,
             cause_code: None,
             retried: false,
-            subcommand_names: Vec::new(),
-            deferred_subcommands: Vec::new(),
         }
+    }
+
+    fn mk_sub(name: &str, outcome: Option<&str>) -> TaPrGateSubcommand {
+        TaPrGateSubcommand {
+            id: name.into(),
+            name: name.into(),
+            command: None,
+            status: TaPrGateCheckStatus::Passed,
+            duration_ms: None,
+            progress_label: None,
+            progress_done: None,
+            progress_total: None,
+            active_detail: None,
+            outcome: outcome.map(Into::into),
+            cause_code: None,
+            retried: false,
+        }
+    }
+
+    #[test]
+    fn check_input_splits_deferred_subcommands() {
+        let mut c = mk_check("tests", "Tests", 2, CcChatPrGateCheckStatus::Passed);
+        c.subcommands = vec![mk_sub("Unit", None), mk_sub("E2E", Some("Deferred"))];
+        let input = CcChatPrGateCheckInput::from(&c);
+        assert_eq!(input.subcommand_names, vec!["Unit"]);
+        assert_eq!(input.deferred_subcommands, vec!["E2E"]);
     }
 
     #[test]
@@ -1118,7 +1211,7 @@ mod tests {
         let mut c3 = mk_check("tests", "Tests pass", 2, CcChatPrGateCheckStatus::Passed);
         c3.reused = true;
         c3.command = Some("make test-rust".into());
-        c3.deferred_subcommands = vec!["Live stack end-to-end tests".into()];
+        c3.subcommands = vec![mk_sub("Live stack end-to-end tests", Some("deferred"))];
 
         let pipeline = cc_chat_pr_gate_pipeline_from_report(
             CcChatPrGateReportInput {

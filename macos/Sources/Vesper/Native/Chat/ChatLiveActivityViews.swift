@@ -336,7 +336,7 @@ struct ChatSubagentLanesView: View {
         let conflictColor = theme.swiftUIColor("state-progress", fallback: .orange)
         let badgeFontSize = max(9, theme.pointSize(.micro) - 0.5)
         let elapsedMs: Int? = {
-            if let dur = lane.durationMs { return dur }
+            if let dur = lane.durationMs { return Int(dur) }
             if lane.state == .running, let start = lane.startedAt, let now {
                 return max(0, Int(((now.timeIntervalSince1970 - start) * 1000).rounded()))
             }
@@ -962,9 +962,9 @@ struct ChatLiveActivityCardView: View {
         let isDraftingProse = streamTurn?.isDraftingProse == true
         let hasVisibleText = (streamTurn?.hasAnyText == true)
             || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.sceneKind == .thinking
             ? .writingReply
-            : activity.status.kind
+            : activity.status.sceneKind
         let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaiting)
         let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping && !isSettling ? context.sandboxPrep : nil
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
@@ -1367,8 +1367,8 @@ struct ChatLiveActivityCardView: View {
 
         // Positive runner notices ("Postgres ready") stay off the card; only warnings and
         // failures surface, as banners (`ChatRunnerNoticeBannersView`).
-        let draftPRNum = (activity.prGateLive ?? activity.prGateStaging)?.draftPRNumber
-        let draftPRUrl = (activity.prGateLive ?? activity.prGateStaging)?.draftPRURL
+        let draftPRNum = (activity.prGateLive ?? activity.prGateStaging)?.draftPrNumber.map(Int.init)
+        let draftPRUrl = (activity.prGateLive ?? activity.prGateStaging)?.draftPrUrl
         let hasEnvChips = draftPRNum != nil && (draftPRUrl?.isEmpty == false)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -1380,7 +1380,7 @@ struct ChatLiveActivityCardView: View {
             }
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
-                ChatTargetTickerView(kind: activity.status.kind, target: target, tint: stageTint)
+                ChatTargetTickerView(kind: activity.status.sceneKind, target: target, tint: stageTint)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
             }
 
@@ -1476,7 +1476,7 @@ struct ChatLiveActivityCardView: View {
         if awaiting || activity.quiet || activity.liveness?.isQuiet == true {
             return theme.swiftUIColor("state-human", fallback: theme.swiftUIColor("state-progress", fallback: .orange))
         }
-        switch activity.status.kind {
+        switch activity.status.sceneKind {
         case .tests, .build:
             return theme.swiftUIColor("state-done", fallback: p.accent)
         default:

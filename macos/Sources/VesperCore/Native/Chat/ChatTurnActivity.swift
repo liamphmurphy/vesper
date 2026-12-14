@@ -14,85 +14,12 @@ public typealias ChatIntentTag = TaIntentTag
 public typealias ChatSubagentState = TaSubagentState
 
 /// Live or finished inline worker lane folded from `subagent: true` run events.
-public struct ChatSubagentLane: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var agentType: String
-    public var role: String?
-    public var tier: String?
-    public var model: String?
-    public var state: ChatSubagentState
-    public var currentStatus: ChatStatusInfo?
-    public var currentTarget: String?
-    public var toolCallCount: Int
-    public var startedAt: TimeInterval?
-    public var endedAt: TimeInterval?
-    public var durationMs: Int?
-    public var error: String?
-    public var isolated: Bool
-    public var mergeStatus: String?
-    public var filesChanged: Int
-    public var linesAdded: Int
-    public var linesRemoved: Int
-    public var conflictFiles: [String]
+public typealias ChatSubagentLane = TaSubagentLane
 
-    public init(
-        id: String,
-        agentType: String = "subagent",
-        role: String? = nil,
-        tier: String? = nil,
-        model: String? = nil,
-        state: ChatSubagentState = .queued,
-        currentStatus: ChatStatusInfo? = nil,
-        currentTarget: String? = nil,
-        toolCallCount: Int = 0,
-        startedAt: TimeInterval? = nil,
-        endedAt: TimeInterval? = nil,
-        durationMs: Int? = nil,
-        error: String? = nil,
-        isolated: Bool = false,
-        mergeStatus: String? = nil,
-        filesChanged: Int = 0,
-        linesAdded: Int = 0,
-        linesRemoved: Int = 0,
-        conflictFiles: [String] = []
-    ) {
-        self.id = id
-        self.agentType = agentType
-        self.role = role
-        self.tier = tier
-        self.model = model
-        self.state = state
-        self.currentStatus = currentStatus
-        self.currentTarget = currentTarget
-        self.toolCallCount = toolCallCount
-        self.startedAt = startedAt
-        self.endedAt = endedAt
-        self.durationMs = durationMs
-        self.error = error
-        self.isolated = isolated
-        self.mergeStatus = mergeStatus
-        self.filesChanged = filesChanged
-        self.linesAdded = linesAdded
-        self.linesRemoved = linesRemoved
-        self.conflictFiles = conflictFiles
-    }
-
-    public var hasDiffStats: Bool {
-        filesChanged > 0 || linesAdded > 0 || linesRemoved > 0
-    }
-
-    public var hasMergeConflict: Bool {
-        mergeStatus == "conflict" || !conflictFiles.isEmpty
-    }
-
-    public var displayName: String {
-        if let role, !role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return role.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let cleaned = agentType.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return "Worker" }
-        return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
-    }
+extension TaSubagentLane: Identifiable {
+    public var hasDiffStats: Bool { filesChanged > 0 || linesAdded > 0 || linesRemoved > 0 }
+    public var hasMergeConflict: Bool { mergeStatus == "conflict" || !conflictFiles.isEmpty }
+    public var displayName: String { ccChatSubagentDisplayName(lane: self) }
 }
 
 /// Mid-turn decision narration emitted by a persona before switching approaches or noting a surprise.
@@ -104,18 +31,15 @@ extension TaDecisionNarration {
     }
 }
 
-public struct ChatStatusInfo: Sendable, Equatable, Hashable {
-    public var kind: ActivitySceneKind
-    public var phrase: String
+public typealias ChatStatusInfo = TaStatusInfo
 
+extension TaStatusInfo {
     public init(kind: ActivitySceneKind, phrase: String) {
-        self.kind = kind; self.phrase = phrase
+        self.init(kind: kind.rawValue, phrase: phrase)
     }
 
-    init(_ status: TaStatusInfo) {
-        self.kind = ActivitySceneKind(rawValue: status.kind) ?? .thinking
-        self.phrase = status.phrase
-    }
+    /// The scene the status draws; an unknown raw kind draws as thinking.
+    public var sceneKind: ActivitySceneKind { ActivitySceneKind(rawValue: kind) ?? .thinking }
 }
 
 public typealias ChatTurnStep = TaTurnStep
@@ -339,194 +263,66 @@ extension TaRunnerNotice: Identifiable {
     public typealias Tone = TaRunnerNoticeTone
 }
 
-public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var name: String
-    public var command: String?
-    public var status: ChatPRGateCheckStatus
-    public var durationMs: Int?
-    public var progressLabel: String?
-    public var progressDone: Int?
-    public var progressTotal: Int?
-    public var activeDetail: String?
-    public var outcome: String?
-    public var causeCode: String?
-    public var retried: Bool
+public typealias ChatPRGateSubcommand = TaPrGateSubcommand
 
-    public var isEnvironmentError: Bool {
-        outcome?.caseInsensitiveCompare("error") == .orderedSame
-    }
-
-    public var isDeferredToCI: Bool {
-        outcome?.caseInsensitiveCompare("deferred") == .orderedSame
-    }
-
-    public init(
-        id: String? = nil,
-        name: String,
-        command: String? = nil,
-        status: ChatPRGateCheckStatus = .pending,
-        durationMs: Int? = nil,
-        progressLabel: String? = nil,
-        progressDone: Int? = nil,
-        progressTotal: Int? = nil,
-        activeDetail: String? = nil,
-        outcome: String? = nil,
-        causeCode: String? = nil,
-        retried: Bool = false
-    ) {
-        self.id = id ?? name
-        self.name = name
-        self.command = command
-        self.status = status
-        self.durationMs = durationMs
-        self.progressLabel = progressLabel
-        self.progressDone = progressDone
-        self.progressTotal = progressTotal
-        self.activeDetail = activeDetail
-        self.outcome = outcome
-        self.causeCode = causeCode
-        self.retried = retried
-    }
+extension TaPrGateSubcommand: Identifiable {
+    public var isEnvironmentError: Bool { ccChatPrGateOutcomeIsError(outcome: outcome) }
+    public var isDeferredToCI: Bool { ccChatPrGateOutcomeIsDeferred(outcome: outcome) }
 
     public init(from api: API.PRGateSubcommand, index: Int) {
-        self.id = "\(index):\(api.name)"
-        self.name = api.name
-        self.command = api.command
-        self.status = ChatPRGateCheckStatus(rawValue: api.status.rawValue) ?? .pending
-        self.durationMs = api.durationMs
-        self.progressLabel = api.progressLabel
-        self.progressDone = api.progressDone
-        self.progressTotal = api.progressTotal
-        self.activeDetail = api.activeDetail
-        self.outcome = api.outcome
-        self.causeCode = api.causeCode
-        self.retried = api.retried ?? false
+        self.init(
+            id: "\(index):\(api.name)",
+            name: api.name,
+            command: api.command,
+            status: ChatPRGateCheckStatus(rawValue: api.status.rawValue) ?? .pending,
+            durationMs: api.durationMs.map(Int64.init),
+            progressLabel: api.progressLabel,
+            progressDone: api.progressDone.map(Int64.init),
+            progressTotal: api.progressTotal.map(Int64.init),
+            activeDetail: api.activeDetail,
+            outcome: api.outcome,
+            causeCode: api.causeCode,
+            retried: api.retried ?? false
+        )
     }
 }
 
-public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var name: String
-    public var tier: Int
-    public var category: String
-    public var status: ChatPRGateCheckStatus
-    public var summary: String?
-    public var detail: String?
-    public var command: String?
-    public var source: String?
-    public var durationMs: Int?
-    public var blocking: Bool
-    public var startedAt: TimeInterval?
-    public var lastOutputAt: TimeInterval?
-    public var progressLabel: String?
-    public var progressDone: Int?
-    public var progressTotal: Int?
-    public var activeDetail: String?
-    public var tailLines: [String]
-    public var tailTotalLines: Int
-    public var reused: Bool
-    public var subcommands: [ChatPRGateSubcommand]
-    public var outcome: String?
-    public var causeCode: String?
-    public var retried: Bool
+public typealias ChatPRGateCheck = TaPrGateCheck
 
-    public var isEnvironmentError: Bool {
-        outcome?.caseInsensitiveCompare("error") == .orderedSame
-    }
-
-    public var isDeferredToCI: Bool {
-        outcome?.caseInsensitiveCompare("deferred") == .orderedSame
-    }
+extension TaPrGateCheck: Identifiable {
+    public var isEnvironmentError: Bool { ccChatPrGateOutcomeIsError(outcome: outcome) }
+    public var isDeferredToCI: Bool { ccChatPrGateOutcomeIsDeferred(outcome: outcome) }
 
     /// Structural fingerprint excluding streamed `tailLines`, `lastOutputAt`, and
     /// ticking `durationMs` so SwiftUI `.animation(..., value:)` transitions only
     /// fire when rows actually start, finish, retry, or change outcome.
-    public var structuralAnimationToken: String {
-        let subSig = subcommands.map { "\($0.id):\($0.status.rawValue):\($0.outcome ?? "")" }.joined(separator: ",")
-        return "\(id):\(status.rawValue):\(outcome ?? ""):\(reused):\(retried):[\(subSig)]"
-    }
-
-    public init(
-        id: String,
-        name: String,
-        tier: Int = 1,
-        category: String = "verification",
-        status: ChatPRGateCheckStatus = .pending,
-        summary: String? = nil,
-        detail: String? = nil,
-        command: String? = nil,
-        source: String? = nil,
-        durationMs: Int? = nil,
-        blocking: Bool = true,
-        startedAt: TimeInterval? = nil,
-        lastOutputAt: TimeInterval? = nil,
-        progressLabel: String? = nil,
-        progressDone: Int? = nil,
-        progressTotal: Int? = nil,
-        activeDetail: String? = nil,
-        tailLines: [String] = [],
-        tailTotalLines: Int = 0,
-        reused: Bool = false,
-        subcommands: [ChatPRGateSubcommand] = [],
-        outcome: String? = nil,
-        causeCode: String? = nil,
-        retried: Bool = false
-    ) {
-        self.id = id
-        self.name = name
-        self.tier = tier
-        self.category = category
-        self.status = status
-        self.summary = summary
-        self.detail = detail
-        self.command = command
-        self.source = source
-        self.durationMs = durationMs
-        self.blocking = blocking
-        self.startedAt = startedAt
-        self.lastOutputAt = lastOutputAt
-        self.progressLabel = progressLabel
-        self.progressDone = progressDone
-        self.progressTotal = progressTotal
-        self.activeDetail = activeDetail
-        self.tailLines = tailLines
-        self.tailTotalLines = tailTotalLines
-        self.reused = reused
-        self.subcommands = subcommands
-        self.outcome = outcome
-        self.causeCode = causeCode
-        self.retried = retried
-    }
+    public var structuralAnimationToken: String { ccChatPrGateCheckStructuralToken(check: self) }
 
     public init(from api: API.PRGateCheckResult) {
-        let parsedSubs = (api.subcommands ?? []).enumerated().map { idx, sub in
-            ChatPRGateSubcommand(from: sub, index: idx)
-        }
         let startedEpoch = api.startedAt.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
         let lastOutputEpoch = api.lastOutputAt.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
         self.init(
             id: api.id,
             name: api.name,
-            tier: api.tier,
+            tier: Int64(api.tier),
             category: api.category,
             status: ChatPRGateCheckStatus(rawValue: api.status.rawValue) ?? .pending,
             summary: api.summary,
             detail: api.detail,
             command: api.command,
             source: api.source,
-            durationMs: api.durationMs,
+            durationMs: api.durationMs.map(Int64.init),
             blocking: api.blocking,
             startedAt: startedEpoch,
             lastOutputAt: lastOutputEpoch,
             progressLabel: api.progressLabel,
-            progressDone: api.progressDone,
-            progressTotal: api.progressTotal,
+            progressDone: api.progressDone.map(Int64.init),
+            progressTotal: api.progressTotal.map(Int64.init),
             activeDetail: api.activeDetail,
             tailLines: api.tailLines ?? [],
-            tailTotalLines: api.tailTotalLines ?? (api.tailLines?.count ?? 0),
+            tailTotalLines: Int64(api.tailTotalLines ?? (api.tailLines?.count ?? 0)),
             reused: api.reused ?? (api.summary?.contains("(reused") == true),
-            subcommands: parsedSubs,
+            subcommands: (api.subcommands ?? []).enumerated().map { ChatPRGateSubcommand(from: $1, index: $0) },
             outcome: api.outcome,
             causeCode: api.causeCode,
             retried: api.retried ?? false
@@ -534,21 +330,16 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
     }
 
     public func liveness(now: Date) -> ChatGateLiveness? {
-        guard status == .running else { return nil }
-        return ChatGateLiveness.evaluate(lastActivityEpoch: lastOutputAt ?? startedAt, now: now)
+        ccChatPrGateCheckLive(check: self, nowEpoch: now.timeIntervalSince1970).liveness
     }
 
     public func liveDurationMs(now: Date) -> Int? {
-        if status == .running, let startedAt, startedAt > 0 {
-            let elapsed = max(0, Int(((now.timeIntervalSince1970 - startedAt) * 1000).rounded()))
-            return max(durationMs ?? 0, elapsed)
-        }
-        return durationMs
+        ccChatPrGateCheckLive(check: self, nowEpoch: now.timeIntervalSince1970).durationMs.map(Int.init)
     }
 
     /// Compact inline sub-command timing breakdown (e.g. `Rust server build 8s · macOS Swift build 48s`).
     public var compactSubcommandBreakdown: String? {
-        taCompactSubcommandBreakdown(subcommands: subcommands.map(\.ta))
+        taCompactSubcommandBreakdown(subcommands: subcommands)
     }
 
     public static func compactSubcommandName(_ raw: String) -> String {
@@ -581,133 +372,25 @@ extension TaPrGateCheckStatus {
     }
 }
 
-public struct ChatPRGateLiveState: Sendable, Equatable {
-    public var phase: String
-    public var status: String
-    public var preset: String?
-    public var personaName: String?
-    public var repository: String?
-    public var branch: String?
-    public var configSource: String?
-    public var configModified: Bool
-    public var draftPRURL: String?
-    public var draftPRNumber: Int?
-    public var remediationAttempt: Int?
-    public var maxRemediationAttempts: Int?
-    public var durationMs: Int?
-    public var passedCount: Int
-    public var failedCount: Int
-    public var skippedCount: Int
-    public var runningCount: Int
-    public var totalCount: Int
-    public var checks: [ChatPRGateCheck]
-    public var updatedAt: TimeInterval
-    /// `self_check` (run_pr_gates) or `staging`; nil from older runners.
-    public var stage: String?
-    /// The commit these gates verified.
-    public var headSHA: String?
-    /// Additive v2 overall verdict (`running`, `passed`, `failed`, `inconclusive`, `skipped`).
-    public var verdict: String?
-    /// Number of checks ending with `outcome == "error"`.
-    public var errorCount: Int
-    /// Number of checks deferred to CI (`outcome == "deferred"`).
-    public var deferredCount: Int
+public typealias ChatPRGateLiveState = TaPrGateLiveState
 
+extension TaPrGateLiveState {
+    /// Counts, flags and the animation fingerprint the gate cards derive (`cc_chat_pr_gate_live_summary`).
+    public var summary: CcChatPrGateLiveSummary { ccChatPrGateLiveSummary(state: self) }
     /// Staging progress belongs to the push card, not the run card.
     public var isStaging: Bool { stage == "staging" }
+    public var isRunning: Bool { summary.isRunning }
+    public var completedCount: Int { Int(summary.completedCount) }
+    public var structuralAnimationToken: String { summary.structuralAnimationToken }
+    public var runningChecks: [ChatPRGateCheck] { summary.runningIndexes.map { checks[Int($0)] } }
+    public var activeCheck: ChatPRGateCheck? { runningChecks.first }
+    public var reusedCount: Int { Int(summary.reusedCount) }
+    public var allTier2Reused: Bool { summary.allTier2Reused }
 
-    public var isRunning: Bool {
-        status == "running" || runningCount > 0 || (phase != "finished" && checks.contains { $0.status == .pending || $0.status == .running })
-    }
-
-    public var completedCount: Int {
-        passedCount + failedCount + errorCount + skippedCount
-    }
-
-    public var structuralAnimationToken: String {
-        "\(phase):\(status):\(verdict ?? ""):\(checks.map(\.structuralAnimationToken).joined(separator: "|"))"
-    }
-
-    public var runningChecks: [ChatPRGateCheck] {
-        checks.filter { $0.status == .running }
-    }
-
-    public var activeCheck: ChatPRGateCheck? {
-        runningChecks.first
-    }
-
-    /// Evaluates liveness across all concurrently running checks, picking the
-    /// freshest active check so a quiet parallel lane does not falsely flag the
-    /// overall gate run as quiet or stuck while another lane is streaming.
+    /// Liveness across all concurrently running checks, picking the freshest active check so a
+    /// quiet parallel lane does not falsely flag the overall gate run as quiet or stuck.
     public func activeLiveness(now: Date) -> ChatGateLiveness? {
-        let live = runningChecks.compactMap { $0.liveness(now: now) }
-        if let freshest = live.min(by: { $0.secondsAgo < $1.secondsAgo }) {
-            return freshest
-        }
-        return ChatGateLiveness.evaluate(lastActivityEpoch: updatedAt, now: now)
-    }
-
-    public var reusedCount: Int {
-        checks.filter(\.reused).count
-    }
-
-    public var allTier2Reused: Bool {
-        let tier2Passed = checks.filter { $0.tier == 2 && $0.status == .passed }
-        return !tier2Passed.isEmpty && tier2Passed.allSatisfy(\.reused)
-    }
-
-    public init(
-        phase: String = "running",
-        status: String = "running",
-        preset: String? = nil,
-        personaName: String? = nil,
-        repository: String? = nil,
-        branch: String? = nil,
-        configSource: String? = nil,
-        configModified: Bool = false,
-        draftPRURL: String? = nil,
-        draftPRNumber: Int? = nil,
-        remediationAttempt: Int? = nil,
-        maxRemediationAttempts: Int? = nil,
-        durationMs: Int? = nil,
-        passedCount: Int = 0,
-        failedCount: Int = 0,
-        skippedCount: Int = 0,
-        runningCount: Int = 0,
-        totalCount: Int = 0,
-        checks: [ChatPRGateCheck] = [],
-        updatedAt: TimeInterval = 0,
-        stage: String? = nil,
-        headSHA: String? = nil,
-        verdict: String? = nil,
-        errorCount: Int = 0,
-        deferredCount: Int = 0
-    ) {
-        self.phase = phase
-        self.status = status
-        self.preset = preset
-        self.personaName = personaName
-        self.repository = repository
-        self.branch = branch
-        self.configSource = configSource
-        self.configModified = configModified
-        self.draftPRURL = draftPRURL
-        self.draftPRNumber = draftPRNumber
-        self.remediationAttempt = remediationAttempt
-        self.maxRemediationAttempts = maxRemediationAttempts
-        self.durationMs = durationMs
-        self.passedCount = passedCount
-        self.failedCount = failedCount
-        self.skippedCount = skippedCount
-        self.runningCount = runningCount
-        self.totalCount = totalCount
-        self.checks = checks
-        self.updatedAt = updatedAt
-        self.stage = stage
-        self.headSHA = headSHA
-        self.verdict = verdict
-        self.errorCount = errorCount
-        self.deferredCount = deferredCount
+        ccChatPrGateActiveLiveness(state: self, nowEpoch: now.timeIntervalSince1970)
     }
 }
 
@@ -809,7 +492,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     }
 
     public static func statusOf(tool rawTool: String, input: JSONValue) -> ChatStatusInfo {
-        ChatStatusInfo(taStatusOfTool(rawTool: rawTool, inputJson: encodeJSON(input)))
+        taStatusOfTool(rawTool: rawTool, inputJson: encodeJSON(input))
     }
 
     /// Extracts a concise, human-scannable concrete target (filename, search pattern, command, URL,
@@ -1044,140 +727,15 @@ private extension API.ChatMessage {
     }
 }
 
-private extension ChatSubagentLane {
-    init(_ l: TaSubagentLane) {
-        self.init(
-            id: l.id,
-            agentType: l.agentType,
-            role: l.role,
-            tier: l.tier,
-            model: l.model,
-            state: l.state,
-            currentStatus: l.currentStatus.map(ChatStatusInfo.init),
-            currentTarget: l.currentTarget,
-            toolCallCount: Int(l.toolCallCount),
-            startedAt: l.startedAt,
-            endedAt: l.endedAt,
-            durationMs: l.durationMs.map(Int.init),
-            error: l.error,
-            isolated: l.isolated,
-            mergeStatus: l.mergeStatus,
-            filesChanged: Int(l.filesChanged),
-            linesAdded: Int(l.linesAdded),
-            linesRemoved: Int(l.linesRemoved),
-            conflictFiles: l.conflictFiles
-        )
-    }
-}
-
-private extension ChatPRGateSubcommand {
-    init(_ s: TaPrGateSubcommand) {
-        self.init(
-            id: s.id,
-            name: s.name,
-            command: s.command,
-            status: s.status,
-            durationMs: s.durationMs.map(Int.init),
-            progressLabel: s.progressLabel,
-            progressDone: s.progressDone.map(Int.init),
-            progressTotal: s.progressTotal.map(Int.init),
-            activeDetail: s.activeDetail,
-            outcome: s.outcome,
-            causeCode: s.causeCode,
-            retried: s.retried
-        )
-    }
-
-    var ta: TaPrGateSubcommand {
-        TaPrGateSubcommand(
-            id: id,
-            name: name,
-            command: command,
-            status: status,
-            durationMs: durationMs.map(Int64.init),
-            progressLabel: progressLabel,
-            progressDone: progressDone.map(Int64.init),
-            progressTotal: progressTotal.map(Int64.init),
-            activeDetail: activeDetail,
-            outcome: outcome,
-            causeCode: causeCode,
-            retried: retried
-        )
-    }
-}
-
-private extension ChatPRGateCheck {
-    init(_ c: TaPrGateCheck) {
-        self.init(
-            id: c.id,
-            name: c.name,
-            tier: Int(c.tier),
-            category: c.category,
-            status: c.status,
-            summary: c.summary,
-            detail: c.detail,
-            command: c.command,
-            source: c.source,
-            durationMs: c.durationMs.map(Int.init),
-            blocking: c.blocking,
-            startedAt: c.startedAt,
-            lastOutputAt: c.lastOutputAt,
-            progressLabel: c.progressLabel,
-            progressDone: c.progressDone.map(Int.init),
-            progressTotal: c.progressTotal.map(Int.init),
-            activeDetail: c.activeDetail,
-            tailLines: c.tailLines,
-            tailTotalLines: Int(c.tailTotalLines),
-            reused: c.reused,
-            subcommands: c.subcommands.map(ChatPRGateSubcommand.init),
-            outcome: c.outcome,
-            causeCode: c.causeCode,
-            retried: c.retried
-        )
-    }
-}
-
-private extension ChatPRGateLiveState {
-    init(_ s: TaPrGateLiveState) {
-        self.init(
-            phase: s.phase,
-            status: s.status,
-            preset: s.preset,
-            personaName: s.personaName,
-            repository: s.repository,
-            branch: s.branch,
-            configSource: s.configSource,
-            configModified: s.configModified,
-            draftPRURL: s.draftPrUrl,
-            draftPRNumber: s.draftPrNumber.map(Int.init),
-            remediationAttempt: s.remediationAttempt.map(Int.init),
-            maxRemediationAttempts: s.maxRemediationAttempts.map(Int.init),
-            durationMs: s.durationMs.map(Int.init),
-            passedCount: Int(s.passedCount),
-            failedCount: Int(s.failedCount),
-            skippedCount: Int(s.skippedCount),
-            runningCount: Int(s.runningCount),
-            totalCount: Int(s.totalCount),
-            checks: s.checks.map(ChatPRGateCheck.init),
-            updatedAt: s.updatedAt,
-            stage: s.stage,
-            headSHA: s.headSha,
-            verdict: s.verdict,
-            errorCount: Int(s.errorCount),
-            deferredCount: Int(s.deferredCount)
-        )
-    }
-}
-
 private extension ChatTurnActivity {
     init(_ a: TaTurnActivity) {
         self.init(
-            status: ChatStatusInfo(a.status),
+            status: a.status,
             activeTarget: a.activeTarget,
             openingLine: a.openingLine,
             latestNarration: a.latestNarration,
             steps: a.steps,
-            subagents: a.subagents.map(ChatSubagentLane.init),
+            subagents: a.subagents,
             toolCallCount: Int(a.toolCallCount),
             planned: a.planned,
             elapsedMs: a.elapsedMs.map(Int.init),
@@ -1190,8 +748,8 @@ private extension ChatTurnActivity {
             between: a.between,
             quiet: a.quiet,
             activePhase: a.activePhase,
-            prGateLive: a.prGateLive.map(ChatPRGateLiveState.init),
-            prGateStaging: a.prGateStaging.map(ChatPRGateLiveState.init),
+            prGateLive: a.prGateLive,
+            prGateStaging: a.prGateStaging,
             runnerNotices: a.runnerNotices,
             liveness: a.liveness,
             scripts: a.scripts.map(ChatScriptRun.init)
@@ -1208,7 +766,7 @@ private extension ChatFinishedTurn {
             thinkingBlocks: f.thinkingBlocks,
             memoryDiffs: f.memoryDiffs,
             recalledContext: f.recalledContext,
-            subagents: f.subagents.map(ChatSubagentLane.init),
+            subagents: f.subagents,
             toolCallCount: Int(f.toolCallCount),
             scripts: f.scripts.map(ChatScriptRun.init)
         )

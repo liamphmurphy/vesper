@@ -30,5 +30,6 @@ pub mod selection;
 pub mod suggested_prompts;
 pub mod tabletop_rules;
 pub mod tone;
+pub mod turn_activity_display;
 pub mod work_companion;
 pub mod work_note;

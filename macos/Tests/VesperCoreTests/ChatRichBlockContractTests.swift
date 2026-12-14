@@ -47,7 +47,7 @@ final class ChatRichBlockContractTests: XCTestCase {
 
             let status = ChatTurnActivity.statusOf(tool: "reply_block", input: .object(["kind": .string(tag)]))
             XCTAssertEqual(status, kind.status, tag)
-            XCTAssertNotEqual(status.kind, .thinking, "\(tag) needs its own status")
+            XCTAssertNotEqual(status.sceneKind, .thinking, "\(tag) needs its own status")
         }
     }
 

@@ -181,3 +181,33 @@ struct PRGatePipelineRenderTests {
         return seen.count
     }
 }
+
+private extension ChatPRGateCheck {
+    init(
+        id: String, name: String, tier: Int64, status: ChatPRGateCheckStatus,
+        command: String? = nil, durationMs: Int64? = nil, progressLabel: String? = nil, activeDetail: String? = nil
+    ) {
+        self.init(
+            id: id, name: name, tier: tier, category: "verification", status: status, summary: nil, detail: nil,
+            command: command, source: nil, durationMs: durationMs, blocking: true, startedAt: nil, lastOutputAt: nil,
+            progressLabel: progressLabel, progressDone: nil, progressTotal: nil, activeDetail: activeDetail,
+            tailLines: [], tailTotalLines: 0, reused: false, subcommands: [], outcome: nil, causeCode: nil, retried: false
+        )
+    }
+}
+
+private extension ChatPRGateLiveState {
+    init(
+        phase: String, status: String, preset: String?, repository: String?, branch: String?, configSource: String?,
+        draftPRURL: String?, draftPRNumber: Int64?, passedCount: Int64, runningCount: Int64, totalCount: Int64,
+        checks: [ChatPRGateCheck], stage: String?, headSHA: String?, deferredCount: Int64
+    ) {
+        self.init(
+            phase: phase, status: status, preset: preset, personaName: nil, repository: repository, branch: branch,
+            configSource: configSource, configModified: false, draftPrUrl: draftPRURL, draftPrNumber: draftPRNumber,
+            remediationAttempt: nil, maxRemediationAttempts: nil, durationMs: nil, passedCount: passedCount,
+            failedCount: 0, skippedCount: 0, runningCount: runningCount, totalCount: totalCount, checks: checks,
+            updatedAt: 0, stage: stage, headSha: headSHA, verdict: nil, errorCount: 0, deferredCount: deferredCount
+        )
+    }
+}

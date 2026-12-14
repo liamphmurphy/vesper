@@ -324,11 +324,11 @@ pub struct TaPrGateLiveState {
 }
 
 impl TaPrGateLiveState {
-    fn is_staging(&self) -> bool {
+    pub fn is_staging(&self) -> bool {
         self.stage.as_deref() == Some("staging")
     }
 
-    fn is_running(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         self.status == "running"
             || self.running_count > 0
             || (self.phase != "finished"
@@ -340,14 +340,14 @@ impl TaPrGateLiveState {
                 }))
     }
 
-    fn running_checks(&self) -> Vec<&TaPrGateCheck> {
+    pub fn running_checks(&self) -> Vec<&TaPrGateCheck> {
         self.checks
             .iter()
             .filter(|c| c.status == TaPrGateCheckStatus::Running)
             .collect()
     }
 
-    fn active_liveness(&self, now_epoch: f64) -> Option<TaGateLiveness> {
+    pub fn active_liveness(&self, now_epoch: f64) -> Option<TaGateLiveness> {
         let freshest = self
             .running_checks()
             .into_iter()

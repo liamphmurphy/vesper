@@ -103,18 +103,18 @@ struct ChatPRGatesLivePipelineCardView: View {
                 pipeline: pipeline,
                 checks: state.checks,
                 isRunning: state.isRunning,
-                passedCount: state.passedCount,
-                codeFailedCount: pipeline.codeFailedCount,
-                errorCount: pipeline.errorCount,
-                skippedCount: state.skippedCount,
-                runningCount: max(state.runningCount, state.runningChecks.count),
-                totalCount: max(state.totalCount, state.checks.count),
-                durationMs: state.durationMs,
+                passedCount: Int(state.passedCount),
+                codeFailedCount: Int(pipeline.codeFailedCount),
+                errorCount: Int(pipeline.errorCount),
+                skippedCount: Int(state.skippedCount),
+                runningCount: max(Int(state.runningCount), state.runningChecks.count),
+                totalCount: max(Int(state.totalCount), state.checks.count),
+                durationMs: state.durationMs.map(Int.init),
                 preset: state.preset,
                 configSource: state.configSource,
                 configModified: state.configModified,
-                draftPRNumber: state.draftPRNumber,
-                draftPRURL: state.draftPRURL,
+                draftPRNumber: state.draftPrNumber.map(Int.init),
+                draftPRURL: state.draftPrUrl,
                 remediationLabel: nil,
                 skippedNote: nil,
                 animateRunning: shouldAnimate,
@@ -149,14 +149,14 @@ struct ChatPRGatesLivePipelineCardView: View {
 
     private var liveElapsedMs: Int? {
         if let activeMax = state.runningChecks.compactMap({ $0.liveDurationMs(now: effectiveNow) }).max(), activeMax > 0 {
-            return max(state.durationMs ?? 0, activeMax)
+            return max(Int(state.durationMs ?? 0), activeMax)
         }
         let earliestStart = state.checks.compactMap(\.startedAt).filter { $0 > 0 }.min()
         if let earliestStart {
             let elapsed = max(0, Int(((effectiveNow.timeIntervalSince1970 - earliestStart) * 1000).rounded()))
-            return max(state.durationMs ?? 0, elapsed)
+            return max(Int(state.durationMs ?? 0), elapsed)
         }
-        return state.durationMs
+        return state.durationMs.map(Int.init)
     }
 
     private func headerGlyph(pipeline: PRGatePipeline) -> String {
@@ -171,11 +171,11 @@ struct ChatPRGatesLivePipelineCardView: View {
             return "Verifying PR quality gates"
         }
         if pipeline.isInconclusive {
-            let n = max(1, pipeline.errorCount)
+            let n = max(1, Int(pipeline.errorCount))
             return "PR quality gates inconclusive (\(n) environment error\(n == 1 ? "" : "s"))"
         }
         if pipeline.codeFailedCount > 0 {
-            let n = pipeline.codeFailedCount
+            let n = Int(pipeline.codeFailedCount)
             return "\(n) PR quality gate\(n == 1 ? "" : "s") failed"
         }
         return "PR quality gates passed"
@@ -184,12 +184,12 @@ struct ChatPRGatesLivePipelineCardView: View {
     private func subtitleText(pipeline: PRGatePipeline) -> String {
         var parts: [String] = []
         if let branch = state.branch, !branch.isEmpty {
-            if let sha = PRGatePipeline.shortSHA(state.headSHA) {
+            if let sha = PRGatePipeline.shortSHA(state.headSha) {
                 parts.append("\(branch) @ \(sha)")
             } else {
                 parts.append(branch)
             }
-        } else if let sha = PRGatePipeline.shortSHA(state.headSHA) {
+        } else if let sha = PRGatePipeline.shortSHA(state.headSha) {
             parts.append(sha)
         }
         if let preset = state.preset, !preset.isEmpty {
@@ -203,7 +203,7 @@ struct ChatPRGatesLivePipelineCardView: View {
 
     private func statusPill(pipeline: PRGatePipeline) -> (label: String, tone: String) {
         if state.isRunning {
-            let total = max(state.totalCount, state.checks.filter { !$0.isDeferredToCI }.count)
+            let total = max(Int(state.totalCount), state.checks.filter { !$0.isDeferredToCI }.count)
             return ("\(state.completedCount) / \(max(1, total)) checks", "info")
         }
         if pipeline.isInconclusive { return ("Env Inconclusive", "human") }
@@ -284,16 +284,16 @@ struct ChatPRGatesReceiptView: View {
             pushState: pushState,
             liveSelfCheck: liveSelfCheck
         )
-        let draftNum = (report.draftPrNumber ?? 0) > 0 ? report.draftPrNumber : liveSelfCheck?.draftPRNumber
-        let draftURL = (report.draftPrUrl?.isEmpty == false) ? report.draftPrUrl : liveSelfCheck?.draftPRURL
+        let draftNum = (report.draftPrNumber ?? 0) > 0 ? report.draftPrNumber : liveSelfCheck?.draftPrNumber.map(Int.init)
+        let draftURL = (report.draftPrUrl?.isEmpty == false) ? report.draftPrUrl : liveSelfCheck?.draftPrUrl
 
         PRGatePipelineView(
             pipeline: pipeline,
             checks: checks,
             isRunning: isRunning,
             passedCount: report.passedCount,
-            codeFailedCount: pipeline.codeFailedCount,
-            errorCount: pipeline.errorCount,
+            codeFailedCount: Int(pipeline.codeFailedCount),
+            errorCount: Int(pipeline.errorCount),
             skippedCount: report.skippedCount,
             runningCount: max(report.runningCount, checks.filter { $0.status == .running }.count),
             totalCount: max(report.totalCount, checks.filter { !$0.isDeferredToCI }.count),
@@ -763,7 +763,7 @@ private struct PRGateUnifiedLanesView: View {
                 PRGateFastChecksSummaryStrip(
                     count: passedTier1.count,
                     labels: pipeline.fastPassedLabels,
-                    durationMs: pipeline.fastPassedDurationMs,
+                    durationMs: pipeline.fastPassedDurationMs.map(Int.init),
                     isExpanded: expandFastChecks,
                     onToggle: {
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
@@ -808,7 +808,7 @@ private struct PRGateUnifiedLanesView: View {
 
             if pipeline.deferredCount > 0 {
                 PRGateDeferredChecksStrip(
-                    count: pipeline.deferredCount,
+                    count: Int(pipeline.deferredCount),
                     names: pipeline.deferredNames
                 )
             }
@@ -1860,7 +1860,7 @@ private struct PRGateActiveCheckCardView: View {
                 PRGateLiveTailWellView(
                     gateName: check.name,
                     lines: check.tailLines,
-                    totalLines: max(check.tailTotalLines, check.tailLines.count),
+                    totalLines: max(Int(check.tailTotalLines), check.tailLines.count),
                     showFullTail: $showFullTail
                 )
             }
@@ -2232,6 +2232,10 @@ private struct FlowChipWrap: View {
 
 private func formatGateDuration(_ ms: Int) -> String {
     PRGatePipeline.duration(ms)
+}
+
+private func formatGateDuration(_ ms: Int64) -> String {
+    PRGatePipeline.duration(Int(ms))
 }
 
 private func formatGateClock(_ ms: Int) -> String {
