@@ -17,15 +17,7 @@ public enum MissionControlLogic {
 
         public var id: String { rawValue }
 
-        public var label: String {
-            switch self {
-            case .all: "All"
-            case .inbox: "Inbox"
-            case .pushes: "PR Pushes"
-            case .knowledge: "Knowledge"
-            case .mail: "Mail Butler"
-            }
-        }
+        public var label: String { shWsMissionFilterLabel(filter: rawValue) }
     }
 
     public enum MailSubfilter: String, CaseIterable, Sendable, Hashable, Identifiable {
@@ -37,15 +29,7 @@ public enum MissionControlLogic {
 
         public var id: String { rawValue }
 
-        public var label: String {
-            switch self {
-            case .all: "To check"
-            case .moved: "Moved"
-            case .kept: "Kept"
-            case .dryRun: "Dry-Run"
-            case .undone: "Undone"
-            }
-        }
+        public var label: String { shWsMissionSubfilterLabel(subfilter: rawValue) }
     }
 
     // MARK: - Urgency Lanes
@@ -58,41 +42,11 @@ public enum MissionControlLogic {
 
         public var id: String { rawValue }
 
-        public var label: String {
-            switch self {
-            case .unblock: "Unblock agents"
-            case .review: "Reviews"
-            case .mail: "Mail triage"
-            case .later: "Later"
-            }
-        }
-
-        public var sectionTitle: String {
-            switch self {
-            case .unblock: "BLOCKING AN AGENT"
-            case .review: "REVIEWS"
-            case .mail: "MAIL TRIAGE"
-            case .later: "LATER"
-            }
-        }
-
-        public var tone: Tone {
-            switch self {
-            case .unblock: .human
-            case .review: .accent
-            case .mail: .done
-            case .later: .neutral
-            }
-        }
-
-        public var shortcutKey: String {
-            switch self {
-            case .unblock: "2"
-            case .review: "3"
-            case .mail: "4"
-            case .later: "5"
-            }
-        }
+        private var meta: ShWsMissionLaneMeta { shWsMissionLaneMeta(lane: rawValue) }
+        public var label: String { meta.label }
+        public var sectionTitle: String { meta.sectionTitle }
+        public var tone: Tone { Tone(rawValue: meta.tone) ?? .neutral }
+        public var shortcutKey: String { meta.shortcutKey }
     }
 
     public static func lane(for item: QueueItem) -> QueueLane {
@@ -127,22 +81,9 @@ public enum MissionControlLogic {
     public typealias LaneCounts = ShWsMissionLaneCounts
 
     public static func laneCounts(for items: [QueueItem]) -> LaneCounts {
-        var counts: [QueueLane: Int] = [:]
-        var oldest: (date: Date, iso: String)?
-        for item in items {
-            let itemLane = Self.lane(for: item)
-            counts[itemLane, default: 0] += 1
-            guard itemLane != .later, let date = APIDate.parse(item.createdAt) else { continue }
-            if let current = oldest, current.date <= date { continue }
-            oldest = (date, item.createdAt)
-        }
-        return LaneCounts(
-            unblock: counts[.unblock] ?? 0,
-            review: counts[.review] ?? 0,
-            mail: counts[.mail] ?? 0,
-            later: counts[.later] ?? 0,
-            oldestNeedsYouAt: oldest?.iso
-        )
+        shWsMissionLaneCounts(items: items.map {
+            ShWsMissionLaneItem(lane: lane(for: $0).rawValue, createdAt: $0.createdAt)
+        })
     }
 
     public struct LaneGroup: Sendable, Equatable, Identifiable {
@@ -153,16 +94,12 @@ public enum MissionControlLogic {
     }
 
     public static func groupedByLane(_ items: [QueueItem]) -> [LaneGroup] {
-        var groups: [LaneGroup] = []
-        for item in items {
-            let itemLane = Self.lane(for: item)
-            if let last = groups.indices.last, groups[last].lane == itemLane {
-                groups[last].items.append(item)
-            } else {
-                groups.append(LaneGroup(lane: itemLane, items: [item]))
-            }
+        shWsMissionGroupLanes(lanes: items.map { lane(for: $0).rawValue }).map { run in
+            LaneGroup(
+                lane: QueueLane(rawValue: run.lane) ?? .later,
+                items: Array(items[Int(run.start)..<Int(run.start + run.count)])
+            )
         }
-        return groups
     }
 
     public static func headline(for counts: LaneCounts, now: Date = Date()) -> (title: String, detail: String) {
@@ -628,34 +565,21 @@ public enum MissionControlLogic {
     }
 
     public static func clearPlan(for items: [QueueItem], filter: QueueFilter) -> ClearPlan {
-        var inboxIds: [String] = []
-        var pushRequestIds: [String] = []
-        var knowledgeReviewIds: [String] = []
-        var mailTriageIds: [String] = []
-
-        for item in items {
+        let ids = shWsMissionClearPlan(items: items.map { item in
             switch item.payload {
-            case .inbox(let inboxItem):
-                inboxIds.append(inboxItem.id)
-            case .pushRequest(let req):
-                if req.state == .pending {
-                    pushRequestIds.append(req.id)
-                }
-            case .knowledgeReview(let rev):
-                knowledgeReviewIds.append(rev.id)
-            case .mailTriage(let entry):
-                mailTriageIds.append(entry.id)
-            case .followup:
-                break
+            case .inbox(let v): ShWsMissionClearInput(payloadKind: "inbox", id: v.id, pushPending: false)
+            case .pushRequest(let v): ShWsMissionClearInput(payloadKind: "pushRequest", id: v.id, pushPending: v.state == .pending)
+            case .knowledgeReview(let v): ShWsMissionClearInput(payloadKind: "knowledgeReview", id: v.id, pushPending: false)
+            case .mailTriage(let v): ShWsMissionClearInput(payloadKind: "mailTriage", id: v.id, pushPending: false)
+            case .followup(let v): ShWsMissionClearInput(payloadKind: "followup", id: v.id, pushPending: false)
             }
-        }
-
+        })
         return ClearPlan(
             scope: filter,
-            inboxIds: inboxIds,
-            pushRequestIds: pushRequestIds,
-            knowledgeReviewIds: knowledgeReviewIds,
-            mailTriageIds: mailTriageIds
+            inboxIds: ids.inboxIds,
+            pushRequestIds: ids.pushRequestIds,
+            knowledgeReviewIds: ids.knowledgeReviewIds,
+            mailTriageIds: ids.mailTriageIds
         )
     }
 
@@ -665,18 +589,12 @@ public enum MissionControlLogic {
         _ entries: [API.MailTriageLogEntry],
         subfilter: MailSubfilter
     ) -> [API.MailTriageLogEntry] {
-        switch subfilter {
-        case .all:
-            return entries
-        case .moved:
-            return entries.filter { $0.action == .move && $0.undoneAt?.value == nil }
-        case .kept:
-            return entries.filter { $0.action == .keep }
-        case .dryRun:
-            return entries.filter { $0.dryRun }
-        case .undone:
-            return entries.filter { $0.undoneAt?.value != nil }
-        }
+        shWsMissionFilterMail(
+            entries: entries.map {
+                ShWsMissionMailFilterInput(action: $0.action.rawValue, dryRun: $0.dryRun, undone: $0.undoneAt?.value != nil)
+            },
+            subfilter: subfilter.rawValue
+        ).map { entries[Int($0)] }
     }
 
     public static func senderDomain(from email: String) -> String? {

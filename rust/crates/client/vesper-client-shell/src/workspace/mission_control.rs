@@ -1053,6 +1053,181 @@ pub fn sh_ws_mission_api_path(endpoint: String) -> String {
     .to_string()
 }
 
+// MARK: - Lane / filter metadata, grouping, clear plan, mail subfilter
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsMissionLaneMeta {
+    pub label: String,
+    pub section_title: String,
+    pub tone: String,
+    pub shortcut_key: String,
+}
+
+#[uniffi::export]
+pub fn sh_ws_mission_lane_meta(lane: String) -> ShWsMissionLaneMeta {
+    let (label, section_title, tone, key) = match lane.as_str() {
+        "unblock" => ("Unblock agents", "BLOCKING AN AGENT", "human", "2"),
+        "review" => ("Reviews", "REVIEWS", "accent", "3"),
+        "mail" => ("Mail triage", "MAIL TRIAGE", "done", "4"),
+        _ => ("Later", "LATER", "neutral", "5"),
+    };
+    ShWsMissionLaneMeta {
+        label: label.into(),
+        section_title: section_title.into(),
+        tone: tone.into(),
+        shortcut_key: key.into(),
+    }
+}
+
+#[uniffi::export]
+pub fn sh_ws_mission_filter_label(filter: String) -> String {
+    match filter.as_str() {
+        "inbox" => "Inbox",
+        "pushes" => "PR Pushes",
+        "knowledge" => "Knowledge",
+        "mail" => "Mail Butler",
+        _ => "All",
+    }
+    .to_string()
+}
+
+#[uniffi::export]
+pub fn sh_ws_mission_subfilter_label(subfilter: String) -> String {
+    match subfilter.as_str() {
+        "moved" => "Moved",
+        "kept" => "Kept",
+        "dryRun" => "Dry-Run",
+        "undone" => "Undone",
+        _ => "To check",
+    }
+    .to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsMissionLaneItem {
+    pub lane: String,
+    pub created_at: String,
+}
+
+/// Lane counts plus the oldest non-`later` item's timestamp (RFC 3339 ordering).
+#[uniffi::export]
+pub fn sh_ws_mission_lane_counts(items: Vec<ShWsMissionLaneItem>) -> ShWsMissionLaneCounts {
+    let mut counts = ShWsMissionLaneCounts {
+        unblock: 0,
+        review: 0,
+        mail: 0,
+        later: 0,
+        oldest_needs_you_at: None,
+    };
+    let mut oldest: Option<(f64, String)> = None;
+    for item in items {
+        match item.lane.as_str() {
+            "unblock" => counts.unblock += 1,
+            "review" => counts.review += 1,
+            "mail" => counts.mail += 1,
+            _ => counts.later += 1,
+        }
+        if item.lane == "later" {
+            continue;
+        }
+        let Some(ts) = sh_nav_parse_rfc3339(item.created_at.clone()) else {
+            continue;
+        };
+        if matches!(&oldest, Some((cur, _)) if *cur <= ts) {
+            continue;
+        }
+        oldest = Some((ts, item.created_at));
+    }
+    counts.oldest_needs_you_at = oldest.map(|(_, iso)| iso);
+    counts
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsMissionLaneRun {
+    pub lane: String,
+    pub start: u32,
+    pub count: u32,
+}
+
+/// Collapses consecutive equal lanes into runs (`start` index + `count`).
+#[uniffi::export]
+pub fn sh_ws_mission_group_lanes(lanes: Vec<String>) -> Vec<ShWsMissionLaneRun> {
+    let mut runs: Vec<ShWsMissionLaneRun> = Vec::new();
+    for (i, lane) in lanes.into_iter().enumerate() {
+        match runs.last_mut() {
+            Some(last) if last.lane == lane => last.count += 1,
+            _ => runs.push(ShWsMissionLaneRun {
+                lane,
+                start: i as u32,
+                count: 1,
+            }),
+        }
+    }
+    runs
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsMissionClearInput {
+    pub payload_kind: String,
+    pub id: String,
+    pub push_pending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsMissionClearIds {
+    pub inbox_ids: Vec<String>,
+    pub push_request_ids: Vec<String>,
+    pub knowledge_review_ids: Vec<String>,
+    pub mail_triage_ids: Vec<String>,
+}
+
+#[uniffi::export]
+pub fn sh_ws_mission_clear_plan(items: Vec<ShWsMissionClearInput>) -> ShWsMissionClearIds {
+    let mut out = ShWsMissionClearIds {
+        inbox_ids: vec![],
+        push_request_ids: vec![],
+        knowledge_review_ids: vec![],
+        mail_triage_ids: vec![],
+    };
+    for item in items {
+        match item.payload_kind.as_str() {
+            "inbox" => out.inbox_ids.push(item.id),
+            "pushRequest" if item.push_pending => out.push_request_ids.push(item.id),
+            "knowledgeReview" => out.knowledge_review_ids.push(item.id),
+            "mailTriage" => out.mail_triage_ids.push(item.id),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsMissionMailFilterInput {
+    pub action: String,
+    pub dry_run: bool,
+    pub undone: bool,
+}
+
+/// Indices of entries passing the Mail Butler subfilter, in input order.
+#[uniffi::export]
+pub fn sh_ws_mission_filter_mail(
+    entries: Vec<ShWsMissionMailFilterInput>,
+    subfilter: String,
+) -> Vec<u32> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| match subfilter.as_str() {
+            "moved" => e.action == "move" && !e.undone,
+            "kept" => e.action == "keep",
+            "dryRun" => e.dry_run,
+            "undone" => e.undone,
+            _ => true,
+        })
+        .map(|(i, _)| i as u32)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1119,5 +1294,80 @@ mod tests {
             sh_ws_mission_clear_confirmation_message(2, 1, 1, 0),
             "This will mark 2 Inbox items done, decline 1 pending PR push, and dismiss 1 Knowledge review (pages stay as-is)."
         );
+    }
+
+    #[test]
+    fn lanes_meta_group_clear_and_mail_filter() {
+        assert_eq!(sh_ws_mission_lane_meta("unblock".into()).shortcut_key, "2");
+        assert_eq!(sh_ws_mission_lane_meta("later".into()).label, "Later");
+        assert_eq!(sh_ws_mission_filter_label("pushes".into()), "PR Pushes");
+        assert_eq!(sh_ws_mission_subfilter_label("all".into()), "To check");
+        let counts = sh_ws_mission_lane_counts(vec![
+            ShWsMissionLaneItem {
+                lane: "review".into(),
+                created_at: "2026-11-29T02:00:00Z".into(),
+            },
+            ShWsMissionLaneItem {
+                lane: "later".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+            ShWsMissionLaneItem {
+                lane: "mail".into(),
+                created_at: "2026-11-29T01:00:00Z".into(),
+            },
+        ]);
+        assert_eq!((counts.review, counts.mail, counts.later), (1, 1, 1));
+        assert_eq!(
+            counts.oldest_needs_you_at.as_deref(),
+            Some("2026-11-29T01:00:00Z")
+        );
+        let runs = sh_ws_mission_group_lanes(vec!["a".into(), "a".into(), "b".into(), "a".into()]);
+        assert_eq!(
+            runs.iter().map(|r| (r.start, r.count)).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 1), (3, 1)]
+        );
+        let plan = sh_ws_mission_clear_plan(vec![
+            ShWsMissionClearInput {
+                payload_kind: "pushRequest".into(),
+                id: "p1".into(),
+                push_pending: true,
+            },
+            ShWsMissionClearInput {
+                payload_kind: "pushRequest".into(),
+                id: "p2".into(),
+                push_pending: false,
+            },
+            ShWsMissionClearInput {
+                payload_kind: "followup".into(),
+                id: "f".into(),
+                push_pending: false,
+            },
+            ShWsMissionClearInput {
+                payload_kind: "inbox".into(),
+                id: "i".into(),
+                push_pending: false,
+            },
+        ]);
+        assert_eq!(plan.push_request_ids, vec!["p1"]);
+        assert_eq!(plan.inbox_ids, vec!["i"]);
+        let mail = |a: &str, d, u| ShWsMissionMailFilterInput {
+            action: a.into(),
+            dry_run: d,
+            undone: u,
+        };
+        let es = vec![
+            mail("move", false, false),
+            mail("move", false, true),
+            mail("keep", true, false),
+        ];
+        assert_eq!(
+            sh_ws_mission_filter_mail(es.clone(), "moved".into()),
+            vec![0]
+        );
+        assert_eq!(
+            sh_ws_mission_filter_mail(es.clone(), "dryRun".into()),
+            vec![2]
+        );
+        assert_eq!(sh_ws_mission_filter_mail(es, "all".into()), vec![0, 1, 2]);
     }
 }
