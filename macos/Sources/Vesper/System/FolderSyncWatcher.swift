@@ -183,6 +183,9 @@ final class FolderSyncWatcher {
     private var activeBoxes: [String: StreamBox] = [:]
     private var debounceTasks: [String: Task<Void, Never>] = [:]
     private var refreshTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
+    /// Interval of the periodic 3-way pass that picks up Vesper-side page changes (the server no longer polls disk).
+    nonisolated private static let pollInterval: Duration = .seconds(15)
 
     /// Number of local folders currently watched via FSEvents.
     private(set) var watchedCount: Int = 0
@@ -201,22 +204,34 @@ final class FolderSyncWatcher {
         return map
     }
 
-    /// True when the active `APIClient` targets a non-loopback remote server (`RemoteServer` / Tailscale).
-    private var isRemoteConnection: Bool {
-        guard let urlString = client?.baseURL.absoluteString else { return false }
-        return !crIsLoopbackUrl(rawUrl: urlString)
-    }
-
     func start(client: APIClient, store: QueryStore) {
         stop()
         self.client = client
         self.store = store
         refreshBindings()
+        startPolling()
+    }
+
+    /// Periodically re-runs the 3-way pass for every watched binding so edits made in Vesper reach
+    /// the folder without a local FSEvent. In-flight gating and debounce live in `KnFolderSyncEngine`.
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pollInterval)
+                guard !Task.isCancelled, let self else { return }
+                for syncId in self.activeBoxes.keys {
+                    self.scheduleImmediateThreeWaySync(syncId: syncId)
+                }
+            }
+        }
     }
 
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
+        pollTask?.cancel()
+        pollTask = nil
         for task in debounceTasks.values {
             task.cancel()
         }
@@ -293,12 +308,10 @@ final class FolderSyncWatcher {
         watchedCount = Int(engine.watchedCount())
         onWatchedPathsChanged?(watchedPaths)
 
-        // Kick off an initial 3-way reconciliation pass for newly started bindings on remote servers
-        // (where no server-side local-disk poller exists) so offline edits converge immediately.
-        if isRemoteConnection {
-            for syncId in newlyStartedIds {
-                scheduleImmediateThreeWaySync(syncId: syncId)
-            }
+        // Kick off an initial 3-way reconciliation pass for newly started bindings (the server has no
+        // disk poller on any profile) so offline edits converge immediately.
+        for syncId in newlyStartedIds {
+            scheduleImmediateThreeWaySync(syncId: syncId)
         }
     }
 
@@ -440,38 +453,10 @@ final class FolderSyncWatcher {
             engine.finishSync(syncId: syncId, nowMs: Self.nowMs())
         }
 
-        if let rootPath = activeBoxes[syncId]?.path {
-            do {
-                try await runClientThreeWaySync(client: client, syncId: syncId, rootPath: rootPath)
-                return
-            } catch APIError.http(let status, _) where status == 404 && !isRemoteConnection {
-                // Backward-compatibility fallback if connected to an older local daemon without /manifest.
-            } catch {
-                if isRemoteConnection {
-                    return
-                }
-            }
-        }
-
-        guard !isRemoteConnection else { return }
+        // The server never reads local folders (on any profile): the 3-way pass here is the only sync.
+        guard let rootPath = activeBoxes[syncId]?.path else { return }
         do {
-            let res = try await apiFolderSyncNow(
-                config: client.rustSessionConfig,
-                transport: client.asRustTransport(),
-                id: syncId
-            )
-            if let report = res.report,
-               knFolderSyncShouldInvalidate(
-                   pulled: UInt64(max(0, report.pulled)),
-                   pushed: UInt64(max(0, report.pushed)),
-                   conflicts: UInt64(max(0, report.conflicts))
-               )
-            {
-                store?.invalidate(KnowledgeAPI.invalidation)
-            }
-            if let store {
-                _ = await store.refetch(FolderSyncAPI.list())
-            }
+            try await runClientThreeWaySync(client: client, syncId: syncId, rootPath: rootPath)
         } catch {
             // Leave error reporting to the sync record itself.
         }
