@@ -2079,8 +2079,10 @@ structs:
             .expect("generate from domain-api-schemas.yaml");
         assert!(swift.contains("import VesperAPIRuntime"));
         assert!(swift.contains("import VesperClient"));
-        assert!(swift.contains("public struct CalendarReminder:"));
-        assert!(swift.contains("public struct CalendarEvent:"));
+        // Both are rust_owned: UniFFI declares them, VesperAPI adds their JSON coding.
+        assert!(swift.contains("extension CalendarReminder: Codable {"));
+        assert!(swift.contains("extension CalendarEvent: Codable {"));
+        assert!(!swift.contains("public struct CalendarEvent:"));
         assert!(swift.len() > 100_000);
     }
 }

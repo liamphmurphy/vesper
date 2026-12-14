@@ -142,9 +142,9 @@ struct ShellAndRailPolishTests {
     func newAppsNavigatorIconsResolve() {
         let recNav = RecorderNav.navModel(
             recordings: [
-                MeetingRecording(id: "rec1", title: "Meeting", sourceKind: RecordingSourceKind.meeting.rawValue),
-                MeetingRecording(id: "rec2", title: "Memo", sourceKind: RecordingSourceKind.voiceMemo.rawValue),
-                MeetingRecording(id: "rec3", title: "D&D", sourceKind: RecordingSourceKind.session.rawValue),
+                MeetingRecording(id: "rec1", title: "Meeting", sourceKind: RecordingSourceKind.meeting.rawValue, status: RecordingStatus.ready.rawValue),
+                MeetingRecording(id: "rec2", title: "Memo", sourceKind: RecordingSourceKind.voiceMemo.rawValue, status: RecordingStatus.ready.rawValue),
+                MeetingRecording(id: "rec3", title: "D&D", sourceKind: RecordingSourceKind.session.rawValue, status: RecordingStatus.ready.rawValue),
             ],
             selectedId: nil,
             isRecording: true
