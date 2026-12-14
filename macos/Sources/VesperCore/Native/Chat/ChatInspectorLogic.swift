@@ -119,18 +119,18 @@ public enum ChatInspectorLogic {
         model: String?,
         catalog: [API.ChatHarnessModels]
     ) -> (harness: String, model: String) {
-        let rust = ccChatInspectorModelLabels(
-            harnessRaw: harness?.rawValue,
-            model: model,
-            catalog: catalog.map { group in
-                CcChatHarnessModelsGroup(
-                    harnessRaw: group.harness.rawValue,
-                    label: group.label,
-                    models: group.models.map { CcChatModelCatalogEntry(id: $0.id, label: $0.label) }
-                )
-            }
-        )
+        let rust = ccChatInspectorModelLabels(harnessRaw: harness?.rawValue, model: model, catalog: Self.catalog(catalog))
         return (rust.harness, rust.model)
+    }
+
+    private static func catalog(_ groups: [API.ChatHarnessModels]) -> [CcChatHarnessModelsGroup] {
+        groups.map { group in
+            CcChatHarnessModelsGroup(
+                harnessRaw: group.harness.rawValue,
+                label: group.label,
+                models: group.models.map { CcChatModelCatalogEntry(id: $0.id, label: $0.label) }
+            )
+        }
     }
 
     public static func effortLabel(_ effort: API.ChatEffort) -> String {
@@ -182,20 +182,10 @@ public enum ChatInspectorLogic {
                     mono: true
                 ))
             }
-            let statusValue: String
-            let statusTone: Tone
-            switch session.state {
-            case .running:
-                statusValue = "Running"
-                statusTone = .accent
-            case .failed:
-                statusValue = "Failed"
-                statusTone = .danger
-            default:
-                statusValue = "Idle"
-                statusTone = .neutral
-            }
-            summaryItems.append(InspectorItem(id: "state", kind: .fact, label: "Status", value: statusValue, tone: statusTone))
+            let status = ccChatInspectorSessionStatus(stateRaw: session.state.rawValue)
+            summaryItems.append(InspectorItem(
+                id: "state", kind: .fact, label: "Status", value: status.value, tone: Tone(rawValue: status.toneRaw) ?? .neutral
+            ))
             sections.append(InspectorSection(id: "summary", title: "Session", items: summaryItems))
 
             if session.state == .running {
@@ -209,21 +199,8 @@ public enum ChatInspectorLogic {
                     )
                     liveItems.append(InspectorItem(id: "live_note", kind: .note, detail: summary, tone: .accent))
                     if !liveActivity.steps.isEmpty {
-                        let steps = liveActivity.steps.map { step -> InspectorStep in
-                            let state: InspectorStepState
-                            switch step.state {
-                            case .done: state = .done
-                            case .active: state = .current
-                            case .planned: state = .pending
-                            case .failed: state = .failed
-                            }
-                            let text: String
-                            if let detail = step.detail, !detail.isEmpty {
-                                text = "\(step.title) \u{2014} \(detail)"
-                            } else {
-                                text = step.title
-                            }
-                            return InspectorStep(id: step.key, text: text, state: state)
+                        let steps = ccChatInspectorLiveSteps(steps: liveActivity.steps).map {
+                            InspectorStep(id: $0.id, text: $0.text, state: InspectorStepState(rawValue: $0.stateRaw) ?? .pending)
                         }
                         liveItems.append(InspectorItem(id: "live_steps", kind: .checklist, steps: steps))
                     }
@@ -239,35 +216,22 @@ public enum ChatInspectorLogic {
             }
         }
 
-        let fallbackLabels = modelLabels(harness: session?.harness, model: session?.model, catalog: harnessModels)
-        var turnRows: [NavItem] = []
-        var lastUserPrompt = ""
-        for message in messages {
-            if message.role == .user {
-                lastUserPrompt = strippedPromptPreview(message.bodyMd)
-            } else if message.role == .assistant {
-                let labels = (message.harness != nil || message.model != nil)
-                    ? modelLabels(harness: message.harness ?? session?.harness, model: message.model ?? session?.model, catalog: harnessModels)
-                    : fallbackLabels
-                var metaParts = ["\(labels.harness) \u{00B7} \(labels.model)"]
-                if let changed = message.codeChanges, !changed.isEmpty {
-                    let noun = changed.count == 1 ? "file" : "files"
-                    metaParts.append("\(changed.count) \(noun)")
-                }
-                if let cost = ChatTurnActivity.replyCost(message.costUsd) {
-                    metaParts.append(cost)
-                }
-                let title = lastUserPrompt.isEmpty ? "Reply" : lastUserPrompt
-                turnRows.append(NavItem(
-                    id: message.id,
-                    title: title,
-                    subtitle: metaParts.joined(separator: " \u{00B7} "),
-                    status: .done
-                ))
-            }
-        }
-
-        let newestFirst = Array(turnRows.reversed())
+        let newestFirst = ccChatInspectorTurnRows(
+            messages: messages.map {
+                CcChatInspectorTurnMessage(
+                    id: $0.id,
+                    roleRaw: $0.role.rawValue,
+                    bodyMd: $0.bodyMd,
+                    harnessRaw: $0.harness?.rawValue,
+                    model: $0.model,
+                    codeChangeCount: Int64($0.codeChanges?.count ?? 0),
+                    costUsd: $0.costUsd
+                )
+            },
+            sessionHarnessRaw: session?.harness.rawValue,
+            sessionModel: session?.model,
+            catalog: catalog(harnessModels)
+        ).map { NavItem(id: $0.id, title: $0.title, subtitle: $0.subtitle, status: .done) }
         sections.append(InspectorSection(
             id: "turns",
             title: "Turns",
