@@ -618,6 +618,7 @@ impl AppWorkers {
             let mut compiler =
                 TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
                     .with_blobs(ctx.blobs, ctx.artifact_bucket)
+                    .with_chat_refs(vesper_http::chat_ports::canvas_chat_refs())
                     .with_chat_sources(Arc::new(crate::app_wiring::ChatSourcesAdapter {
                         pool: ctx.pool.clone(),
                     }));

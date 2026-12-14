@@ -50,7 +50,7 @@ use crate::runs::chat::ChatContextRef;
 use crate::runs::chat_personas::{chat_speaker_id, group_note};
 use crate::runs::chat_suggested_prompts::speaker_suggests_followups;
 use crate::runs::chat_svg::{chat_can_draw_svgs, speaker_can_create_workflows};
-use crate::runs::chatrefs::{ref_string, resolve_chat_refs};
+use crate::runs::chatrefs::{ChatRefs, ref_string, resolve_chat_refs};
 use crate::runs::learning_prompts::learning_tutor_note;
 use crate::runs::spaces::{
     SpaceFile, SpaceKnowledgeManifestEntry, SpaceLiveContext, chat_memory_space, chat_space_of,
@@ -907,8 +907,8 @@ fn cut_at(s: &str, limit: usize) -> &str {
 async fn design_feedback(
     conn: &mut PgConnection,
     msg: &crate::store::models::ChatMessage,
+    after: i64,
 ) -> Result<String, AppError> {
-    let after = previous_user_seq(conn, msg).await?;
     let notes = qc::design_feedback_between(&mut *conn, msg.session_id, after, msg.seq)
         .await
         .map_err(db)?;
@@ -930,8 +930,8 @@ async fn design_feedback(
 async fn mockup_feedback(
     conn: &mut PgConnection,
     msg: &crate::store::models::ChatMessage,
+    after: i64,
 ) -> Result<String, AppError> {
-    let after = previous_user_seq(conn, msg).await?;
     let notes = qc::mockup_feedback_between(&mut *conn, msg.session_id, after, msg.seq)
         .await
         .map_err(db)?;
@@ -1088,6 +1088,54 @@ async fn chat_space_context(
     ))
 }
 
+/// Resolve only the references on this message, plus reviews since the last user turn.
+/// Paths depend on turn and position, never on user-controlled titles.
+pub(super) async fn message_context(
+    conn: &mut PgConnection,
+    resolver: &ChatRefs,
+    workspace_id: Uuid,
+    msg: &crate::store::models::ChatMessage,
+    seq: i32,
+) -> Result<(Vec<ContextFile>, String), AppError> {
+    let refs: Vec<ChatContextRef> =
+        serde_json::from_value(msg.context_refs.clone()).map_err(AppError::internal)?;
+    let after = previous_user_seq(conn, msg).await?;
+    let mut b = design_feedback(conn, msg, after).await?;
+    b.push_str(&mockup_feedback(conn, msg, after).await?);
+    if refs.is_empty() {
+        return Ok((Vec::new(), b));
+    }
+    b.push_str("\n\nThe person attached these references to this message. Read them first:\n");
+    let mut files = Vec::new();
+    for (i, r) in refs.iter().enumerate() {
+        let docs = resolve_chat_refs(
+            resolver,
+            conn,
+            workspace_id,
+            msg.session_id,
+            std::slice::from_ref(r),
+        )
+        .await;
+        let d = match docs {
+            Ok(mut d) if !d.is_empty() => d.remove(0),
+            Ok(_) => continue,
+            Err(AppError::Invalid { .. }) => {
+                b.push_str(&format!("- {} (no longer available)\n", ref_string(r)));
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let path = format!(".vesper-run/context/chat-turn-{}-ref-{}.md", seq, i + 1);
+        b.push_str(&format!("- `{path}`: {} {}\n", r.kind, go_quote(&d.title)));
+        files.push(ContextFile {
+            path,
+            body: d.body.into_bytes(),
+            artifact_id: d.artifact_id.unwrap_or_default(),
+        });
+    }
+    Ok((files, b))
+}
+
 impl Runner {
     /// Delivers the references attached to a chat turn's message. File names
     /// are generated from the turn and position, never from the ref itself,
@@ -1108,47 +1156,7 @@ impl Runner {
         else {
             return Ok((Vec::new(), String::new()));
         };
-        let refs: Vec<ChatContextRef> =
-            serde_json::from_value(msg.context_refs.clone()).map_err(AppError::internal)?;
-        let mut b = design_feedback(&mut conn, &msg).await?;
-        b.push_str(&mockup_feedback(&mut conn, &msg).await?);
-        if refs.is_empty() {
-            return Ok((Vec::new(), b));
-        }
-        b.push_str("\n\nThe person attached these references to this message. Read them first:\n");
-        let resolver = self.runs_service().chat_refs;
-        let mut files = Vec::new();
-        for (i, r) in refs.iter().enumerate() {
-            let docs = resolve_chat_refs(
-                &resolver,
-                &mut conn,
-                run.workspace_id,
-                msg.session_id,
-                std::slice::from_ref(r),
-            )
-            .await;
-            let d = match docs {
-                Ok(mut d) if !d.is_empty() => d.remove(0),
-                Ok(_) => continue,
-                Err(AppError::Invalid { .. }) => {
-                    b.push_str(&format!("- {} (no longer available)\n", ref_string(r)));
-                    continue;
-                }
-                Err(err) => return Err(err),
-            };
-            let path = format!(
-                ".vesper-run/context/chat-turn-{}-ref-{}.md",
-                turn.seq,
-                i + 1
-            );
-            b.push_str(&format!("- `{path}`: {} {}\n", r.kind, go_quote(&d.title)));
-            files.push(ContextFile {
-                path,
-                body: d.body.into_bytes(),
-                artifact_id: d.artifact_id.unwrap_or_default(),
-            });
-        }
-        Ok((files, b))
+        message_context(&mut conn, &self.chat_refs, run.workspace_id, &msg, turn.seq).await
     }
 
     /// Delivers the files uploaded with a chat turn's message under

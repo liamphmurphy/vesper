@@ -749,3 +749,51 @@ async fn golden_spine_hydrates_saved_chat_checkpoint_on_initial_turn_only() {
 
     spine.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_reads_explicit_page_without_an_upload() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Explicit context").await;
+    let page: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, path, author_type, author_id, audience)
+         VALUES ($1, 'note', 'Guide', 'Docs/Guide', 'user', $2, 'shared') RETURNING id",
+    )
+    .bind(spine.workspace_id)
+    .bind(spine.user_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("create page");
+    sqlx::query(
+        "WITH version AS (
+             INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md)
+             VALUES ($1, 1, 'v1', 'user', $2, 'explicit-page-marker') RETURNING id
+         ) UPDATE artifacts SET current_version_id = (SELECT id FROM version) WHERE id = $1",
+    )
+    .bind(page)
+    .bind(spine.user_id)
+    .execute(&spine.pool)
+    .await
+    .expect("publish page");
+    let mut msg = ChatMessageInput::default();
+    msg.body = "sh: cat .vesper-run/context/chat-turn-1-ref-1.md".into();
+    msg.context_refs
+        .push(vesper_runner::runs::chat::ChatContextRef {
+            kind: "page".into(),
+            id: Some(page),
+            ..Default::default()
+        });
+    spine
+        .runs
+        .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
+        .await
+        .expect("attach page");
+    let turn = spine.settled_turn(spine.run_id(chat).await, 1).await;
+    let reply = spine.reply(turn.id).await;
+    spine.stop().await;
+    assert!(
+        reply.contains("explicit-page-marker"),
+        "harness reply: {reply}"
+    );
+}
