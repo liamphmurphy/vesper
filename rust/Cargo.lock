@@ -7583,6 +7583,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "uniffi",
+ "vesper-client-foundation",
 ]
 
 [[package]]
