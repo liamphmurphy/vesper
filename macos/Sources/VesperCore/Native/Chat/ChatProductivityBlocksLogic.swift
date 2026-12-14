@@ -66,70 +66,19 @@ extension RbDataTableSpec {
 
 // MARK: - Tabbed Code Group (LAZYAGENTS-329)
 
-public struct ChatCodeTab: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var label: String
-    public var language: String?
-    public var code: String
-    /// 1-based highlighted line numbers.
-    public var highlightedLines: Set<Int>
+public typealias ChatCodeTab = RbCodeGroupTab
+public typealias ChatCodeGroupSpec = RbCodeGroupSpec
 
-    public init(id: Int, label: String, language: String? = nil, code: String, highlightedLines: Set<Int> = []) {
-        self.id = id
-        self.label = label
-        self.language = language
-        self.code = code
-        self.highlightedLines = highlightedLines
-    }
-}
+extension RbCodeGroupTab: Identifiable {}
 
-public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var tabs: [ChatCodeTab]
-
-    public init(title: String? = nil, tabs: [ChatCodeTab]) {
-        self.title = title
-        self.tabs = tabs
-    }
-
+extension RbCodeGroupSpec {
     public static func isCodeGroupFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "code-group"
     }
 
     /// Parsed by the Rust core (`rich_blocks/data/code_group.rs`).
     public static func parse(_ code: String) -> Result<ChatCodeGroupSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbCodeGroup(source: code) }) { group in
-            ChatCodeGroupSpec(
-                title: group.title,
-                tabs: group.tabs.map { tab in
-                    ChatCodeTab(
-                        id: Int(tab.id),
-                        label: tab.label,
-                        language: tab.language,
-                        code: tab.code,
-                        highlightedLines: Set(tab.highlightedLines.map(Int.init))
-                    )
-                }
-            )
-        }
-    }
-
-    public static func parseLineRanges(_ raw: JSONValue?) -> Set<Int> {
-        guard let arr = raw?.arrayVal else { return [] }
-        var out: Set<Int> = []
-        for entry in arr {
-            if case .int(let n) = entry, n > 0 {
-                out.insert(n)
-            } else if let str = entry.trimmedString {
-                let parts = str.split(separator: "-")
-                if parts.count == 2, let lo = Int(parts[0]), let hi = Int(parts[1]), lo > 0, hi >= lo, hi - lo <= 200 {
-                    for line in lo...hi { out.insert(line) }
-                } else if let single = Int(str), single > 0 {
-                    out.insert(single)
-                }
-            }
-        }
-        return out
+        RustRichBlock.parse { try parseRbCodeGroup(source: code) }
     }
 }
 
@@ -196,31 +145,6 @@ public struct ChatJSONTreeNode: Sendable, Equatable, Hashable, Identifiable {
         if let s = scalarDisplay, s.lowercased().contains(query) { return true }
         if path.lowercased().contains(query) { return true }
         return children.contains { $0.matches(query: query) }
-    }
-
-    public static func build(from value: JSONValue, key: String? = nil, path: String = "$") -> ChatJSONTreeNode {
-        switch value {
-        case .object(let dict):
-            let kids = dict.keys.sorted().map { k in
-                build(from: dict[k] ?? .null, key: k, path: "\(path).\(k)")
-            }
-            return ChatJSONTreeNode(path: path, key: key, kind: .object, children: kids)
-        case .array(let arr):
-            let kids = arr.enumerated().map { idx, el in
-                build(from: el, key: "[\(idx)]", path: "\(path)[\(idx)]")
-            }
-            return ChatJSONTreeNode(path: path, key: key, kind: .array, children: kids)
-        case .string(let s):
-            return ChatJSONTreeNode(path: path, key: key, kind: .string, scalarDisplay: "\"\(s)\"")
-        case .int(let i):
-            return ChatJSONTreeNode(path: path, key: key, kind: .number, scalarDisplay: String(i))
-        case .double(let d):
-            return ChatJSONTreeNode(path: path, key: key, kind: .number, scalarDisplay: ChatChartSpec.compactNumber(d))
-        case .bool(let b):
-            return ChatJSONTreeNode(path: path, key: key, kind: .bool, scalarDisplay: b ? "true" : "false")
-        case .null:
-            return ChatJSONTreeNode(path: path, key: key, kind: .null, scalarDisplay: "null")
-        }
     }
 
     /// Rebuilds the recursive tree from a post-order Rust arena (`RbJsonTree`).

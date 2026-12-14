@@ -564,7 +564,7 @@ struct ChatDataTableCardView: View {
 
 struct ChatCodeGroupCardView: View {
     let spec: ChatCodeGroupSpec
-    @State private var selectedTabId: Int?
+    @State private var selectedTabId: UInt32?
 
     var body: some View {
         let active = spec.tabs.first(where: { $0.id == selectedTabId }) ?? spec.tabs.first
@@ -603,7 +603,7 @@ struct ChatCodeGroupCardView: View {
                         let lines = active.code.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
                         ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                             let lineNo = idx + 1
-                            let hi = active.highlightedLines.contains(lineNo)
+                            let hi = active.highlightedLines.contains(UInt32(lineNo))
                             HStack(spacing: 8) {
                                 Text("\(lineNo)")
                                     .font(.caption2.monospacedDigit())

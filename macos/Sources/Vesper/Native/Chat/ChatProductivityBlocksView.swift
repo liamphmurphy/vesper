@@ -162,7 +162,7 @@ struct ChatCodeGroupCardView: View {
     let spec: ChatCodeGroupSpec
 
     @State private var selectedTab = 0
-    @State private var highlights: [Int: [[CodeToken]]] = [:]
+    @State private var highlights: [UInt32: [[CodeToken]]] = [:]
     @State private var copiedTab = false
     @State private var copiedAll = false
 
@@ -215,7 +215,7 @@ struct ChatCodeGroupCardView: View {
                     HStack(spacing: 4) {
                         ForEach(spec.tabs) { tab in
                             let isActive = tab.id == activeTab.id
-                            Button(tab.label) { selectedTab = tab.id }
+                            Button(tab.label) { selectedTab = Int(tab.id) }
                                 .buttonStyle(.plain)
                                 .font(.system(size: theme.pointSize(.small), weight: isActive ? .semibold : .regular, design: .monospaced))
                                 .padding(.horizontal, 10)
@@ -235,7 +235,7 @@ struct ChatCodeGroupCardView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                             let lineNum = idx + 1
-                            let isHL = activeTab.highlightedLines.contains(lineNum)
+                            let isHL = activeTab.highlightedLines.contains(UInt32(lineNum))
                             HStack(alignment: .top, spacing: 10) {
                                 Text("\(lineNum)")
                                     .font(.system(size: theme.pointSize(.micro), design: .monospaced))
