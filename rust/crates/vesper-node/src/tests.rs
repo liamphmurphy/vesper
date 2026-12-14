@@ -1718,6 +1718,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                 run_id: "run-jobs-1".to_string(),
                 turn_id: None,
                 kind: TurnJobKind::Subagent,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "prompt": "conflict test",
                     "isolated": true,
@@ -1851,6 +1852,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::Subagent,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "prompt": "add feature.txt",
                             "isolated": true,
@@ -1883,6 +1885,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::PrGate,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "clean_worktree": true,
                             "checks": [
@@ -1908,6 +1911,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::PrGate,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "clean_worktree": false,
                             "checks": [
@@ -1942,6 +1946,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::PushStage,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "branch": "feat/stage-branch",
                             "remote": "origin",
@@ -2171,6 +2176,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
                 run_id: "run-gates-yaml-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::PrGate,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "op": "run",
                     "clean_worktree": true,
@@ -2199,6 +2205,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
                 run_id: "run-gates-yaml-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::PushStage,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "branch": "feat/staged",
                     "remote": "origin",
@@ -2260,6 +2267,7 @@ async fn subagent_turn_job_forwards_tool_events_and_counts_tool_calls() {
                 run_id: "run-sub-events-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::Subagent,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "prompt": "inspect readme",
                     "isolated": false,
@@ -2807,6 +2815,7 @@ async fn pr_gate_runs_in_repo_dir_with_bounded_redacted_output() {
                 run_id: "run-gate-cwd-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::PrGate,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "directory": "sub",
                     "env": {"GATE_SECRET": "gate-secret-value"},
@@ -3108,6 +3117,18 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
     );
     let proxy_port = policy.proxy_port.expect("proxy port");
     assert_eq!(policy.localhost_ports, vec![8123]);
+    // The person's harness config is never granted; the run has its own home.
+    assert!(
+        !policy
+            .rw
+            .iter()
+            .chain(&policy.ro)
+            .any(|p| p.ends_with(".claude")
+                || p.ends_with(".claude.json")
+                || p.ends_with(".codex")),
+        "{policy:?}"
+    );
+    assert!(cache.join("home").is_dir());
 
     let env = std::fs::read_to_string(&env_log).expect("env log");
     assert!(
@@ -3140,4 +3161,12 @@ fn contained_runs_are_tracked_per_live_turn() {
     assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Contained);
     drop(b);
     assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Process);
+    // A job the server stamps contained is contained with no live turn.
+    assert_eq!(exec.mode_for("contained", "r1"), NodeSandboxMode::Contained);
+    assert_eq!(
+        exec.mode_for(" Contained ", "r9"),
+        NodeSandboxMode::Contained
+    );
+    assert_eq!(exec.mode_for("", "r1"), NodeSandboxMode::Process);
+    assert_eq!(exec.mode_for("host", "r1"), NodeSandboxMode::Process);
 }

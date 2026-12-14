@@ -53,6 +53,8 @@ fn parent() {
         std::fs::create_dir_all(&work).unwrap();
         let work = std::fs::canonicalize(work).unwrap();
         let me = std::env::current_exe().unwrap();
+        let run_home = PathBuf::from("/runhome");
+        std::fs::create_dir_all(&run_home).unwrap();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut roots =
             contained::host_read_roots(std::env::var("PATH").ok().as_deref(), home.as_deref());
@@ -66,6 +68,7 @@ fn parent() {
             rw: vec![work.clone()],
             net: session.net.clone(),
             home,
+            home_dir: Some(run_home.clone()),
             chdir: work.clone(),
         };
         let argv = contained::wrap_argv(
@@ -86,6 +89,10 @@ fn parent() {
         cmd.args(&argv[1..]).envs(session.env());
         let status = cmd.status().await.unwrap();
         println!("child exit: {status}");
+        println!(
+            "run home kept the turn's dotfile: {}",
+            run_home.join(".x").is_file()
+        );
         for d in session.drain_denials() {
             println!("proxy denied: {d}");
         }
@@ -166,14 +173,14 @@ fn child(args: &[String]) {
         s(std::fs::write("/usr/nope", "x")),
     );
     line(
-        "read ~/secret (home is a scratch tmpfs)",
+        "read ~/secret (home is the run's own)",
         false,
         std::fs::read_to_string("/root/secret")
             .map(|_| "read".into())
             .map_err(|e| e.to_string()),
     );
     line(
-        "write ~/.x (scratch home)",
+        "write ~/.x (run home)",
         true,
         s(std::fs::write("/root/.x", "x")),
     );

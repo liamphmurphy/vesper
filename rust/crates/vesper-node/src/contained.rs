@@ -117,7 +117,11 @@ pub struct ContainedLaunch {
     /// Read-write paths.
     pub rw: Vec<PathBuf>,
     pub net: ContainedNet,
+    /// The person's `$HOME` path.
     pub home: Option<PathBuf>,
+    /// The run's own home directory, mounted at `home` on Linux (macOS
+    /// points `HOME` at it instead); `None`: a scratch tmpfs.
+    pub home_dir: Option<PathBuf>,
     pub chdir: PathBuf,
 }
 
@@ -141,11 +145,21 @@ pub fn host_read_roots(path_env: Option<&str>, home: Option<&Path>) -> Vec<ReadR
         "/private/var/select",
         "/private/var/db/xcode_select_link",
         "/private/var/db/timezone",
-        "/nix",
+        // The store only: /nix/var holds nix-daemon's socket, which builds
+        // (and fetches) with the network the sandbox denies.
+        "/nix/store",
     ];
     #[cfg(not(target_os = "macos"))]
     let fixed: &[&str] = &[
-        "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/nix",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/etc",
+        // The store only (see the macOS list).
+        "/nix/store",
     ];
     let mut candidates: Vec<PathBuf> = fixed.iter().map(PathBuf::from).collect();
     #[cfg(target_os = "macos")]
@@ -159,10 +173,11 @@ pub fn host_read_roots(path_env: Option<&str>, home: Option<&Path>) -> Vec<ReadR
             }
         }
     }
-    // Per-user toolchains live under $HOME: those directories only.
+    // Per-user toolchains live under $HOME: those directories only
+    // (`~/.cargo/bin`, not `~/.cargo`: it holds registry credentials).
     if let Some(home) = home {
         for rel in [
-            ".cargo",
+            ".cargo/bin",
             ".rustup",
             ".nvm",
             ".volta",
@@ -202,69 +217,157 @@ pub fn host_read_roots(path_env: Option<&str>, home: Option<&Path>) -> Vec<ReadR
     out
 }
 
-/// Read-write paths a platform's toolchains need beyond the workspace.
-/// macOS: the per-user temp and cache dirs (`xcrun`, Foundation and
-/// SwiftPM use them whatever `TMPDIR` says) and Xcode's DerivedData.
-pub fn platform_rw_paths(home: Option<&Path>) -> Vec<PathBuf> {
-    #[allow(unused_mut)]
-    let mut out: Vec<PathBuf> = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        // <unistd.h>: _CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR.
-        for name in [65537, 65538] {
-            if let Some(p) = darwin_confstr(name) {
-                out.push(p);
-            }
-        }
-        if let Some(home) = home {
-            for rel in [
-                "Library/Developer/Xcode/DerivedData",
-                "Library/Caches/org.swift.swiftpm",
-            ] {
-                out.push(home.join(rel));
-            }
+/// Harness login files under `$HOME`: copied into a contained run's own
+/// home before a turn and synced back after it ([`HarnessHome`]), so a turn
+/// keeps the person's login (and its refreshes) but never writes their
+/// harness config (hooks, MCP servers, settings) that unsandboxed runs read.
+pub const HARNESS_LOGIN_FILES: &[&str] = &[
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".gemini/oauth_creds.json",
+    ".gemini/google_accounts.json",
+];
+
+/// Secrets under directories a contained grant might cover (beyond
+/// `host_sandbox_masks`): refused like those.
+pub fn extra_secret_paths(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = vec![
+        PathBuf::from("/nix/var/nix/daemon-socket"),
+        PathBuf::from("/nix/var/nix/db"),
+    ];
+    if let Some(home) = home {
+        for rel in [
+            ".cargo/credentials",
+            ".cargo/credentials.toml",
+            ".npmrc",
+            ".pypirc",
+            ".gem/credentials",
+            ".config/hub",
+            ".claude",
+            ".claude.json",
+            ".codex",
+            ".gemini",
+        ] {
+            out.push(home.join(rel));
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = home;
-    out.into_iter()
-        .filter(|p| p.exists())
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .collect()
+    out
 }
 
-#[cfg(target_os = "macos")]
-fn darwin_confstr(name: libc::c_int) -> Option<PathBuf> {
-    let mut buf = vec![0u8; 1024];
-    // SAFETY: `buf` is a valid writable buffer of the length passed.
-    let n = unsafe { libc::confstr(name, buf.as_mut_ptr().cast(), buf.len()) };
-    if n == 0 || n > buf.len() {
-        return None;
+/// A contained run's own `$HOME` (`<run cache>/home`), seeded with the
+/// person's harness login files for one turn.
+pub struct HarnessHome {
+    pub dir: PathBuf,
+    /// (the person's file, the run's copy, the content copied in).
+    seeded: Vec<(PathBuf, PathBuf, Vec<u8>)>,
+}
+
+impl HarnessHome {
+    /// Creates `dir` (0700) and copies in each existing login file (regular
+    /// files only, never through a link).
+    pub fn prepare(dir: PathBuf, person_home: Option<&Path>) -> Result<Self, NodeError> {
+        create_private_dir(&dir)?;
+        let mut seeded = Vec::new();
+        if let Some(home) = person_home {
+            for rel in HARNESS_LOGIN_FILES {
+                let src = home.join(rel);
+                let Ok(meta) = std::fs::symlink_metadata(&src) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() {
+                    continue;
+                }
+                let content = std::fs::read(&src)?;
+                let dst = dir.join(rel);
+                if let Some(parent) = dst.parent() {
+                    create_private_dir(parent)?;
+                }
+                write_private_file(&dst, &content)?;
+                seeded.push((src, dst, content));
+            }
+        }
+        Ok(Self { dir, seeded })
     }
-    buf.truncate(n - 1);
-    let s = String::from_utf8(buf).ok()?;
-    let s = s.trim_end_matches('/');
-    (!s.is_empty()).then(|| PathBuf::from(s))
+
+    /// Writes back login files the turn refreshed: only when the copy is
+    /// still a JSON object and the person's own file wasn't changed
+    /// meanwhile (their newer login wins). Returns the files written.
+    pub fn sync_back(&self) -> Vec<PathBuf> {
+        let mut written = Vec::new();
+        for (src, dst, original) in &self.seeded {
+            let Ok(meta) = std::fs::symlink_metadata(dst) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(now) = std::fs::read(dst) else {
+                continue;
+            };
+            if &now == original
+                || !serde_json::from_slice::<serde_json::Value>(&now).is_ok_and(|v| v.is_object())
+            {
+                continue;
+            }
+            if std::fs::read(src).ok().as_ref() != Some(original) {
+                continue;
+            }
+            let tmp = src.with_extension("vesper-sync");
+            let ok = write_private_file(&tmp, &now).is_ok() && std::fs::rename(&tmp, src).is_ok();
+            if ok {
+                written.push(src.clone());
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        written
+    }
 }
 
-/// Harness state under `$HOME` that stays writable so the person's own
-/// harness login and sessions keep working.
-pub fn harness_state_paths(home: Option<&Path>) -> Vec<PathBuf> {
-    let Some(home) = home else {
-        return Vec::new();
-    };
-    [
-        ".claude",
-        ".claude.json",
-        ".codex",
-        ".gemini",
-        ".config/claude",
-    ]
-    .iter()
-    .map(|rel| home.join(rel))
-    .filter(|p| p.exists())
-    .filter_map(|p| std::fs::canonicalize(p).ok())
-    .collect()
+fn create_private_dir(dir: &Path) -> Result<(), NodeError> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    Ok(())
+}
+
+fn write_private_file(path: &Path, content: &[u8]) -> Result<(), NodeError> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let _ = std::fs::remove_file(path);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    f.write_all(content)?;
+    Ok(())
+}
+
+/// Env for a contained process using the run's own home: `HOME` on macOS
+/// (Linux mounts the run's home at the real path), `RUSTUP_HOME` at the
+/// person's toolchains and their git config. `CARGO_HOME`, npm, pip and Go
+/// caches then default into the run's home.
+pub fn home_env(person_home: Option<&Path>, run_home: &Path) -> Vec<(String, String)> {
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let mut env = Vec::new();
+    if cfg!(target_os = "macos") {
+        env.push(("HOME".to_owned(), s(run_home)));
+    }
+    if let Some(home) = person_home {
+        let rustup = home.join(".rustup");
+        if rustup.is_dir() {
+            env.push(("RUSTUP_HOME".to_owned(), s(&rustup)));
+        }
+        let gitconfig = home.join(".gitconfig");
+        if gitconfig.is_file() {
+            env.push(("GIT_CONFIG_GLOBAL".to_owned(), s(&gitconfig)));
+        }
+    }
+    env
 }
 
 /// The person's git config under `$HOME`, readable so commits and
@@ -657,17 +760,17 @@ pub fn policy_for(launch: &ContainedLaunch) -> ContainedPolicy {
         ro.push(PathBuf::from(BRIDGE_MOUNT));
         bridges.clone_from(&launch.net.bridges);
     }
-    #[allow(unused_mut)]
     let mut rw = launch.rw.clone();
-    // Linux: /tmp and $HOME are the sandbox's own tmpfs mounts (see
-    // [`bwrap_argv`]), so tools may write there freely. Read-only binds
-    // under $HOME stay read-only: the mount itself is.
-    #[cfg(target_os = "linux")]
-    {
+    // Linux: /tmp is the sandbox's own tmpfs and $HOME the run's own home
+    // (or a tmpfs; see [`bwrap_argv`]), so tools may write there freely.
+    // Read-only binds under $HOME stay read-only: the mount itself is.
+    if cfg!(target_os = "linux") {
         rw.push(PathBuf::from("/tmp"));
         if let Some(home) = launch.home.as_deref().filter(|h| *h != Path::new("/")) {
             rw.push(home.to_path_buf());
         }
+    } else if let Some(dir) = &launch.home_dir {
+        rw.push(dir.clone());
     }
     ContainedPolicy {
         rw,
@@ -728,10 +831,13 @@ pub fn bwrap_argv(
         "--tmpfs".into(),
         "/tmp".into(),
     ];
-    // A scratch $HOME: tools may write dotfiles there; they vanish with the
-    // turn. Granted subpaths are bound over it below.
+    // $HOME is the run's own home (or a scratch tmpfs), never the person's:
+    // tools write dotfiles there. Granted subpaths are bound over it below.
     if let Some(home) = launch.home.as_deref().filter(|h| *h != Path::new("/")) {
-        out.extend(["--tmpfs".into(), s(home)]);
+        match &launch.home_dir {
+            Some(dir) => out.extend(["--bind".into(), s(dir), s(home)]),
+            None => out.extend(["--tmpfs".into(), s(home)]),
+        }
     }
     // Parents before children, so nested binds land on top.
     let mut mounts: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
@@ -754,10 +860,19 @@ pub fn bwrap_argv(
     for (flag, src, dest) in mounts {
         out.extend([flag.to_owned(), s(&src), s(&dest)]);
     }
-    // Recreate links the host reaches its roots by (`/bin` -> `usr/bin`).
+    // Recreate links the host reaches its roots by (`/bin` -> `usr/bin`),
+    // unless the link sits inside a bound tree, where the host's own link
+    // is already visible (and its directory read-only).
+    let bound: Vec<&PathBuf> = launch
+        .roots
+        .iter()
+        .map(|r| &r.path)
+        .chain(&launch.ro)
+        .chain(&launch.rw)
+        .collect();
     for r in &launch.roots {
         if let Some(alias) = &r.alias
-            && !launch.roots.iter().any(|o| &o.path == alias)
+            && !bound.iter().any(|b| alias.starts_with(b))
         {
             out.extend(["--symlink".into(), s(&r.path), s(alias)]);
         }
@@ -787,6 +902,7 @@ async fn run_preflight() -> Result<(), String> {
         rw: vec![rw.clone()],
         net: ContainedNet::default(),
         home,
+        home_dir: None,
         chdir: rw.clone(),
     };
     let marker = rw.join("ok");
@@ -1015,7 +1131,11 @@ mod tests {
         .unwrap();
         let roots = host_read_roots(path.to_str(), Some(&home));
         let paths: Vec<_> = roots.iter().map(|r| r.path.clone()).collect();
-        assert!(paths.contains(&home.join(".cargo")));
+        assert!(paths.contains(&home.join(".cargo/bin")));
+        assert!(
+            !paths.contains(&home.join(".cargo")),
+            "~/.cargo holds credentials"
+        );
         assert!(!paths.contains(&home));
         assert!(!paths.contains(&PathBuf::from("/")));
         assert!(paths.iter().all(|p| p.is_absolute()));
@@ -1036,9 +1156,18 @@ mod tests {
                     path: "/usr/bin".into(),
                     alias: Some("/bin".into()),
                 },
+                ReadRoot {
+                    path: "/home/u/.cargo/bin".into(),
+                    alias: None,
+                },
+                // A link inside a bound tree: the host's own link shows.
+                ReadRoot {
+                    path: "/usr/lib/go/bin".into(),
+                    alias: Some("/usr/local/go/bin".into()),
+                },
             ],
             ro: vec!["/data/scratch/t1".into()],
-            rw: vec!["/data/workspaces/r1".into(), "/home/u/.claude".into()],
+            rw: vec!["/data/workspaces/r1".into()],
             net: ContainedNet {
                 proxy_port: Some(4000),
                 localhost_ports: vec![8000],
@@ -1049,6 +1178,7 @@ mod tests {
                 bridge_dir: Some("/tmp/vesper-bX".into()),
             },
             home: Some("/home/u".into()),
+            home_dir: Some("/data/cache/runs/r1/home".into()),
             chdir: "/data/workspaces/r1".into(),
         };
         let argv = bwrap_argv(
@@ -1076,11 +1206,15 @@ mod tests {
         assert!(!joined.contains("--ro-bind / /"), "{joined}");
         assert!(!joined.contains(" /run "), "{joined}");
         let pos = |needle: &str| joined.find(needle).unwrap_or(usize::MAX);
-        // $HOME is a tmpfs, mounted before the grants under it.
-        assert!(pos("--tmpfs /home/u") < pos("--bind /home/u/.claude /home/u/.claude"));
+        // $HOME is the run's own home, mounted before the grants under it.
+        assert!(
+            pos("--bind /data/cache/runs/r1/home /home/u")
+                < pos("--ro-bind /home/u/.cargo/bin /home/u/.cargo/bin")
+        );
         assert!(pos("--ro-bind /usr /usr") < pos("--ro-bind /usr/bin /usr/bin"));
         assert!(joined.contains("--ro-bind /tmp/vesper-bX /run/vesper-bridge"));
         assert!(joined.contains("--symlink /usr/bin /bin"));
+        assert!(!joined.contains("--symlink /usr/lib/go/bin"), "{joined}");
         assert!(joined.contains("--chdir /data/workspaces/r1 -- /opt/v/vesper sandbox-exec"));
         // The data dir as a whole is not bound.
         assert!(!joined.contains("--bind /data /data"));
@@ -1102,12 +1236,98 @@ mod tests {
                 bridge_dir: Some("/tmp/x".into()),
             },
             home: None,
+            home_dir: None,
             chdir: "/w".into(),
         };
         let p = policy_for(&launch);
         assert!(p.ro.contains(&PathBuf::from(BRIDGE_MOUNT)));
         assert_eq!(p.bridges.len(), 1);
         assert_eq!(p.proxy_port, Some(4000));
+    }
+
+    /// Only login files enter a run's home, never the person's harness
+    /// config; a refreshed login goes back unless the person's own file
+    /// changed meanwhile or the copy isn't a JSON object.
+    #[test]
+    fn harness_home_seeds_logins_only_and_syncs_back_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = tmp.path().join("person");
+        std::fs::create_dir_all(person.join(".claude")).unwrap();
+        std::fs::create_dir_all(person.join(".codex")).unwrap();
+        std::fs::write(person.join(".claude/.credentials.json"), br#"{"t":"old"}"#).unwrap();
+        std::fs::write(person.join(".claude/settings.json"), br#"{"hooks":{}}"#).unwrap();
+        std::fs::write(person.join(".claude.json"), b"{}").unwrap();
+        std::fs::write(person.join(".codex/auth.json"), br#"{"a":1}"#).unwrap();
+        std::os::unix::fs::symlink(person.join(".codex/auth.json"), person.join(".gemini-link"))
+            .unwrap();
+        let run_home = tmp.path().join("run/home");
+        let hh = HarnessHome::prepare(run_home.clone(), Some(&person)).unwrap();
+        assert!(run_home.join(".claude/.credentials.json").is_file());
+        assert!(run_home.join(".codex/auth.json").is_file());
+        assert!(!run_home.join(".claude/settings.json").exists());
+        assert!(!run_home.join(".claude.json").exists());
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&run_home).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        // The turn refreshes Claude's login, garbles Codex's, plants a hook.
+        std::fs::write(
+            run_home.join(".claude/.credentials.json"),
+            br#"{"t":"new"}"#,
+        )
+        .unwrap();
+        std::fs::write(run_home.join(".codex/auth.json"), b"not json").unwrap();
+        std::fs::write(
+            run_home.join(".claude/settings.json"),
+            br#"{"hooks":{"x":1}}"#,
+        )
+        .unwrap();
+        let written = hh.sync_back();
+        assert_eq!(written, vec![person.join(".claude/.credentials.json")]);
+        assert_eq!(
+            std::fs::read(person.join(".claude/.credentials.json")).unwrap(),
+            br#"{"t":"new"}"#
+        );
+        assert_eq!(
+            std::fs::read(person.join(".codex/auth.json")).unwrap(),
+            br#"{"a":1}"#
+        );
+        assert_eq!(
+            std::fs::read(person.join(".claude/settings.json")).unwrap(),
+            br#"{"hooks":{}}"#
+        );
+
+        // The person logged in again meanwhile: their newer file wins.
+        let hh = HarnessHome::prepare(run_home.clone(), Some(&person)).unwrap();
+        std::fs::write(
+            person.join(".claude/.credentials.json"),
+            br#"{"t":"person"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            run_home.join(".claude/.credentials.json"),
+            br#"{"t":"turn"}"#,
+        )
+        .unwrap();
+        assert!(hh.sync_back().is_empty());
+        assert_eq!(
+            std::fs::read(person.join(".claude/.credentials.json")).unwrap(),
+            br#"{"t":"person"}"#
+        );
+    }
+
+    #[test]
+    fn secrets_under_toolchain_dirs_are_guarded() {
+        let home = Path::new("/home/u");
+        let secrets = extra_secret_paths(Some(home));
+        for p in [
+            "/nix/var/nix/daemon-socket",
+            "/home/u/.cargo/credentials.toml",
+            "/home/u/.claude",
+            "/home/u/.claude.json",
+        ] {
+            assert!(secrets.contains(&PathBuf::from(p)), "{p}");
+        }
     }
 
     #[test]

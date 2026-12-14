@@ -587,6 +587,10 @@ pub struct TurnJobRequest {
     pub kind: TurnJobKind,
     #[serde(default)]
     pub payload: serde_json::Value,
+    /// The run's isolation (`contained` makes the node sandbox the job);
+    /// empty from servers that predate it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub isolation: String,
 }
 
 /// Live progress event emitted by a mid-turn [`TurnJobRequest`] (e.g. subagent tool calls).
@@ -1033,6 +1037,7 @@ impl fmt::Debug for TurnJobRequest {
             .field("turn_id", &self.turn_id)
             .field("kind", &self.kind)
             .field("payload", &PayloadKeys(&self.payload))
+            .field("isolation", &self.isolation)
             .finish()
     }
 }
@@ -1538,6 +1543,7 @@ mod lease_protocol_tests {
             turn_id: None,
             kind: TurnJobKind::PushStage,
             payload: serde_json::json!({"credentials": {"env": {"T": "supersecret"}}}),
+            isolation: String::new(),
         };
         for dbg in [
             format!("{frame:?}"),

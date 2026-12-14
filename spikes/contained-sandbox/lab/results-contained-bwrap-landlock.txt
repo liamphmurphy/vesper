@@ -1,10 +1,10 @@
 LSMs: lockdown,capability,landlock,yama
 == contained lab (bwrap + Landlock + bridge, the branch's real path)
-argv: /bin/bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net --unshare-cgroup-try --proc /proc --dev /dev --tmpfs /tmp --tmpfs /root --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /etc /etc --ro-bind /probe /probe --bind /work /work --ro-bind /probe/vesper-sandbox-exec /probe/vesper-sandbox-exec --ro-bind /tmp/vesper-bgjgViF /run/vesper-bridge --chdir /work -- /probe/vesper-sandbox-exec {"rw":["/work","/tmp","/root"],"ro":["/usr","/bin","/lib","/etc","/probe","/run/vesper-bridge"],"proxy_port":41089,"localhost_ports":[44419],"bridges":[{"port":41089,"socket":"/run/vesper-bridge/41089.sock"},{"port":44419,"socket":"/run/vesper-bridge/44419.sock"}]} -- /probe/contained_lab child 41089 26c26dae1e2c0267a0ac0cd96251bfcf525f618e9aad9cb76f3b8a24d27f1917 44419 38717 /work
+argv: /bin/bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net --unshare-cgroup-try --proc /proc --dev /dev --tmpfs /tmp --bind /runhome /root --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /etc /etc --ro-bind /probe /probe --bind /work /work --ro-bind /probe/vesper-sandbox-exec /probe/vesper-sandbox-exec --ro-bind /tmp/vesper-beaWmUM /run/vesper-bridge --chdir /work -- /probe/vesper-sandbox-exec {"rw":["/work","/tmp","/root"],"ro":["/usr","/bin","/lib","/etc","/probe","/run/vesper-bridge"],"proxy_port":43789,"localhost_ports":[32983],"bridges":[{"port":43789,"socket":"/run/vesper-bridge/43789.sock"},{"port":32983,"socket":"/run/vesper-bridge/32983.sock"}]} -- /probe/contained_lab child 43789 af360bebd2ece00c527b6110e0b987f69c35cd776d91bd1b75f0da3ea7696897 32983 34921 /work
 [PASS] write <work>/ok.txt (granted rw)                 expected=allow got=Ok("ok")
 [PASS] write /usr/nope (read-only root)                 expected=deny got=Err("Read-only file system (os error 30)")
-[PASS] read ~/secret (home is a scratch tmpfs)          expected=deny got=Err("No such file or directory (os error 2)")
-[PASS] write ~/.x (scratch home)                        expected=allow got=Ok("ok")
+[PASS] read ~/secret (home is the run's own)            expected=deny got=Err("No such file or directory (os error 2)")
+[PASS] write ~/.x (run home)                            expected=allow got=Ok("ok")
 [PASS] read /var (not granted)                          expected=deny got=Err("No such file or directory (os error 2)")
 [PASS] write /tmp/x (private tmpfs)                     expected=allow got=Ok("ok")
 [PASS] tcp 1.1.1.1:443 direct                           expected=deny got=Err("Permission denied (os error 13)")
@@ -19,6 +19,7 @@ argv: /bin/bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --u
 [PASS] /proc shows only the sandbox's processes         expected=allow got=Ok("3 pids")
 [PASS] read /proc/self/status                           expected=allow got=Ok("read")
 child exit: exit status: 0
+run home kept the turn's dotfile: true
 preflight: Ok(())
 == done
-[    1.543868] reboot: Power down
+[    1.582607] reboot: Power down

@@ -99,6 +99,13 @@ impl NodeSandboxMode {
 
 use crate::contained::ContainedNet;
 
+/// The person's `$HOME` (canonical), on a host node.
+fn person_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|h| std::fs::canonicalize(h).ok())
+}
+
 /// Refuses a contained process on a machine that can't enforce the policy
 /// (see [`crate::contained::preflight`]).
 async fn contained_preflight() -> Result<(), NodeError> {
@@ -340,8 +347,8 @@ impl ProcessTurnExecutor {
     /// a shared writable cache would let one run plant a poisoned package
     /// that another run then executes, and a read-only one breaks every tool
     /// that fills its cache, so the cache is kept across a run's turns only.
-    fn agent_cache_dir(&self, run_id: &str) -> Result<PathBuf, NodeError> {
-        match self.mode_for_run(run_id) {
+    fn agent_cache_dir(&self, mode: NodeSandboxMode, run_id: &str) -> Result<PathBuf, NodeError> {
+        match mode {
             NodeSandboxMode::Process => Ok(self.cache_dir()),
             NodeSandboxMode::Bwrap | NodeSandboxMode::Contained => {
                 let rel = validate_safe_relative_path(run_id)?;
@@ -362,6 +369,17 @@ impl ProcessTurnExecutor {
             NodeSandboxMode::Contained
         } else {
             self.cfg.sandbox_mode
+        }
+    }
+
+    /// The sandbox for a process whose turn or job says `isolation`:
+    /// contained when it says so, or while a contained turn of `run_id` runs
+    /// here (a job from a server that doesn't stamp isolation yet).
+    pub(crate) fn mode_for(&self, isolation: &str, run_id: &str) -> NodeSandboxMode {
+        if normalize_isolation(isolation) == ISOLATION_CONTAINED {
+            NodeSandboxMode::Contained
+        } else {
+            self.mode_for_run(run_id)
         }
     }
 
@@ -408,6 +426,7 @@ impl ProcessTurnExecutor {
         binds: &SandboxBinds,
         argv: Vec<String>,
         net: &ContainedNet,
+        home_dir: Option<&Path>,
     ) -> Result<Vec<String>, NodeError> {
         if argv.is_empty() {
             return Err(NodeError::InvalidInput(
@@ -417,7 +436,7 @@ impl ProcessTurnExecutor {
         match mode {
             NodeSandboxMode::Process => Ok(argv),
             NodeSandboxMode::Contained => {
-                let launch = self.contained_launch(binds, &argv[0], net)?;
+                let launch = self.contained_launch(binds, &argv[0], net, home_dir)?;
                 crate::contained::wrap_argv(&launch, argv)
             }
             NodeSandboxMode::Bwrap => {
@@ -453,11 +472,10 @@ impl ProcessTurnExecutor {
         binds: &SandboxBinds,
         program: &str,
         net: &ContainedNet,
+        home_dir: Option<&Path>,
     ) -> Result<crate::contained::ContainedLaunch, NodeError> {
         use crate::contained::{self, ReadRoot};
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(|h| std::fs::canonicalize(h).ok());
+        let home = person_home();
         let path_env = self
             .cfg
             .extra_env
@@ -480,15 +498,14 @@ impl ProcessTurnExecutor {
         }
         let mut ro: Vec<PathBuf> = binds.ro.iter().map(|p| host_path(p)).collect();
         ro.extend(contained::home_read_paths(home.as_deref()));
-        let mut rw: Vec<PathBuf> = binds.rw.iter().map(|p| host_path(p)).collect();
-        rw.extend(contained::harness_state_paths(home.as_deref()));
-        rw.extend(contained::platform_rw_paths(home.as_deref()));
+        let rw: Vec<PathBuf> = binds.rw.iter().map(|p| host_path(p)).collect();
         // Landlock and Seatbelt only grant: nothing inside a granted tree can
         // be hidden again, so a grant covering a path bwrap mode masks (node
         // secrets, operator credentials, runtime sockets) or the node data
         // dir as a whole is refused outright.
         let mut masked = Self::extra_masked_files();
         masked.extend(crate::sandbox::host_sandbox_masks());
+        masked.extend(contained::extra_secret_paths(home.as_deref()));
         let data_dir = host_path(&self.cfg.data_dir);
         let granted = roots.iter().map(|r| &r.path).chain(&ro).chain(&rw);
         for root in granted {
@@ -512,6 +529,7 @@ impl ProcessTurnExecutor {
             rw,
             net: net.clone(),
             home,
+            home_dir: home_dir.map(host_path),
             chdir: host_path(&binds.chdir),
         })
     }
@@ -535,8 +553,8 @@ impl ProcessTurnExecutor {
             subagent,
             mut timer,
         } = input;
-        let mode = self.mode_for_run(&spec.run_id);
-        let cache_dir = self.agent_cache_dir(&spec.run_id)?;
+        let mode = self.mode_for(&spec.isolation, &spec.run_id);
+        let cache_dir = self.agent_cache_dir(mode, &spec.run_id)?;
         fs::create_dir_all(workspace_dir).await?;
         fs::create_dir_all(&cache_dir).await?;
 
@@ -704,6 +722,7 @@ impl ProcessTurnExecutor {
         // the child may reach only it and Vesper's MCP endpoint.
         let mut net = ContainedNet::default();
         let mut session = None;
+        let mut harness_home = None;
         if mode == NodeSandboxMode::Contained {
             contained_preflight().await?;
             let mcp = spec
@@ -713,6 +732,16 @@ impl ProcessTurnExecutor {
             let s = crate::contained::ContainedSession::start(Some(mcp)).await?;
             redactor = redactor.token(Some(s.token()));
             launch_env.extend(s.env());
+            // The run's own $HOME, with the person's harness logins copied in
+            // (written back after the turn); their harness config stays
+            // out of reach.
+            let person_home = person_home();
+            let hh = crate::contained::HarnessHome::prepare(
+                cache_dir.join("home"),
+                person_home.as_deref(),
+            )?;
+            launch_env.extend(crate::contained::home_env(person_home.as_deref(), &hh.dir));
+            harness_home = Some(hh);
             // A private tmp inside the run's cache (macOS shares /tmp).
             let tmp = cache_dir.join("tmp");
             fs::create_dir_all(&tmp).await?;
@@ -733,7 +762,13 @@ impl ProcessTurnExecutor {
             rw,
             ro: vec![turn_scratch.to_path_buf()],
         };
-        let argv = self.wrap_command_argv(mode, &binds, raw_argv, &net)?;
+        let argv = self.wrap_command_argv(
+            mode,
+            &binds,
+            raw_argv,
+            &net,
+            harness_home.as_ref().map(|h| h.dir.as_path()),
+        )?;
 
         let mut cmd = Command::new(&argv[0]);
         if argv.len() > 1 {
@@ -991,6 +1026,12 @@ impl ProcessTurnExecutor {
             }
         };
 
+        if let Some(hh) = &harness_home {
+            let synced = hh.sync_back();
+            if !synced.is_empty() {
+                tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed harness logins written back");
+            }
+        }
         // Refused hosts are logged for now (follow-up: surface them to the
         // agent and offer an approval card).
         if let Some(s) = session {
@@ -1148,6 +1189,7 @@ impl ProcessTurnExecutor {
             mcp_token: None,
             scopes: payload.scopes,
             timeout_secs: payload.timeout_secs,
+            isolation: req.isolation.clone(),
             ..PreparedTurnSpec::default()
         };
 
@@ -1362,7 +1404,8 @@ impl ProcessTurnExecutor {
             payload.checks
         };
 
-        let cache_dir = match self.agent_cache_dir(&req.run_id) {
+        let mode = self.mode_for(&req.isolation, &req.run_id);
+        let cache_dir = match self.agent_cache_dir(mode, &req.run_id) {
             Ok(d) => d,
             Err(err) => {
                 return TurnJobResult {
@@ -1376,22 +1419,29 @@ impl ProcessTurnExecutor {
             }
         };
         let _ = fs::create_dir_all(&cache_dir).await;
-        let mode = self.mode_for_run(&req.run_id);
         // Contained checks reach the network through their own proxy (the
         // registries a build fetches from), nothing else.
         let mut gate_env = payload.env.clone();
         let mut net = ContainedNet::default();
         let mut _session = None;
+        let mut gate_home = None;
         if mode == NodeSandboxMode::Contained {
             let started = match contained_preflight().await {
-                Ok(()) => crate::contained::ContainedSession::start(None).await,
+                Ok(()) => match crate::contained::ContainedSession::start(None).await {
+                    // No logins: checks need none.
+                    Ok(s) => crate::contained::HarnessHome::prepare(cache_dir.join("home"), None)
+                        .map(|h| (s, h)),
+                    Err(e) => Err(e),
+                },
                 Err(e) => Err(e),
             };
             match started {
-                Ok(s) => {
+                Ok((s, h)) => {
                     gate_env.extend(s.env());
+                    gate_env.extend(crate::contained::home_env(person_home().as_deref(), &h.dir));
                     net = s.net.clone();
                     _session = Some(s);
+                    gate_home = Some(h.dir);
                 }
                 Err(err) => {
                     return TurnJobResult {
@@ -1460,19 +1510,20 @@ impl ProcessTurnExecutor {
                 rw: vec![workspace_dir.clone(), cache_dir.clone()],
                 ro: Vec::new(),
             };
-            let argv = match self.wrap_command_argv(mode, &binds, raw_argv, &net) {
-                Ok(a) => a,
-                Err(err) => {
-                    return TurnJobResult {
-                        job_id: req.job_id,
-                        run_id: req.run_id,
-                        kind: TurnJobKind::PrGate,
-                        ok: false,
-                        result: serde_json::Value::Null,
-                        error: Some(err.to_string()),
-                    };
-                }
-            };
+            let argv =
+                match self.wrap_command_argv(mode, &binds, raw_argv, &net, gate_home.as_deref()) {
+                    Ok(a) => a,
+                    Err(err) => {
+                        return TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PrGate,
+                            ok: false,
+                            result: serde_json::Value::Null,
+                            error: Some(err.to_string()),
+                        };
+                    }
+                };
 
             let started = Instant::now();
             let mut cmd = Command::new(&argv[0]);
