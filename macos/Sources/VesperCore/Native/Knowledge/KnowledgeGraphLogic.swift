@@ -5,109 +5,25 @@ import VesperClient
 
 public typealias KnowledgeGraphInputNode = KlGraphInputNode
 
-extension KlGraphInputNode: Codable {
-    private enum CodingKeys: String, CodingKey { case id, group }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(id: try c.decode(String.self, forKey: .id), group: try c.decode(String.self, forKey: .group))
-    }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(group, forKey: .group)
-    }
-}
-
 public typealias KnowledgeGraphInputLink = KlGraphInputLink
-
-extension KlGraphInputLink: Codable {
-    private enum CodingKeys: String, CodingKey { case source, target }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(source: try c.decode(String.self, forKey: .source), target: try c.decode(String.self, forKey: .target))
-    }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(source, forKey: .source)
-        try c.encode(target, forKey: .target)
-    }
-}
 
 public typealias KnowledgeGraphPlacedNode = KlGraphPlacedNode
 
-extension KlGraphPlacedNode: Identifiable, Codable {
-    private enum CodingKeys: String, CodingKey { case id, x, y, degree }
-
+extension KlGraphPlacedNode: Identifiable {
     public init(id: String, x: Double, y: Double, degree: Int) {
         self.init(id: id, x: x, y: y, degree: Int64(degree))
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            id: try c.decode(String.self, forKey: .id),
-            x: try c.decode(Double.self, forKey: .x),
-            y: try c.decode(Double.self, forKey: .y),
-            degree: try c.decode(Int64.self, forKey: .degree)
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(x, forKey: .x)
-        try c.encode(y, forKey: .y)
-        try c.encode(degree, forKey: .degree)
     }
 }
 
 public typealias KnowledgeGraphBounds = KlGraphBounds
 
-extension KlGraphBounds: Codable {
-    private enum CodingKeys: String, CodingKey { case x, y, width, height }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            x: try c.decode(Double.self, forKey: .x),
-            y: try c.decode(Double.self, forKey: .y),
-            width: try c.decode(Double.self, forKey: .width),
-            height: try c.decode(Double.self, forKey: .height)
-        )
-    }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(x, forKey: .x)
-        try c.encode(y, forKey: .y)
-        try c.encode(width, forKey: .width)
-        try c.encode(height, forKey: .height)
-    }
-}
-
 public typealias KnowledgeGraphGroup = KlGraphGroup
 
-extension KlGraphGroup: Identifiable, Codable {
+extension KlGraphGroup: Identifiable {
     public var id: String { name }
-
-    private enum CodingKeys: String, CodingKey { case name, colorHex, count }
 
     public init(name: String, colorHex: String, count: Int) {
         self.init(name: name, colorHex: colorHex, count: Int64(count))
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            name: try c.decode(String.self, forKey: .name),
-            colorHex: try c.decode(String.self, forKey: .colorHex),
-            count: try c.decode(Int64.self, forKey: .count)
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(name, forKey: .name)
-        try c.encode(colorHex, forKey: .colorHex)
-        try c.encode(count, forKey: .count)
     }
 }
 
@@ -167,27 +83,9 @@ public struct KnowledgeGraphFilter: Sendable, Equatable {
 
 public typealias KnowledgeGraphViewport = KlGraphViewport
 
-extension KlGraphViewport: Codable {
+extension KlGraphViewport {
     public static let minScale: Double = 0.3
     public static let maxScale: Double = 6.0
-
-    private enum CodingKeys: String, CodingKey { case panX, panY, scale }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            panX: try c.decode(Double.self, forKey: .panX),
-            panY: try c.decode(Double.self, forKey: .panY),
-            scale: Self.clampScale(try c.decode(Double.self, forKey: .scale))
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(panX, forKey: .panX)
-        try c.encode(panY, forKey: .panY)
-        try c.encode(scale, forKey: .scale)
-    }
 
     public static func clampScale(_ value: Double) -> Double {
         min(maxScale, max(minScale, value))
@@ -295,32 +193,6 @@ public typealias KnowledgeGraphRenderNode = KlGraphRenderNode
 extension KlGraphRenderNode: Identifiable {}
 
 public typealias KnowledgeGraphRenderEdge = KlGraphRenderEdge
-
-extension KlGraphRenderEdge: Codable {
-    private enum CodingKeys: String, CodingKey {
-        case source, target, isUnresolved, isHighlighted, isDimmed
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            source: try c.decode(String.self, forKey: .source),
-            target: try c.decode(String.self, forKey: .target),
-            isUnresolved: try c.decode(Bool.self, forKey: .isUnresolved),
-            isHighlighted: try c.decode(Bool.self, forKey: .isHighlighted),
-            isDimmed: try c.decode(Bool.self, forKey: .isDimmed)
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(source, forKey: .source)
-        try c.encode(target, forKey: .target)
-        try c.encode(isUnresolved, forKey: .isUnresolved)
-        try c.encode(isHighlighted, forKey: .isHighlighted)
-        try c.encode(isDimmed, forKey: .isDimmed)
-    }
-}
 
 public typealias KnowledgeGraphSnapshot = KlGraphSnapshot
 
