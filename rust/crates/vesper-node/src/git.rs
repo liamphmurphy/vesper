@@ -1211,7 +1211,9 @@ fn login_history_error(action: &str, paths: &[String]) -> String {
 /// Writes the advisory `info/exclude` patterns (Vesper scratch, rule files
 /// and every credential file pattern) for an already-hardened checkout. The
 /// file is written directly (no git runs) and never through a symlink.
-fn write_exclude_patterns(paths: &RepoGitPaths) {
+/// `extra` are the turn's own generated paths (its skill files), from
+/// [`SKILLS_EXCLUDE_LIST`].
+fn write_exclude_patterns(paths: &RepoGitPaths, extra: &[String]) {
     let info_dir = paths.common_dir.join("info");
     match std::fs::symlink_metadata(&info_dir) {
         Ok(m) if !m.is_dir() => return,
@@ -1237,7 +1239,8 @@ fn write_exclude_patterns(paths: &RepoGitPaths) {
         .into_iter()
         .map(str::to_string)
         .chain(HARNESS_LOGIN_FILES.iter().map(|path| format!("/{path}")))
-        .chain(LOGIN_EXCLUDE_PATTERNS.iter().map(|p| (*p).to_string()));
+        .chain(LOGIN_EXCLUDE_PATTERNS.iter().map(|p| (*p).to_string()))
+        .chain(extra.iter().cloned());
     for pattern in patterns {
         let already_listed = updated.lines().any(|line| line.trim() == pattern);
         if !already_listed {
@@ -1267,9 +1270,36 @@ pub(crate) async fn ensure_local_exclude_patterns(
     repo_dir: &Path,
     _cred_env: &BTreeMap<String, String>,
 ) {
+    let extra = generated_exclude_list(repo_dir).await;
     if let Ok(paths) = resolve_repo_git_paths(repo_dir, repo_dir) {
-        write_exclude_patterns(&paths);
+        write_exclude_patterns(&paths, &extra);
     }
+}
+
+/// Where a compiled turn lists the paths it generated in the checkout (its
+/// skill files), one anchored pattern per line. The microVM's turn wrapper
+/// reads the same file.
+pub(crate) const SKILLS_EXCLUDE_LIST: &str = vesper_harness::skills::SKILLS_EXCLUDE_FILE;
+
+/// The anchored patterns in `repo_dir`'s [`SKILLS_EXCLUDE_LIST`]; only lines
+/// that are plain anchored paths (no `!` negation, no `..`), so a stray line
+/// can't unignore anything.
+async fn generated_exclude_list(repo_dir: &Path) -> Vec<String> {
+    let path = repo_dir.join(SKILLS_EXCLUDE_LIST);
+    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return Vec::new();
+    }
+    let Ok(body) = tokio::fs::read_to_string(&path).await else {
+        return Vec::new();
+    };
+    body.lines()
+        .map(str::trim)
+        .filter(|l| l.len() > 1 && l.starts_with('/') && !l.contains(".."))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The per-worktree index file, refusing a symlink (it is copied and restored).
@@ -1536,38 +1566,58 @@ async fn hydrate_repo_checkpoint(
     let target_ref = if primary_fetch.success {
         local_cp_ref
     } else {
-        let fallback_branch_spec = format!("+refs/heads/{cp_suffix}:{local_cp_ref}");
-        let fallback_heads = run_git(
-            target_dir,
-            cred_env,
-            &[],
-            &["fetch", "--depth=50", "origin", &fallback_branch_spec],
-            Some(cancel),
-        )
-        .await?;
-        if fallback_heads.success {
-            local_cp_ref
-        } else {
-            let fallback_plain = run_git(
+        let mut legacy_hidden_ok = false;
+        if let Some(legacy_rest) = cp_suffix.strip_prefix("vesper-checkpoint/")
+            && !legacy_rest.is_empty()
+        {
+            let legacy_hidden_spec =
+                format!("+refs/vesper/checkpoints/{legacy_rest}:{local_cp_ref}");
+            let legacy_hidden = run_git(
                 target_dir,
                 cred_env,
                 &[],
-                &[
-                    "fetch",
-                    "--depth=50",
-                    "origin",
-                    raw_checkpoint_branch.trim(),
-                ],
+                &["fetch", "--depth=50", "origin", &legacy_hidden_spec],
                 Some(cancel),
             )
             .await?;
-            if !fallback_plain.success {
-                return Err(NodeError::Protocol(fallback_plain.error_detail(&format!(
-                    "failed to fetch checkpoint {raw_checkpoint_branch:?} from origin (primary: {})",
-                    primary_fetch.stderr.trim()
-                ))));
+            legacy_hidden_ok = legacy_hidden.success;
+        }
+        if legacy_hidden_ok {
+            local_cp_ref
+        } else {
+            let fallback_branch_spec = format!("+refs/heads/{cp_suffix}:{local_cp_ref}");
+            let fallback_heads = run_git(
+                target_dir,
+                cred_env,
+                &[],
+                &["fetch", "--depth=50", "origin", &fallback_branch_spec],
+                Some(cancel),
+            )
+            .await?;
+            if fallback_heads.success {
+                local_cp_ref
+            } else {
+                let fallback_plain = run_git(
+                    target_dir,
+                    cred_env,
+                    &[],
+                    &[
+                        "fetch",
+                        "--depth=50",
+                        "origin",
+                        raw_checkpoint_branch.trim(),
+                    ],
+                    Some(cancel),
+                )
+                .await?;
+                if !fallback_plain.success {
+                    return Err(NodeError::Protocol(fallback_plain.error_detail(&format!(
+                        "failed to fetch checkpoint {raw_checkpoint_branch:?} from origin (primary: {})",
+                        primary_fetch.stderr.trim()
+                    ))));
+                }
+                "FETCH_HEAD".to_string()
             }
-            "FETCH_HEAD".to_string()
         }
     };
 
@@ -1626,6 +1676,12 @@ pub async fn prepare_repo_checkouts(
     } else {
         git_author_email.trim()
     };
+
+    let any_repo_checkpoint = repos.iter().any(|r| {
+        r.checkpoint_branch
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    });
 
     for repo in repos {
         if cancel.is_cancelled() {
@@ -1758,7 +1814,9 @@ pub async fn prepare_repo_checkouts(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    turn_checkpoint_branch
+                    (!any_repo_checkpoint)
+                        .then_some(turn_checkpoint_branch)
+                        .flatten()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                 });

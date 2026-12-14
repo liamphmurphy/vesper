@@ -51,6 +51,28 @@ final class ChatLiveDiffSummaryTests: XCTestCase {
         XCTAssertEqual(lines[2].segments.map(\.text).joined(), "TWO")
     }
 
+    func testFoldWithoutHunksKeepsCountsAndSkipsHunks() {
+        let events = [
+            call(1, tool: "Write", path: "/w/new.md", content: "hello\nworld\n"),
+            call(2, tool: "Edit", path: "/w/a.swift", old: "one\ntwo\nthree", new: "one\nTWO\nthree"),
+            ChatRunEvent(
+                seq: 3, type: "tool_result", at: "2026-12-13T00:00:03Z",
+                payload: [
+                    "id": .string("c2"), "tool": .string("Edit"),
+                    "output": .string("Updated:\n    10\tone\n    11\tTWO\n    12\tthree"),
+                ]
+            ),
+        ]
+        let countsOnly = ChatLiveDiffSummary.fold(events: events, includeHunks: false)
+        let withHunks = ChatLiveDiffSummary.fold(events: events, includeHunks: true)
+        XCTAssertEqual(countsOnly.additions, withHunks.additions)
+        XCTAssertEqual(countsOnly.deletions, withHunks.deletions)
+        XCTAssertEqual(countsOnly.files.map(\.fileName), withHunks.files.map(\.fileName))
+        XCTAssertEqual(countsOnly.files.map(\.isNewFile), withHunks.files.map(\.isNewFile))
+        XCTAssertTrue(countsOnly.files.allSatisfy { $0.hunks.isEmpty })
+        XCTAssertFalse(withHunks.files.allSatisfy { $0.hunks.isEmpty })
+    }
+
     func testFoldIsEmptyWithoutWrites() {
         XCTAssertTrue(ChatLiveDiffSummary.fold(events: []).isEmpty)
         XCTAssertTrue(ChatLiveDiffSummary.fold(events: [call(1, tool: "Read", path: "/w/a.swift")]).isEmpty)
