@@ -2440,7 +2440,6 @@ async fn run_app_with_db(
         runs: Arc::clone(&state.runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
-        enable_local_disk_folder_sync: true,
         cancel: bg_cancel.clone(),
     })
     .await

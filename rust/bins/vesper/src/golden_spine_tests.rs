@@ -193,7 +193,6 @@ impl Spine {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await

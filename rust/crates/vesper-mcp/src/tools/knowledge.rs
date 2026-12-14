@@ -955,7 +955,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "sync_folder_now",
-        "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.",
+        "Check one mounted local folder sync binding and report its status. The server never touches local disk: the Vesper Mac app syncs mounted folders itself (on file changes, on a short timer, and from the folder sync sheet's Sync now), so this returns the binding's last known status rather than running a pass.",
         json!({
             "type": "object",
             "properties": {
@@ -4893,10 +4893,18 @@ async fn sync_folder_now(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let input: SyncFolderNowIn = parse_args(args)?;
     let scope = canvas_scope(&ctx.deps, &ctx.caller, "sync_folder_now").await?;
     let svc = folder_sync_service(&ctx.deps);
-    let (view, report) = svc
-        .sync_now(ctx.caller.agent.workspace_id, scope.user_id, input.sync_id)
-        .await?;
-    Ok(json!({ "sync": view, "report": report }))
+    let view = svc
+        .list_syncs(ctx.caller.agent.workspace_id, scope.user_id)
+        .await?
+        .into_iter()
+        .find(|v| v.id == input.sync_id)
+        .ok_or(AppError::NotFound)?;
+    Ok(json!({
+        "sync": view,
+        "synced": false,
+        "client_driven": true,
+        "message": "The server does not read local folders. The Vesper Mac app syncs this folder itself (on file changes and periodically) and records the result on the binding; the status above is its last known state.",
+    }))
 }
 
 // ---------------------------------------------------------------------------

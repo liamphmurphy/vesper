@@ -10,14 +10,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_db::models::{
@@ -40,7 +38,6 @@ pub const CONFLICT_POLICY_LOCAL_WINS: &str = "local_wins";
 pub const CONFLICT_POLICY_VESPER_WINS: &str = "vesper_wins";
 
 const FOLDER_SYNC_MAX_FILES: usize = 2000;
-const FOLDER_SYNC_POLL: Duration = Duration::from_secs(15);
 
 const SYNC_COLS: &str = "id, workspace_id, user_id, local_path, knowledge_prefix, direction, conflict_policy, enabled, files_synced, last_synced_at, last_error, created_at, updated_at";
 const CONFLICT_COLS: &str = "id, sync_id, workspace_id, user_id, rel_path, conflict_path, page_id, disk_hash, vesper_hash, status, created_at, resolved_at";
@@ -156,54 +153,6 @@ impl FolderSyncService {
             g.entry(id).or_default().clone()
         };
         m.lock_owned().await
-    }
-
-    /// Periodically synchronizes all enabled folder bindings in the
-    /// background. Instant updates also arrive via the `sync` endpoint
-    /// (driven by the macOS app's FSEvents watcher or manual "Sync now").
-    pub async fn run_loop(&self, cancel: CancellationToken) {
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            () = tokio::time::sleep(Duration::from_secs(5)) => {}
-        }
-        let mut ticker = tokio::time::interval(FOLDER_SYNC_POLL);
-        loop {
-            if let Err(e) = self.sync_all_enabled(&cancel).await
-                && !cancel.is_cancelled()
-            {
-                tracing::debug!(err = %e, "folder sync pass error");
-            }
-            tokio::select! {
-                () = cancel.cancelled() => return,
-                _ = ticker.tick() => {}
-            }
-        }
-    }
-
-    /// Runs one sync pass across every enabled binding.
-    pub async fn sync_all_enabled(&self, cancel: &CancellationToken) -> Result<(), AppError> {
-        let rows = sqlx::query_as::<_, KnowledgeFolderSync>(sqlx::AssertSqlSafe(format!(
-            "SELECT {SYNC_COLS} FROM knowledge_folder_syncs
-WHERE enabled = true
-ORDER BY coalesce(last_synced_at, '1970-01-01'::timestamptz) ASC, created_at ASC"
-        )))
-        .fetch_all(self.pool())
-        .await
-        .map_err(db)?;
-        let mut errs: Vec<String> = Vec::new();
-        for b in rows {
-            if cancel.is_cancelled() {
-                return Err(AppError::internal(std::io::Error::other("cancelled")));
-            }
-            if let Err(e) = self.sync_binding(&b).await {
-                errs.push(e.to_string());
-            }
-        }
-        if errs.is_empty() {
-            Ok(())
-        } else {
-            Err(AppError::internal(std::io::Error::other(errs.join("\n"))))
-        }
     }
 
     async fn count_open(&self, id: Uuid) -> i64 {
