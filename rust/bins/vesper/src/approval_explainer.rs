@@ -11,12 +11,13 @@
 //! The command is redacted before either sees it, and the model only ever
 //! explains: the card's risk flags come from Vesper's own parser and the
 //! person still decides. Writing the explanation updates the card, which
-//! fires `approval.updated`, so the Mac app refetches it.
+//! fires `approval.updated`, so the Mac app refetches it. The worker itself
+//! never wakes on `approval.updated` (see [`run_approval_explainer`]).
 
 use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::sync::watch;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_harness::agentdef::{EXPLORER_AGENT, HARNESS_LOCAL, HARNESSES, SUBAGENT_TIER_FAST};
@@ -36,14 +37,18 @@ const LOCAL_EXPLAIN_TIMEOUT: Duration = Duration::from_secs(25);
 const EXPLAIN_POLL_INTERVAL: Duration = Duration::from_secs(15);
 /// Cards claimed per pass.
 const EXPLAIN_BATCH: i64 = 4;
+const EXPLAIN_BATCH_USIZE: usize = EXPLAIN_BATCH as usize;
 
-/// Runs until `cancel`, explaining queued cards on every wake-up (the node
-/// dispatcher's: any `approval.updated` notification) and every
-/// [`EXPLAIN_POLL_INTERVAL`].
+/// Runs until `cancel`, explaining queued cards on every wake-up (the
+/// `vesper_work` `approval_explanation` notification, sent only when a card is
+/// queued) and every [`EXPLAIN_POLL_INTERVAL`].
+///
+/// Never wake it on `approval.updated`: each pass updates `approval_requests`,
+/// so it would wake itself in a loop.
 pub(crate) async fn run_approval_explainer(
     pool: PgPool,
     secret_box: Option<std::sync::Arc<vesper_core::secrets::SecretBox>>,
-    mut wake_rx: watch::Receiver<u64>,
+    mut wake_rx: mpsc::Receiver<()>,
     cancel: CancellationToken,
 ) {
     let explainer = Explainer {
@@ -56,13 +61,13 @@ pub(crate) async fn run_approval_explainer(
         tokio::select! {
             () = cancel.cancelled() => return,
             _ = ticker.tick() => {}
-            res = wake_rx.changed() => {
-                if res.is_err() {
+            res = wake_rx.recv() => {
+                if res.is_none() {
                     return;
                 }
             }
         }
-        explainer.explain_queued(&cancel).await;
+        explainer.explain_all_queued(&cancel).await;
     }
 }
 
@@ -90,8 +95,15 @@ enum LocalMiss {
 }
 
 impl Explainer {
-    /// One pass: gives up stale explanations, then explains what's queued.
-    pub(crate) async fn explain_queued(&self, cancel: &CancellationToken) {
+    /// Passes until the queue is empty: a full batch may leave cards queued
+    /// whose wake-up was already spent.
+    pub(crate) async fn explain_all_queued(&self, cancel: &CancellationToken) {
+        while self.explain_queued(cancel).await == EXPLAIN_BATCH_USIZE && !cancel.is_cancelled() {}
+    }
+
+    /// One pass: gives up stale explanations, then explains up to
+    /// [`EXPLAIN_BATCH`] queued cards. Returns how many it claimed.
+    pub(crate) async fn explain_queued(&self, cancel: &CancellationToken) -> usize {
         if let Err(err) = qexplain::give_up_stale_explanations(&self.pool).await {
             tracing::warn!(err = %err, "give up stale approval explanations");
         }
@@ -99,9 +111,10 @@ impl Explainer {
             Ok(c) => c,
             Err(err) => {
                 tracing::warn!(err = %err, "claim approval explanations");
-                return;
+                return 0;
             }
         };
+        let count = claimed.len();
         for job in claimed {
             if cancel.is_cancelled() {
                 // Hand it back for the next start.
@@ -116,6 +129,7 @@ impl Explainer {
             }
             self.explain(&job, cancel).await;
         }
+        count
     }
 
     async fn explain(&self, job: &ClaimedExplanation, cancel: &CancellationToken) {
@@ -360,18 +374,13 @@ mod tests {
         .expect("read card")
     }
 
-    #[tokio::test]
-    async fn explains_with_a_local_model_or_the_harness_and_respects_local_only() {
-        let db = match testdb::new().await {
-            Ok(db) => db,
-            Err(err) if err.is_skip() => return,
-            Err(err) => panic!("create test database: {err}"),
-        };
-        let pool = db.pool.clone();
-        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+    /// Seeds the database and starts a chat with one queued run. Keep the
+    /// returned directory alive: it holds the blob store.
+    async fn chat_with_run(pool: &PgPool) -> (tempfile::TempDir, Uuid, Uuid) {
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), hash_password)
             .await
             .expect("seed database");
-        let me = vesper_db::identity::get_local_user(&pool)
+        let me = vesper_db::identity::get_local_user(pool)
             .await
             .expect("query local user")
             .expect("seeded local user");
@@ -401,15 +410,27 @@ mod tests {
         let run_id: Uuid =
             sqlx::query_scalar("SELECT current_run_id FROM chat_sessions WHERE id = $1")
                 .bind(chat.id)
-                .fetch_one(&pool)
+                .fetch_one(pool)
                 .await
                 .expect("chat run");
+        (dir, chat.id, run_id)
+    }
+
+    #[tokio::test]
+    async fn explains_with_a_local_model_or_the_harness_and_respects_local_only() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        let (_dir, chat_id, run_id) = chat_with_run(&pool).await;
         let cancel = CancellationToken::new();
 
         // A local model answers; a second card with the same command
         // queued at the same time gets the same explanation.
-        let a = card(&pool, run_id, chat.id, "ls -la ~/Downloads").await;
-        let a2 = card(&pool, run_id, chat.id, "ls -la ~/Downloads").await;
+        let a = card(&pool, run_id, chat_id, "ls -la ~/Downloads").await;
+        let a2 = card(&pool, run_id, chat_id, "ls -la ~/Downloads").await;
         let local = Explainer {
             pool: pool.clone(),
             local: LocalExplainer::Canned(Some((
@@ -429,11 +450,11 @@ mod tests {
         // No local model and the chat is Local Only: nothing leaves the
         // machine.
         sqlx::query("UPDATE chat_sessions SET local_only = true WHERE id = $1")
-            .bind(chat.id)
+            .bind(chat_id)
             .execute(&pool)
             .await
             .expect("local only");
-        let b = card(&pool, run_id, chat.id, "brew cleanup").await;
+        let b = card(&pool, run_id, chat_id, "brew cleanup").await;
         let none = Explainer {
             pool: pool.clone(),
             local: LocalExplainer::Canned(None),
@@ -443,14 +464,14 @@ mod tests {
 
         // Otherwise the chat's harness explains it as a tool-less job.
         sqlx::query("UPDATE chat_sessions SET local_only = false WHERE id = $1")
-            .bind(chat.id)
+            .bind(chat_id)
             .execute(&pool)
             .await
             .expect("not local only");
         let c = card(
             &pool,
             run_id,
-            chat.id,
+            chat_id,
             "curl -u me:hunter2 https://example.com/x",
         )
         .await;
@@ -487,10 +508,114 @@ mod tests {
         let _ = job_run;
 
         // A failed job leaves the card without one.
-        let d = card(&pool, run_id, chat.id, "make clean").await;
+        let d = card(&pool, run_id, chat_id, "make clean").await;
         none.explain_queued(&cancel).await;
         settle_tool_explanation(&pool, d, "m", "failed", None).await;
         assert_eq!(explanation(&pool, d).await.0, "failed");
+
+        db.close().await;
+    }
+
+    /// The approval notifications committed since the last call: the
+    /// `approval.updated` hints and `approval_explanation` wake-ups. Reads up
+    /// to a marker sent now; Postgres delivers notifications in commit order,
+    /// so nothing committed earlier can arrive after it.
+    async fn approval_notifications(
+        pool: &PgPool,
+        listener: &mut sqlx::postgres::PgListener,
+    ) -> Vec<String> {
+        sqlx::query("SELECT pg_notify('vesper_work', 'test_marker')")
+            .execute(pool)
+            .await
+            .expect("send marker");
+        let mut seen = Vec::new();
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(10), listener.recv())
+                .await
+                .expect("marker arrives")
+                .expect("receive notification");
+            let payload = n.payload();
+            if payload == "test_marker" {
+                return seen;
+            }
+            if payload == "approval_explanation" || payload.contains("approval.updated") {
+                seen.push(format!("{}:{payload}", n.channel()));
+            }
+        }
+    }
+
+    /// A pass with nothing to do changes nothing and sends nothing; claiming
+    /// and finishing a card tell clients but never wake the explainer again.
+    /// Before, every pass sent `approval.updated`, which woke the next pass:
+    /// the explainer spun and the Mac app refetched every chat query nonstop.
+    #[tokio::test]
+    async fn explainer_passes_never_wake_the_explainer() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        let (_dir, chat_id, run_id) = chat_with_run(&pool).await;
+        let cancel = CancellationToken::new();
+        let explainer = Explainer {
+            pool: pool.clone(),
+            local: LocalExplainer::Canned(Some(("Lists your files.".into(), "llama3.2".into()))),
+        };
+        // Its own connection: one taken from the small test pool is never
+        // returned, and the explainer then waits for a free one.
+        let mut listener = sqlx::postgres::PgListener::connect(&db.url)
+            .await
+            .expect("connect listener");
+        listener
+            .listen_all(["vesper_changes", "vesper_work"])
+            .await
+            .expect("listen");
+
+        explainer.explain_queued(&cancel).await;
+        assert_eq!(
+            approval_notifications(&pool, &mut listener).await,
+            Vec::<String>::new(),
+            "an idle pass sent notifications"
+        );
+
+        let id = card(&pool, run_id, chat_id, "ls").await;
+        let queued = approval_notifications(&pool, &mut listener).await;
+        assert!(
+            queued.contains(&"vesper_work:approval_explanation".to_owned()),
+            "{queued:?}"
+        );
+
+        explainer.explain_queued(&cancel).await;
+        assert_eq!(explanation(&pool, id).await.0, "ready");
+        let explained = approval_notifications(&pool, &mut listener).await;
+        assert!(
+            explained.iter().any(|n| n.contains("approval.updated")),
+            "clients must hear about the explanation: {explained:?}"
+        );
+        assert!(
+            !explained
+                .iter()
+                .any(|n| n.ends_with(":approval_explanation")),
+            "the pass woke the explainer: {explained:?}"
+        );
+
+        explainer.explain_queued(&cancel).await;
+        assert_eq!(
+            approval_notifications(&pool, &mut listener).await,
+            Vec::<String>::new(),
+            "an idle pass after the work sent notifications"
+        );
+
+        // More cards than one batch: one wake-up explains them all.
+        let mut many = Vec::new();
+        for i in 0..=EXPLAIN_BATCH {
+            many.push(card(&pool, run_id, chat_id, &format!("ls {i}")).await);
+        }
+        explainer.explain_all_queued(&cancel).await;
+        for id in many {
+            assert_eq!(explanation(&pool, id).await.0, "ready");
+        }
 
         db.close().await;
     }
