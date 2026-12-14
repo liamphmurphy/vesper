@@ -6,7 +6,6 @@
 //! `/events`, and the middleware stack (`requestLog(signedIn(localUser(mux)))`).
 //! Phase 3a mounts:
 //! - `/mcp` and `/api/v1/agent/*` from `vesper-mcp`
-//! - `GET /api/v1/chats/{id}/local-runner` (WebSocket local-runner handshake)
 //! - All Phase 0/1 domain routes (`chats_runs`, `personas_workflows`,
 //!   `companion_auth`, `dev_infra`, `library_spaces`)
 //! - [`router_with_domains`] so Phase 3b domain crates plug in cleanly.

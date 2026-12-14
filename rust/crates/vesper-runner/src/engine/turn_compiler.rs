@@ -12,21 +12,22 @@ use uuid::Uuid;
 use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
-use vesper_harness::agentdef::{HarnessKind, Mode, Resolved};
-use vesper_harness::instructions::{
-    AGENTS_SECTION_PATH, chat_agents_md_in_space, instruction_files, persona_agents_md,
-};
-use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
+use vesper_harness::agentdef::{HarnessKind, Mode, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill};
+use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
+use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
     AttachmentDigest, ISOLATION_CONTAINED, ISOLATION_HOST, ISOLATION_MICROVM, McpServerSpec,
     PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };
 
+use super::autorag::{AutoRagTurn, TurnRecall, auto_rag_for_turn};
 use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
-use super::chat_repositories::chat_repository_note;
 use super::execution::db;
-use super::prepare::{chat_commit_author, populate_harness_credentials_into};
+use super::prepare::{
+    ChatContextSources, chat_commit_author, chat_instructions, chat_space_files,
+    populate_harness_credentials_into,
+};
 use super::runner_lifecycle::short_id;
 use super::vm_deps::load_chat_vm_deps;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
@@ -41,11 +42,13 @@ use crate::repositories::canonical;
 use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::execution::resolve_execution_settings;
-use crate::runs::{PURPOSE_CHAT, is_chat_purpose};
+use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
 use crate::store::execution as qe;
 use crate::store::models::{ChatSession, Run, RunTurn};
-use crate::store::{chat as qc, chat_image_jobs as qij, repositories as qrepo, runs as qs};
+use crate::store::{
+    chat as qc, chat_image_jobs as qij, repositories as qrepo, runner as qr, runs as qs,
+};
 use crate::vmdeps;
 
 /// Error returned by [`TurnCompiler::compile`].
@@ -366,6 +369,49 @@ pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<Rule
     out
 }
 
+/// Adds `skills` as SKILL.md files where `backend`'s harness loads them, and
+/// lists them in the turn's exclude file so they never show as untracked
+/// changes in a chat's repository.
+pub fn add_skill_files(rules_files: &mut Vec<RulesFileSpec>, skills: &[Skill], backend: &str) {
+    if skills.is_empty() {
+        return;
+    }
+    let harness = normalize_backend(backend);
+    for (path, body) in skill_files_for(skills, &harness) {
+        let content = String::from_utf8_lossy(&body).into_owned();
+        if path == SKILLS_EXCLUDE_FILE {
+            match rules_files
+                .iter_mut()
+                .find(|r| r.path == SKILLS_EXCLUDE_FILE)
+            {
+                Some(existing) => {
+                    let mut lines: Vec<&str> = existing
+                        .content
+                        .lines()
+                        .chain(content.lines())
+                        .filter(|l| !l.trim().is_empty())
+                        .collect();
+                    lines.sort_unstable();
+                    lines.dedup();
+                    existing.content = format!("{}\n", lines.join("\n"));
+                }
+                None => rules_files.push(RulesFileSpec {
+                    path,
+                    content,
+                    executable: false,
+                }),
+            }
+            continue;
+        }
+        rules_files.retain(|r| r.path != path);
+        rules_files.push(RulesFileSpec {
+            path,
+            content,
+            executable: false,
+        });
+    }
+}
+
 /// Where generated always-on rule files are written (agy's `.agents/rules`).
 const GENERATED_RULES_DIR: &str = ".agents/rules/";
 
@@ -556,6 +602,12 @@ pub struct TurnCompiler {
     public_url: String,
     blobs: Option<Arc<blob::Store>>,
     artifact_bucket: String,
+    /// The person's memory index, personas' memory, learned skills and the PR
+    /// gate prompt, which live in crates this one doesn't depend on. Without
+    /// them a chat's instructions leave those parts out.
+    chat_sources: Option<Arc<dyn ChatContextSources>>,
+    /// Auto-RAG for chat turns; off without one.
+    recall: Option<Arc<dyn TurnRecall>>,
 }
 
 fn match_local_provider_for_model<'a>(
@@ -616,6 +668,8 @@ impl TurnCompiler {
             public_url: public_url.into(),
             blobs: None,
             artifact_bucket: "artifacts".to_owned(),
+            chat_sources: None,
+            recall: None,
         }
     }
 
@@ -638,6 +692,21 @@ impl TurnCompiler {
     ) -> Self {
         self.blobs = Some(blobs);
         self.artifact_bucket = artifact_bucket.into();
+        self
+    }
+
+    /// Gives chat turns the person's memory index, personas' memory, learned
+    /// skills and PR gate prompt.
+    #[must_use]
+    pub fn with_chat_sources(mut self, sources: Arc<dyn ChatContextSources>) -> Self {
+        self.chat_sources = Some(sources);
+        self
+    }
+
+    /// Turns on Auto-RAG for chat turns.
+    #[must_use]
+    pub fn with_recall(mut self, recall: Arc<dyn TurnRecall>) -> Self {
+        self.recall = Some(recall);
         self
     }
 
@@ -879,14 +948,21 @@ impl TurnCompiler {
             .await;
 
         // 5. Build instructions markdown for `.agents/rules/vesper-01.md`.
-        let instructions_markdown = self
+        let (instructions_markdown, turn_skills) = self
             .build_instructions_markdown(
                 &run_purpose,
                 &resolved_spec,
                 chat_session.as_ref(),
                 input.run_id,
+                input.workspace_id,
             )
             .await?;
+        // 5a. Auto-RAG: the person's relevant memories and pages for this
+        // message, appended to the prompt like the legacy runner did.
+        if let Some(recall) = &self.recall {
+            self.append_auto_rag(recall.as_ref(), &mut input, &run_purpose)
+                .await;
+        }
 
         // 6. Broker turn-scoped credentials via JitSecretBroker (zero SECRETS_KEY exposure).
         let credentials = self
@@ -970,7 +1046,98 @@ impl TurnCompiler {
             spec.nix_flake_ref = Some(deps.workspace.flake_ref());
             spec.allow_unfree = deps.has_capability(vmdeps::CAP_UNFREE);
         }
+        // The run's own skills plus a chat's playbooks and learned skills,
+        // written where the harness loads them.
+        let skills = merge_skills(&[&resolved_spec.skills, &turn_skills]);
+        add_skill_files(&mut spec.rules_files, &skills, &spec.backend);
+        // A chat Space's sources, at the paths its Space section lists.
+        if let Some(chat) = chat_session.as_ref()
+            && matches!(
+                run_purpose.as_str(),
+                PURPOSE_CHAT | PURPOSE_SPACE_COORDINATOR
+            )
+        {
+            self.add_space_sources(&mut spec, chat).await?;
+        }
         Ok(spec)
+    }
+
+    /// Appends Auto-RAG's `<relevant_context>` to a chat turn's prompt and
+    /// records its `context_recalled` event. Never fails the turn.
+    async fn append_auto_rag(
+        &self,
+        recall: &dyn TurnRecall,
+        input: &mut CompileTurnInput,
+        purpose: &str,
+    ) {
+        let Ok(Some(turn)) = qr::get_turn(&self.pool, input.turn_id).await else {
+            return;
+        };
+        let Some(res) = auto_rag_for_turn(
+            &self.pool,
+            recall,
+            AutoRagTurn {
+                run_id: input.run_id,
+                turn_id: input.turn_id,
+                purpose,
+                harness: &input.harness,
+                trigger: &turn.trigger,
+            },
+        )
+        .await
+        else {
+            return;
+        };
+        if let Err(err) = qs::add_run_event(&self.pool, input.run_id, "lifecycle", &res.event).await
+        {
+            tracing::warn!(run = %input.run_id, err = %db(err), "auto-rag event");
+        }
+        input.prompt.push_str(&res.prompt);
+    }
+
+    /// Delivers a chat Space's sources: text inline with the rule files,
+    /// stored files as attachments the node downloads. A source whose bytes
+    /// are gone is left out, as on the legacy path.
+    async fn add_space_sources(
+        &self,
+        spec: &mut PreparedTurnSpec,
+        chat: &ChatSession,
+    ) -> Result<(), AppError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let (_, files) = chat_space_files(&mut conn, chat).await?;
+        drop(conn);
+        for f in files {
+            let Some(key) = f
+                .source
+                .blob_key
+                .as_deref()
+                .filter(|k| !k.trim().is_empty())
+            else {
+                spec.rules_files.push(RulesFileSpec {
+                    path: f.path,
+                    content: f.source.body,
+                    executable: false,
+                });
+                continue;
+            };
+            let (sha256, size_bytes, content_type, download_url) = self
+                .attachment_source(key, &f.source.content_type, 0)
+                .await?;
+            if sha256.is_empty() || download_url.is_none() {
+                tracing::warn!(source = %f.source.id, "skipping space source whose blob is unavailable");
+                continue;
+            }
+            spec.attachment_digests.push(AttachmentDigest {
+                attachment_id: f.source.id.to_string(),
+                filename: f.source.filename.clone().unwrap_or_default(),
+                disk_path: f.path,
+                content_type,
+                size_bytes,
+                sha256,
+                download_url,
+            });
+        }
+        Ok(())
     }
 
     /// The "## Where you run" note for a chat turn on `run`.
@@ -1292,39 +1459,54 @@ impl TurnCompiler {
         Some((user.name, user.email))
     }
 
+    /// The turn's AGENTS.md section and the skills a chat adds for this turn
+    /// only. Chat and coordinator turns get the same section the legacy
+    /// runner built ([`chat_instructions`]): memory index, persona, group
+    /// note, Space section, repositories and feature playbooks.
     async fn build_instructions_markdown(
         &self,
         purpose: &str,
         spec: &Resolved,
         chat: Option<&ChatSession>,
         run_id: Uuid,
-    ) -> Result<String, AppError> {
+        workspace_id: Uuid,
+    ) -> Result<(String, Vec<Skill>), AppError> {
         if let Some(chat) = chat
-            && is_chat_purpose(purpose)
+            && matches!(purpose, PURPOSE_CHAT | PURPOSE_SPACE_COORDINATOR)
         {
-            let mut chat_spec = spec.clone();
-            let mut conn = self.pool.acquire().await.map_err(db)?;
-            if let Ok(repo_note) = chat_repository_note(&mut conn, None, chat).await {
-                chat_spec.instructions.push_str(&repo_note);
+            let mut base_spec = spec.clone();
+            if let Ok(Some(cfg)) = qr::workspace_runner_settings(&self.pool, workspace_id).await
+                && !cfg.subagent_tier_routing
+            {
+                base_spec.harness_options.insert(
+                    OPTION_SUBAGENT_TIER_ROUTING.to_string(),
+                    "false".to_string(),
+                );
             }
-            return Ok(chat_agents_md_in_space(
-                &chat_spec,
+            return chat_instructions(
+                &self.pool,
+                self.chat_sources.as_deref(),
+                purpose,
+                chat,
+                base_spec,
                 &[],
-                "",
-                "",
-                None,
-                "",
-                "",
-                chat.temporary,
-            ));
+            )
+            .await
+            .map_err(|(outcome, err)| {
+                tracing::warn!(run = %run_id, %err, "{outcome}");
+                err
+            });
         }
         if matches!(purpose, "research" | "workflow" | "learning")
             && !spec.instructions.trim().is_empty()
         {
-            return Ok(spec.instructions.clone());
+            return Ok((spec.instructions.clone(), Vec::new()));
         }
         let label = format!("run-{}", short_id(run_id));
-        Ok(persona_agents_md("", spec, &[], &label, false, None, 0))
+        Ok((
+            persona_agents_md("", spec, &[], &label, false, None, 0),
+            Vec::new(),
+        ))
     }
 }
 

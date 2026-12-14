@@ -34,7 +34,8 @@ struct Cli {
     #[arg(long)]
     no_auth: bool,
 
-    /// Run turns locally on this machine via vesper-harness over the local-runner WS lease.
+    /// Run turns on this machine: enrolls a Node Link runner node that executes
+    /// them with vesper-harness (`ProcessTurnExecutor`).
     #[arg(long)]
     local: bool,
 
