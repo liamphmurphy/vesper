@@ -330,7 +330,9 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
             definition_version_id: None,
             harness: "claude-code".into(),
             model: "claude-sonnet-4-6".into(),
-            purpose: "workflow".into(),
+            // Not "workflow": a workflow run's turn compiles only with the
+            // workflow step that started it (for its input images).
+            purpose: "research".into(),
         },
     )
     .await
