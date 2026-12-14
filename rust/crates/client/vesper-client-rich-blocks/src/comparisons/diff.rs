@@ -489,9 +489,169 @@ fn parse_hunk_header(line: &str) -> Option<(i64, i64)> {
     Some((o, n))
 }
 
+/// A row of the unified view: a line, or a long unchanged run folded behind a disclosure.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RbDiffChunk {
+    Line { line: RbDiffLine },
+    Collapsed { id: i64, lines: Vec<RbDiffLine> },
+}
+
+/// A row of the side-by-side view: the old line on the left, the new on the right.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RbDiffSidePair {
+    pub id: i64,
+    pub left: Option<RbDiffLine>,
+    pub right: Option<RbDiffLine>,
+}
+
+/// Collapses unchanged runs longer than `threshold` lines, keeping `keep_context` lines next to
+/// each edit (none at the very start or end).
+#[uniffi::export]
+pub fn rb_diff_collapsed_chunks(
+    lines: Vec<RbDiffLine>,
+    threshold: i64,
+    keep_context: i64,
+) -> Vec<RbDiffChunk> {
+    let threshold = threshold.max(0) as usize;
+    let keep = keep_context.max(0) as usize;
+    let mut chunks = Vec::new();
+    let mut run: Vec<RbDiffLine> = Vec::new();
+    let mut next_id = 0;
+    let mut flush =
+        |run: &mut Vec<RbDiffLine>, chunks: &mut Vec<RbDiffChunk>, is_start: bool, is_end: bool| {
+            if run.is_empty() {
+                return;
+            }
+            let lead = if is_start { 0 } else { keep };
+            let trail = if is_end { 0 } else { keep };
+            if run.len() > threshold && run.len() > lead + trail + 2 {
+                let tail = run.split_off(run.len() - trail);
+                let hidden = run.split_off(lead);
+                chunks.extend(run.drain(..).map(|line| RbDiffChunk::Line { line }));
+                chunks.push(RbDiffChunk::Collapsed {
+                    id: next_id,
+                    lines: hidden,
+                });
+                next_id += 1;
+                chunks.extend(tail.into_iter().map(|line| RbDiffChunk::Line { line }));
+            } else {
+                chunks.extend(run.drain(..).map(|line| RbDiffChunk::Line { line }));
+            }
+        };
+    let mut seen_change = false;
+    for line in lines {
+        if line.kind == RbDiffLineKind::Context {
+            run.push(line);
+        } else {
+            flush(&mut run, &mut chunks, !seen_change, false);
+            seen_change = true;
+            chunks.push(RbDiffChunk::Line { line });
+        }
+    }
+    flush(&mut run, &mut chunks, !seen_change, true);
+    chunks
+}
+
+/// Side-by-side rows, aligning each hunk's removed and added lines row for row.
+#[uniffi::export]
+pub fn rb_diff_side_by_side_pairs(lines: Vec<RbDiffLine>) -> Vec<RbDiffSidePair> {
+    let mut pairs = Vec::new();
+    let mut next_id = 0;
+    let mut i = 0;
+    while i < lines.len() {
+        match lines[i].kind {
+            RbDiffLineKind::Context | RbDiffLineKind::HunkHeader => {
+                pairs.push(RbDiffSidePair {
+                    id: next_id,
+                    left: Some(lines[i].clone()),
+                    right: Some(lines[i].clone()),
+                });
+                next_id += 1;
+                i += 1;
+            }
+            RbDiffLineKind::Removed | RbDiffLineKind::Added => {
+                let mut removed = Vec::new();
+                let mut added = Vec::new();
+                while i < lines.len()
+                    && matches!(
+                        lines[i].kind,
+                        RbDiffLineKind::Removed | RbDiffLineKind::Added
+                    )
+                {
+                    if lines[i].kind == RbDiffLineKind::Removed {
+                        removed.push(lines[i].clone());
+                    } else {
+                        added.push(lines[i].clone());
+                    }
+                    i += 1;
+                }
+                for k in 0..removed.len().max(added.len()) {
+                    pairs.push(RbDiffSidePair {
+                        id: next_id,
+                        left: removed.get(k).cloned(),
+                        right: added.get(k).cloned(),
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+    }
+    pairs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ctx(id: u32) -> RbDiffLine {
+        RbDiffLine {
+            id,
+            kind: RbDiffLineKind::Context,
+            old_line: Some(i64::from(id)),
+            new_line: Some(i64::from(id)),
+            text: format!("l{id}"),
+            word_spans: Vec::new(),
+        }
+    }
+
+    fn changed(id: u32, kind: RbDiffLineKind) -> RbDiffLine {
+        RbDiffLine { kind, ..ctx(id) }
+    }
+
+    #[test]
+    fn collapses_long_unchanged_runs_but_keeps_context_by_edits() {
+        let mut lines: Vec<RbDiffLine> = (0..10).map(ctx).collect();
+        lines.push(changed(10, RbDiffLineKind::Added));
+        lines.extend((11..14).map(ctx));
+        let chunks = rb_diff_collapsed_chunks(lines, 7, 2);
+        assert_eq!(chunks.len(), 1 + 2 + 1 + 3);
+        match &chunks[0] {
+            RbDiffChunk::Collapsed { id, lines } => {
+                assert_eq!(*id, 0);
+                assert_eq!(lines.len(), 8);
+            }
+            other => panic!("expected a fold, got {other:?}"),
+        }
+        let short = rb_diff_collapsed_chunks((0..5).map(ctx).collect(), 7, 2);
+        assert!(short.iter().all(|c| matches!(c, RbDiffChunk::Line { .. })));
+    }
+
+    #[test]
+    fn pairs_removed_and_added_lines_row_for_row() {
+        let pairs = rb_diff_side_by_side_pairs(vec![
+            ctx(0),
+            changed(1, RbDiffLineKind::Removed),
+            changed(2, RbDiffLineKind::Removed),
+            changed(3, RbDiffLineKind::Added),
+            ctx(4),
+        ]);
+        assert_eq!(pairs.len(), 4);
+        assert_eq!(pairs[1].left.as_ref().map(|l| l.id), Some(1));
+        assert_eq!(pairs[1].right.as_ref().map(|l| l.id), Some(3));
+        assert_eq!(pairs[2].left.as_ref().map(|l| l.id), Some(2));
+        assert!(pairs[2].right.is_none());
+        assert_eq!(pairs[3].id, 3);
+    }
 
     #[test]
     fn parses_json_before_after_with_prose_word_spans() {
