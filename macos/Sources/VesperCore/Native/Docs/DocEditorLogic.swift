@@ -5,7 +5,7 @@ import VesperClient
 
 public typealias DocReviewDecision = KlDocReviewDecision
 
-extension KlDocReviewDecision: RawRepresentable, Codable {
+extension KlDocReviewDecision: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .accept: "accept"
