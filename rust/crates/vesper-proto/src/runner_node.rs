@@ -649,6 +649,7 @@ pub enum NodeJobKind {
     StoragePrune,
     WorkspaceCleanup,
     ChatImage,
+    Inference,
 }
 
 impl NodeJobKind {
@@ -666,6 +667,7 @@ impl NodeJobKind {
             Self::StoragePrune => "job:storage_prune",
             Self::WorkspaceCleanup => "job:workspace_cleanup",
             Self::ChatImage => "job:chat_image",
+            Self::Inference => "job:inference",
         }
     }
 }
