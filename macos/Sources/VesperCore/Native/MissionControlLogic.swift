@@ -731,15 +731,3 @@ extension ShWsMissionLaneCounts {
         }
     }
 }
-
-extension ShWsMissionQueueCounts {
-    public func count(for filter: MissionControlLogic.QueueFilter) -> Int {
-        switch filter {
-        case .all: Int(all)
-        case .inbox: Int(inbox)
-        case .pushes: Int(pushes)
-        case .knowledge: Int(knowledge)
-        case .mail: Int(mail)
-        }
-    }
-}

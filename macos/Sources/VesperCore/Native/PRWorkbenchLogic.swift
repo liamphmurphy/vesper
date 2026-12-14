@@ -55,12 +55,6 @@ public typealias PRAngleMeta = EnPrAngleMeta
 /// Display metadata for an AI pre-review finding severity.
 public typealias PRSeverityMeta = EnPrSeverityMeta
 
-extension EnPrSeverityMeta {
-    public init(id: String, label: String, symbol: String, tone: String, rank: Int) {
-        self.init(id: id, label: label, symbol: symbol, tone: tone, rank: Int64(rank))
-    }
-}
-
 // MARK: - Pure Logic
 
 public enum PRWorkbenchLogic: Sendable {

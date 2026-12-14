@@ -475,11 +475,7 @@ extension ShWsCpLink: Identifiable, Codable {
     }
 }
 
-extension ShWsCpMessageMatch: Identifiable {
-    public init(id: String, href: String, snippet: String, author: String) {
-        self.init(id: id, href: href, snippet: snippet, author: author, at: nil)
-    }
-}
+extension ShWsCpMessageMatch: Identifiable {}
 
 extension ShWsCpChatMatch: Identifiable {
     public init(
@@ -497,16 +493,4 @@ extension ShWsCpChatMatch: Identifiable {
 
 extension ShWsCpFacet: Identifiable {
     public var id: String { value }
-
-    public init(value: String, count: Int) {
-        self.init(value: value, count: Int64(count))
-    }
-}
-
-extension ShWsCpRect {
-    public var minX: Double { x }
-    public var maxX: Double { x + width }
-    public var midX: Double { x + width / 2 }
-    public var minY: Double { y }
-    public var maxY: Double { y + height }
 }
