@@ -31,6 +31,7 @@
 //! matched case-sensitively.
 
 pub mod auth;
+pub mod codechanges;
 pub mod error;
 pub mod events;
 pub mod health;

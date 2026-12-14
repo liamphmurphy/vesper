@@ -1516,6 +1516,18 @@ mod nix_fields_tests {
 pub const IMAGE_SLOTS: usize = 8;
 pub const IMAGE_BYTES: usize = 20 << 20;
 
+/// `state` of the lifecycle `RunEvent` a node sends after a coding turn with
+/// the turn's code changes. Payload:
+/// `{"state": "turn_code_changes", "changes": [CodeChange, ...]}` (see
+/// [`crate::codechanges::CodeChange`]); sent only when there are changes.
+pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
+
+/// `state` of the lifecycle `RunEvent` a node sends after a coding turn with
+/// the work branches it pushed, per repository. Payload:
+/// `{"state": "turn_repository_branches", "branches": {"<repo_url>": ["branch", ...]}}`;
+/// sent only when a branch was pushed. The control plane validates the names.
+pub const TURN_REPOSITORY_BRANCHES_STATE: &str = "turn_repository_branches";
+
 /// Where a node stages a turn's generated image `slot` in the transcript
 /// bucket, beside the turn's transcript and under the same lease. Each object
 /// is a UTF-8 basename, a NUL byte, then the image bytes.
