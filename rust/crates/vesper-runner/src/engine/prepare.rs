@@ -969,16 +969,20 @@ async fn previous_user_seq(
     )
 }
 
-/// Lists a zip's files under `dir` into `unpacked` and the prompt. The
+/// Lists a zip's files under its extensionless path into `unpacked` and the prompt. The
 /// archive's contents are the sender's data: the prompt says so, since a file
 /// in it may read like an order.
-fn write_zip_attachment(
+pub(super) fn write_zip_attachment(
     b: &mut String,
     unpacked: &mut HashMap<String, Vec<u8>>,
-    dir: &str,
+    path: &str,
     filename: &str,
     body: &[u8],
 ) {
+    let dir = match (path.rfind('.'), path.rfind('/')) {
+        (Some(dot), Some(slash)) if dot > slash => &path[..dot],
+        _ => path,
+    };
     let zc = match read_zip(body) {
         Ok(zc) => zc,
         Err(_) => {
@@ -994,10 +998,10 @@ fn write_zip_attachment(
         go_quote(filename),
         zc.files.len()
     ));
-    for f in &zc.files {
+    for f in zc.files {
         let p = format!("{dir}/{}", f.name);
         b.push_str(&format!("  - `{p}` ({} bytes)\n", f.body.len()));
-        unpacked.insert(p, f.body.clone());
+        unpacked.insert(p, f.body);
     }
     for s in &zc.skipped {
         b.push_str(&format!(
@@ -1229,11 +1233,7 @@ impl Runner {
                 Err(err) => return Err(err),
             };
             if a.content_type == CHAT_ATTACHMENT_ZIP_TYPE {
-                let dir = match (p.rfind('.'), p.rfind('/')) {
-                    (Some(dot), Some(slash)) if dot > slash => &p[..dot],
-                    _ => p.as_str(),
-                };
-                write_zip_attachment(&mut b, &mut unpacked, dir, &a.filename, &body);
+                write_zip_attachment(&mut b, &mut unpacked, &p, &a.filename, &body);
                 continue;
             }
             b.push_str(&format!(

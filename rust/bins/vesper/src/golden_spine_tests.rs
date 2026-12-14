@@ -821,3 +821,55 @@ async fn golden_spine_reads_explicit_page_without_an_upload() {
         "harness reply: {reply}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_extracts_zip_uploads() {
+    use std::io::{Cursor, Write};
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("ZIP upload").await;
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["docs/note.txt", "../escape.txt"] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"archive-marker").unwrap();
+    }
+    let bytes = archive.finish().unwrap().into_inner();
+    spine
+        .blobs
+        .put(
+            "artifacts",
+            "uploads/demo.zip",
+            &bytes[..],
+            bytes.len() as u64,
+            "application/zip",
+        )
+        .await
+        .unwrap();
+    let upload: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_attachments (workspace_id,user_id,filename,content_type,size_bytes,blob_key)
+         VALUES ($1,$2,'demo.zip','application/zip',$3,'uploads/demo.zip') RETURNING id",
+    ).bind(spine.workspace_id).bind(spine.user_id).bind(bytes.len() as i64)
+    .fetch_one(&spine.pool).await.unwrap();
+    let mut msg = ChatMessageInput::default();
+    msg.body = "sh: cat .vesper-run/attachments/turn-1/1-demo/docs/note.txt".into();
+    msg.attachment_ids.push(upload);
+    spine
+        .runs
+        .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
+        .await
+        .unwrap();
+    let run_id = spine.run_id(chat).await;
+    let turn = spine.settled_turn(run_id, 1).await;
+    let reply = spine.reply(turn.id).await;
+    assert!(
+        !spine
+            .workspace(run_id)
+            .join(".vesper-run/attachments/turn-1/escape.txt")
+            .exists()
+    );
+    spine.stop().await;
+    assert!(reply.contains("archive-marker"), "zip reply: {reply}");
+}
