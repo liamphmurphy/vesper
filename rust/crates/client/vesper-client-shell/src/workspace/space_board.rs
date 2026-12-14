@@ -163,6 +163,7 @@ fn kind_fallback_label(kind: &str) -> &'static str {
         "vm_dep_approval" => "VM Deps",
         "secret_expiring" => "Expiring",
         "budget_paused" => "Budget paused",
+        "goal_paused" => "Goal paused",
         "space_memory_proposal" => "Space memory",
         "skill_proposal" => "Learned skill",
         "merged" => "Merged",
