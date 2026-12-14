@@ -850,6 +850,25 @@ struct ApprovalDto {
     /// commands) or isn't a tool call.
     #[serde(skip_serializing_if = "Option::is_none")]
     allow_in_chat_label: Option<String>,
+    /// Vesper's own risk flags for a host tool call (`deletes_files`,
+    /// `network`, …), from its command parser; empty otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    risk_flags: Vec<String>,
+    /// Where the card's plain-language explanation is (`pending`,
+    /// `generating`, `ready`, `failed`, `unavailable`); absent when it has
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    explanation_state: Option<String>,
+    /// The explanation, once ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    explanation: Option<String>,
+    /// The model that wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    explanation_model: Option<String>,
+    /// The persona's own description of the tool call (`description` in
+    /// its input), if it gave one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_note: Option<String>,
     risk_summary: String,
     state: String,
     brokered: bool,
@@ -2198,6 +2217,14 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
         None
     };
     let (command_kind, allow_in_chat_label) = tool_call_host_labels(&ap.action_summary, &detail);
+    let agent_note = detail
+        .get("tool_name")
+        .and(detail.get("tool_input"))
+        .and_then(|i| i.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| d.chars().take(300).collect::<String>());
     let agent = dir
         .agents
         .get(&ap.agent_id)
@@ -2219,6 +2246,13 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
         action_preview,
         command_kind,
         allow_in_chat_label,
+        risk_flags: ap.risk_flags.clone(),
+        explanation_state: (ap.explanation_state != "none").then(|| ap.explanation_state.clone()),
+        explanation: (ap.explanation_state == "ready" && !ap.explanation.is_empty())
+            .then(|| ap.explanation.clone()),
+        explanation_model: (ap.explanation_state == "ready" && !ap.explanation_model.is_empty())
+            .then(|| ap.explanation_model.clone()),
+        agent_note,
         risk_summary: ap.risk_summary.clone(),
         state: ap.state.clone(),
         brokered: false,
@@ -4368,6 +4402,10 @@ struct DecideApprovalReq {
     /// Approve this tool call for the rest of the chat on host.
     #[serde(default)]
     allow_in_chat: bool,
+    /// Approve this host tool call and every other one waiting in the
+    /// chat (not `sudo`), and stop asking in this chat (`yolo`).
+    #[serde(default)]
+    allow_all_in_chat: bool,
 }
 
 async fn decide_approval(
@@ -4383,18 +4421,32 @@ async fn decide_approval(
     }
     let req: DecideApprovalReq = parse_optional_json(&body)?;
     let note = req.note.as_deref().unwrap_or("");
-    let ap = state
-        .runs
-        .decide(
-            u.workspace_id,
-            u.id,
-            id,
-            decision == "approve",
-            note,
-            req.allow_in_chat,
-        )
-        .await
-        .map_err(ApiError::from)?;
+    let ap = if req.allow_all_in_chat {
+        if decision != "approve" {
+            return Err(invalid(
+                "allow_all_in_chat",
+                "only an approval can allow all",
+            ));
+        }
+        state
+            .runs
+            .decide_allow_all(u.workspace_id, u.id, id, note)
+            .await
+            .map_err(ApiError::from)?
+    } else {
+        state
+            .runs
+            .decide(
+                u.workspace_id,
+                u.id,
+                id,
+                decision == "approve",
+                note,
+                req.allow_in_chat,
+            )
+            .await
+            .map_err(ApiError::from)?
+    };
     if let Some(chat_id) = ap.chat_id
         && let Ok(mut conn) = state.pool.acquire().await
         && let Err(err) = sync_coordinator_child_state(&mut conn, chat_id).await
@@ -4741,6 +4793,11 @@ mod approval_wire_tests {
             result: None,
             created_at: Utc::now(),
             chat_id: Some(Uuid::nil()),
+            risk_flags: Vec::new(),
+            explanation: String::new(),
+            explanation_model: String::new(),
+            explanation_state: "none".into(),
+            explanation_claimed_at: None,
         }
     }
 
@@ -4754,12 +4811,28 @@ mod approval_wire_tests {
             users: HashMap::new(),
             agents: HashMap::new(),
         };
-        let cases = [
-            chat_approval(
-                "Run on your Mac: which brew && brew list --cask firefox || true",
-                serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "which brew && brew list --cask firefox || true"}}),
+        let explained = ApprovalRequest {
+            risk_flags: vec!["deletes_files".into(), "outside_project".into()],
+            explanation: "Deletes Homebrew's download cache.".into(),
+            explanation_model: "claude-haiku-5-5".into(),
+            explanation_state: "ready".into(),
+            ..chat_approval(
+                "Run on your Mac: rm -rf ~/Library/Caches/Homebrew",
+                serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "rm -rf ~/Library/Caches/Homebrew", "description": "Free up disk space"}}),
                 "pending",
-            ),
+            )
+        };
+        let cases = [
+            ApprovalRequest {
+                risk_flags: vec!["reads_only".into()],
+                explanation_state: "pending".into(),
+                ..chat_approval(
+                    "Run on your Mac: which brew && brew list --cask firefox || true",
+                    serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "which brew && brew list --cask firefox || true"}}),
+                    "pending",
+                )
+            },
+            explained,
             chat_approval(
                 "Install on your Mac: brew install jq",
                 serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "brew install jq"}}),
@@ -4767,6 +4840,13 @@ mod approval_wire_tests {
             ),
             chat_approval("Push main", serde_json::json!({}), "denied"),
         ];
+        let explained = to_approval(&cases[1], &dir);
+        assert_eq!(explained.agent_note.as_deref(), Some("Free up disk space"));
+        assert_eq!(
+            explained.explanation_model.as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        assert_eq!(to_approval(&cases[0], &dir).explanation, None);
         let approvals: Vec<ApprovalDto> = cases.iter().map(|ap| to_approval(ap, &dir)).collect();
         let body = serde_json::json!({ "approvals": approvals });
         conforms(

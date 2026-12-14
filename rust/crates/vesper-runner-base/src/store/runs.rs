@@ -199,7 +199,7 @@ pub async fn claim_approval_execution<'e>(
 ) -> sqlx::Result<Option<ApprovalRequest>> {
     sqlx::query_as(r#"UPDATE approval_requests SET executed_at = now()
 WHERE id = $1 AND run_id = $2 AND state = 'approved' AND executed_at IS NULL
-RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id"#)
+RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at"#)
         .bind(id)
         .bind(run_id)
         .fetch_optional(db)
@@ -237,7 +237,7 @@ pub async fn create_approval<'e>(
     p: &CreateApprovalParams,
 ) -> sqlx::Result<Option<ApprovalRequest>> {
     sqlx::query_as(r#"INSERT INTO approval_requests (workspace_id, run_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary)
-VALUES ($1, $2, $8, $3, $4, $5, $6, $7) RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id"#)
+VALUES ($1, $2, $8, $3, $4, $5, $6, $7) RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at"#)
         .bind(p.workspace_id)
         .bind(p.run_id)
         .bind(p.agent_id)
@@ -294,7 +294,7 @@ pub async fn decide_approval<'e>(
     decision_note: &str,
 ) -> sqlx::Result<Option<ApprovalRequest>> {
     sqlx::query_as(r#"UPDATE approval_requests SET state = $2, decided_by_user_id = $3, decided_at = now(), decision_note = $4
-WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id"#)
+WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at"#)
         .bind(id)
         .bind(state)
         .bind(decided_by_user_id)
@@ -309,7 +309,7 @@ pub async fn decided_approvals_since<'e>(
     run_id: Uuid,
     decided_at: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Vec<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 AND decided_at > $2 ORDER BY decided_at"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE run_id = $1 AND decided_at > $2 ORDER BY decided_at"#)
         .bind(run_id)
         .bind(decided_at)
         .fetch_all(db)
@@ -376,7 +376,7 @@ pub async fn get_approval<'e>(
     id: Uuid,
     workspace_id: Uuid,
 ) -> sqlx::Result<Option<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE id = $1 AND workspace_id = $2"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE id = $1 AND workspace_id = $2"#)
         .bind(id)
         .bind(workspace_id)
         .fetch_optional(db)
@@ -425,7 +425,7 @@ pub async fn list_approvals_for_run<'e>(
     db: impl PgExecutor<'e>,
     run_id: Uuid,
 ) -> sqlx::Result<Vec<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 ORDER BY created_at"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE run_id = $1 ORDER BY created_at"#)
         .bind(run_id)
         .fetch_all(db)
         .await
@@ -474,7 +474,7 @@ pub async fn list_pending_approvals_for_chat<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,
 ) -> sqlx::Result<Vec<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE chat_id = $1::uuid AND state = 'pending' ORDER BY created_at, id"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE chat_id = $1::uuid AND state = 'pending' ORDER BY created_at, id"#)
         .bind(chat_id)
         .fetch_all(db)
         .await
@@ -569,7 +569,7 @@ pub async fn lock_approval<'e>(
     id: Uuid,
     workspace_id: Uuid,
 ) -> sqlx::Result<Option<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE id = $1 AND workspace_id = $2 FOR UPDATE"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE id = $1 AND workspace_id = $2 FOR UPDATE"#)
         .bind(id)
         .bind(workspace_id)
         .fetch_optional(db)
@@ -591,7 +591,7 @@ pub async fn mark_approval_executed<'e>(
     result: Option<&serde_json::Value>,
 ) -> sqlx::Result<Option<ApprovalRequest>> {
     sqlx::query_as(r#"UPDATE approval_requests SET executed_at = now(), result = $2
-WHERE id = $1 AND state = 'approved' AND executed_at IS NULL RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id"#)
+WHERE id = $1 AND state = 'approved' AND executed_at IS NULL RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at"#)
         .bind(id)
         .bind(result)
         .fetch_optional(db)

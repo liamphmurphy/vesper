@@ -119,6 +119,45 @@ pub async fn set_chat_execution<'e>(
     .rows_affected())
 }
 
+/// Sets only a chat's host approval mode (`prompt` or `yolo`) and bumps
+/// its revision: "Allow all in this chat" on a host approval card.
+pub async fn set_chat_host_approval_mode<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+    host_approval_mode: &str,
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE chat_sessions SET host_approval_mode = $2, revision = revision + 1, updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(chat_id)
+    .bind(host_approval_mode)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
+/// Locks and returns the chat's other live host tool cards still waiting
+/// for the person, except those that need `sudo` (which always ask):
+/// what "Allow all in this chat" approves along with the card clicked.
+pub async fn lock_pending_host_cards_in_chat<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+    live_risk: &str,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT a.id FROM approval_requests a JOIN runs r ON r.id = a.run_id \
+         WHERE a.chat_id = $1 AND a.state = 'pending' AND a.risk_summary = $2 \
+           AND a.action_summary NOT LIKE 'Needs your admin password: %' \
+           AND r.resolved_spec->'harness_options'->>'isolation' = 'host' \
+         ORDER BY a.created_at FOR UPDATE OF a",
+    )
+    .bind(chat_id)
+    .bind(live_risk)
+    .fetch_all(db)
+    .await
+}
+
 /// Moves every chat in the space that was switched to host back to
 /// following the (now locked, so microVM) space.
 pub async fn clear_space_host_overrides<'e>(

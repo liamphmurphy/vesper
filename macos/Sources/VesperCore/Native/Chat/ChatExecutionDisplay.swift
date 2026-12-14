@@ -25,7 +25,8 @@ public enum ChatExecutionDisplay {
         CcChatExecInput(backendHost: exec.backend == .host, hasOverride: exec.override != nil,
                         spaceDefaultHost: exec.spaceDefault == .host, locked: exec.locked,
                         hostNodeName: exec.hostNode.map { $0.name },
-                        hostAllowLabels: exec.hostToolAllows.map { $0.label })
+                        hostAllowLabels: exec.hostToolAllows.map { $0.label },
+                        allowAll: exec.approvalMode == .yolo)
     }
 
     /// The header pill for where the next turn runs.

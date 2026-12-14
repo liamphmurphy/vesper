@@ -13,10 +13,11 @@ use uuid::Uuid;
 use vesper_harness::agentdef::{self, Mode, Resolved};
 use vesper_realtime::broker;
 
+use super::command_risk;
 use super::shell::{parse_single_literal_call, shell_scopes};
 use crate::execution::{
     APPROVAL_YOLO, BACKEND_HOST, HOST_APPROVAL_WAIT, OPTION_HOST_APPROVALS, OPTION_ISOLATION,
-    normalize_approval_mode, normalize_isolation,
+    normalize_approval_mode, normalize_isolation, run_isolation,
 };
 
 pub const PURPOSE_CHAT: &str = "chat";
@@ -497,6 +498,20 @@ struct RunRow {
     harness_session_id: Option<String>,
 }
 
+/// No explanation for this card (not a host shell command).
+pub const EXPLANATION_NONE: &str = "none";
+/// Waiting for the explainer worker.
+pub const EXPLANATION_PENDING: &str = "pending";
+/// The explanation and its model are set.
+pub const EXPLANATION_READY: &str = "ready";
+
+struct CardExplanation {
+    flags: Vec<String>,
+    text: String,
+    model: String,
+    state: &'static str,
+}
+
 #[derive(sqlx::FromRow)]
 struct ApprovalRow {
     id: Uuid,
@@ -749,21 +764,32 @@ impl ToolPolicyService {
         } else {
             HostCommandKind::Ordinary
         };
-        let yolo = normalize_approval_mode(spec.option(OPTION_HOST_APPROVALS)) == APPROVAL_YOLO;
+        // The chat's approval mode and per-tool allows are read live, not
+        // from the frozen spec: "Allow all in this chat" (or the header
+        // picker) applies to the very next call of the running turn.
+        let chat_host: Option<(Option<String>, Value)> = if on_host {
+            sqlx::query_as(
+                "SELECT host_approval_mode, host_tool_allows FROM chat_sessions \
+                 WHERE current_run_id = $1",
+            )
+            .bind(run.id)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            None
+        };
+        let approval_mode = chat_host
+            .as_ref()
+            .and_then(|(mode, _)| mode.as_deref())
+            .unwrap_or_else(|| spec.option(OPTION_HOST_APPROVALS));
+        let yolo = normalize_approval_mode(approval_mode) == APPROVAL_YOLO;
         if on_host
             && (host_kind == HostCommandKind::Sudo || (!yolo && host_needs_approval(&scopes)))
         {
-            let allowed = host_kind == HostCommandKind::Ordinary && {
-                let allows: Option<Value> = sqlx::query_scalar(
-                    "SELECT host_tool_allows FROM chat_sessions WHERE current_run_id = $1",
-                )
-                .bind(run.id)
-                .fetch_optional(&self.pool)
-                .await?;
-                allows
+            let allowed = host_kind == HostCommandKind::Ordinary
+                && chat_host
                     .as_ref()
-                    .is_some_and(|a| host_tool_allowed(a, &check.tool, &check.input))
-            };
+                    .is_some_and(|(_, a)| host_tool_allowed(a, &check.tool, &check.input));
             if !allowed {
                 let scope = scopes
                     .iter()
@@ -1085,10 +1111,15 @@ impl ToolPolicyService {
             return Ok(LiveApprovalOutcome::Denied("run is not running".into()));
         }
 
+        // Host cards carry Vesper's own risk flags from the start, and a
+        // shell command queues a plain-language explanation (or reuses one
+        // already written for the same command in this workspace).
+        let explain = self.card_explanation(run, detail).await?;
         let ap_id: Uuid = sqlx::query_scalar(
             "INSERT INTO approval_requests \
-             (workspace_id, run_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+             (workspace_id, run_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary, \
+              risk_flags, explanation, explanation_model, explanation_state) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
         )
         .bind(run.workspace_id)
         .bind(run.id)
@@ -1098,6 +1129,10 @@ impl ToolPolicyService {
         .bind(summary)
         .bind(detail)
         .bind(LIVE_TOOL_APPROVAL_RISK)
+        .bind(&explain.flags)
+        .bind(&explain.text)
+        .bind(&explain.model)
+        .bind(explain.state)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -1134,6 +1169,58 @@ impl ToolPolicyService {
             .await;
         card.settled = outcome.is_ok();
         outcome
+    }
+
+    /// The risk flags and starting explanation of a new live card. Only
+    /// host runs get them; a microVM card keeps the defaults.
+    async fn card_explanation(
+        &self,
+        run: &RunRow,
+        detail: &Value,
+    ) -> Result<CardExplanation, sqlx::Error> {
+        let mut out = CardExplanation {
+            flags: Vec::new(),
+            text: String::new(),
+            model: String::new(),
+            state: EXPLANATION_NONE,
+        };
+        if run_isolation(&run.resolved_spec) != BACKEND_HOST {
+            return Ok(out);
+        }
+        let tool = detail
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let empty = Map::new();
+        let input = detail
+            .get("tool_input")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        out.flags = command_risk::tool_risk_flags(tool, input, None)
+            .into_iter()
+            .map(|f| f.as_str().to_owned())
+            .collect();
+        let command = shell_command(input);
+        if !is_shell_tool(tool) || command.trim().is_empty() {
+            return Ok(out);
+        }
+        out.state = EXPLANATION_PENDING;
+        let cached: Option<(String, String)> = sqlx::query_as(
+            "SELECT explanation, explanation_model FROM approval_requests \
+             WHERE workspace_id = $1 AND explanation_state = 'ready' \
+               AND action_detail->'tool_input'->>'command' = $2 \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(run.workspace_id)
+        .bind(command)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((text, model)) = cached {
+            out.text = text;
+            out.model = model;
+            out.state = EXPLANATION_READY;
+        }
+        Ok(out)
     }
 
     async fn poll_live_tool_approval(

@@ -52,6 +52,9 @@ final class ChatExecutionDisplayTests: XCTestCase {
         XCTAssertTrue(menu.hostChecked)
         XCTAssertTrue(menu.showsUseSpaceDefault)
         XCTAssertEqual(menu.useSpaceDefaultTitle, "Use Space default (microVM)")
+
+        exec.approvalMode = .yolo
+        XCTAssertEqual(ChatExecutionDisplay.pill(for: exec).label, "Host · This Mac · Allow all")
     }
 
     func testHostRun() {
@@ -69,6 +72,39 @@ final class ChatExecutionDisplayTests: XCTestCase {
         let row = ccHostApprovalResolvedRow(kind: .sudo, state: "denied", persona: "Ada", command: "sudo x")
         XCTAssertEqual(row?.trailing, "Ada was told to work without it")
         XCTAssertNil(ccHostApprovalResolvedRow(kind: .install, state: "denied", persona: "Ada", command: "x"))
+    }
+
+    func testAllowAllAndExplanation() throws {
+        XCTAssertEqual(ccHostApprovalCard(kind: .ordinary, persona: "Ada", allowLabel: nil).allowAllTitle,
+                       "Allow all in this chat")
+        XCTAssertNil(ccHostApprovalCard(kind: .sudo, persona: "Ada", allowLabel: nil).allowAllTitle)
+
+        func approval(_ extra: String) throws -> API.Approval {
+            let json = """
+            {"id":"00000000-0000-0000-0000-000000000001","run_id":"00000000-0000-0000-0000-000000000002",
+             "agent":{"id":"00000000-0000-0000-0000-000000000003","name":"Judy","handle":"judy","color_index":0},
+             "scope":"tests:run","action_summary":"Run on your Mac: rm -rf ~/Library/Caches/Homebrew",
+             "action_detail":{"tool_name":"Bash","tool_input":{"command":"rm -rf ~/Library/Caches/Homebrew"}},
+             "risk_summary":"Harness tool requested this exact input","state":"pending","brokered":false,
+             "created_at":"2026-12-14T10:00:00Z"\(extra)}
+            """
+            return try JSONDecoder().decode(API.Approval.self, from: Data(json.utf8))
+        }
+        func explanation(_ a: API.Approval) -> CcHostExplanation? {
+            ccHostApprovalExplanation(state: a.explanationState?.rawValue, explanation: a.explanation, model: a.explanationModel,
+                                      persona: a.agent.name, agentNote: a.agentNote, riskFlags: (a.riskFlags ?? []).map(\.rawValue))
+        }
+        XCTAssertNil(explanation(try approval("")))
+        let loading = try XCTUnwrap(explanation(try approval(
+            #","risk_flags":["deletes_files","outside_project","irreversible"],"explanation_state":"pending","agent_note":"Free up space""#)))
+        XCTAssertTrue(loading.loading)
+        XCTAssertEqual(loading.flags.map(\.label), ["Deletes files", "Outside the project", "Can\u{2019}t be undone"])
+        XCTAssertEqual(loading.flags.map(\.tone), [.danger, .caution, .danger])
+        XCTAssertEqual(loading.agentNote, "Judy\u{2019}s own note: Free up space")
+        let ready = try XCTUnwrap(explanation(try approval(
+            #","explanation_state":"ready","explanation":"Deletes Homebrew's download cache.","explanation_model":"llama3.2""#)))
+        XCTAssertEqual(ready.body, "Deletes Homebrew's download cache.")
+        XCTAssertEqual(ready.source, "AI summary \u{00b7} llama3.2")
     }
 
     func testMenuAllowances() {

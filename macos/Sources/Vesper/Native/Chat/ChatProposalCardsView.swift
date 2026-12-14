@@ -161,6 +161,7 @@ struct ChatToolApprovalCardView: View {
         let title = card.kind == .ordinary
             ? ChatExecutionDisplay.liveApprovalTitle(persona: approval.agent.name, node: exec.hostNode)
             : card.title
+        let explanation = Self.explanation(for: approval)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
@@ -182,7 +183,7 @@ struct ChatToolApprovalCardView: View {
                         Text(subtitle)
                             .font(.system(size: theme.pointSize(.small)))
                             .foregroundStyle(p.secondaryText)
-                    } else if card.kind == .ordinary, !approval.riskSummary.isEmpty {
+                    } else if card.kind == .ordinary, !approval.riskSummary.isEmpty, explanation == nil {
                         Text(approval.riskSummary)
                             .font(.system(size: theme.pointSize(.small)))
                             .foregroundStyle(p.secondaryText)
@@ -209,6 +210,9 @@ struct ChatToolApprovalCardView: View {
             .padding(8)
             .background(p.background, in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(HostTone.stroke(theme).opacity(0.6)))
+            if let explanation {
+                explanationSection(explanation)
+            }
             if card.kind == .install, let noteTitle = card.noteTitle {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(noteTitle)
@@ -227,21 +231,27 @@ struct ChatToolApprovalCardView: View {
                 Button(card.denyTitle) { decide(.deny) }
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
+                Spacer(minLength: 0)
                 if let terminal = card.openTerminalTitle {
                     Button(terminal) { copyToPasteboard(shown); openTerminal() }
                         .buttonStyle(.vesper(.outline))
                         .disabled(busy)
                 }
-                Button(card.allowOnceTitle) { decide(.approve) }
-                    .buttonStyle(.vesper(card.kind == .ordinary ? .outline : .primary))
-                    .disabled(busy)
-                if let allow = card.allowInChatTitle {
-                    Button(allow) { decide(.approve, allowInChat: true) }
-                        .buttonStyle(.vesper(.primary))
+                if let allowAll = card.allowAllTitle {
+                    Button(allowAll) { decide(.approve, allowAllInChat: true) }
+                        .buttonStyle(.vesper(.approveOutline))
                         .disabled(busy)
                 }
+                if let allow = card.allowInChatTitle {
+                    Button(allow) { decide(.approve, allowInChat: true) }
+                        .buttonStyle(.vesper(.outline))
+                        .disabled(busy)
+                }
+                Button(card.allowOnceTitle) { decide(.approve) }
+                    .buttonStyle(.vesper(.primary))
+                    .disabled(busy)
             }
-            if let hint = card.allowInChatHint {
+            ForEach([card.allowAllHint, card.allowInChatHint].compactMap { $0 }, id: \.self) { hint in
                 Text(hint)
                     .font(.system(size: theme.pointSize(.micro)))
                     .foregroundStyle(p.tertiaryText)
@@ -264,6 +274,86 @@ struct ChatToolApprovalCardView: View {
         .background(HostTone.fill(theme).opacity(theme.mode == .dark ? 0.5 : 0.45), in: RoundedRectangle(cornerRadius: 10))
         .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(HostTone.stroke(theme)))
+    }
+
+    /// EXPLANATION: Vesper's own risk flags first (they never come from the model), then the
+    /// fast model's summary (a skeleton while it writes), then the persona's own note.
+    private func explanationSection(_ e: CcHostExplanation) -> some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(e.header)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(p.tertiaryText)
+                Spacer(minLength: 8)
+                if let source = e.source {
+                    Text(source)
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .foregroundStyle(p.tertiaryText)
+                        .lineLimit(1)
+                }
+            }
+            if !e.flags.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(e.flags, id: \.label) { flag in riskChip(flag) }
+                }
+            }
+            if let body = e.body {
+                Text(body)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            } else if e.loading {
+                VStack(alignment: .leading, spacing: 5) {
+                    skeletonLine.frame(maxWidth: .infinity)
+                    skeletonLine.frame(width: 180)
+                }
+                .accessibilityLabel("Writing an explanation")
+            } else if let missing = e.missing {
+                Text(missing)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            if let note = e.agentNote {
+                Text(note)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7)))
+    }
+
+    /// The card's EXPLANATION section (risk flags, model summary, persona note); nil when empty.
+    static func explanation(for a: API.Approval) -> CcHostExplanation? {
+        ccHostApprovalExplanation(state: a.explanationState?.rawValue, explanation: a.explanation, model: a.explanationModel,
+                                  persona: a.agent.name, agentNote: a.agentNote, riskFlags: (a.riskFlags ?? []).map(\.rawValue))
+    }
+
+    private var skeletonLine: some View {
+        RoundedRectangle(cornerRadius: 3)
+            .fill(theme.palette.border.opacity(0.7))
+            .frame(height: 9)
+    }
+
+    private func riskChip(_ flag: CcRiskFlag) -> some View {
+        let color: Color = switch flag.tone {
+        case .calm: theme.swiftUIColor("state-done", fallback: .green)
+        case .caution: HostTone.text(theme)
+        case .danger: theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        }
+        return Text(flag.label)
+            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.1), in: Capsule())
+            .overlay(Capsule().stroke(color.opacity(0.45), lineWidth: 1))
     }
 
     private func copyToPasteboard(_ text: String) {
@@ -331,18 +421,17 @@ struct ChatToolApprovalCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
     }
 
-    private func decide(_ decision: API.DecideApprovalDecision, allowInChat: Bool = false) {
+    private func decide(_ decision: API.DecideApprovalDecision, allowInChat: Bool = false, allowAllInChat: Bool = false) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
+        let body: API.DecideApprovalBody? = allowAllInChat
+            ? API.DecideApprovalBody(allowAllInChat: true)
+            : allowInChat ? API.DecideApprovalBody(allowInChat: true) : nil
         Task {
             do {
                 _ = try await context.store.mutate(
-                    API.decideApproval(
-                        id: approval.id,
-                        decision: decision,
-                        body: allowInChat ? API.DecideApprovalBody(allowInChat: true) : nil
-                    ),
+                    API.decideApproval(id: approval.id, decision: decision, body: body),
                     invalidating: QueryInvalidation(resources: ["chats", "approvals", "inbox"])
                 )
             } catch {
