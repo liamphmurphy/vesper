@@ -609,10 +609,10 @@ impl Runner {
     }
 }
 
-/// The `lifecycle` event state carrying a Node Link turn's code changes
-/// (`{"state": …, "changes": [...]}`), stored with its events before it
-/// ends so [`settle_node_chat_turn`] puts them on the reply.
-pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
+/// The `lifecycle` event states a node reports a coding turn's changes and
+/// pushed work branches with, stored with its events before it ends so
+/// [`settle_node_chat_turn`] puts them on the reply and the chat.
+pub use vesper_proto::runner_node::{TURN_CODE_CHANGES_STATE, TURN_REPOSITORY_BRANCHES_STATE};
 
 /// How a Node Link node reported a chat turn's end, for
 /// [`settle_node_chat_turn`].
@@ -630,6 +630,16 @@ pub struct NodeChatTurn {
     pub cached_tokens: i64,
     pub cost_usd: f64,
     pub log_key: Option<String>,
+}
+
+/// What [`settle_node_chat_turn`] may use besides the database. Each is
+/// optional: without one, that part of the legacy settlement is skipped.
+#[derive(Clone, Copy, Default)]
+pub struct NodeSettleDeps<'a> {
+    /// Where the images the node staged go.
+    pub images: Option<NodeImageStore<'a>>,
+    /// Records which skills the turn read, for Skill Curator.
+    pub skill_usage: Option<&'a dyn super::skill_telemetry::SkillUsageRecorder>,
 }
 
 /// Where [`settle_node_chat_turn`] keeps the images a node staged for the
@@ -656,15 +666,18 @@ pub struct NodeChatTurnOutcome {
 ///
 /// The opening line and tool-call count come from the turn's stored
 /// `run_events`; pending push requests staged in the turn drive PR-gate
-/// remediation. With `images`, a successful turn of a run that may generate
-/// images gets the images its node staged attached to the reply; every other
-/// turn's staged images are deleted.
+/// remediation. With `deps.images`, a successful turn of a run that may
+/// generate images gets the images its node staged attached to the reply;
+/// every other turn's staged images are deleted. With `deps.skill_usage`, the
+/// SKILL.md playbooks its tool calls opened are recorded (the legacy
+/// `flush_skill_usage`).
 pub async fn settle_node_chat_turn(
     pool: &sqlx::PgPool,
     svc: runs::Service,
     t: NodeChatTurn,
-    images: Option<NodeImageStore<'_>>,
+    deps: NodeSettleDeps<'_>,
 ) -> Result<NodeChatTurnOutcome, AppError> {
+    let images = deps.images;
     let turn = one(qr::get_turn(pool, t.turn_id).await)?;
     let turn_seq = turn.seq;
 
@@ -680,7 +693,14 @@ pub async fn settle_node_chat_turn(
     let mut tool_calls = 0i64;
     let mut subagent_tool_calls = 0i64;
     let mut changes = Vec::new();
+    let mut reported_branches: HashMap<String, Vec<String>> = HashMap::new();
+    let skill_reads = super::skill_telemetry::SkillReadTracker::default();
     for (typ, payload) in &events {
+        // Helpers' reads count too, as they did when the legacy runner
+        // watched the harness's whole stream.
+        if let Some(p) = payload.as_object() {
+            skill_reads.observe(typ, p);
+        }
         // Keep helper usage separate from main-agent activity and opening text.
         if payload.get("subagent").and_then(Value::as_bool) == Some(true) {
             if typ == "tool_call" {
@@ -693,6 +713,14 @@ pub async fn settle_node_chat_turn(
         {
             if let Some(list) = payload.get("changes") {
                 changes = serde_json::to_vec(list).unwrap_or_default();
+            }
+            continue;
+        }
+        if typ == "lifecycle"
+            && payload.get("state").and_then(Value::as_str) == Some(TURN_REPOSITORY_BRANCHES_STATE)
+        {
+            if let Some(map) = payload.get("branches") {
+                reported_branches = serde_json::from_value(map.clone()).unwrap_or_default();
             }
             continue;
         }
@@ -740,16 +768,22 @@ pub async fn settle_node_chat_turn(
         ..TurnResult::default()
     };
     let turn_failed = error.is_some() || t.exit_code != 0;
+    let run = qs::get_run(pool, t.run_id, t.workspace_id)
+        .await
+        .ok()
+        .flatten();
+    let spec = run.as_ref().and_then(|run| runs::spec(run).ok());
+    let repository_branches = match (&run, &spec) {
+        (Some(run), Some(spec)) => node_repository_branches(run, spec, reported_branches),
+        _ => HashMap::new(),
+    };
     let mut imgs = Vec::new();
     if let Some(store) = images {
         // The node's own check isn't trusted: only a successful turn of a run
         // frozen with image generation on keeps what it staged.
         let generates = !turn_failed
-            && qs::get_run(pool, t.run_id, t.workspace_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|run| runs::spec(&run).ok())
+            && spec
+                .as_ref()
                 .is_some_and(|spec| spec.option(OPTION_IMAGE_GENERATION) == "true");
         match &chat {
             Some(chat) if generates => {
@@ -781,6 +815,7 @@ pub async fn settle_node_chat_turn(
             .or_else(|| Some(format!("runs/{}/turn-{:03}.jsonl", t.run_id, turn_seq))),
         work: ChatTurnCode {
             changes,
+            repository_branches,
             staged_pushes,
             ..ChatTurnCode::default()
         },
@@ -809,6 +844,25 @@ pub async fn settle_node_chat_turn(
         super::node_images::discard(store.blobs, store.bucket, &f.imgs).await;
     }
     let out = last?;
+    // Like the legacy `flush_skill_usage`, with its own deadline.
+    let read = skill_reads.snapshot();
+    if let Some(recorder) = deps.skill_usage
+        && !read.is_empty()
+        && tokio::time::timeout(
+            super::process::CONTROL_TIMEOUT,
+            super::skill_telemetry::record_chat_skill_reads(
+                pool,
+                recorder,
+                t.run_id,
+                t.workspace_id,
+                &read,
+            ),
+        )
+        .await
+        .is_err()
+    {
+        tracing::warn!(run = %t.run_id, "record skill usage: deadline exceeded");
+    }
     // A clean reply may teach a skill (the legacy runner's
     // enqueue_friction_skill_mining after finish_chat_turn).
     if out.replied
@@ -834,6 +888,33 @@ pub async fn settle_node_chat_turn(
         replied: out.replied,
         reply: out.reply,
     })
+}
+
+/// The work branches a node reported for a coding chat's checkouts, kept as
+/// the legacy `chat_pushed_branches` did: only for a chat allowed to write
+/// repositories, only valid work-branch names, each listed once. The node
+/// reports what git recorded; this is where it is trusted or not.
+fn node_repository_branches(
+    run: &Run,
+    spec: &vesper_harness::agentdef::Resolved,
+    reported: HashMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
+    if run.purpose != runs::PURPOSE_CHAT || !allowed_scope(spec, "repo:write") {
+        return HashMap::new();
+    }
+    reported
+        .into_iter()
+        .filter(|(url, _)| !url.trim().is_empty())
+        .map(|(url, names)| {
+            let mut kept: Vec<String> = Vec::new();
+            for name in names {
+                if crate::personas::repos::valid_work_branch(&name) && !kept.contains(&name) {
+                    kept.push(name);
+                }
+            }
+            (url, kept)
+        })
+        .collect()
 }
 
 /// What a coding chat's turn did in its repository: the changes JSON for its reply, the branches it

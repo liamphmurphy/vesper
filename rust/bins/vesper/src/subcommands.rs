@@ -1786,7 +1786,7 @@ impl MicroVmNodeTurnExecutor {
                         let _ = ctx.event_tx.send(RunnerTurnEvent::RunEvent {
                             event_type: "lifecycle".to_string(),
                             payload: serde_json::json!({
-                                "state": vesper_runner::engine::chat::TURN_CODE_CHANGES_STATE,
+                                "state": vesper_proto::runner_node::TURN_CODE_CHANGES_STATE,
                                 "changes": list,
                             }),
                         });
@@ -2833,9 +2833,12 @@ async fn run_app_with_db(
                                 });
                             let job_registry =
                                 crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));
-                            let workload_handler: Arc<dyn vesper_node::WorkloadHandler> = Arc::new(
-                                crate::node_workloads::MicroVmWorkloadHandler::new(Arc::clone(&mv)),
-                            );
+                            let workload_handler: Arc<dyn vesper_node::WorkloadHandler> =
+                                Arc::new(crate::node_workloads::MicroVmWorkloadHandler::new(
+                                    Arc::clone(&mv),
+                                    Some(Arc::clone(&runner)),
+                                    cancel.clone(),
+                                ));
                             let mv_for_cfg = Arc::clone(&mv);
                             let config_handler: vesper_node::NodeConfigHandler =
                                 Arc::new(move |rev: Option<String>| {

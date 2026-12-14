@@ -2188,6 +2188,8 @@ impl TurnExecutor for ProcessTurnExecutor {
                 .await?;
             }
 
+            crate::turn_code::record_bases(&workspace_dir, &ctx.spec.repo_checkouts).await;
+
             materialize_rules_files(&workspace_dir, &ctx.spec.rules_files).await?;
 
             // The checkout the turn works in (and checkpoints). Keep the login files
@@ -2290,6 +2292,28 @@ impl TurnExecutor for ProcessTurnExecutor {
                 .await;
                 settlement.commit_sha = cp_outcome.commit_sha;
                 settlement.checkpoint_error = cp_outcome.checkpoint_error;
+            }
+
+            // The turn's code changes and pushed work branches, for the
+            // control plane's changes card and branch records.
+            if !ctx.spec.repo_checkouts.is_empty() {
+                let mut redactor = TurnRedactor::builder()
+                    .env(cred_guard.env())
+                    .token(ctx.spec.mcp_token.as_deref());
+                for content in cred_guard.secret_file_contents() {
+                    redactor = redactor.file_content(content);
+                }
+                let turn_ok = settlement.error.is_none() && settlement.exit_code == Some(0);
+                let code = crate::turn_code::collect(
+                    &workspace_dir,
+                    &ctx.spec.repo_checkouts,
+                    turn_ok,
+                    &redactor.build(),
+                )
+                .await;
+                for event in code.events() {
+                    let _ = ctx.event_tx.send(event);
+                }
             }
 
             // Scrub & unlink ephemeral turn credentials immediately after git push.

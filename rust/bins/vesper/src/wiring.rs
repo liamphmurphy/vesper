@@ -15,7 +15,6 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_dev::prgates_extra::{unwired, yaml_preview};
 use vesper_dev::pushreq::{self, GitHub, PullRequest, PushReqError};
-use vesper_dev::skillproposals;
 use vesper_runner::engine::codegraph_worker::{
     CallersQuery as RunnerCallersQuery, CodeGraphIndex as RunnerCodeGraphIndex,
     SymbolsQuery as RunnerSymbolsQuery,
@@ -33,7 +32,6 @@ use vesper_runner::engine::push_staging::{
     stage_dir,
 };
 use vesper_runner::engine::runner_lifecycle::{RunCtx, Runner, redact};
-use vesper_runner::engine::skill_telemetry::SkillUsageRecorder;
 use vesper_runner::prgates::config::RepoConfig as RunnerRepoConfig;
 use vesper_runner::prgates::eval::{DiffFile as RunnerDiffFile, GateResult as RunnerGateResult};
 use vesper_runner::store::models::PushRequest as RunnerPushRequest;
@@ -50,9 +48,9 @@ pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     )));
     runner.draft_pr_backup = Some(Arc::new(DraftBackupAdapter::new(github_api_url)));
     runner.pr_gate_code_graph = Some(Arc::new(PrGateCodeGraphAdapter));
-    runner.skill_usage = Some(Arc::new(SkillUsageAdapter(skillproposals::Service::new(
-        Some(pool),
-    ))));
+    runner.skill_usage = Some(Arc::new(vesper_http::runs_seams::SkillUsageAdapter::new(
+        pool,
+    )));
 }
 
 /// `GITHUB_API_URL`, read once when a runner is wired (as the API's
@@ -728,26 +726,6 @@ impl PrGateCodeGraphIndex for PrGateCodeGraphIndexAdapter {
             blocking: res.blocking,
             ..Default::default()
         }
-    }
-}
-
-/// [`SkillUsageRecorder`] over `vesper-dev`'s skill proposals service.
-pub struct SkillUsageAdapter(skillproposals::Service);
-
-impl SkillUsageRecorder for SkillUsageAdapter {
-    fn record_usage<'a>(
-        &'a self,
-        workspace_id: Uuid,
-        scope_type: &'a str,
-        scope_id: &'a str,
-        names: &'a [String],
-    ) -> BoxFuture<'a, Result<(), AppError>> {
-        Box::pin(async move {
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            self.0
-                .record_usage(workspace_id, scope_type, scope_id, &names)
-                .await
-        })
     }
 }
 

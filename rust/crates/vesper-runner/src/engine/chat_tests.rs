@@ -994,7 +994,10 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
                 final_text: "drew".into(),
                 ..Default::default()
             },
-            Some(images),
+            NodeSettleDeps {
+                images: Some(images),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -1039,5 +1042,136 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
         };
         assert_eq!(skipped, expected);
     }
+    e.finish().await;
+}
+
+/// A node reports the work branches each checkout pushed; settlement keeps
+/// them on the chat only for a chat allowed to write repositories, and only
+/// valid work-branch names, once each (as the legacy `chat_pushed_branches`).
+#[tokio::test]
+async fn node_turn_records_reported_work_branches_for_coding_chats() {
+    let Some(e) = setup().await else { return };
+    let url = "https://github.com/acme/app.git";
+    for coding in [false, true] {
+        let (c, turn, chat) = running_chat(&e, "codex").await;
+        // Whatever the seeded persona grants, only the coding chat may write.
+        let mut spec = c.run.resolved_spec.clone();
+        let scopes = spec["scopes"].as_array_mut().expect("the spec's scopes");
+        let mut grant = scopes[0].clone();
+        scopes.retain(|s| s["scope"] != "repo:write");
+        if coding {
+            grant["scope"] = "repo:write".into();
+            grant["mode"] = "allowed".into();
+            scopes.push(grant);
+        }
+        sqlx::query("UPDATE runs SET resolved_spec = $2 WHERE id = $1")
+            .bind(c.run.id)
+            .bind(&spec)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) VALUES ($1, $2, 'app')",
+        )
+        .bind(chat)
+        .bind(url)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        let reported = json!({
+            "state": TURN_REPOSITORY_BRANCHES_STATE,
+            "branches": {url: ["fix/login-redirect", "main", "fix/login-redirect", "../evil"]},
+        });
+        qs::add_run_event(&e.pool, c.run.id, "lifecycle", &reported)
+            .await
+            .unwrap();
+
+        settle_node_chat_turn(
+            &e.pool,
+            e.runs.clone(),
+            NodeChatTurn {
+                run_id: c.run.id,
+                workspace_id: c.run.workspace_id,
+                turn_id: turn.id,
+                final_text: "pushed".into(),
+                ..Default::default()
+            },
+            NodeSettleDeps::default(),
+        )
+        .await
+        .unwrap();
+
+        let kept: Vec<String> =
+            sqlx::query_scalar("SELECT work_branches FROM chat_repositories WHERE chat_id = $1")
+                .bind(chat)
+                .fetch_one(&e.pool)
+                .await
+                .unwrap();
+        let expected: Vec<String> = if coding {
+            vec!["fix/login-redirect".into()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(kept, expected, "repo:write={coding}");
+    }
+    e.finish().await;
+}
+
+/// Records what Skill Curator would be told.
+#[derive(Default)]
+struct SkillSpy(Mutex<Vec<(String, Vec<String>)>>);
+
+impl crate::engine::skill_telemetry::SkillUsageRecorder for SkillSpy {
+    fn record_usage<'a>(
+        &'a self,
+        _workspace_id: Uuid,
+        scope_type: &'a str,
+        _scope_id: &'a str,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((scope_type.to_owned(), names.to_vec()));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A Node Link turn's stored tool calls tell settlement which playbooks it
+/// opened, as the legacy runner's stream tracker did, so Skill Curator's
+/// invocation counts keep moving after the cutover.
+#[tokio::test]
+async fn node_turn_records_the_skills_its_tool_calls_read() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, _chat) = running_chat(&e, "codex").await;
+    let read = json!({"input": {"file_path": ".agents/skills/deploy/SKILL.md"}});
+    qs::add_run_event(&e.pool, c.run.id, "tool_call", &read)
+        .await
+        .unwrap();
+    let spy = SkillSpy::default();
+
+    settle_node_chat_turn(
+        &e.pool,
+        e.runs.clone(),
+        NodeChatTurn {
+            run_id: c.run.id,
+            workspace_id: c.run.workspace_id,
+            turn_id: turn.id,
+            final_text: "deployed".into(),
+            ..Default::default()
+        },
+        NodeSettleDeps {
+            skill_usage: Some(&spy),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let recorded = spy.0.lock().unwrap().clone();
+    assert!(
+        recorded.contains(&("workspace".to_owned(), vec!["deploy".to_owned()])),
+        "{recorded:?}"
+    );
     e.finish().await;
 }

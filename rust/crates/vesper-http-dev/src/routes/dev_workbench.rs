@@ -684,11 +684,31 @@ async fn chat_playground_action(
                 vesper_proto::runner_node::WorkloadState::Stopped => "stopped",
                 vesper_proto::runner_node::WorkloadState::Failed => "failed",
             };
+            let failed = new_state == "failed";
             let new_port = tracked.primary_port().map(i32::from);
+            // A failed launch records what the legacy runner's `fail_playground` did: state
+            // failed with the message, no owner, no port, nothing pending. A launch the node's
+            // own runner owns keeps its `runner_id` (idle sweeps and stops match on it); an
+            // owner that is itself a remote node is replaced by the node that answered.
+            let failure_message = failed.then(|| {
+                tracked
+                    .message
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| "playground failed to start".to_owned())
+            });
+            let error = failure_message.as_deref().or(tracked.message.as_deref());
             if let Ok(Some(updated)) = sqlx::query(
                 "UPDATE playgrounds \
-                 SET runner_id = $3, port = COALESCE($4, port), state = $5, \
-                     error = $6, action = NULL, updated_at = now() \
+                 SET runner_id = CASE \
+                         WHEN $7 THEN NULL \
+                         WHEN runner_id IS NOT NULL \
+                              AND NOT EXISTS (SELECT 1 FROM runner_nodes WHERE id = runner_id) \
+                             THEN runner_id \
+                         ELSE $3 END, \
+                     port = CASE WHEN $7 THEN NULL ELSE COALESCE($4, port) END, \
+                     step = CASE WHEN $7 THEN '' ELSE step END, \
+                     state = $5, error = $6, action = NULL, updated_at = now() \
                  WHERE chat_id = $1 AND workspace_id = $2 \
                  RETURNING id, chat_id, state, step, branch, action, error, error_log, \
                            stop_reason, port, idle_ttl_s, started_at, data_reset_at, \
@@ -699,7 +719,8 @@ async fn chat_playground_action(
             .bind(&tracked.node_id)
             .bind(new_port)
             .bind(new_state)
-            .bind(tracked.message.as_deref())
+            .bind(error)
+            .bind(failed)
             .fetch_optional(&state.pool)
             .await
             {

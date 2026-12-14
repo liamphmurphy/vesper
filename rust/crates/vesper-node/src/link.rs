@@ -226,6 +226,34 @@ impl WorkloadRegistry {
         None
     }
 
+    /// Records what a [`WorkloadHandler`] actually did for `spec`, so tunnels and status
+    /// queries follow the real state rather than the requested action.
+    pub fn record_workload_status(
+        &self,
+        spec: WorkloadSpec,
+        state: WorkloadState,
+        endpoints: BTreeMap<String, String>,
+        message: Option<String>,
+    ) {
+        let id = spec.workload_id.trim().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if state == WorkloadState::Stopped {
+            guard.registered_endpoints.remove(&id);
+        }
+        guard.entries.insert(
+            id,
+            WorkloadEntry {
+                spec,
+                state,
+                endpoints,
+                message,
+            },
+        );
+    }
+
     /// Applies a [`WorkloadAction`] (`Start`, `Restart`, or `Stop`) for `spec`
     /// and returns the resulting [`ClientFrame::WorkloadStatus`].
     pub fn handle_manage_workload(
@@ -247,41 +275,13 @@ impl WorkloadRegistry {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         match action {
             WorkloadAction::Start | WorkloadAction::Restart => {
-                let mut endpoints = guard
-                    .registered_endpoints
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default();
-
-                for &port in &spec.exposed_ports {
-                    if port > 0 {
-                        endpoints
-                            .entry(port.to_string())
-                            .or_insert_with(|| format!("127.0.0.1:{port}"));
-                    }
-                }
-                if let Some(cfg_port) = spec
-                    .config
-                    .get("port")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|p| u16::try_from(p).ok())
-                    .filter(|&p| p > 0)
-                {
-                    endpoints
-                        .entry(cfg_port.to_string())
-                        .or_insert_with(|| format!("127.0.0.1:{cfg_port}"));
-                }
-
-                let msg = match action {
-                    WorkloadAction::Start => "workload started",
-                    WorkloadAction::Restart => "workload restarted",
-                    WorkloadAction::Stop => "workload stopped",
-                };
+                // Nothing here launches workloads (a node with a handler never reaches this),
+                // so claiming Running would be a lie the control plane then records.
                 let entry = WorkloadEntry {
                     spec,
-                    state: WorkloadState::Running,
-                    endpoints,
-                    message: Some(msg.to_string()),
+                    state: WorkloadState::Failed,
+                    endpoints: BTreeMap::new(),
+                    message: Some("no workload handler on this node".to_string()),
                 };
                 let frame = entry.to_status_frame();
                 guard.entries.insert(id, entry);
@@ -1519,7 +1519,12 @@ impl NodeLinkClient {
                             endpoints: outcome.endpoints.clone(),
                             message: outcome.message.clone(),
                         };
-                        let _ = registry.handle_manage_workload(action, spec);
+                        registry.record_workload_status(
+                            spec,
+                            outcome.state,
+                            outcome.endpoints.clone(),
+                            outcome.message.clone(),
+                        );
                         for (k, v) in outcome.endpoints {
                             let _ = registry.register_workload_endpoint(&workload_id, k, v);
                         }
@@ -2324,7 +2329,12 @@ mod tunnel_tests {
     #[test]
     fn tunnel_target_limited_to_registered_workload_ports() {
         let reg = WorkloadRegistry::new();
-        reg.handle_manage_workload(WorkloadAction::Start, spec("desktop:d1", vec![5900]));
+        reg.record_workload_status(
+            spec("desktop:d1", vec![5900]),
+            WorkloadState::Running,
+            BTreeMap::from([("5900".to_owned(), "127.0.0.1:5900".to_owned())]),
+            None,
+        );
 
         assert!(tunnel_target_allowed(&reg, &open(Some("desktop:d1"), 5900)).is_ok());
         // Bare id resolves through the `desktop:` prefix too.

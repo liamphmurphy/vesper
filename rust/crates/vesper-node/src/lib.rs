@@ -14,6 +14,7 @@ mod redact;
 mod safe_fs;
 mod sandbox;
 pub mod timing;
+pub mod turn_code;
 pub mod turn_common;
 
 #[cfg(test)]

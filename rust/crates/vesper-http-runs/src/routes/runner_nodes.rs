@@ -2811,6 +2811,7 @@ async fn persist_turn_completion(
         // A harness that wrote its reply and then exited non-zero keeps the
         // reply; the failure shows as a notice after it.
         let reply_survived = error.is_some() && !settled.final_text.trim().is_empty();
+        let skill_usage = crate::runs_seams::SkillUsageAdapter::new(pool.clone());
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(
             pool,
             runs.clone(),
@@ -2831,10 +2832,13 @@ async fn persist_turn_completion(
                 cost_usd: settled.usage.cost_usd,
                 log_key: None,
             },
-            Some(vesper_runner::engine::chat::NodeImageStore {
-                blobs,
-                bucket: CHAT_ATTACHMENT_BUCKET,
-            }),
+            vesper_runner::engine::chat::NodeSettleDeps {
+                images: Some(vesper_runner::engine::chat::NodeImageStore {
+                    blobs,
+                    bucket: CHAT_ATTACHMENT_BUCKET,
+                }),
+                skill_usage: Some(&skill_usage),
+            },
         )
         .await;
         match settle {

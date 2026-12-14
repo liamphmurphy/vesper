@@ -396,6 +396,8 @@ pub struct Runner {
     pub(crate) code_graph_cache: CodeGraphCache,
     /// Active playground gateway and port pool (`playgrounds.rs`).
     pub(crate) playgrounds: Mutex<Option<Arc<PlaygroundHost>>>,
+    /// Serialises the lazy first [`Runner::serve_playgrounds`] done by node-driven launches.
+    pub(crate) playgrounds_init: tokio::sync::Mutex<()>,
     /// Keeps runner cache jobs to one drain at a time (`vm_deps.rs`).
     pub(crate) cache_job_busy: AtomicBool,
     /// Keeps nixpkgs pin refreshes to one at a time (`vm_deps.rs`).
@@ -558,6 +560,7 @@ impl Runner {
             pr_gate_hist: PrGateCommandCache::default(),
             code_graph_cache: CodeGraphCache::default(),
             playgrounds: Mutex::new(None),
+            playgrounds_init: tokio::sync::Mutex::new(()),
             cache_job_busy: AtomicBool::new(false),
             nixpkgs_refreshing: AtomicBool::new(false),
             last_nix_lru_at: AtomicI64::new(0),
