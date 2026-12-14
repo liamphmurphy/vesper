@@ -8576,11 +8576,10 @@ components:
           items: { type: string }
     Approval:
       type: object
-      required: [id, run_id, ticket_key, agent, scope, action_summary, action_detail, risk_summary, state, brokered, created_at]
+      required: [id, run_id, agent, scope, action_summary, action_detail, risk_summary, state, brokered, created_at]
       properties:
         id: { type: string, format: uuid }
         run_id: { type: string, format: uuid }
-        ticket_key: { type: string }
         chat_id: { type: string, format: uuid }
         agent: { $ref: "#/components/schemas/AgentRef" }
         scope: { type: string }

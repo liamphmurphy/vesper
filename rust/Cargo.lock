@@ -8173,6 +8173,7 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.11.3",
  "sqlx",
  "tempfile",

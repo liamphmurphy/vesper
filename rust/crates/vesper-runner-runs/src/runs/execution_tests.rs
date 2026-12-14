@@ -973,6 +973,112 @@ async fn a_turn_waiting_for_an_offline_host_runs_in_microvm() {
     assert!(prompt.contains("follow-up while offline"), "{prompt}");
 }
 
+/// A hook that gives up while its card waits (its HTTP request dropped, as
+/// the old fixed 15 s Python timeout did) must not leave a pending card
+/// nobody can act on; nor may a card outlive its turn.
+#[tokio::test]
+async fn abandoned_host_approval_cards_expire() {
+    let Some(e) = env().await else { return };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(e.ws)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, None).await;
+    let chat = e.chat(Some(sp.id), "install firefox").await;
+    let run_id = e.running(chat.id).await;
+    let run = q::get_run(e.pool(), run_id, e.ws).await.unwrap().unwrap();
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run.agent_id,
+        run_id: Some(run_id),
+    };
+    let policy =
+        ToolPolicyService::new(e.pool().clone()).with_poll_interval(Duration::from_millis(20));
+    let pending = |pool: sqlx::PgPool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM approval_requests WHERE run_id = $1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(run_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+
+    // The hook hangs up mid-wait: the request future is dropped.
+    let (p, c) = (policy.clone(), caller.clone());
+    let hook = tokio::spawn(async move {
+        p.check_tool(
+            &c,
+            &ToolCheck {
+                tool: "Bash".into(),
+                input: json!({"command": "which brew && brew list --cask firefox || true"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                wait: Duration::from_secs(600),
+            },
+        )
+        .await
+    });
+    let mut state = None;
+    for _ in 0..200 {
+        state = pending(e.pool().clone()).await;
+        if state.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(state.as_deref(), Some("pending"));
+    hook.abort();
+    let _ = hook.await;
+    for _ in 0..200 {
+        state = pending(e.pool().clone()).await;
+        if state.as_deref() != Some("pending") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        state.as_deref(),
+        Some("expired"),
+        "an abandoned card expires"
+    );
+    let resolved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'lifecycle' \
+         AND payload->>'state' = 'approval_resolved' AND payload->>'decision' = 'expired'",
+    )
+    .bind(run_id)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(resolved, 1);
+
+    // A card still pending when its turn settles expires with it (a server
+    // restart mid-wait drops the request without running any guard).
+    sqlx::query(
+        "INSERT INTO approval_requests \
+         (workspace_id, run_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary) \
+         VALUES ($1, $2, $3, $4, 'tests:run', 'Run on your Mac: ls', '{}', $5)",
+    )
+    .bind(e.ws)
+    .bind(run_id)
+    .bind(chat.id)
+    .bind(run.agent_id)
+    .bind(crate::policy::tool::LIVE_TOOL_APPROVAL_RISK)
+    .execute(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        q::expire_live_tool_approvals(e.pool(), run_id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(pending(e.pool().clone()).await.as_deref(), Some("expired"));
+}
+
 #[tokio::test]
 async fn host_tool_policy_asks_the_person() {
     let Some(e) = env().await else { return };
