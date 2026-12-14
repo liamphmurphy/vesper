@@ -271,9 +271,19 @@ async fn recovery_fails_interrupted_jobs_and_queues_the_followup() {
     // Nor does a pass take the turn (its job isn't queued anyway).
     assert_eq!(w.tick(&CancellationToken::new()).await, 0);
 
-    // The holder's session ends, as when its process dies.
+    // The holder's session ends, as when its process dies. `close` returns
+    // once Terminate is sent, before the backend has released the lock, so
+    // wait for Postgres to drop it.
     holder.close().await.unwrap();
-    assert_eq!(w.recover().await, 1);
+    let mut recovered = 0;
+    for _ in 0..100 {
+        recovered = w.recover().await;
+        if recovered != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(recovered, 1);
     let row = job_row(&e, job).await;
     assert_eq!(
         (
