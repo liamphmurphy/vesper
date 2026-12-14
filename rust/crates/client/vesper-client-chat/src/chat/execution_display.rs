@@ -109,6 +109,16 @@ impl CcChatExecBackend {
     }
 }
 
+/// Parses the API's `ExecutionBackend` ("host" / "contained"; anything else is microVM).
+#[uniffi::export]
+pub fn cc_chat_exec_backend(raw: String) -> CcChatExecBackend {
+    match raw.as_str() {
+        "host" => CcChatExecBackend::Host,
+        "contained" => CcChatExecBackend::Contained,
+        _ => CcChatExecBackend::Microvm,
+    }
+}
+
 /// A chat's execution settings, as the header reads them.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatExecInput {
@@ -724,6 +734,23 @@ mod tests {
             Some("A".into()),
             vec!["a".into()]
         ));
+    }
+
+    #[test]
+    fn backend_parses_the_api_value() {
+        assert_eq!(cc_chat_exec_backend("host".into()), CcChatExecBackend::Host);
+        assert_eq!(
+            cc_chat_exec_backend("contained".into()),
+            CcChatExecBackend::Contained
+        );
+        assert_eq!(
+            cc_chat_exec_backend("microvm".into()),
+            CcChatExecBackend::Microvm
+        );
+        assert_eq!(
+            cc_chat_exec_backend("later".into()),
+            CcChatExecBackend::Microvm
+        );
     }
 
     #[test]

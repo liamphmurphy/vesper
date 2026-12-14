@@ -328,6 +328,7 @@ struct ChatExecutionProposalCardView: View {
         let p = theme.palette
         let node = proposal.hostNode
         let contained = proposal.backend == .contained
+        let labels = ChatExecutionDisplay.labels(node)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
@@ -339,7 +340,7 @@ struct ChatExecutionProposalCardView: View {
                 }
                 .frame(width: 32, height: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(contained ? ChatExecutionDisplay.containedProposalTitle(node) : ChatExecutionDisplay.proposalTitle(node))
+                    Text(contained ? labels.containedProposalTitle : labels.proposalTitle)
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
                     Text("\(proposal.proposedBy?.name ?? "A persona") is asking for \(contained ? "sandboxed host" : "host") access · waiting for you")
@@ -369,7 +370,7 @@ struct ChatExecutionProposalCardView: View {
                 Image(systemName: "laptopcomputer")
                     .font(.system(size: 11))
                     .foregroundStyle(HostTone.text(theme))
-                Text(ChatExecutionDisplay.nodeName(node))
+                Text(labels.nodeName)
                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                     .foregroundStyle(p.text)
                 if let node { HostNodeStatusLabel(online: node.online) }
@@ -410,7 +411,7 @@ struct ChatExecutionProposalCardView: View {
                 Button("Not now") { decide(.decline) }
                     .buttonStyle(.vesper(.outline))
                     .disabled(busy)
-                Button(contained ? ChatExecutionDisplay.runContainedButtonLabel(node) : ChatExecutionDisplay.runButtonLabel(node)) { decide(.approve) }
+                Button(contained ? labels.runContainedButton : labels.runButton) { decide(.approve) }
                     .buttonStyle(.vesper(.primary))
                     .disabled(busy)
             }

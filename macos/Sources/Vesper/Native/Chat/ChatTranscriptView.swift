@@ -394,7 +394,7 @@ struct ChatTranscriptView: View {
                                     isLatestScheduledBoundary: isLatestScheduledBoundary,
                                     isScheduledReply: isScheduledReply,
                                     isHostRun: ChatExecutionDisplay.isHostRun(runId: message.runId, hostRunIds: hostRunIds),
-                                    isContainedRun: ChatExecutionDisplay.isContainedRun(runId: message.runId, containedRunIds: containedRunIds),
+                                    isContainedRun: ccChatExecIsContainedRun(runId: message.runId, containedRunIds: containedRunIds),
                                     suppressInlineMaps: suppressInlineMaps,
                                     avatarSize: chatAvatarSize,
                                     onDismissVMDepReceipt: dismissVMDepReceipt,

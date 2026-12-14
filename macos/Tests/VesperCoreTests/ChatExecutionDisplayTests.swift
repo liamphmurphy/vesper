@@ -60,8 +60,8 @@ final class ChatExecutionDisplayTests: XCTestCase {
     func testContained() {
         XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Switched to sandboxed host · This Mac"), .contained)
         let mac = API.HostNode(hostname: "m", id: "1", name: "This Mac", online: true, os: "darwin")
-        XCTAssertEqual(ChatExecutionDisplay.containedProposalTitle(mac), "Switch this chat to run sandboxed on your Mac?")
-        XCTAssertEqual(ChatExecutionDisplay.runContainedButtonLabel(mac), "Run sandboxed on this Mac")
+        XCTAssertEqual(ChatExecutionDisplay.labels(mac).containedProposalTitle, "Switch this chat to run sandboxed on your Mac?")
+        XCTAssertEqual(ChatExecutionDisplay.labels(mac).runContainedButton, "Run sandboxed on this Mac")
         var exec = API.ChatExecution(
             approvalMode: .prompt, backend: .contained, containedRunIds: [], hostNodes: [], hostRunIds: [], hostToolAllows: [],
             locked: false, spaceDefault: .microvm, waitingForHost: false)
@@ -73,8 +73,8 @@ final class ChatExecutionDisplayTests: XCTestCase {
         XCTAssertTrue(menu.containedChecked)
         XCTAssertFalse(menu.hostChecked)
         XCTAssertTrue(menu.showsAllows)
-        XCTAssertTrue(ChatExecutionDisplay.isContainedRun(runId: "ABC", containedRunIds: ["abc"]))
-        XCTAssertFalse(ChatExecutionDisplay.isContainedRun(runId: nil, containedRunIds: ["abc"]))
+        XCTAssertTrue(ccChatExecIsContainedRun(runId: "ABC", containedRunIds: ["abc"]))
+        XCTAssertFalse(ccChatExecIsContainedRun(runId: nil, containedRunIds: ["abc"]))
     }
 
     func testHostRun() {
