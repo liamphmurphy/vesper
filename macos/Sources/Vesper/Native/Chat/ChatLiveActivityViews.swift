@@ -336,7 +336,7 @@ struct ChatSubagentLanesView: View {
         let conflictColor = theme.swiftUIColor("state-progress", fallback: .orange)
         let badgeFontSize = max(9, theme.pointSize(.micro) - 0.5)
         let elapsedMs: Int? = {
-            if let dur = lane.durationMs { return dur }
+            if let dur = lane.durationMs { return Int(dur) }
             if lane.state == .running, let start = lane.startedAt, let now {
                 return max(0, Int(((now.timeIntervalSince1970 - start) * 1000).rounded()))
             }

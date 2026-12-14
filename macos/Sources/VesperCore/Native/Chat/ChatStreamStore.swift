@@ -15,15 +15,9 @@ extension RbStreamingRichBlockChip: Identifiable {}
 /// Live metadata peeked from an in-progress (unclosed) rich visualization fence while tokens
 /// stream, allowing the UI to render a stable blueprint skeleton, extracted title, parsed chips,
 /// and an optional raw-source peek without flashing raw JSON into the transcript.
-public struct StreamingPendingRichBlock: Sendable, Equatable {
-    public var kind: String
-    public var title: String?
-    public var subtype: String?
-    public var byteCount: Int
-    public var lineCount: Int
-    public var chips: [StreamingRichBlockChip]
-    public var rawBody: String
+public typealias StreamingPendingRichBlock = RbStreamingPendingRichBlock
 
+extension RbStreamingPendingRichBlock {
     public init(
         kind: String,
         title: String? = nil,
@@ -33,25 +27,22 @@ public struct StreamingPendingRichBlock: Sendable, Equatable {
         chips: [StreamingRichBlockChip] = [],
         rawBody: String = ""
     ) {
-        self.kind = kind
-        self.title = title
-        self.subtype = subtype
-        self.byteCount = byteCount
-        self.lineCount = lineCount
-        self.chips = chips
-        self.rawBody = rawBody
+        self.init(
+            kind: kind,
+            title: title,
+            subtype: subtype,
+            byteCount: Int64(byteCount),
+            lineCount: Int64(lineCount),
+            chips: chips,
+            rawBody: rawBody
+        )
     }
 }
 
 /// Display-safe view of a live streaming markdown reply.
-public struct StreamingMarkdownDisplay: Sendable, Equatable {
-    /// Complete prose + closed blocks safe to render live.
-    public var markdown: String
-    /// When the tail currently holds an unclosed rich visualization fence (e.g. `chart`, `diff`,
-    /// `mermaid`), its live-inspected metadata is surfaced here so the UI can show a stable
-    /// blueprint placeholder with parsed chips and optional raw peek instead of flashing raw JSON.
-    public var pendingRichBlock: StreamingPendingRichBlock?
+public typealias StreamingMarkdownDisplay = RbStreamingMarkdownDisplay
 
+extension RbStreamingMarkdownDisplay {
     /// Convenience accessor for the pending rich fence tag (e.g. `"chart"`, `"mermaid"`).
     public var pendingRichBlockKind: String? {
         get { pendingRichBlock?.kind }
@@ -70,13 +61,10 @@ public struct StreamingMarkdownDisplay: Sendable, Equatable {
     }
 
     public init(markdown: String = "", pendingRichBlockKind: String? = nil) {
-        self.markdown = markdown
-        self.pendingRichBlock = pendingRichBlockKind.map { StreamingPendingRichBlock(kind: $0) }
-    }
-
-    public init(markdown: String = "", pendingRichBlock: StreamingPendingRichBlock?) {
-        self.markdown = markdown
-        self.pendingRichBlock = pendingRichBlock
+        self.init(
+            markdown: markdown,
+            pendingRichBlock: pendingRichBlockKind.map { StreamingPendingRichBlock(kind: $0) }
+        )
     }
 
     public var isEmpty: Bool {
@@ -105,7 +93,7 @@ public enum ChatStreamingMarkdownLogic {
     public static let silentFenceLanguages: Set<String> = ["followups"]
 
     public static func prepareForDisplay(_ raw: String) -> StreamingMarkdownDisplay {
-        mapDisplay(rbStreamingPrepareForDisplay(raw: raw))
+        rbStreamingPrepareForDisplay(raw: raw)
     }
 
     public static func canonicalKind(for kind: String) -> String {
@@ -136,26 +124,7 @@ public enum ChatStreamingMarkdownLogic {
         kind: String,
         bodyLines: ArraySlice<String>
     ) -> StreamingPendingRichBlock {
-        mapPending(rbStreamingInspectPendingRichBlock(kind: kind, rawBody: bodyLines.joined(separator: "\n")))
-    }
-
-    public static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
-        StreamingMarkdownDisplay(
-            markdown: raw.markdown,
-            pendingRichBlock: raw.pendingRichBlock.map(mapPending)
-        )
-    }
-
-    private static func mapPending(_ raw: RbStreamingPendingRichBlock) -> StreamingPendingRichBlock {
-        StreamingPendingRichBlock(
-            kind: raw.kind,
-            title: raw.title,
-            subtype: raw.subtype,
-            byteCount: Int(raw.byteCount),
-            lineCount: Int(raw.lineCount),
-            chips: raw.chips,
-            rawBody: raw.rawBody
-        )
+        rbStreamingInspectPendingRichBlock(kind: kind, rawBody: bodyLines.joined(separator: "\n"))
     }
 }
 
@@ -239,9 +208,8 @@ public final class ChatStreamingTurn {
             pendingFlush?.cancel()
             pendingFlush = nil
             if let prepared = meta.display {
-                let next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
-                if display != next {
-                    display = next
+                if display != prepared {
+                    display = prepared
                 }
             } else {
                 flushNow()
@@ -261,7 +229,7 @@ public final class ChatStreamingTurn {
         pendingFlush = nil
         let next: StreamingMarkdownDisplay
         if let prepared = storeCore?.flushTurn(chatId: chatId) {
-            next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
+            next = prepared
         } else {
             next = ChatStreamingMarkdownLogic.prepareForDisplay(rawText)
         }

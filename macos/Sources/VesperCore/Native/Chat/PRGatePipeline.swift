@@ -155,14 +155,14 @@ public struct PRGatePipeline: Sendable, Equatable {
     private static func rustLiveState(_ s: ChatPRGateLiveState) -> CcChatPrGateLiveStateInput {
         CcChatPrGateLiveStateInput(
             isRunning: s.isRunning,
-            durationMs: s.durationMs.map(Int64.init),
-            passedCount: Int64(s.passedCount),
-            failedCount: Int64(s.failedCount),
+            durationMs: s.durationMs,
+            passedCount: s.passedCount,
+            failedCount: s.failedCount,
             completedCount: Int64(s.completedCount),
-            totalCount: Int64(s.totalCount),
+            totalCount: s.totalCount,
             verdict: s.verdict,
-            errorCount: Int64(s.errorCount),
-            deferredCount: Int64(s.deferredCount),
+            errorCount: s.errorCount,
+            deferredCount: s.deferredCount,
             checks: s.checks.map(Self.rustCheck)
         )
     }
@@ -177,9 +177,9 @@ public struct PRGatePipeline: Sendable, Equatable {
         return CcChatPrGateCheckInput(
             id: c.id,
             name: c.name,
-            tier: Int64(c.tier),
+            tier: c.tier,
             status: rustStatus(c.status),
-            durationMs: c.durationMs.map(Int64.init),
+            durationMs: c.durationMs,
             reused: c.reused,
             progressLabel: c.progressLabel,
             command: c.command,
