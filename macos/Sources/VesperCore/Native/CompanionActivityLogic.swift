@@ -106,15 +106,6 @@ public enum CompanionActivityLogic {
         ccCompActivityControlLabel(action: action.rawValue)
     }
 
-    /// An SF Symbol per harness until the animated characters land.
-    public static func harnessSymbol(_ harness: String) -> String {
-        ccCompActivityHarnessSymbol(harness: harness)
-    }
-
-    public static func harnessLabel(_ harness: String) -> String {
-        ccCompActivityHarnessLabel(harness: harness)
-    }
-
     // MARK: - Changed files
 
     /// Files a run read and wrote, folded from its tool calls, changed files first. Pass
@@ -132,7 +123,7 @@ public enum CompanionActivityLogic {
                 reads: Int(entry.reads),
                 additions: Int(entry.additions),
                 deletions: Int(entry.deletions),
-                language: RunFilesLogic.language(forPath: entry.path),
+                language: enTlRfLanguageForPath(path: entry.path),
                 snippets: [],
                 hunks: entry.hunks,
                 isNewFile: entry.isNewFile

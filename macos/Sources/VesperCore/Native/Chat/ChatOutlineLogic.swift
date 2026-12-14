@@ -3,11 +3,7 @@ import VesperClient
 
 public typealias ChatOutlineCategory = CcChatOutlineCategory
 
-extension CcChatOutlineCategory: CaseIterable, Identifiable {
-    public static var allCases: [CcChatOutlineCategory] {
-        [.all, .bookmarks, .links, .checklists, .code, .files]
-    }
-
+extension CcChatOutlineCategory: Identifiable {
     public var rawValue: String {
         switch self {
         case .all: "all"
@@ -228,14 +224,6 @@ public enum ChatOutlineLogic {
         }
 
         return items
-    }
-
-    public static func filter(
-        _ items: [ChatOutlineItem],
-        category: ChatOutlineCategory,
-        query: String
-    ) -> [ChatOutlineItem] {
-        ccChatOutlineFilter(items: items, category: category, query: query)
     }
 
     public static func counts(_ items: [ChatOutlineItem]) -> [ChatOutlineCategory: Int] {

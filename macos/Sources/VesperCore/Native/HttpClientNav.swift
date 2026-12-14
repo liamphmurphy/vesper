@@ -11,18 +11,6 @@ public enum HttpClientChrome {
     public static let authEnvToggleId = "http.authEnv"
     public static let refreshId = "http.refresh"
 
-    public static func workspaceItemId(_ id: String) -> String {
-        shNavHttpWorkspaceItemId(id: id)
-    }
-
-    public static func parseWorkspaceItemId(_ raw: String) -> String? {
-        shNavHttpParseWorkspaceItemId(raw: raw)
-    }
-
-    public static func environmentItemId(_ id: String?) -> String {
-        shNavHttpEnvironmentItemId(id: id)
-    }
-
     /// Returns `.some(nil)` for `"env:"` (clear environment), `.some(id)` for `"env:<id>"`, or `nil` for unrelated items.
     public static func parseEnvironmentItemId(_ raw: String) -> String?? {
         switch shNavHttpParseEnvironmentItemId(raw: raw) {
@@ -49,7 +37,7 @@ public enum HttpClientChrome {
                 kind: .menu,
                 menu: workspaces.map { ws in
                     MenuItem(
-                        id: workspaceItemId(ws.id),
+                        id: shNavHttpWorkspaceItemId(id: ws.id),
                         label: ws.name,
                         checked: ws.id == effectiveWorkspaceId
                     )
@@ -72,14 +60,14 @@ public enum HttpClientChrome {
             let activeEnv = bundle.environments.first { $0.id == bundle.workspace.activeEnvironmentId }
             var envMenu: [MenuItem] = [
                 MenuItem(
-                    id: environmentItemId(nil),
+                    id: shNavHttpEnvironmentItemId(id: nil),
                     label: "No environment",
                     checked: bundle.workspace.activeEnvironmentId == nil
                 ),
             ]
             envMenu += bundle.environments.map { env in
                 MenuItem(
-                    id: environmentItemId(env.id),
+                    id: shNavHttpEnvironmentItemId(id: env.id),
                     label: env.name,
                     checked: env.id == bundle.workspace.activeEnvironmentId
                 )

@@ -37,10 +37,6 @@ enum GanttTime {
 
     typealias Step = EmGanttStep
 
-    static func dayNumber(_ ms: Int64) -> Int64 {
-        emGanttDayNumber(ms: ms)
-    }
-
     static func weekday(_ dayNumber: Int64) -> Int {
         Int(emGanttWeekday(dayNumber: dayNumber))
     }
@@ -48,9 +44,5 @@ enum GanttTime {
     static func ticks(from lo: Int64, to hi: Int64, width: Double, fixed: Step?, format: String?) -> (times: [Int64], format: String) {
         let res = emGanttTicks(lo: lo, hi: hi, width: width, fixed: fixed, format: format)
         return (res.times, res.format)
-    }
-
-    static func format(_ ms: Int64, _ f: String) -> String {
-        emGanttFormatTime(ms: ms, format: f)
     }
 }

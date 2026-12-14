@@ -211,11 +211,6 @@ public enum SpaceBoardLogic {
         )
     }
 
-    /// The header's one secondary line: description, repositories and default persona.
-    public static func headerSubtitle(description: String, repoUrls: [String], personaName: String?) -> String {
-        shWsSpaceBoardHeaderSubtitle(description: description, repoUrls: repoUrls, personaName: personaName)
-    }
-
     /// Branches with an open or draft pull request.
     public static func openPRCount(_ branches: [API.ChatSpaceBranch]) -> Int {
         Int(shWsSpaceBoardOpenPrCount(branches: branches.map(projectBranch)))
@@ -307,11 +302,6 @@ public enum SpaceBoardLogic {
         [chat.title, chat.preview ?? "", chat.persona?.name ?? ""].joined(separator: " ")
     }
     public static func findText(_ item: API.InboxItem) -> String { "\(item.title) \(item.summary)" }
-
-    /// The first non-empty line, trimmed; nil for blank text.
-    static func firstLine(_ text: String?) -> String? {
-        shWsSpaceBoardFirstLine(text: text)
-    }
 }
 
 extension ShWsSpaceBoardRow: Identifiable {

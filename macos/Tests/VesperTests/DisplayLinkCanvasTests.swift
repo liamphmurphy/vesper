@@ -36,7 +36,7 @@ struct DisplayLinkCanvasTests {
         #expect(DisplayLinkCanvasMetrics.activeCount == baseline)
 
         // Enabling animation attaches a CADisplayLink configured for the current screen's max refresh rate.
-        view.frameRateProfile = AnimationPolicy.displayLinkFrameRate(working: true, lowPowerMode: false)
+        view.frameRateProfile = shNavAnimationDisplayLinkFps(working: true, lowPowerMode: false)
         view.isAnimating = true
         #expect(view.hasActiveDisplayLink)
         #expect(DisplayLinkCanvasMetrics.activeCount == baseline + 1)
@@ -47,12 +47,12 @@ struct DisplayLinkCanvasTests {
         #expect(view.appliedFrameRateRange?.preferred == expectedMax)
 
         // Switching to Low Power Mode updates the range in place to 30–60Hz without leaking links.
-        view.frameRateProfile = AnimationPolicy.displayLinkFrameRate(working: true, lowPowerMode: true)
+        view.frameRateProfile = shNavAnimationDisplayLinkFps(working: true, lowPowerMode: true)
         #expect(view.appliedFrameRateRange?.preferred == 30)
         #expect(DisplayLinkCanvasMetrics.activeCount == baseline + 1)
 
         // Switching to idle caps the ProMotion range at 24–30Hz so the display can step down.
-        view.frameRateProfile = AnimationPolicy.displayLinkFrameRate(working: false, lowPowerMode: false)
+        view.frameRateProfile = shNavAnimationDisplayLinkFps(working: false, lowPowerMode: false)
         #expect(view.appliedFrameRateRange?.minimum == 24)
         #expect(view.appliedFrameRateRange?.maximum == 30)
         #expect(view.appliedFrameRateRange?.preferred == 30)

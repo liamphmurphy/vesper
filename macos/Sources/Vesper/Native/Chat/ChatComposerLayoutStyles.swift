@@ -52,7 +52,7 @@ struct ChatComposerControlsLayout: Layout {
                 height: Double(ideal.height)
             )
         }
-        return ChatComposerControlsLayoutLogic.layout(
+        return ccChatComposerControlsLayout(
             items: items,
             availableWidth: proposal.width.map(Double.init),
             spacing: Double(spacing),

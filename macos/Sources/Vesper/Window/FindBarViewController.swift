@@ -40,7 +40,7 @@ final class FindBarViewController: NSViewController, NSTextFieldDelegate {
     var onDismiss: (() -> Void)?
 
     var isVisible: Bool { isViewLoaded && !view.isHidden }
-    var hasQuery: Bool { FindLogic.shouldSearch(query: queryField.stringValue) }
+    var hasQuery: Bool { shNavFindShouldSearch(query: queryField.stringValue) }
 
     private let glass = FindBarGlassView(frame: .zero)
     private let searchIcon = NSImageView()
@@ -211,7 +211,7 @@ final class FindBarViewController: NSViewController, NSTextFieldDelegate {
         updateButtonStates()
         debounceTask?.cancel()
         let query = queryField.stringValue
-        guard FindLogic.shouldSearch(query: query) else {
+        guard shNavFindShouldSearch(query: query) else {
             searchGeneration += 1
             target?.clearFind()
             applyStatus(hasResult: false, matchFound: false)
@@ -246,7 +246,7 @@ final class FindBarViewController: NSViewController, NSTextFieldDelegate {
         debounceTask?.cancel()
         debounceTask = nil
         let query = queryField.stringValue
-        guard FindLogic.shouldSearch(query: query), let target else {
+        guard shNavFindShouldSearch(query: query), let target else {
             target?.clearFind()
             applyStatus(hasResult: false, matchFound: false)
             return
@@ -269,7 +269,7 @@ final class FindBarViewController: NSViewController, NSTextFieldDelegate {
     }
 
     private func applyStatus(hasResult: Bool, matchFound: Bool) {
-        if let text = FindLogic.statusText(query: queryField.stringValue, hasResult: hasResult, matchFound: matchFound) {
+        if let text = shNavFindStatusText(query: queryField.stringValue, hasResult: hasResult, matchFound: matchFound) {
             statusLabel.stringValue = text
             statusLabel.textColor = .systemRed
             statusLabel.isHidden = false

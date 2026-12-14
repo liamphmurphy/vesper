@@ -25,8 +25,4 @@ extension CcChatTone {
 
     /// The strongest tint a card puts behind tone text (`color.opacity(0.2)` in dark mode).
     static let pillTint = 0.2
-
-    static func readable(_ fill: String, on ground: String) -> String {
-        ccChatToneReadable(fill: fill, ground: ground)
-    }
 }

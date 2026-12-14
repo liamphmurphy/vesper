@@ -151,22 +151,6 @@ public enum RelatedContextLogic {
         }
     }
 
-    public static func kindDisplayName(_ kind: String) -> String {
-        peSrchKindDisplayName(kind: kind)
-    }
-
-    public static func kindIcon(_ kind: String) -> String {
-        peSrchKindIcon(kind: kind)
-    }
-
-    public static func similarityBadge(_ score: Double) -> String {
-        peSrchSimilarityBadge(score: score)
-    }
-
-    public static func modelDisplayName(_ model: String) -> String {
-        peSrchModelDisplayName(model: model)
-    }
-
     /// Local UI override state for a recalled-context pill after the person pins,
     /// mutes, or clears a rule during the current session (persisted turn payloads
     /// are immutable, so unpinning a server-pinned item requires an explicit `.cleared`

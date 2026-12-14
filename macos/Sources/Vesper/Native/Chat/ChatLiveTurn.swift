@@ -160,7 +160,7 @@ enum ChatLiveTurn {
 
     static func planProgress(store: QueryStore, runId: String, since: String?) -> ChatPlanProgress? {
         activity(store: store, runId: runId, since: since)
-            .flatMap { ChatTurnActivity.planProgress(steps: $0.steps, planned: $0.planned) }
+            .flatMap { taPlanProgress(steps: $0.steps, planned: $0.planned) }
     }
 }
 

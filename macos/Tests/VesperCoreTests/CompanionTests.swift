@@ -81,11 +81,11 @@ final class CompanionTests: XCTestCase {
 
     func testTLSPinningMatchesSHA256() {
         let fakeDER = Data("vesper-test-cert-der".utf8)
-        let fp = CompanionTLSPinning.fingerprintSHA256(of: fakeDER)
+        let fp = apiSha256FingerprintHex(derBytes: fakeDER)
         XCTAssertEqual(fp.count, 64)
-        XCTAssertTrue(CompanionTLSPinning.matches(derData: fakeDER, expectedHex: fp))
-        XCTAssertTrue(CompanionTLSPinning.matches(derData: fakeDER, expectedHex: fp.uppercased()))
-        XCTAssertFalse(CompanionTLSPinning.matches(derData: Data("other".utf8), expectedHex: fp))
+        XCTAssertTrue(apiTlsPinMatches(derBytes: fakeDER, expectedHex: fp))
+        XCTAssertTrue(apiTlsPinMatches(derBytes: fakeDER, expectedHex: fp.uppercased()))
+        XCTAssertFalse(apiTlsPinMatches(derBytes: Data("other".utf8), expectedHex: fp))
     }
 
     func testAPIClientBearerAuthorizationHeader() {

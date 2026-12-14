@@ -24,22 +24,7 @@ public enum MockupSVGProfile {
     /// Never drawn, so anything goes inside them.
     static let ignoredElements: Set<String> = ["title", "desc", "metadata"]
 
-    public static func conforms(_ source: String) -> Bool {
-        msProfileConforms(source: source)
-    }
-
-    public static func violations(_ source: String) -> [MockupSVGViolation] {
-        msProfileViolations(source: source)
-    }
-
     static func violations(_ tree: MockupSVGTree) -> [MockupSVGViolation] {
         msProfileViolationsTree(tree: tree.toMsTree())
-    }
-}
-
-/// SVG path data grammar validation, backed by `rust/vesper-client` (`scenes::mockup_svg::values`).
-enum MockupSVGPathData {
-    static func isValid(_ d: String) -> Bool {
-        msIsValidPathData(d: d)
     }
 }

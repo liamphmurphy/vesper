@@ -46,7 +46,7 @@ final class MockupCanvasModel {
     func update(source: String) {
         guard source != self.source else { return }
         self.source = source
-        violations = MockupSVGProfile.violations(source)
+        violations = msProfileViolations(source: source)
         guard violations.isEmpty, let next = try? MockupSVGDocument(source: source) else {
             isStale = document != nil
             return

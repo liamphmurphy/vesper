@@ -28,7 +28,7 @@ extension ChatComposerView {
             hasDraftText = nextHasText
         }
 
-        let nextSlash: ChatParsedCommand? = text.hasPrefix("/") ? ChatSlashCommandLogic.parseCommand(text) : nil
+        let nextSlash: ChatParsedCommand? = text.hasPrefix("/") ? ccChatComposerParseCommand(text: text) : nil
         if nextSlash != parsedSlashCommand {
             parsedSlashCommand = nextSlash
         }
@@ -122,7 +122,7 @@ extension ChatComposerView {
         let currentPersonaId = activePersona?.id ?? session?.persona?.id
         let currentSpaceId = session?.space?.id
 
-        if let hashQuery = ChatPromptTemplateLogic.hashMenuQuery(for: text) {
+        if let hashQuery = ccChatPromptTemplateHashMenuQuery(text: text) {
             let tpls = ChatPromptTemplateLogic.matchingTemplates(
                 promptTemplates,
                 query: hashQuery,
@@ -132,7 +132,7 @@ extension ChatComposerView {
             guard !tpls.isEmpty else { return nil }
             let items = tpls.map { tpl in
                 let badge = ChatPromptTemplateLogic.scopeLabel(template: tpl, personas: personas, spaces: spaces)
-                let needsSpace = ChatPromptTemplateLogic.hasInputPlaceholder(tpl.body)
+                let needsSpace = ccChatPromptTemplateHasInputPlaceholder(body: tpl.body)
                 return ChatCompletionItem(
                     id: "tpl-hash:\(tpl.id)",
                     title: "#\(tpl.slug)",
@@ -145,7 +145,7 @@ extension ChatComposerView {
             return ResolvedCompletion(heading: "Prompt Templates", mode: .slashCommand, items: items)
         }
 
-        if let menu = ChatSlashCommandLogic.commandMenu(for: text) {
+        if let menu = ccChatComposerCommandMenu(text: text) {
             switch menu {
             case .command(let query):
                 let matches = ChatSlashCommandLogic.matchingCommands(query: query, isRunning: isRunning)
@@ -167,7 +167,7 @@ extension ChatComposerView {
                 )
                 for tpl in tpls {
                     let scope = ChatPromptTemplateLogic.scopeLabel(template: tpl, personas: personas, spaces: spaces)
-                    let needsSpace = ChatPromptTemplateLogic.hasInputPlaceholder(tpl.body)
+                    let needsSpace = ccChatPromptTemplateHasInputPlaceholder(body: tpl.body)
                     items.append(ChatCompletionItem(
                         id: "tpl:\(tpl.id)",
                         title: "/\(tpl.slug)",
@@ -192,15 +192,15 @@ extension ChatComposerView {
                 guard ChatComposerContextLogic.chip(from: item) != nil else { return nil }
                 let subtitle = item.snippet.isEmpty ? item.subtitle : item.snippet
                 let badge = item.kind == "mail"
-                    ? "\(RelatedContextLogic.kindDisplayName(item.kind)) · Untrusted"
-                    : RelatedContextLogic.kindDisplayName(item.kind)
+                    ? "\(peSrchKindDisplayName(kind: item.kind)) · Untrusted"
+                    : peSrchKindDisplayName(kind: item.kind)
                 return ChatCompletionItem(
                     id: "ctx:\(item.kind):\(item.id)",
                     title: item.title.isEmpty ? "Untitled" : item.title,
                     subtitle: subtitle,
                     badge: badge,
                     personaId: nil,
-                    symbol: RelatedContextLogic.kindIcon(item.kind),
+                    symbol: peSrchKindIcon(kind: item.kind),
                     accentKind: item.kind,
                     applyValue: "\(item.kind):\(item.id)"
                 )
@@ -338,7 +338,7 @@ extension ChatComposerView {
         case .slashCommand:
             setDraftProgrammatically(item.applyValue)
         case .slashArg(let commandName):
-            setDraftProgrammatically(ChatSlashCommandLogic.applyArgumentCompletion(commandName: commandName, argument: item.applyValue))
+            setDraftProgrammatically(ccChatComposerApplyArgumentCompletion(commandName: commandName, argument: item.applyValue))
         }
     }
 
@@ -367,7 +367,7 @@ extension ChatComposerView {
         errorMessage = nil
         dictationSettingsURL = nil
 
-        if let cmd = ChatSlashCommandLogic.parseCommand(editor.text) {
+        if let cmd = ccChatComposerParseCommand(text: editor.text) {
             handleSlashCommand(cmd)
             return
         }
@@ -384,7 +384,7 @@ extension ChatComposerView {
             return
         }
 
-        let literal = ChatSlashCommandLogic.literalBody(trimmedDraft)
+        let literal = ccChatComposerLiteralBody(text: trimmedDraft)
         let body = ChatComposerContextLogic.serializeBody(literal, chips: contextChips)
         let mode = ChatComposerSendLogic.resolveSendMode(
             isRunning: isRunning,
@@ -434,14 +434,14 @@ extension ChatComposerView {
         case "roundtable":
             let allNames = personas.map(\.name)
             let partNames = (session?.participants ?? []).map(\.name)
-            switch ChatRoundtableLogic.buildPrompt(raw: cmd.arg, allPersonaNames: allNames, participantNames: partNames) {
+            switch ccChatComposerRoundtableBuildRaw(raw: cmd.arg, allPersonaNames: allNames, participantNames: partNames) {
             case .prompt(let prompt):
                 sendPayload(body: prompt, mode: .send)
             case .error(let msg):
                 errorMessage = msg
             }
         case "thinking":
-            switch ChatSlashCommandLogic.resolveThinkingToggle(raw: cmd.arg, current: showLiveThinking) {
+            switch ccChatComposerResolveThinkingToggle(raw: cmd.arg, current: showLiveThinking) {
             case .set(let next):
                 showLiveThinking = next
                 clearComposer()
@@ -469,7 +469,7 @@ extension ChatComposerView {
             sendPayload(body: cmd.arg, mode: .aside)
         case "design":
             guard !cmd.arg.isEmpty else { errorMessage = "Usage: /design <what to design>"; return }
-            sendPayload(body: ChatSlashCommandLogic.designRequest(cmd.arg), mode: .send)
+            sendPayload(body: ccChatComposerDesignRequest(brief: cmd.arg), mode: .send)
         case "music":
             let prompt = cmd.arg.isEmpty ? "Create a short ambient track" : cmd.arg
             clearComposer()
@@ -525,7 +525,7 @@ extension ChatComposerView {
             clearComposer()
             Task { if let err = await onStartWorkflow(wf.id, input) { errorMessage = err } }
         case "compare":
-            switch ChatSlashCommandLogic.resolveCompareTarget(options: compareOptions(), raw: cmd.arg) {
+            switch ccChatComposerResolveCompareTarget(options: compareOptions(), raw: cmd.arg) {
             case .matched(let option, let question):
                 clearComposer()
                 Task { if let err = await onCompare(option, question) { errorMessage = err } }
@@ -557,12 +557,12 @@ extension ChatComposerView {
             return nil
         }
         let clipboard = NSPasteboard.general.string(forType: .string)
-        let expanded = ChatPromptTemplateLogic.expand(body: tpl.body, input: input, clipboard: clipboard)
+        let expanded = ccChatPromptTemplateExpand(body: tpl.body, input: input, clipboard: clipboard)
         return expanded.isEmpty ? nil : expanded
     }
 
     private func sendPayload(body: String, mode: ChatSendMode) {
-        if let problem = ChatComposerSendLogic.textOnlyValidationError(
+        if let problem = ccChatComposerTextOnlyValidationError(
             mode: mode,
             hasAttachments: !attachments.isEmpty,
             hasContextChips: !contextChips.isEmpty,

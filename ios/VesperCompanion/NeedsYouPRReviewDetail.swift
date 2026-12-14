@@ -21,7 +21,7 @@ struct NeedsYouPRReviewDetail: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    NeedsYouPill(text: PRWorkbenchLogic.reviewEventLabel(review.draftEvent), tint: .orange)
+                    NeedsYouPill(text: enPrWbReviewEventLabel(event: review.draftEvent), tint: .orange)
                     Text(review.title.isEmpty ? "Pull request #\(review.prNumber)" : review.title)
                         .font(.headline)
                     Text("\(review.repoOwner)/\(review.repoName)#\(review.prNumber)")
@@ -105,7 +105,7 @@ struct NeedsYouPRReviewDetail: View {
                 }
             }
         } message: {
-            Text("It posts as you: \(PRWorkbenchLogic.reviewEventLabel(review.draftEvent).lowercased()) with \(comments.count) inline comment\(comments.count == 1 ? "" : "s").")
+            Text("It posts as you: \(enPrWbReviewEventLabel(event: review.draftEvent).lowercased()) with \(comments.count) inline comment\(comments.count == 1 ? "" : "s").")
         }
         .sensoryFeedback(.success, trigger: submitHapticTick)
         .sensoryFeedback(.warning, trigger: rejectHapticTick)

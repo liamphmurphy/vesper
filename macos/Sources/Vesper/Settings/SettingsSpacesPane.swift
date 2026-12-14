@@ -106,7 +106,7 @@ private struct SpaceMemoryListView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(m.title).font(.callout.weight(.medium))
-                                    SettingsBadge(label: MemoryUIHelpers.typeLabel(m.type), tone: .neutral)
+                                    SettingsBadge(label: shSetMemoryTypeLabel(t: m.type), tone: .neutral)
                                 }
                                 if !m.summary.isEmpty {
                                     Text(m.summary).font(.caption).foregroundStyle(.secondary)

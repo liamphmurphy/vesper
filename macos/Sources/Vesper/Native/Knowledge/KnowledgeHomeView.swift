@@ -45,7 +45,7 @@ struct KnowledgeHomeView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
-                        greetingHeader(name: KnowledgeShellLogic.firstName(from: meName))
+                        greetingHeader(name: knShellFirstName(fullName: meName))
 
                         if !agent {
                             startRow(summary: summary)
@@ -59,7 +59,7 @@ struct KnowledgeHomeView: View {
                         }
 
                         recentSection(recentEntry: recentEntry, summary: summary, allClear: allClear && summary.latestPage == nil)
-                        vaultOverviewSection(summary: summary, templates: KnowledgeShellLogic.namedTemplates(from: templatesMap))
+                        vaultOverviewSection(summary: summary, templates: knShellNamedTemplates(templates: templatesMap))
                     }
                     .frame(maxWidth: 780, alignment: .leading)
                     .padding(.horizontal, 28)
@@ -335,7 +335,7 @@ struct KnowledgeHomeView: View {
                             .vesperText(.small, theme)
                             .foregroundStyle(p.secondaryText)
                             .lineLimit(1)
-                        Text("\(KnowledgeShellLogic.folderDisplay(of: row.path)) \u{00B7} edited \(KnowledgeShellLogic.relativeAgo(row.updatedAt))")
+                        Text("\(knShellFolderDisplay(path: row.path)) \u{00B7} edited \(KnowledgeShellLogic.relativeAgo(row.updatedAt))")
                             .font(.system(size: theme.pointSize(.micro) + 1))
                             .foregroundStyle(p.tertiaryText)
                             .lineLimit(1)
@@ -405,7 +405,7 @@ struct KnowledgeHomeView: View {
     private func recentRow(_ row: KnowledgePageRow, day: KnowledgeRecentGroup.Day) -> some View {
         let p = theme.palette
         let hit = context.find.matches(row.title)
-        let untitled = KnowledgeShellLogic.isUntitled(row.title)
+        let untitled = knShellIsUntitled(title: row.title)
         return Button {
             let newTab = context.currentEventModifiers.contains(.command)
             controller.openPage(row, in: context, newTab: newTab)
@@ -421,7 +421,7 @@ struct KnowledgeHomeView: View {
                         .italic(untitled)
                         .foregroundStyle(untitled ? p.secondaryText : p.text)
                         .lineLimit(1)
-                    let subtitle = KnowledgeShellLogic.folderDisplay(of: row.path)
+                    let subtitle = knShellFolderDisplay(path: row.path)
                         + (!row.summary.isEmpty && !untitled ? " \u{00B7} \(row.summary)" : (row.summary.isEmpty ? " \u{00B7} empty" : ""))
                     Text(subtitle)
                         .vesperText(.small, theme)
@@ -737,7 +737,7 @@ struct KnowledgeKindStartView: View {
                                                 .font(.system(size: theme.pointSize(.body), weight: .medium))
                                                 .foregroundStyle(p.text)
                                                 .lineLimit(1)
-                                            Text(KnowledgeShellLogic.folderDisplay(of: row.path) + (row.summary.isEmpty ? "" : " \u{00B7} \(row.summary)"))
+                                            Text(knShellFolderDisplay(path: row.path) + (row.summary.isEmpty ? "" : " \u{00B7} \(row.summary)"))
                                                 .vesperText(.small, theme)
                                                 .foregroundStyle(p.tertiaryText)
                                                 .lineLimit(1)
@@ -817,8 +817,8 @@ struct KnowledgeKindStartView: View {
 
     private var documentStarter: some View {
         let p = theme.palette
-        let templates = KnowledgeShellLogic.namedTemplates(
-            from: context.store.entry(KnowledgeShellController.templatesRequest).data?.templates ?? [:]
+        let templates = knShellNamedTemplates(
+            templates: context.store.entry(KnowledgeShellController.templatesRequest).data?.templates ?? [:]
         )
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -865,7 +865,7 @@ struct KnowledgeKindStartView: View {
     private var deckStarter: some View {
         let p = theme.palette
         let starters = context.store.entry(KnowledgeShellController.slideStartersRequest).data?.starters ?? []
-        let brief = deckFrom == "blank" && KnowledgeShellLogic.isDeckBrief(deckTitle)
+        let brief = deckFrom == "blank" && knShellIsDeckBrief(s: deckTitle)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -966,7 +966,7 @@ struct KnowledgeKindStartView: View {
     }
 
     private var designStarter: some View {
-        let brief = KnowledgeShellLogic.isDesignBrief(designPrompt)
+        let brief = knShellIsDesignBrief(s: designPrompt)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 TextField("Describe a flow or diagram, or paste a ticket key\u{2026}", text: $designPrompt)
@@ -997,7 +997,7 @@ struct KnowledgeKindStartView: View {
         if !trimmed.isEmpty && brief {
             controller.createDesign(
                 starter: .blank,
-                title: KnowledgeShellLogic.designBriefTitle(trimmed),
+                title: knShellDesignBriefTitle(s: trimmed),
                 brief: trimmed,
                 in: context
             )

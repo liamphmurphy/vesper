@@ -123,7 +123,7 @@ final class QuickCaptureModel {
     var options: CaptureOptionsStore? { aux?.options }
     var shortcutLabel: String? {
         guard let s = aux?.app?.settings.settings.quickCapture, s.enabled else { return nil }
-        return Capture.formatAccelerator(s.shortcut)
+        return shBrCaptureFormatAccelerator(accelerator: s.shortcut)
     }
 
     /// Picks defaults once the lists are known: the default persona.

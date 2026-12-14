@@ -36,13 +36,8 @@ public enum LearnLogic {
         buildStepIndex(state.rawValue)
     }
 
-    /// Vesper is working: nothing the person does will move it on.
-    public static func courseBuilding(_ state: String) -> Bool {
-        klLearnCourseBuilding(state: state)
-    }
-
     public static func courseBuilding(_ state: API.CourseState) -> Bool {
-        courseBuilding(state.rawValue)
+        klLearnCourseBuilding(state: state.rawValue)
     }
 
     public static let courseStateLabels: [BuildState: String] = [
@@ -175,10 +170,6 @@ public enum LearnLogic {
     public static let sourceRange = 5...200
     public static let minuteRange = 5...120
 
-    public static func parsedSpendLimit(_ spendText: String) -> Double? {
-        klLearnParsedSpendLimit(spendText: spendText)
-    }
-
     public static func approveLimitsValid(sources: Int, minutes: Int, spendText: String) -> Bool {
         klLearnApproveLimitsValid(sources: Int64(sources), minutes: Int64(minutes), spendText: spendText)
     }
@@ -188,16 +179,6 @@ public enum LearnLogic {
     /// Markdown links, so a citation sits at the end of its paragraph.
     public static func citationsMarkdown(_ numbers: [Int]?) -> String {
         klLearnCitationsMarkdown(numbers: numbers?.map(Int64.init))
-    }
-
-    /// Wraps `code` in a Markdown fenced code block safe for `MarkdownView`.
-    public static func codeFenceMarkdown(code: String, lang: String? = nil) -> String {
-        klLearnCodeFenceMarkdown(code: code, lang: lang)
-    }
-
-    /// What an SVG's `<title>` says, for its alt text.
-    public static func svgTitle(_ source: String) -> String? {
-        klLearnSvgTitle(source: source)
     }
 
     public struct ModelSelection: Sendable, Equatable, Hashable {
@@ -228,12 +209,6 @@ public enum LearnLogic {
 
     public typealias TutorContentBlock = KlLearnTutorContentBlock
 
-    /// Splits top-level ```` ```chart ```` fenced blocks out of tutor markdown so native Swift Charts
-    /// can render them inline alongside `MarkdownView`.
-    public static func splitTutorMarkdown(_ markdown: String) -> [TutorContentBlock] {
-        klLearnSplitTutorMarkdown(markdown: markdown)
-    }
-
     // MARK: Charts
 
     public typealias ChartType = KlLearnChartType
@@ -246,31 +221,9 @@ public enum LearnLogic {
     public static let chartMaxScatterSeries = 3
     public static let chartMaxCategories = 60
     public static let chartMaxPoints = 500
-
-    public static func parseChart(_ code: String) -> ChartParseResult {
-        klLearnParseChart(code: code)
-    }
-
-    /// Compact from 1,000 up: 1K, 2.5M.
-    public static func compactNumber(_ value: Double) -> String {
-        klLearnCompactNumber(value: value)
-    }
-
-    /// A currency symbol leads the number; any other unit follows it.
-    public static func withUnit(_ value: String, unit: String?) -> String {
-        klLearnWithUnit(value: value, unit: unit)
-    }
-
-    public static func formatChartValue(_ value: Double, unit: String?) -> String {
-        klLearnFormatChartValue(value: value, unit: unit)
-    }
 }
 
-extension KlLearnBuildState: RawRepresentable, CaseIterable {
-    public static let allCases: [KlLearnBuildState] = [
-        .scoping, .outlineReady, .researching, .authoring, .verifying, .ready, .stopped, .failed,
-    ]
-
+extension KlLearnBuildState: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .scoping: "scoping"

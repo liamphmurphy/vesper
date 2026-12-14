@@ -5,9 +5,7 @@ import VesperClient
 /// Logical grouping of queued offline actions for UI inspection and filtering.
 public typealias OfflineActionCategory = OqActionCategory
 
-extension OqActionCategory: RawRepresentable, CaseIterable {
-    public static let allCases: [OqActionCategory] = [.capture, .chat, .calendar, .places]
-
+extension OqActionCategory: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .capture: "capture"

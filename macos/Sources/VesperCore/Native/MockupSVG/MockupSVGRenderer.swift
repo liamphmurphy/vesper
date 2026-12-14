@@ -340,7 +340,7 @@ struct MockupSVGDrawer {
         let units = mask.attribute("maskUnits") ?? "objectBoundingBox"
         let contentUnits = mask.attribute("maskContentUnits") ?? "userSpaceOnUse"
         func l(_ name: String, _ def: String) -> MockupSVGValues.Length {
-            MockupSVGValues.length(mask.attribute(name) ?? def, percent: true) ?? .number(0)
+            msParseLength(raw: mask.attribute(name) ?? def, percent: true) ?? .number(0)
         }
         let region: CGRect
         if units == "userSpaceOnUse" {
@@ -461,7 +461,7 @@ enum MockupSVGGradients {
         while let n = current {
             if let v = n.attribute(name) { return v }
             guard let raw = n.attribute("href") ?? n.attributes.first(where: { $0.name.hasSuffix(":href") })?.value,
-                  let id = MockupSVGValues.fragment(raw), seen.insert(id).inserted,
+                  let id = msParseFragment(raw: raw), seen.insert(id).inserted,
                   let next = doc.definitions[id], next.localName.hasSuffix("Gradient") else { return nil }
             current = next
         }
@@ -478,19 +478,19 @@ enum MockupSVGGradients {
                 var out: [(Double, CGColor)] = []
                 var last = 0.0
                 for s in stops {
-                    var off = s.attribute("offset").flatMap { MockupSVGValues.length($0, percent: true) }?.fraction ?? 0
+                    var off = s.attribute("offset").flatMap { msParseLength(raw: $0, percent: true) }?.fraction ?? 0
                     off = max(min(max(off, 0), 1), last)
                     last = off
-                    let color = s.attribute("stop-color").flatMap(MockupSVGValues.color) ?? .rgba(.black)
-                    let opacity = s.attribute("stop-opacity").flatMap { MockupSVGValues.length($0, percent: true) }.map { min(max($0.fraction, 0), 1) } ?? 1
+                    let color = s.attribute("stop-color").flatMap(msParseColor) ?? .rgba(.black)
+                    let opacity = s.attribute("stop-opacity").flatMap { msParseLength(raw: $0, percent: true) }.map { min(max($0.fraction, 0), 1) } ?? 1
                     var st = style
-                    if let c = s.attribute("color").flatMap(MockupSVGValues.color), case .rgba(let v) = c { st.color = v }
+                    if let c = s.attribute("color").flatMap(msParseColor), case .rgba(let v) = c { st.color = v }
                     out.append((off, st.resolve(color, opacity: opacity)))
                 }
                 return out
             }
             guard let raw = n.attribute("href") ?? n.attributes.first(where: { $0.name.hasSuffix(":href") })?.value,
-                  let id = MockupSVGValues.fragment(raw), seen.insert(id).inserted,
+                  let id = msParseFragment(raw: raw), seen.insert(id).inserted,
                   let next = doc.definitions[id], next.localName.hasSuffix("Gradient") else { return [] }
             current = next
         }
@@ -509,7 +509,7 @@ enum MockupSVGGradients {
         let bboxUnits = (attribute("gradientUnits", of: g, in: doc) ?? "objectBoundingBox") == "objectBoundingBox"
         let vb = doc.viewBox
         func l(_ name: String, _ def: String, _ base: Double) -> Double {
-            let v = MockupSVGValues.length(attribute(name, of: g, in: doc) ?? def, percent: true) ?? .number(0)
+            let v = msParseLength(raw: attribute(name, of: g, in: doc) ?? def, percent: true) ?? .number(0)
             return bboxUnits ? v.fraction : v.resolve(base)
         }
         if bboxUnits {
@@ -603,7 +603,7 @@ enum MockupSVGPatterns {
         let contentBBox = (p.attribute("patternContentUnits") ?? "userSpaceOnUse") == "objectBoundingBox"
         let vb = doc.viewBox
         func l(_ name: String, _ base: Double, _ bboxBase: Double) -> Double {
-            let v = MockupSVGValues.length(p.attribute(name) ?? "0", percent: true) ?? .number(0)
+            let v = msParseLength(raw: p.attribute(name) ?? "0", percent: true) ?? .number(0)
             return bboxUnits ? v.fraction * bboxBase : v.resolve(base)
         }
         if bboxUnits, bbox.isNull || bbox.width <= 0 || bbox.height <= 0 { return }
@@ -623,7 +623,7 @@ enum MockupSVGPatterns {
         tctx.translateBy(x: 0, y: CGFloat(h))
         tctx.scaleBy(x: CGFloat(w) / tile.width, y: -CGFloat(h) / tile.height)
         if let vbRaw = p.attribute("viewBox"), let pvb = MockupSVGValues.viewBox(vbRaw), pvb.width > 0, pvb.height > 0 {
-            let ar = p.attribute("preserveAspectRatio").flatMap(MockupSVGValues.aspectRatio) ?? .default
+            let ar = p.attribute("preserveAspectRatio").flatMap(msParseAspectRatio) ?? .default
             tctx.concatenate(ar.transform(viewBox: pvb, into: CGRect(origin: .zero, size: tile.size)))
         } else if contentBBox {
             tctx.concatenate(CGAffineTransform(a: bbox.width, b: 0, c: 0, d: bbox.height, tx: 0, ty: 0))
@@ -668,7 +668,7 @@ enum MockupSVGMarkers {
         guard renderer.depth < 4, let m = doc.definitions[id], m.localName == "marker",
               let node = MockupSVGDefinitionNodes.node(for: id, in: doc) else { return }
         func l(_ name: String, _ def: Double) -> Double {
-            m.attribute(name).flatMap { MockupSVGValues.length($0, percent: false) }?.resolve(0) ?? def
+            m.attribute(name).flatMap { msParseLength(raw: $0, percent: false) }?.resolve(0) ?? def
         }
         let mw = l("markerWidth", 3), mh = l("markerHeight", 3)
         guard mw > 0, mh > 0 else { return }
@@ -676,12 +676,12 @@ enum MockupSVGMarkers {
         switch m.attribute("orient") ?? "0" {
         case "auto": angle = v.angle
         case "auto-start-reverse": angle = isStart ? v.angle + 180 : v.angle
-        case let raw: angle = MockupSVGValues.number(raw.hasSuffix("deg") ? String(raw.dropLast(3)) : raw) ?? 0
+        case let raw: angle = msParseNumber(raw: raw.hasSuffix("deg") ? String(raw.dropLast(3)) : raw) ?? 0
         }
         let units = (m.attribute("markerUnits") ?? "strokeWidth") == "strokeWidth" ? strokeWidth : 1
         var content = CGAffineTransform.identity
         if let raw = m.attribute("viewBox"), let vb = MockupSVGValues.viewBox(raw), vb.width > 0, vb.height > 0 {
-            let ar = m.attribute("preserveAspectRatio").flatMap(MockupSVGValues.aspectRatio) ?? .default
+            let ar = m.attribute("preserveAspectRatio").flatMap(msParseAspectRatio) ?? .default
             content = ar.transform(viewBox: vb, into: CGRect(x: 0, y: 0, width: mw, height: mh))
         }
         let ref = CGPoint(x: l("refX", 0), y: l("refY", 0)).applying(content)

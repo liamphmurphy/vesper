@@ -146,15 +146,15 @@ struct ChatCodeInspectorView: View {
                                     selectedRepo = item.repository
                                 } label: {
                                     if item.repository == review.repository {
-                                        Label(ChatCodeReviewLogic.repoName(item.repository), systemImage: "checkmark")
+                                        Label(enPrCrRepoName(url: item.repository), systemImage: "checkmark")
                                     } else {
-                                        Text(ChatCodeReviewLogic.repoName(item.repository))
+                                        Text(enPrCrRepoName(url: item.repository))
                                     }
                                 }
                             }
                         } label: {
                             HStack(spacing: 4) {
-                                Text(ChatCodeReviewLogic.repoName(review.repository))
+                                Text(enPrCrRepoName(url: review.repository))
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                     .lineLimit(1)
                                 Image(systemName: "chevron.up.chevron.down")
@@ -164,7 +164,7 @@ struct ChatCodeInspectorView: View {
                         }
                         .menuStyle(.borderlessButton)
                     } else {
-                        Text(ChatCodeReviewLogic.repoName(review.repository))
+                        Text(enPrCrRepoName(url: review.repository))
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
@@ -350,7 +350,7 @@ struct ChatCodeInspectorView: View {
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                                     .foregroundStyle(statusColor(file.status))
                                     .frame(width: 14)
-                                Text(ChatCodeReviewLogic.baseName(file.path))
+                                Text(enPrCrBaseName(path: file.path))
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
@@ -458,7 +458,7 @@ struct ChatCodeInspectorView: View {
 
                 Divider()
 
-                let detailKey = "\(path):\(ChatCodeReviewLogic.contentFingerprint(change?.patch)):\(ChatCodeReviewLogic.contentFingerprint(treeFile?.content))"
+                let detailKey = "\(path):\(enPrCrContentFingerprint(text: change?.patch)):\(enPrCrContentFingerprint(text: treeFile?.content))"
                 let activeHighlights = highlightedDetailKey == detailKey ? highlightedLines : [:]
 
                 ScrollView([.vertical, .horizontal]) {
@@ -632,7 +632,7 @@ struct ChatCodeInspectorView: View {
         p: NativePalette
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Comment on \(ChatCodeReviewLogic.baseName(path)):\(line)\(side == .old ? " (removed)" : "")")
+            Text("Comment on \(enPrCrBaseName(path: path)):\(line)\(side == .old ? " (removed)" : "")")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(p.secondaryText)
             TextField("Leave a review comment\u{2026}", text: $editingDraft, axis: .vertical)
@@ -780,7 +780,7 @@ struct ChatCodeInspectorView: View {
         if highlightedDetailKey == detailKey && !highlightedLines.isEmpty { return }
         highlightedDetailKey = detailKey
         highlightedLines = [:]
-        guard let language = RunFilesLogic.language(forPath: path) else { return }
+        guard let language = enTlRfLanguageForPath(path: path) else { return }
 
         if let patch = change?.patch, !patch.isEmpty {
             let hunks = parseCache.diff(key: detailKey, patch: patch).hunks
@@ -839,7 +839,7 @@ struct ChatCodeInspectorView: View {
         repoKey: String,
         isRunning: Bool
     ) {
-        let body = ChatCodeReviewLogic.reviewMessage(comments: comments, branch: branch)
+        let body = enPrCrReviewMessage(comments: comments, branch: branch)
         guard !body.isEmpty, !sendingReview else { return }
         sendingReview = true
         sendError = nil

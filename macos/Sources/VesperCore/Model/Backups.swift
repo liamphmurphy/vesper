@@ -4,17 +4,6 @@ import VesperClient
 // Port of desktop/src/backups.ts: Time Machine exclusion and scheduled exports to a folder.
 
 public enum Backups {
-    /// Data-directory folders Time Machine should skip. All are rebuilt or re-downloaded: per-run VM
-    /// disks and cache generations (vm/), and the kernel and agent image (images/).
-    public static func timeMachineTargets(dataDirectory: String) -> [String] {
-        shSetBackupsTimeMachineTargets(dataDirectory: dataDirectory)
-    }
-
-    /// Reads `tmutil isexcluded <path>`: "[Excluded]    /path" or "[Included]    /path".
-    public static func parseIsExcluded(_ stdout: String) -> Bool? {
-        shSetBackupsParseIsExcluded(stdout: stdout)
-    }
-
     /// "vesper-export-2026-11-17-1405.zip" (or `.vesper.enc` when encrypted), in local time, sortable by name.
     public static func exportFileName(_ now: Date, encrypted: Bool = false, calendar: Calendar = .current) -> String {
         let c = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)

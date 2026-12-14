@@ -117,7 +117,7 @@ struct ChatTranscriptView: View {
             currentRunId: session?.currentRunId,
             hasMore: messagesEntry.data?.hasMore ?? false
         )
-        let dismissedVMDepIds = Set(VMDepsDisplay.parseDismissedReceiptIds(dismissedVMDepReceiptsRaw))
+        let dismissedVMDepIds = Set(enTlVmParseDismissedReceiptIds(raw: dismissedVMDepReceiptsRaw))
         let vmDepReceipts = VMDepsDisplay.placeSettledRequests(
             store.entry(vmDependenciesRequest).data?.requests ?? [],
             messages: messages,
@@ -164,7 +164,7 @@ struct ChatTranscriptView: View {
             }
         }
 
-        let loadState = ChatTranscriptWindow.loadState(
+        let loadState = csTranscriptLoadState(
             hasData: messagesEntry.hasData,
             hasError: messagesEntry.error != nil,
             isEmpty: messages.isEmpty
@@ -393,7 +393,7 @@ struct ChatTranscriptView: View {
                                     isReadingAloud: readingMessageId == message.id,
                                     isLatestScheduledBoundary: isLatestScheduledBoundary,
                                     isScheduledReply: isScheduledReply,
-                                    isHostRun: ChatExecutionDisplay.isHostRun(runId: message.runId, hostRunIds: hostRunIds),
+                                    isHostRun: ccChatExecIsHostRun(runId: message.runId, hostRunIds: hostRunIds),
                                     isContainedRun: ccChatExecIsContainedRun(runId: message.runId, containedRunIds: containedRunIds),
                                     suppressInlineMaps: suppressInlineMaps,
                                     avatarSize: chatAvatarSize,
@@ -512,7 +512,7 @@ struct ChatTranscriptView: View {
                                         avatarSize: chatAvatarSize,
                                         chatEnteredAt: chatEnteredAt,
                                         onLiveTextGrowth: {
-                                            guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                                            guard csScrollShouldAutoScrollWhileStreaming(
                                                 isNearBottom: isNearBottom,
                                                 isActiveTab: context.isActiveTab
                                             ) else { return }
@@ -612,7 +612,7 @@ struct ChatTranscriptView: View {
                     }
                     .defaultScrollAnchor(.bottom)
                     .onScrollGeometryChange(for: Bool.self) { geo in
-                        let distance = ChatScrollLockLogic.distanceFromBottom(
+                        let distance = csScrollDistanceFromBottom(
                             contentHeight: geo.contentSize.height,
                             containerHeight: geo.containerSize.height,
                             contentOffsetY: geo.contentOffset.y,
@@ -681,7 +681,7 @@ struct ChatTranscriptView: View {
                     }
                     .onChange(of: activeSuggestions?.messageId) { _, newId in
                         guard newId != nil,
-                              ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                              csScrollShouldAutoScrollWhileStreaming(
                                   isNearBottom: isNearBottom,
                                   isActiveTab: context.isActiveTab
                               ) else { return }
@@ -717,7 +717,7 @@ struct ChatTranscriptView: View {
                         guard oldId != nil, lastId != nil else { return }
                         let lastRole = messages.last?.role
                         let isUser = lastRole == .user
-                        if ChatScrollLockLogic.shouldAutoScrollOnNewMessage(
+                        if csScrollShouldAutoScrollOnNewMessage(
                             isNearBottom: isNearBottom,
                             isUserMessage: isUser,
                             isActiveTab: context.isActiveTab
@@ -733,7 +733,7 @@ struct ChatTranscriptView: View {
                     .onChange(of: isRunning) { wasRunning, running in
                         if running {
                             let lastIsUser = messages.last?.role == .user
-                            if ChatScrollLockLogic.shouldAutoScrollOnRunningStart(
+                            if csScrollShouldAutoScrollOnRunningStart(
                                 isNearBottom: isNearBottom,
                                 lastMessageIsUser: lastIsUser,
                                 isActiveTab: context.isActiveTab
@@ -898,7 +898,7 @@ struct ChatTranscriptView: View {
     }
 
     private func dismissVMDepReceipt(_ requestId: String) {
-        let existing = VMDepsDisplay.parseDismissedReceiptIds(dismissedVMDepReceiptsRaw)
+        let existing = enTlVmParseDismissedReceiptIds(raw: dismissedVMDepReceiptsRaw)
         let updated = VMDepsDisplay.addingDismissedReceiptId(requestId, to: existing)
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             dismissedVMDepReceiptsRaw = VMDepsDisplay.encodeDismissedReceiptIds(updated)
@@ -1234,11 +1234,11 @@ private struct ChatMessageRowView: View, Equatable {
 
     private var foldableBody: String {
         guard parsed.suppressedMapCount > 0 else { return displayedBodyMd }
-        return ChatTranscriptLogic.bodyForReplyFolding(displayedBodyMd, suppressInlineMaps: suppressInlineMaps)
+        return csBodyForReplyFolding(bodyMd: displayedBodyMd, suppressInlineMaps: suppressInlineMaps)
     }
 
     private var isFoldableReply: Bool {
-        message.role == .assistant && ChatReplyFoldingLogic.isFoldableReply(foldableBody)
+        message.role == .assistant && ccChatReplyFoldingIsFoldable(bodyMd: foldableBody)
     }
 
     private var previewRequest: APIRequest<API.LinkPreviews>? {
@@ -1501,7 +1501,7 @@ private struct ChatMessageRowView: View, Equatable {
                         onDismiss: onDismissVMDepReceipt
                     )
                 }
-                if let marker = ChatExecutionDisplay.marker(forSystemBody: message.bodyMd) {
+                if let marker = ccChatExecMarker(body: message.bodyMd) {
                     ChatExecutionMarkerChip(text: message.bodyMd, kind: marker)
                 } else {
                     HStack(spacing: 10) {
@@ -1535,7 +1535,7 @@ private struct ChatMessageRowView: View, Equatable {
                         Text(APIDate.shortAgo(message.createdAt))
                             .font(.system(size: theme.pointSize(.micro)))
                             .foregroundStyle(p.tertiaryText)
-                        if let cost = ChatTurnActivity.replyCost(message.costUsd) {
+                        if let cost = taReplyCost(cost: message.costUsd) {
                             Text("· \(cost)")
                                 .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                                 .foregroundStyle(p.tertiaryText)

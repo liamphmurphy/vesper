@@ -446,11 +446,7 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
 /// A trip as days of timed items, each day with a map of what it pins.
 public typealias ChatItinerarySpec = RbItinerary
 
-extension RbItineraryKind: CaseIterable {
-    public static let allCases: [RbItineraryKind] = [
-        .flight, .train, .car, .stay, .food, .sight, .meeting, .other,
-    ]
-
+extension RbItineraryKind {
     public var rawValue: String {
         switch self {
         case .flight: "flight"
@@ -535,9 +531,7 @@ public typealias ChatBriefingLayout = RbBriefingLayout
 public typealias ChatBriefingItem = RbBriefingItem
 public typealias ChatBriefingSpec = RbBriefing
 
-extension RbBriefingLayout: CaseIterable {
-    public static let allCases: [RbBriefingLayout] = [.hero, .grid]
-
+extension RbBriefingLayout {
     public var rawValue: String {
         switch self {
         case .hero: "hero"

@@ -111,7 +111,7 @@ final class AppRouter {
     }
 
     private func navigate(path: String) -> Bool {
-        guard let dest = CompanionRouteLogic.destination(forPath: path) else {
+        guard let dest = ccCompRouteDestination(path: path) else {
             rejectedLinkMessage = "That Vesper link has no screen on iPhone."
             return false
         }

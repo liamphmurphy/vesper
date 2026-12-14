@@ -745,7 +745,7 @@ fn parse_segments_ref(
 
 /// Extracts `@mentions` outside code fences and inline code, matching known multi-word persona
 /// names first.
-#[uniffi::export]
+#[uniffi::export(default(known_names = []))]
 pub fn cs_parse_mentions(text: String, known_names: Vec<String>) -> Vec<String> {
     parse_mentions_ref(&text, &known_names)
 }
@@ -936,7 +936,7 @@ pub fn cs_transcript_earlier_button_label(hidden_count: i64, page_size: i64) -> 
 
 // MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
 
-#[uniffi::export]
+#[uniffi::export(default(content_inset_bottom = 0.0))]
 pub fn cs_scroll_distance_from_bottom(
     content_height: f64,
     container_height: f64,
@@ -953,7 +953,7 @@ pub fn cs_scroll_is_near_bottom(distance_from_bottom: f64, threshold: f64) -> bo
     distance_from_bottom <= threshold.max(0.0)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(is_active_tab = true))]
 pub fn cs_scroll_should_auto_scroll_on_new_message(
     is_near_bottom: bool,
     is_user_message: bool,
@@ -962,7 +962,7 @@ pub fn cs_scroll_should_auto_scroll_on_new_message(
     is_active_tab && (is_user_message || is_near_bottom)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(is_active_tab = true))]
 pub fn cs_scroll_should_auto_scroll_on_running_start(
     is_near_bottom: bool,
     last_message_is_user: bool,
@@ -971,7 +971,7 @@ pub fn cs_scroll_should_auto_scroll_on_running_start(
     is_active_tab && (is_near_bottom || last_message_is_user)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(is_active_tab = true))]
 pub fn cs_scroll_should_auto_scroll_while_streaming(
     is_near_bottom: bool,
     is_active_tab: bool,

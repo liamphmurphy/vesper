@@ -679,10 +679,6 @@ public enum MissionControlLogic {
         }
     }
 
-    public static func senderDomain(from email: String) -> String? {
-        shWsMissionSenderDomain(email: email)
-    }
-
     public static func keepSenderRule(for entry: API.MailTriageLogEntry) -> API.NewMailRule? {
         shWsMissionKeepSenderRule(fromEmail: entry.fromEmail, fromName: entry.fromName).map(mailRule(from:))
     }

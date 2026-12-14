@@ -141,9 +141,9 @@ private struct InboxItemDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text(InboxLogic.headline(kind: item.kind, agent: agent) ?? item.title)
+                    Text(shWsInboxHeadline(kind: item.kind, agent: agent) ?? item.title)
                         .font(.headline)
-                    if InboxLogic.headline(kind: item.kind, agent: agent) != nil {
+                    if shWsInboxHeadline(kind: item.kind, agent: agent) != nil {
                         Text(item.title)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -173,7 +173,7 @@ private struct InboxItemDetail: View {
             Section {
                 if item.kind == "budget_paused",
                    let spaceId = item.spaceId, !spaceId.isEmpty,
-                   let chatId = SpaceCoordinatorLogic.budgetPausedChatId(fromInboxItemId: item.id) {
+                   let chatId = shWsSpaceCoordBudgetPausedChatId(inboxItemId: item.id) {
                     ActionButton(
                         title: "Continue (+\(SpacesLogic.formatTokens(SpaceCoordinatorLogic.defaultContinueTokens)) tokens)",
                         systemImage: "play.fill",
@@ -208,7 +208,7 @@ private struct InboxItemDetail: View {
                     }
                 } else if item.kind == "space_memory_proposal",
                           let spaceId = item.spaceId, !spaceId.isEmpty,
-                          let proposalId = SpaceCoordinatorLogic.memoryProposalId(fromInboxItemId: item.id) {
+                          let proposalId = shWsSpaceCoordMemoryProposalId(inboxItemId: item.id) {
                     ActionButton(title: "Approve Space Memory", systemImage: "checkmark", prominent: true, disabled: busy) {
                         await store.decideSpaceMemoryProposal(
                             itemId: item.id,
@@ -289,7 +289,7 @@ private struct PushRequestDetail: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(request.title.isEmpty ? request.branch : request.title)
                         .font(.headline)
-                    Text(ChatCodeReviewLogic.repoName(request.repository))
+                    Text(enPrCrRepoName(url: request.repository))
                         .font(.subheadline.monospaced())
                         .foregroundStyle(.secondary)
                     HStack(spacing: 6) {
@@ -501,7 +501,7 @@ private struct MailDraftDetail: View {
     }
 
     private func addresses(_ list: [String]) -> String {
-        list.isEmpty ? "(No recipients)" : MailComposeLogic.formatAddressList(list)
+        list.isEmpty ? "(No recipients)" : peCompFormatAddressList(addrs: list)
     }
 }
 

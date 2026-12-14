@@ -149,7 +149,7 @@ struct HttpRequestPane: View {
 
                 if draft.bodyMode == .json {
                     Button("Format JSON") {
-                        if let formatted = HttpClientLogic.formatJSON(draft.body) {
+                        if let formatted = enTlHttpFormatJson(raw: draft.body) {
                             draft.body = formatted
                         } else {
                             context.showToast(

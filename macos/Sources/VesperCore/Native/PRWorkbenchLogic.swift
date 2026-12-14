@@ -208,29 +208,9 @@ public enum PRWorkbenchLogic: Sendable {
         return (Int(out.suggestions), Int(out.drafts), Int(out.unresolvedThreads))
     }
 
-    /// Human-readable metadata, SF Symbol, and tone for a pre-review angle.
-    public static func angleMeta(_ angle: String) -> PRAngleMeta {
-        enPrWbAngleMeta(angle: angle)
-    }
-
-    /// Human-readable metadata, SF Symbol, tone, and sort rank for a finding severity.
-    public static func severityMeta(_ severity: String) -> PRSeverityMeta {
-        enPrWbSeverityMeta(severity: severity)
-    }
-
-    /// True if a GitHub check run conclusion represents a failure.
-    public static func isCheckFailure(_ conclusion: String) -> Bool {
-        enPrWbIsCheckFailure(conclusion: conclusion)
-    }
-
     /// Maps a PR CI state (`"passing"`, `"failing"`, `"pending"`, `"unknown"`) to a shell `Tone`.
     public static func ciTone(_ state: String) -> Tone {
         Tone(rawValue: enPrWbCiTone(state: state)) ?? .neutral
-    }
-
-    /// Human-readable label for a GitHub review submission event.
-    public static func reviewEventLabel(_ event: String) -> String {
-        enPrWbReviewEventLabel(event: event)
     }
 }
 
@@ -257,10 +237,6 @@ public enum PRWorkbenchNav: Sendable {
 
     public static func prNavId(owner: String, repo: String, number: Int) -> String {
         enPrWbPrNavId(owner: owner, repo: repo, number: Int64(number))
-    }
-
-    public static func fileNavId(_ path: String) -> String {
-        enPrWbFileNavId(path: path)
     }
 
     /// Builds the left sidebar `NavModel` for either the PR queue (`/prs`) or an open PR (`/prs/:owner/:repo/:number`).
@@ -321,8 +297,8 @@ public enum PRWorkbenchNav: Sendable {
                 default: .neutral
                 }
                 return NavItem(
-                    id: fileNavId(file.filename),
-                    title: ChatCodeReviewLogic.baseName(file.filename),
+                    id: enPrWbFileNavId(path: file.filename),
+                    title: enPrCrBaseName(path: file.filename),
                     subtitle: dir,
                     icon: "file-code",
                     badge: badge,
@@ -344,7 +320,7 @@ public enum PRWorkbenchNav: Sendable {
                 title: "PR #\(pr.number)",
                 actions: [refreshAction],
                 sections: [backSection, filesSection],
-                selectedId: selectedFilePath.map(fileNavId)
+                selectedId: selectedFilePath.map { enPrWbFileNavId(path: $0) }
             )
         }
 

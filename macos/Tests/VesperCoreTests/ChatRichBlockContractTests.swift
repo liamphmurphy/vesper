@@ -6,14 +6,14 @@ import XCTest
 final class ChatRichBlockContractTests: XCTestCase {
     func testEveryKindClassifiesFromItsFenceTagOnly() {
         for kind in ChatRichBlockKind.allCases {
-            XCTAssertEqual(ChatRichBlockKind.classify(info: kind.rawValue), kind)
-            XCTAssertEqual(ChatRichBlockKind.classify(info: "  \(kind.rawValue.uppercased()) title=x"), kind)
+            XCTAssertEqual(ccChatRichBlockClassify(info: kind.rawValue), kind)
+            XCTAssertEqual(ccChatRichBlockClassify(info: "  \(kind.rawValue.uppercased()) title=x"), kind)
         }
-        XCTAssertEqual(ChatRichBlockKind.classify(info: "hero"), .briefing)
-        XCTAssertEqual(ChatRichBlockKind.classify(info: "  HERO "), .briefing)
+        XCTAssertEqual(ccChatRichBlockClassify(info: "hero"), .briefing)
+        XCTAssertEqual(ccChatRichBlockClassify(info: "  HERO "), .briefing)
         // Tags people already use for plain code stay code.
         for tag in ["item", "log", "spell", "bash", "go", "", "runner"] {
-            XCTAssertNil(ChatRichBlockKind.classify(info: tag), tag)
+            XCTAssertNil(ccChatRichBlockClassify(info: tag), tag)
         }
     }
 
@@ -38,10 +38,10 @@ final class ChatRichBlockContractTests: XCTestCase {
         for kind in ChatRichBlockKind.allCases {
             let tag = kind.rawValue
             XCTAssertTrue(ChatStreamingMarkdownLogic.richFenceLanguages.contains(tag), tag)
-            XCTAssertEqual(ChatStreamingMarkdownLogic.placeholderLabel(for: tag), kind.placeholderLabel)
+            XCTAssertEqual(rbStreamingPlaceholderLabel(kind: tag), kind.placeholderLabel)
             XCTAssertFalse(kind.placeholderLabel.hasPrefix("Preparing \(tag)"), "\(tag) needs its own placeholder")
 
-            let streaming = ChatStreamingMarkdownLogic.prepareForDisplay("Intro\n\n```\(tag)\n{\"title\":")
+            let streaming = rbStreamingPrepareForDisplay(raw: "Intro\n\n```\(tag)\n{\"title\":")
             XCTAssertEqual(streaming.pendingRichBlockKind, tag)
             XCTAssertEqual(streaming.markdown, "Intro")
 
@@ -87,16 +87,16 @@ final class ChatRichBlockContractTests: XCTestCase {
     }
 
     func testKnowledgePathsFollowTheServersRules() {
-        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("Adopt C# for [[links]] | now^"), "Adopt C for links now")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("a/b\\c\tnote.md"), "a b c note")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("  ..  "), "Untitled")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: nil, defaultFolder: "Decisions", name: "Use C#"), "Decisions/Use C")
+        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "Adopt C# for [[links]] | now^"), "Adopt C for links now")
+        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "a/b\\c\tnote.md"), "a b c note")
+        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "  ..  "), "Untitled")
+        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: nil, defaultFolder: "Decisions", name: "Use C#"), "Decisions/Use C")
         // A trailing slash names a folder; otherwise the path names the page.
-        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: "Umbra/NPCs/", defaultFolder: "NPCs", name: "Wight"), "Umbra/NPCs/Wight")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: "Umbra/The #1 Wight", defaultFolder: "NPCs", name: "Wight"), "Umbra/The 1 Wight")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: "  ", defaultFolder: "Items", name: ""), "Items/Untitled")
+        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "Umbra/NPCs/", defaultFolder: "NPCs", name: "Wight"), "Umbra/NPCs/Wight")
+        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "Umbra/The #1 Wight", defaultFolder: "NPCs", name: "Wight"), "Umbra/The 1 Wight")
+        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "  ", defaultFolder: "Items", name: ""), "Items/Untitled")
         let deep = (1...12).map { "f\($0)" }.joined(separator: "/")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: deep, defaultFolder: "x", name: "y").split(separator: "/").count, 9)
+        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: deep, defaultFolder: "x", name: "y").split(separator: "/").count, 9)
         XCTAssertEqual(ChatRichBlockKnowledgePath.candidate("Decisions/X", attempt: 1), "Decisions/X")
         XCTAssertEqual(ChatRichBlockKnowledgePath.candidate("Decisions/X", attempt: 3), "Decisions/X 3")
     }

@@ -57,21 +57,8 @@ public enum ChatCodeReviewLogic {
         }
     }
 
-    /// Fast deterministic FNV-1a 64-bit fingerprint for keying parsed hunk & highlight caches.
-    public static func contentFingerprint(_ text: String?) -> UInt64 {
-        enPrCrContentFingerprint(text: text)
-    }
-
     public static func commentKey(path: String, line: Int, side: CommentSide) -> String {
         enPrCrCommentKey(path: path, line: Int64(line), side: side)
-    }
-
-    public static func repoName(_ url: String) -> String {
-        enPrCrRepoName(url: url)
-    }
-
-    public static func baseName(_ path: String) -> String {
-        enPrCrBaseName(path: path)
     }
 
     public static func totals(for files: [API.ChatCodeChange]) -> (additions: Int, deletions: Int) {
@@ -92,11 +79,6 @@ public enum ChatCodeReviewLogic {
                 }
             )
         }
-    }
-
-    /// Formats pending line comments into a single review message anchored to `file:line`,
-    public static func reviewMessage(comments: [LineComment], branch: String?) -> String {
-        enPrCrReviewMessage(comments: comments, branch: branch)
     }
 
     public static func lastTurnChanges(

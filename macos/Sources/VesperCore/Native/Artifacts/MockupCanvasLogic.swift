@@ -43,11 +43,7 @@ public struct MockupCanvasMapping: Equatable, Sendable {
 
 public typealias MockupResizeHandle = ShWsResizeHandle
 
-extension ShWsResizeHandle: CaseIterable {
-    public static let allCases: [Self] = [
-        .topLeft, .top, .topRight, .right, .bottomRight, .bottom, .bottomLeft, .left,
-    ]
-
+extension ShWsResizeHandle {
     public func anchor(in r: CGRect) -> CGPoint {
         let out = shWsMockupHandleAnchor(
             handle: self,

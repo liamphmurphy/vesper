@@ -58,14 +58,6 @@ public enum RunGraphLogic {
 
     // MARK: - Helpers
 
-    public static func runStatus(_ state: String) -> NodeStatus {
-        ngRunStatus(state: state)
-    }
-
-    public static func subagentJobStatus(_ status: String) -> NodeStatus {
-        ngSubagentJobStatus(status: status)
-    }
-
     public static func subagentFlags(
         requestedTier: String,
         tier: String,
@@ -212,10 +204,6 @@ public enum RunGraphLogic {
 
     // MARK: - Column & Branch Layout
 
-    public static func groupStatus(_ turns: [TurnNode]) -> NodeStatus {
-        ngGroupStatus(turns: turns)
-    }
-
     public static func layoutRunGraph(
         _ graph: RunGraph,
         expanded: Set<String> = [],
@@ -242,14 +230,9 @@ public enum RunGraphLogic {
         ngRunGraphNodeLabels(node: node)
     }
 
-    /// Builds a `NodeGraphDocument` using deterministic lane positions matching the web's RunGraphView.
-    public static func buildDocument(from layout: GraphLayout, selectedId: String? = nil) -> NodeGraphDocument {
-        ngRunGraphBuildDocument(layout: layout, selectedId: selectedId)
-    }
-
     /// Exports the laid-out run graph to an `ELKGraph` for `ELKLayoutEngine`.
     public static func toELKGraph(from layout: GraphLayout) -> ELKGraph {
-        let doc = buildDocument(from: layout)
+        let doc = ngRunGraphBuildDocument(layout: layout)
         let elkNodes = doc.nodes.map { ELKNode(id: $0.id, width: $0.frame.size.width, height: $0.frame.size.height) }
         let elkEdges = doc.edges.map { ELKEdge(id: $0.id, sources: [$0.from], targets: [$0.to]) }
         return ELKGraph(id: "run-graph", layoutOptions: ELKGraph.defaultLayeredOptions, children: elkNodes, edges: elkEdges)
@@ -281,9 +264,7 @@ extension NgNodeStatus {
     }
 }
 
-extension NgGateKind: CaseIterable {
-    public static let allCases: [NgGateKind] = [.approval, .humanReply, .mockupReview]
-
+extension NgGateKind {
     public var label: String {
         switch self {
         case .approval: "Approval"

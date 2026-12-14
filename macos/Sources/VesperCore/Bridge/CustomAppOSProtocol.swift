@@ -22,9 +22,7 @@ public enum CustomAppOSLimits {
 
 public typealias CustomAppOSCapability = ShBrCustomAppOsCapability
 
-extension ShBrCustomAppOsCapability: RawRepresentable, Codable, CaseIterable {
-    public static let allCases: [ShBrCustomAppOsCapability] = [.notifications, .clipboard, .filePicker]
-
+extension ShBrCustomAppOsCapability: RawRepresentable, Codable {
     public var rawValue: String {
         switch self {
         case .notifications: "os.notifications"
@@ -160,14 +158,6 @@ public enum CustomAppOSPolicy {
         request: CustomAppOSRequest
     ) -> CustomAppOSDecision {
         shBrCustomAppOsEvaluate(slug: slug, capabilities: capabilities.mapValues(\.rawValue), request: request)
-    }
-
-    public static func approvalSummary(for request: CustomAppOSRequest) -> String {
-        shBrCustomAppOsApprovalSummary(request: request)
-    }
-
-    public static func sanitizeExtensions(_ raw: [String]) -> [String] {
-        shBrCustomAppOsSanitizeExtensions(raw: raw)
     }
 
     /// Serializes one picked file with bounded inline UTF-8 text (never exposing host filesystem paths).

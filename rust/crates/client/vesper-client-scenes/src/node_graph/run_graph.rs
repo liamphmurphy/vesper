@@ -1229,7 +1229,7 @@ pub fn ng_run_graph_branch_labels(item: NgBranchItem) -> NgItemLabels {
     }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(selected_id = None))]
 pub fn ng_run_graph_build_document(
     layout: NgRunGraphLayout,
     selected_id: Option<String>,

@@ -118,11 +118,6 @@ public struct StreamingFadeTimeline: Sendable, Equatable {
 
     public var hasActiveRuns: Bool { !activeRuns.isEmpty }
 
-    /// Smooth cubic ease-out curve (`0 → 1`) for natural ink-settling opacity.
-    public static func easeOutCubic(_ progress: Double) -> Double {
-        csFadeEaseOutCubic(progress: progress)
-    }
-
     /// Computes the shared UTF-16 prefix length between two strings.
     public static func commonUTF16PrefixLength(_ lhs: String, _ rhs: String) -> Int {
         Int(csFadeCommonUtf16PrefixLength(lhs: lhs, rhs: rhs))

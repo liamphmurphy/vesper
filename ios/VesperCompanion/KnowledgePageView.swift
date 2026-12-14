@@ -53,7 +53,7 @@ struct KnowledgePageView: View {
         .toolbar {
             if let page {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if CompanionKnowledgeLogic.Pages.isInboxCapture(page.path ?? "") {
+                    if ccCompKnowledgeIsInboxCapture(path: page.path ?? "") {
                         Button {
                             filing = true
                         } label: {
@@ -108,8 +108,8 @@ struct KnowledgePageView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(page.title)
                 .font(.title2.bold())
-            if let path = page.path, !KnowledgeShellLogic.parentOf(path).isEmpty {
-                Label(KnowledgeShellLogic.parentOf(path), systemImage: "folder")
+            if let path = page.path, !knShellParentOf(path: path).isEmpty {
+                Label(knShellParentOf(path: path), systemImage: "folder")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -231,7 +231,7 @@ struct KnowledgePageBodyView: View {
                     case .image(let path, _):
                         AuthenticatedRemoteImage(client: client, path: path, maxHeight: 320)
                     case .markdown(let text):
-                        let linked = CompanionKnowledgeLogic.Wikilinks.linkified(text)
+                        let linked = ccCompKnowledgeLinkified(markdown: text)
                         ForEach(Array(ChatTranscriptLogic.parseSegments(linked).enumerated()), id: \.offset) { _, segment in
                             KnowledgeSegmentView(segment: segment, client: client)
                         }

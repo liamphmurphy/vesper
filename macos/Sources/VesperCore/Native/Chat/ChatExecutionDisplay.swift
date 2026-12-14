@@ -8,8 +8,6 @@ public enum ChatExecutionDisplay {
     public typealias Pill = CcChatExecPill
     public typealias MenuState = CcChatExecMenuState
 
-    public static func marker(forSystemBody body: String) -> MarkerKind? { ccChatExecMarker(body: body) }
-
     public static func labels(_ node: API.HostNode?, persona: String? = nil) -> CcChatExecHostLabels {
         ccChatExecHostLabels(nodeName: node?.name, persona: persona)
     }
@@ -34,11 +32,6 @@ public enum ChatExecutionDisplay {
 
     public static func menuState(for exec: API.ChatExecution, spaceName: String) -> MenuState {
         ccChatExecMenuState(input: input(exec), spaceName: spaceName)
-    }
-
-    /// Whether a message's run ran on host (gets the HOST badge).
-    public static func isHostRun(runId: String?, hostRunIds: [String]) -> Bool {
-        ccChatExecIsHostRun(runId: runId, hostRunIds: hostRunIds)
     }
 
     // MARK: Host approval cards (install / sudo / ordinary)

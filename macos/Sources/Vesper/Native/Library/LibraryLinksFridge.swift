@@ -202,7 +202,7 @@ struct LibraryLinksView: View {
             badgePadding: 10,
             onTap: {
                 let flags = NSEvent.modifierFlags
-                let modifier = LibrarySelection.tapModifier(
+                let modifier = klSelectionTapModifier(
                     selecting: selecting,
                     command: flags.contains(.command),
                     shift: flags.contains(.shift)
@@ -338,7 +338,7 @@ private struct LinkCard: View {
                 Button { context.openExternal(url) } label: {
                     Color.clear
                         .aspectRatio(16 / 9, contentMode: .fit)
-                        .overlay { LibraryImageView(path: LibraryLogic.contentPath(item.id)) }
+                        .overlay { LibraryImageView(path: klLibraryContentPath(id: item.id)) }
                         .clipped()
                         .overlay {
                             if item.videoId != nil {
@@ -358,14 +358,14 @@ private struct LinkCard: View {
                     }
                 }
                 .buttonStyle(.plain)
-                Text(item.site.flatMap { $0.isEmpty ? nil : $0 } ?? LibraryLogic.host(url))
+                Text(item.site.flatMap { $0.isEmpty ? nil : $0 } ?? klLibraryHost(url: url))
                     .font(.system(size: theme.pointSize(.small))).foregroundStyle(theme.palette.tertiaryText).lineLimit(1)
                 if let note = item.note, !note.isEmpty {
                     Text("\u{201C}\(note)\u{201D}").italic().vesperText(.body, theme).foregroundStyle(theme.palette.secondaryText).padding(.top, 4)
                 }
                 if let summary = item.summary, !summary.isEmpty {
                     DisclosureGroup("Summary") {
-                        Text(Self.markdown(LibraryLogic.summaryText(summary)))
+                        Text(Self.markdown(klLibrarySummaryText(markdown: summary)))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 6)
@@ -594,7 +594,7 @@ struct LibraryFridgeView: View {
             showOverlayBadge: false,
             onTap: {
                 let flags = NSEvent.modifierFlags
-                let modifier = LibrarySelection.tapModifier(
+                let modifier = klSelectionTapModifier(
                     selecting: selecting,
                     command: flags.contains(.command),
                     shift: flags.contains(.shift)

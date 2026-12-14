@@ -39,7 +39,7 @@ public struct ThemeTokens: Sendable, Equatable {
         self.mode = mode
         self.colors = colors
         self.textSize = textSize
-        self.contentTextScale = AppearancePreference.clampContentTextScale(contentTextScale)
+        self.contentTextScale = shSetClampContentTextScale(value: contentTextScale)
         self.chatAvatarSize = chatAvatarSize
     }
 
@@ -49,7 +49,7 @@ public struct ThemeTokens: Sendable, Equatable {
 
     /// Independent scale factor for page/document content (Knowledge, Docs, Markdown, Chat).
     public var contentScale: Double {
-        AppearancePreference.clampContentTextScale(contentTextScale)
+        shSetClampContentTextScale(value: contentTextScale)
     }
 
     /// A named colour, nil when the page hasn't sent it (or sent something that isn't a hex colour).

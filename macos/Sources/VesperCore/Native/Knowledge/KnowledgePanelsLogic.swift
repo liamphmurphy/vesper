@@ -21,9 +21,7 @@ extension KlUnlinkedMention: Identifiable {
 
 public typealias KnowledgePropertyType = KlPropertyType
 
-extension KlPropertyType: RawRepresentable, CaseIterable, Identifiable {
-    public static let allCases: [KlPropertyType] = [.text, .number, .bool, .date, .list]
-
+extension KlPropertyType: RawRepresentable, Identifiable {
     public var rawValue: String {
         switch self {
         case .text: "Text"
@@ -224,11 +222,6 @@ public enum KnowledgePanelsLogic: Sendable {
         )
     }
 
-    /// Replaces the first unlinked whole-word occurrence of `term` outside `[[...]]` and inline code.
-    public static func linkFirstMention(in markdown: String, term: String, targetTitle: String) -> String? {
-        klPanelsLinkFirstMention(markdown: markdown, term: term, targetTitle: targetTitle)
-    }
-
     // MARK: Typed Properties Inspector
 
     public static func inferPropertyType(_ value: JSONValue) -> KnowledgePropertyType {
@@ -287,10 +280,6 @@ public enum KnowledgePanelsLogic: Sendable {
         )
     }
 
-    public static func unlinkWikiText(_ text: String) -> String {
-        klPanelsUnlinkWikiText(text: text)
-    }
-
     public static func formatQueryCell(_ value: JSONValue?) -> String {
         klPanelsFormatQueryCell(valueJson: value.map { encodeJSON($0, fallback: "null") })
     }
@@ -330,10 +319,6 @@ public enum KnowledgePanelsLogic: Sendable {
     }
 
     // MARK: Line & Word Diff Engine + Review Decisions
-
-    public static func diffLines(before: String, after: String) -> [KnowledgeDiffLine] {
-        klPanelsDiffLines(before: before, after: after)
-    }
 
     public static func diffWords(before: String, after: String) -> (before: [KnowledgeDiffSegment], after: [KnowledgeDiffSegment]) {
         let res = klPanelsDiffWords(before: before, after: after)

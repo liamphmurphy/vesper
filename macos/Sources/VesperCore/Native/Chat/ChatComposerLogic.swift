@@ -44,25 +44,6 @@ public enum ChatLiveThinkingPreference {
 public enum ChatSlashCommandLogic {
     public static let docDraft = "Create a doc: "
 
-    public static func designRequest(_ brief: String) -> String {
-        ccChatComposerDesignRequest(brief: brief)
-    }
-
-    /// A message starting with `//` is sent as literal text minus the first slash.
-    public static func literalBody(_ text: String) -> String {
-        ccChatComposerLiteralBody(text: text)
-    }
-
-    /// Single-line `/command [arg]` parser.
-    public static func parseCommand(_ text: String) -> ChatParsedCommand? {
-        ccChatComposerParseCommand(text: text)
-    }
-
-    /// Active completion state for the composer's `/` menu, or `nil` when closed.
-    public static func commandMenu(for text: String) -> ChatCommandMenuState? {
-        ccChatComposerCommandMenu(text: text)
-    }
-
     public static func matchingCommands(query: String, isRunning: Bool = false) -> [ChatSlashCommand] {
         _ = isRunning
         return ccChatComposerMatchingCommands(query: query)
@@ -70,20 +51,6 @@ public enum ChatSlashCommandLogic {
 
     public static func applyCommandCompletion(_ command: ChatSlashCommand) -> String {
         ccChatComposerApplyCommandCompletion(name: command.name, hasArgs: command.args != nil)
-    }
-
-    public static func applyArgumentCompletion(commandName: String, argument: String) -> String {
-        ccChatComposerApplyArgumentCompletion(commandName: commandName, argument: argument)
-    }
-
-    /// Parses `/compare <model|harness> [question]` against candidate models.
-    public static func resolveCompareTarget(options: [ChatCompareOption], raw: String) -> ChatCompareResolution {
-        ccChatComposerResolveCompareTarget(options: options, raw: raw)
-    }
-
-    /// Parses `/thinking [on|off]` against the current `showLiveThinking` preference.
-    public static func resolveThinkingToggle(raw: String, current: Bool) -> ChatThinkingToggleResolution {
-        ccChatComposerResolveThinkingToggle(raw: raw, current: current)
     }
 }
 
@@ -152,10 +119,6 @@ public enum ChatAttachmentRules {
         "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "md", "csv", "json", "zip",
     ]
 
-    public static func fileExtension(for filename: String) -> String {
-        ccChatComposerFileExtension(filename: filename)
-    }
-
     public static func problem(filename: String, sizeBytes: Int) -> String? {
         ccChatComposerAttachmentProblem(filename: filename, sizeBytes: Int64(sizeBytes))
     }
@@ -168,14 +131,6 @@ public enum ChatAttachmentRules {
         ccChatComposerPastedImageName(contentType: contentType, index: Int64(index))
     }
 
-    public static func badge(for filename: String) -> String {
-        ccChatComposerAttachmentBadge(filename: filename)
-    }
-
-    public static func mimeType(for filename: String) -> String {
-        ccChatComposerAttachmentMimeType(filename: filename)
-    }
-
     /// Supported clipboard/drag image UTI identifiers in preference order.
     public static let pastedImageTypeIdentifiers: [String] = [
         "public.png",
@@ -185,12 +140,6 @@ public enum ChatAttachmentRules {
         "public.tiff",
         "public.heic",
     ]
-
-    /// Direct upload MIME type for an image UTI that the server accepts as-is, or `nil` when
-    /// the raw bytes should be transcoded to PNG first (e.g. TIFF, HEIC).
-    public static func directMimeType(forImageTypeIdentifier uti: String) -> String? {
-        ccChatComposerDirectImageMimeType(uti: uti)
-    }
 }
 
 public struct ChatComposerAttachment: Sendable, Equatable, Identifiable {
@@ -213,7 +162,7 @@ public struct ChatComposerAttachment: Sendable, Equatable, Identifiable {
         return nil
     }
 
-    public var badge: String { ChatAttachmentRules.badge(for: filename) }
+    public var badge: String { ccChatComposerAttachmentBadge(filename: filename) }
 
     public var isImage: Bool { contentType.lowercased().hasPrefix("image/") }
 
@@ -337,7 +286,7 @@ public enum ChatComposerContextLogic {
 
     /// Maps a `SemanticRelatedItem` from workspace search into an attachable `ChatContextChip`.
     public static func chip(from item: SemanticRelatedItem) -> ChatContextChip? {
-        let label = item.title.isEmpty ? RelatedContextLogic.kindDisplayName(item.kind) : item.title
+        let label = item.title.isEmpty ? peSrchKindDisplayName(kind: item.kind) : item.title
         switch item.kind {
         case "page":
             return ChatContextChip(kind: .page, label: label, refId: item.id, refKey: item.subtitle)
@@ -370,30 +319,14 @@ public enum ChatComposerContextLogic {
         return refs.isEmpty ? nil : refs
     }
 
-    public static func withKnowledgeContext(
-        _ body: String,
-        viewingPagePath: String? = nil,
-        attachedPages: [String] = [],
-        attachedFolders: [String] = [],
-        passages: [ChatKnowledgePassage] = []
-    ) -> String {
-        ccChatComposerWithKnowledgeContext(
-            body: body,
-            viewingPagePath: viewingPagePath,
-            attachedPages: attachedPages,
-            attachedFolders: attachedFolders,
-            passages: passages
-        )
-    }
-
     /// Appends knowledge-context markers from active chips onto `typed`.
     public static func serializeBody(_ typed: String, chips: [ChatContextChip], passages: [ChatKnowledgePassage] = []) -> String {
         let knowledgeViewing = chips.first(where: { $0.kind == .knowledgePage && $0.pinned })?.label
         let knowledgePages = chips.filter { $0.kind == .knowledgePage && !$0.pinned }.map(\.label)
         let knowledgeFolders = chips.filter { $0.kind == .knowledgeFolder }.map(\.label)
 
-        return withKnowledgeContext(
-            typed,
+        return ccChatComposerWithKnowledgeContext(
+            body: typed,
             viewingPagePath: knowledgeViewing,
             attachedPages: knowledgePages,
             attachedFolders: knowledgeFolders,
@@ -462,23 +395,11 @@ public final class ChatDraftStore: @unchecked Sendable {
     }
 }
 
-/// Text another screen asks a composer to draft without sending, such as Knowledge's
-/// Ask a Persona PDF request. `token` grows with each request so a repeat is applied again.
-extension ChatComposerPrefill {
-    public static func merge(_ prefill: String, into draft: String) -> String {
-        ccChatComposerMergePrefill(prefill: prefill, draft: draft)
-    }
-}
-
 // MARK: - Send Modes & Harness Usage Formatting
 
 public typealias ChatSendMode = CcChatSendMode
 
-extension CcChatSendMode: CaseIterable, Identifiable {
-    public static var allCases: [CcChatSendMode] {
-        [.send, .queue, .steer, .aside, .interrupt]
-    }
-
+extension CcChatSendMode: Identifiable {
     public var rawValue: String {
         switch self {
         case .send: "send"
@@ -541,21 +462,6 @@ public enum ChatComposerSendLogic {
             parsedCommandName: parsedCommand?.name
         )
     }
-
-    /// Queue, steer, and aside endpoints carry text only; interrupt and ordinary send accept attachments, context chips, and research mode.
-    public static func textOnlyValidationError(
-        mode: ChatSendMode,
-        hasAttachments: Bool,
-        hasContextChips: Bool,
-        researchMode: Bool
-    ) -> String? {
-        ccChatComposerTextOnlyValidationError(
-            mode: mode,
-            hasAttachments: hasAttachments,
-            hasContextChips: hasContextChips,
-            researchMode: researchMode
-        )
-    }
 }
 
 /// Pure capability-driven copy and affordance helpers for Chat Composer and
@@ -582,30 +488,6 @@ public enum ChatHarnessCapabilityLogic {
         caps?.offlineTier ?? false
     }
 
-    public static func modeLabel(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
-        ccChatCapabilityModeLabel(mode: mode, supportsSteer: supportsSteer)
-    }
-
-    public static func actionLabel(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
-        ccChatCapabilityActionLabel(mode: mode, supportsSteer: supportsSteer)
-    }
-
-    public static func modeHint(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
-        ccChatCapabilityModeHint(mode: mode, supportsSteer: supportsSteer)
-    }
-
-    public static func placeholder(_ mode: ChatSendMode, personaName: String, supportsSteer: Bool) -> String {
-        ccChatCapabilityPlaceholder(mode: mode, personaName: personaName, supportsSteer: supportsSteer)
-    }
-
-    public static func attachmentHelpText(supportsVision: Bool) -> String {
-        ccChatCapabilityAttachmentHelp(supportsVision: supportsVision)
-    }
-
-    public static func liveDiffStatusText(isRunning: Bool, supportsSteer: Bool) -> String {
-        ccChatCapabilityLiveDiffStatus(isRunning: isRunning, supportsSteer: supportsSteer)
-    }
-
     public static func diffLineSteerHelpText(path: String, line: Int, supportsSteer: Bool) -> String {
         ccChatCapabilityDiffLineSteerHelp(path: path, line: Int64(line), supportsSteer: supportsSteer)
     }
@@ -629,17 +511,6 @@ public enum ChatComposerDictationLogic {
     public static let holdThresholdSeconds: TimeInterval = 0.28
 
     public typealias ReleaseAction = CcChatDictationReleaseAction
-
-    /// Resolves mic button release between press-and-hold push-to-talk and tap-to-toggle.
-    public static func releaseAction(
-        elapsedSeconds: TimeInterval,
-        wasListeningBeforePress: Bool
-    ) -> ReleaseAction {
-        ccChatDictationReleaseAction(
-            elapsedSeconds: elapsedSeconds,
-            wasListeningBeforePress: wasListeningBeforePress
-        )
-    }
 
     /// Splits `text` at a UTF-16 cursor offset (clamped to valid bounds) into prefix and suffix.
     public static func anchor(in text: String, cursorUTF16: Int) -> ChatDictationAnchor {
@@ -705,27 +576,6 @@ public enum ChatHarnessUsageLogic {
 // MARK: - Multi-Persona Roundtable (`/roundtable`)
 
 public typealias ChatRoundtableResolution = CcChatRoundtableResolution
-
-public enum ChatRoundtableLogic {
-    /// Builds a structured multi-persona roundtable prompt from `/roundtable [@A @B] <topic>`.
-    /// Mentions each participating persona so server routing queues them sequentially, and
-    /// includes an explicit relay cap phrase matching the participant count.
-    public static func buildPrompt(
-        raw: String,
-        allPersonaNames: [String],
-        participantNames: [String]
-    ) -> ChatRoundtableResolution {
-        ccChatComposerRoundtableBuildRaw(
-            raw: raw,
-            allPersonaNames: allPersonaNames,
-            participantNames: participantNames
-        )
-    }
-
-    public static func buildPrompt(selectedNames: [String], topic: String) -> ChatRoundtableResolution {
-        ccChatComposerRoundtableBuildSelected(selectedNames: selectedNames, topic: topic)
-    }
-}
 
 // MARK: - Model & Reasoning Effort Picker
 
@@ -803,22 +653,6 @@ public enum ChatComposerControlsLayoutLogic {
     public typealias Item = CcChatControlItem
     public typealias Frame = CcChatControlFrame
     public typealias Result = CcChatControlLayoutResult
-
-    public static func layout(
-        items: [Item],
-        availableWidth: Double?,
-        spacing: Double = 6,
-        rowSpacing: Double = 6,
-        minGap: Double = 8
-    ) -> Result {
-        ccChatComposerControlsLayout(
-            items: items,
-            availableWidth: availableWidth,
-            spacing: spacing,
-            rowSpacing: rowSpacing,
-            minGap: minGap
-        )
-    }
 }
 
 extension CcChatControlFrame {

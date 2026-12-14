@@ -4,16 +4,6 @@ import VesperClient
 
 /// SHA-256 certificate pinning helpers for the Mac companion's self-signed TLS listener.
 public enum CompanionTLSPinning {
-    /// Returns the lowercase 64-character hex SHA-256 digest of a DER-encoded X.509 certificate.
-    public static func fingerprintSHA256(of derData: Data) -> String {
-        apiSha256FingerprintHex(derBytes: derData)
-    }
-
-    /// Constant-time comparison between a certificate's DER bytes and an expected hex SHA-256 pin.
-    public static func matches(derData: Data, expectedHex: String) -> Bool {
-        apiTlsPinMatches(derBytes: derData, expectedHex: expectedHex)
-    }
-
     /// Builds an ephemeral `URLSession` pinned to the given leaf certificate SHA-256 fingerprint.
     public static func makePinnedSession(
         fingerprintSHA256: String,
@@ -72,7 +62,7 @@ public final class PinnedTLSSessionDelegate: NSObject, URLSessionDelegate, URLSe
             return
         }
         let der = SecCertificateCopyData(leaf) as Data
-        if CompanionTLSPinning.matches(derData: der, expectedHex: expectedFingerprintSHA256) {
+        if apiTlsPinMatches(derBytes: der, expectedHex: expectedFingerprintSHA256) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)

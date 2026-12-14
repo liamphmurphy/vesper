@@ -232,12 +232,12 @@ struct HarnessBadge: View {
     var tint: Color = .accentColor
 
     var body: some View {
-        Image(systemName: CompanionActivityLogic.harnessSymbol(harness))
+        Image(systemName: ccCompActivityHarnessSymbol(harness: harness))
             .font(.footnote.weight(.semibold))
             .foregroundStyle(tint)
             .frame(width: 30, height: 30)
             .background(tint.opacity(0.14), in: Circle())
-            .accessibilityLabel(CompanionActivityLogic.harnessLabel(harness))
+            .accessibilityLabel(ccCompActivityHarnessLabel(harness: harness))
     }
 }
 

@@ -87,7 +87,7 @@ struct ProjectDocsScreen: View {
     }
 
     private static func searchText(_ a: API.ArtifactSummary) -> String {
-        [LibraryLogic.artifactTitle(title: a.title, displayId: a.displayId), a.path ?? "", a.author.name].joined(separator: " ")
+        [klLibraryArtifactTitle(title: a.title, displayId: a.displayId), a.path ?? "", a.author.name].joined(separator: " ")
     }
 
     // MARK: Route and chrome
@@ -117,7 +117,7 @@ struct ProjectDocsScreen: View {
         case .toolbarAction(itemId: "docs.upload", _): sheet = ArtifactSheetRequest(kind: .upload([]))
         case .navActivate(_, let itemId, let newTab):
             if newTab {
-                context.openInNewTab(LibraryLogic.projectDocsHref(type: itemId, q: query, project: "", id: nil))
+                context.openInNewTab(klLibraryProjectDocsHref(docType: itemId, q: query, project: "", id: nil))
             } else {
                 type = itemId
                 selection = []
@@ -222,7 +222,7 @@ struct ProjectDocsScreen: View {
         HStack(spacing: 12) {
             DocTypeTag(type: a.type.rawValue).frame(width: 56)
             VStack(alignment: .leading, spacing: 2) {
-                Text(LibraryLogic.artifactTitle(title: a.title, displayId: a.displayId)).fontWeight(.medium).lineLimit(1)
+                Text(klLibraryArtifactTitle(title: a.title, displayId: a.displayId)).fontWeight(.medium).lineLimit(1)
                 HStack(spacing: 8) {
                     Text(a.path ?? LibraryLogic.artifactMeta(a)).lineLimit(1)
                     if let review = a.reviewState { ReviewChip(state: review) }

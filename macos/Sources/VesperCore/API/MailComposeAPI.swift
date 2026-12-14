@@ -6,10 +6,10 @@ import VesperClient
 /// Lifecycle states for a human-gated outbound mail draft.
 extension MailDraftStatus {
     public var label: String {
-        MailComposeLogic.draftStatusLabel(rawValue)
+        peCompDraftStatusLabel(status: rawValue)
     }
     public var tone: String {
-        MailComposeLogic.draftStatusTone(rawValue)
+        peCompDraftStatusTone(status: rawValue)
     }
 }
 
@@ -77,24 +77,5 @@ public enum MailComposeAPI {
             template: "/mail/drafts/{id}/reject",
             body: .json(RejectMailDraftBody(reason: reason))
         )
-    }
-}
-
-// MARK: - Pure Logic Helpers
-
-public enum MailComposeLogic: Sendable {
-    /// Formats an address array as a clean comma-separated list.
-    public static func formatAddressList(_ addrs: [String]) -> String {
-        peCompFormatAddressList(addrs: addrs)
-    }
-
-    /// User-facing status label for a mail draft status string.
-    public static func draftStatusLabel(_ status: String) -> String {
-        peCompDraftStatusLabel(status: status)
-    }
-
-    /// `TonePill` tone token (`"human"`, `"review"`, `"done"`, `"blocked"`, `"neutral"`) for a mail draft status.
-    public static func draftStatusTone(_ status: String) -> String {
-        peCompDraftStatusTone(status: status)
     }
 }

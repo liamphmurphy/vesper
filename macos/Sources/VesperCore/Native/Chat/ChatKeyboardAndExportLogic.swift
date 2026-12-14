@@ -10,25 +10,6 @@ public enum ChatKeyboardNavLogic {
     public static let upArrowKeyCode: UInt16 = 126
     public static let downArrowKeyCode: UInt16 = 125
 
-    /// Maps a key event into a chat shortcut action when modifiers match exactly.
-    public static func resolveAction(
-        keyCode: UInt16,
-        charactersIgnoringModifiers: String?,
-        command: Bool,
-        shift: Bool,
-        option: Bool,
-        control: Bool
-    ) -> ChatKeyboardAction? {
-        ccChatKeyboardResolveAction(
-            keyCode: keyCode,
-            charactersIgnoringModifiers: charactersIgnoringModifiers,
-            command: command,
-            shift: shift,
-            option: option,
-            control: control
-        )
-    }
-
     /// Computes the next or previous conversational turn message ID (`direction` < 0 = older, > 0 = newer).
     public static func stepTurnMessageId(
         messages: [API.ChatMessage],
@@ -103,16 +84,6 @@ public enum ChatExportLogic {
         )
     }
 
-    /// Generates a safe default filename (e.g. `my-chat-title.md` or `.pdf`).
-    public static func defaultFileName(title: String, ext: String) -> String {
-        ccChatExportDefaultFilename(title: title, ext: ext)
-    }
-
-    /// Prompt sent to the persona for "Summarize & Save to Knowledge".
-    public static func summarizeToKnowledgePrompt(chatTitle: String) -> String {
-        ccChatExportSummarizeToKnowledgePrompt(chatTitle: chatTitle)
-    }
-
     // MARK: Debug transcript (thoughts, tool calls, timing)
 
     /// Every message and every run event behind them, in time order, for experiments and bug
@@ -165,7 +136,7 @@ public enum ChatExportLogic {
             )
         }
         return ccChatExportDebugMarkdown(doc: CcChatDebugExportInput(
-            title: ChatNav.chatTitle(session.title),
+            title: shNavChatTitle(raw: session.title),
             chatId: session.id,
             personaName: personaName,
             spaceName: session.space?.name,
@@ -222,7 +193,7 @@ public enum ChatExportLogic {
         eventsByRunId: [String: [API.RunEvent]],
         includeToolTraces: Bool
     ) -> CcChatExportDocumentInput {
-        let title = ChatNav.chatTitle(session.title)
+        let title = shNavChatTitle(raw: session.title)
         let personaName = session.persona?.name ?? session.agent.name
         let turnWindows = ChatTurnActivity.turnWindows(for: messages)
 

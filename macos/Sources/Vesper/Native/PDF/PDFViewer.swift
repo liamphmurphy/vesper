@@ -451,7 +451,7 @@ final class PDFViewerModel: FindTarget {
     /// Moves to the next (or previous) match, marking every match; a new query starts from the top.
     @discardableResult
     func search(_ query: String, backwards: Bool = false, caseSensitive: Bool = false) -> Bool {
-        guard let document = pdfView.document, FindLogic.shouldSearch(query: query) else {
+        guard let document = pdfView.document, shNavFindShouldSearch(query: query) else {
             clearFind()
             return false
         }
@@ -936,7 +936,7 @@ struct PDFViewerView: View {
     }
 
     private func askPersona(quote: String, note: String?) {
-        let prompt = ReaderRetentionLogic.askPersonaPrompt(sourceTitle: model.sourceTitle, quote: quote, note: note)
+        let prompt = klReaderAskPersonaPrompt(sourceTitle: model.sourceTitle, quote: quote, note: note)
         if let context {
             context.copyToClipboard(prompt)
             if let win = context.window() {

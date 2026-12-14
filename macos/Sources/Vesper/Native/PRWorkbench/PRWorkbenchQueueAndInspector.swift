@@ -172,7 +172,7 @@ extension PRWorkbenchScreen {
             }
             ForEach(pending) { rev in
                 HStack(spacing: 8) {
-                    TonePill(label: PRWorkbenchLogic.reviewEventLabel(rev.draftEvent), tone: "human")
+                    TonePill(label: enPrWbReviewEventLabel(event: rev.draftEvent), tone: "human")
                     Text("\(rev.repoOwner)/\(rev.repoName)#\(rev.prNumber)")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(p.text)
@@ -390,7 +390,7 @@ extension PRWorkbenchScreen {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text("\(ChatCodeReviewLogic.baseName(comment.path)):\(comment.line)")
+                                Text("\(enPrCrBaseName(path: comment.path)):\(comment.line)")
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(p.accent)
                                 TonePill(
@@ -423,7 +423,7 @@ extension PRWorkbenchScreen {
         linked: PRLinkedPushRequest?,
         p: NativePalette
     ) -> some View {
-        let failingCount = pr.checkRuns.filter { $0.status == "completed" && PRWorkbenchLogic.isCheckFailure($0.conclusion) }.count
+        let failingCount = pr.checkRuns.filter { $0.status == "completed" && enPrWbIsCheckFailure(conclusion: $0.conclusion) }.count
         let unresolvedCount = pr.threads.filter { !$0.resolved }.count
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -626,8 +626,8 @@ extension PRWorkbenchScreen {
         let suggestions = active.comments
             .filter { $0.status == "suggested" }
             .sorted { a, b in
-                let ra = PRWorkbenchLogic.severityMeta(a.severity).rank
-                let rb = PRWorkbenchLogic.severityMeta(b.severity).rank
+                let ra = enPrWbSeverityMeta(severity: a.severity).rank
+                let rb = enPrWbSeverityMeta(severity: b.severity).rank
                 if ra != rb { return ra < rb }
                 if a.path != b.path { return a.path < b.path }
                 return a.line < b.line
@@ -641,7 +641,7 @@ extension PRWorkbenchScreen {
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                     ForEach(PRWorkbenchLogic.defaultAngles, id: \.self) { angleId in
-                        let meta = PRWorkbenchLogic.angleMeta(angleId)
+                        let meta = enPrWbAngleMeta(angle: angleId)
                         let enabled = selectedAngles.contains(angleId)
                         Button {
                             if enabled {
@@ -727,8 +727,8 @@ extension PRWorkbenchScreen {
                     .foregroundStyle(p.tertiaryText)
             } else {
                 ForEach(suggestions) { item in
-                    let angle = PRWorkbenchLogic.angleMeta(item.angle)
-                    let sev = PRWorkbenchLogic.severityMeta(item.severity)
+                    let angle = enPrWbAngleMeta(angle: item.angle)
+                    let sev = enPrWbSeverityMeta(severity: item.severity)
                     Button {
                         jumpTo(path: item.path, line: item.line)
                     } label: {
@@ -738,7 +738,7 @@ extension PRWorkbenchScreen {
                                     .font(.system(size: 10))
                                     .foregroundStyle(p.secondaryText)
                                 TonePill(label: sev.label, tone: sev.tone)
-                                Text("\(ChatCodeReviewLogic.baseName(item.path)):\(item.line)")
+                                Text("\(enPrCrBaseName(path: item.path)):\(item.line)")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(p.accent)
                                     .lineLimit(1)

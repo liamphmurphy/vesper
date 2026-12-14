@@ -193,25 +193,9 @@ public enum CommandPaletteLogic {
         )
     }
 
-    public static func removeToken(_ query: String, token: String) -> String {
-        shWsCpRemoveToken(query: query, token: token)
-    }
-
-    public static func stripTypeFilters(from query: String) -> String {
-        shWsCpStripTypeFilters(query: query)
-    }
-
-    public static func ticketKeyFrom(_ query: String, project: String? = nil) -> String? {
-        shWsCpTicketKeyFrom(query: query, project: project)
-    }
-
     public static func parseKnowledgeQuery(_ raw: String) -> (text: String, tag: String) {
         let q = shWsCpParseKnowledgeQuery(raw: raw)
         return (q.text, q.tag)
-    }
-
-    public static func knowledgeFolder(_ path: String) -> String {
-        shWsCpKnowledgeFolder(path: path)
     }
 
     public static func stepChip(_ current: CommandPaletteType?, back: Bool = false) -> CommandPaletteType? {
@@ -223,10 +207,6 @@ public enum CommandPaletteLogic {
     }
 
     // MARK: - Scope & Page Context
-
-    public static func isKnowledgeRoute(_ route: String) -> Bool {
-        shWsCpIsKnowledgeRoute(route: route)
-    }
 
     public static func resolveShortcut(_ shortcut: CommandPaletteShortcut, route: String?) -> CommandPaletteShortcutAction {
         let rawKey: String = switch shortcut {
@@ -271,50 +251,14 @@ public enum CommandPaletteLogic {
         }
     }
 
-    public static func pageContext(path rawPath: String) -> CommandPalettePageContext? {
-        shWsCpPageContext(rawPath: rawPath)
-    }
-
-    public static func projectOfKey(_ key: String) -> String {
-        shWsCpProjectOfKey(key: key)
-    }
-
-    public static func projectFromRoute(path: String, search: String? = nil) -> String? {
-        shWsCpProjectFromRoute(path: path, search: search)
-    }
-
-    public static func attachQuery(project: String?, kind: String, idOrKey: String, title: String?) -> String {
-        shWsCpAttachQuery(project: project, kind: kind, idOrKey: idOrKey, title: title)
-    }
-
     public static func knowledgePageHref(id: String) -> String {
         "/knowledge/\(id)"
     }
 
     // MARK: - Text Matching & Excerpts
 
-    public static func snippetParts(_ snippet: String) -> [CommandPaletteTextPart] {
-        shWsCpSnippetParts(snippet: snippet)
-    }
-
-    public static func matchParts(text: String, query: String) -> [CommandPaletteTextPart] {
-        shWsCpMatchParts(text: text, query: query)
-    }
-
-    public static func foundInBody(snippet: String, title: String) -> Bool {
-        shWsCpFoundInBody(snippet: snippet, title: title)
-    }
-
     public static func plainExcerpt(_ md: String, max maxLength: Int) -> String {
         shWsCpPlainExcerpt(md: md, maxLength: Int64(maxLength))
-    }
-
-    public static func matchesWords(_ text: String, query: String) -> Bool {
-        shWsCpMatchesWords(text: text, query: query)
-    }
-
-    public static func startsWords(_ text: String, query: String) -> Bool {
-        shWsCpStartsWords(text: text, query: query)
     }
 
     public static func personaMatches<P>(_ personas: [P], name: (P) -> String, query: String) -> [P] {
@@ -411,10 +355,6 @@ public enum CommandPaletteLogic {
         }
     }
 
-    public static func facets(_ values: [String?]) -> [CommandPaletteFacet] {
-        shWsCpFacets(values: values)
-    }
-
     // MARK: - Recents
 
     public static func pushRecent(_ list: [CommandPaletteLink], item: CommandPaletteLink, max maxCount: Int = maxRecent) -> [CommandPaletteLink] {
@@ -426,12 +366,6 @@ public enum CommandPaletteLogic {
             return []
         }
         return Array(decoded.filter { $0.href.hasPrefix("/") && !$0.title.isEmpty }.prefix(maxRecent))
-    }
-
-    // MARK: - Contrast Helper
-
-    public static func prefersLightText(onAccentHex hex: String) -> Bool {
-        shWsCpPrefersLightText(hex: hex)
     }
 }
 

@@ -4,11 +4,7 @@ import VesperClient
 /// A paper style the `/print/knowledge/<id>` route renders.
 public typealias KnowledgePrintStyle = KnPrintStyle
 
-extension KnPrintStyle: CaseIterable, RawRepresentable {
-    public static var allCases: [KnPrintStyle] {
-        [.clean, .editorial, .compact, .technical]
-    }
-
+extension KnPrintStyle: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .clean: "clean"
@@ -40,14 +36,6 @@ public enum KnowledgePrintLogic {
     public static let menuItemId = "page.print"
     public static let askPersonaItemId = "page.print.ask-persona"
 
-    public static func styleItemId(_ style: KnowledgePrintStyle) -> String {
-        knPrintStyleItemId(style: style)
-    }
-
-    public static func style(fromMenuItemId id: String) -> KnowledgePrintStyle? {
-        knPrintStyleFromMenuItemId(id: id)
-    }
-
     public static func menuItem() -> MenuItem {
         let item = knPrintMenuItem()
         return MenuItem(
@@ -58,14 +46,5 @@ public enum KnowledgePrintLogic {
                 MenuItem(id: $0.id, label: $0.label, icon: $0.icon, separator: $0.separator)
             }
         )
-    }
-
-    public static func printPath(pageId: String, style: KnowledgePrintStyle) -> String {
-        knPrintPath(pageId: pageId, style: style)
-    }
-
-    /// The composer draft for Ask a Persona; it links the page by path so the persona can read it.
-    public static func personaPdfPrompt(path: String?, title: String) -> String {
-        knPrintPersonaPdfPrompt(path: path, title: title)
     }
 }

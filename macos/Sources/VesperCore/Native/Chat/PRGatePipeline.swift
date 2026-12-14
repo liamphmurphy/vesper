@@ -147,11 +147,6 @@ public struct PRGatePipeline: Sendable, Equatable {
         ccChatPrGateDuration(ms: Int64(ms))
     }
 
-    /// Short form of a commit SHA for display.
-    public static func shortSHA(_ sha: String?) -> String? {
-        ccChatPrGateShortSha(sha: sha)
-    }
-
     private static func rustLiveState(_ s: ChatPRGateLiveState) -> CcChatPrGateLiveStateInput {
         CcChatPrGateLiveStateInput(
             isRunning: s.isRunning,

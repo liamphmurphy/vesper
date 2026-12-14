@@ -97,11 +97,6 @@ extension SeServerEvent {
 /// Which cached queries a server change hint makes stale: backed by the Rust `vesper-client`
 /// `LiveUpdates` router so native shells refresh on the same hints the web does.
 public enum LiveUpdates {
-    /// The web query key roots a hint invalidates (web `invalidatedBy`).
-    public static func invalidatedRoots(_ type: String) -> [String] {
-        seLiveUpdateInvalidatedRoots(eventType: type)
-    }
-
     /// What a hint makes stale in `QueryStore`: path resources, exact path prefixes for
     /// `run.events` with run ids, and ID-scoped entity invalidation for `chat.*` / `run.*`
     /// so an update to chat A never refetches unrelated chat B's 200-message transcript.

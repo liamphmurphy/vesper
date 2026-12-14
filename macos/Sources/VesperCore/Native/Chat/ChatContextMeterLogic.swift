@@ -19,11 +19,7 @@ public struct ChatContextMeterState: Sendable, Equatable {
 
 public typealias ChatContextBreakdownCategory = CcChatContextBreakdownCategory
 
-extension CcChatContextBreakdownCategory: CaseIterable, Identifiable {
-    public static var allCases: [CcChatContextBreakdownCategory] {
-        [.systemPersona, .memory, .spaceKnowledge, .attachmentsTools, .conversation]
-    }
-
+extension CcChatContextBreakdownCategory: Identifiable {
     public var rawValue: String {
         switch self {
         case .systemPersona: "systemPersona"
@@ -150,10 +146,6 @@ public enum ChatReplyFoldingLogic {
 
     public static func lineCount(_ bodyMd: String) -> Int {
         Int(ccChatReplyFoldingLineCount(bodyMd: bodyMd))
-    }
-
-    public static func isFoldableReply(_ bodyMd: String) -> Bool {
-        ccChatReplyFoldingIsFoldable(bodyMd: bodyMd)
     }
 
     public static func collapsedPreview(_ bodyMd: String, maxLines: Int = 5, maxChars: Int = 420) -> String {

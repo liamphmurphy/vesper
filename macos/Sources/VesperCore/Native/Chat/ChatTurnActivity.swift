@@ -506,10 +506,6 @@ extension TaPrGateCheck: Identifiable {
     public var compactSubcommandBreakdown: String? {
         taCompactSubcommandBreakdown(subcommands: subcommands)
     }
-
-    public static func compactSubcommandName(_ raw: String) -> String {
-        taCompactSubcommandName(raw: raw)
-    }
 }
 
 public typealias ChatPRGateCheckStatus = TaPrGateCheckStatus
@@ -749,10 +745,6 @@ public struct ChatTurnActivity: Sendable, Equatable {
         self.scripts = scripts
     }
 
-    public static func bareTool(_ tool: String) -> String {
-        taBareTool(tool: tool)
-    }
-
     public static func statusOf(tool rawTool: String, input: JSONValue) -> ChatStatusInfo {
         ChatStatusInfo(taStatusOfTool(rawTool: rawTool, inputJson: encodeJSON(input)))
     }
@@ -884,11 +876,6 @@ public struct ChatTurnActivity: Sendable, Equatable {
         taExtractMemoryDiffs(calls: calls.map(\.ta))
     }
 
-    /// Extracts plan progress from a `planned` turn for the pinned checklist bar above the composer.
-    public static func planProgress(steps: [ChatTurnStep], planned: Bool) -> ChatPlanProgress? {
-        taPlanProgress(steps: steps, planned: planned)
-    }
-
     /// Delay (ms) before the first mid-turn usage/quota refresh should fire for a running turn.
     /// Waits until the turn has been running for `intervalMs` (60s), or returns `0` if already past.
     public static func longTurnUsageRefreshDelayMs(
@@ -901,11 +888,6 @@ public struct ChatTurnActivity: Sendable, Equatable {
             nowEpochMs: Int64(nowEpochMs),
             intervalMs: Int64(intervalMs)
         ))
-    }
-
-    /// Derives reasoning block headings, as `thinking_heading` does in `rust/crates/client/vesper-client-store`.
-    public static func thinkingHeading(_ text: String) -> String? {
-        taThinkingHeading(text: text)
     }
 
     public static func foldSteps(_ steps: [ChatTurnStep]) -> (earlier: Int, shown: [ChatTurnStep], later: Int) {
@@ -936,10 +918,6 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
     public static func formatSpan(ms: Int) -> String {
         taFormatSpan(ms: Int64(ms))
-    }
-
-    public static func replyCost(_ cost: Double?) -> String? {
-        taReplyCost(cost: cost)
     }
 
     // MARK: JSON Encoding Helper

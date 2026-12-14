@@ -155,7 +155,7 @@ struct CommandPalettePreviewView: View {
         let backlinks = !id.isEmpty ? (model.store?.entry(API.getBacklinks(kind: .artifact, id: id)).data?.linked ?? []) : []
 
         let resolvedPath = kpage?.path ?? wiki?.path ?? rowData?.path ?? path
-        let folder = CommandPaletteLogic.knowledgeFolder(resolvedPath)
+        let folder = shWsCpKnowledgeFolder(path: resolvedPath)
         let kindLabel: String = {
             let k = kpage?.kind ?? rowData?.kind
             switch k {
@@ -282,7 +282,7 @@ struct CommandPalettePreviewView: View {
                 }
                 .padding(.top, 4)
             } else if let focus = focusMessage {
-                let snippetText = CommandPaletteLogic.snippetParts(focus.snippet).map(\.text).joined()
+                let snippetText = shWsCpSnippetParts(snippet: focus.snippet).map(\.text).joined()
                 Text("…\(snippetText)…")
                     .font(.system(size: 12.5))
                     .foregroundStyle(bodyText)
@@ -459,7 +459,7 @@ struct CommandPalettePreviewView: View {
     }
 
     private func highlightedText(_ text: String, query: String, baseColor: Color, matchColor: Color) -> Text {
-        let parts = CommandPaletteLogic.matchParts(text: text, query: query)
+        let parts = shWsCpMatchParts(text: text, query: query)
         var attributed = AttributedString()
         for part in parts {
             var run = AttributedString(part.text)

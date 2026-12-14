@@ -429,7 +429,7 @@ pub fn sh_set_route_resolve(raw: String) -> Option<ShSetSettingsDestination> {
 }
 
 /// True when every whitespace-separated word in `query` matches `label` or `extra` (case-insensitive).
-#[uniffi::export]
+#[uniffi::export(default(extra = None))]
 pub fn sh_set_route_matches_filter(query: String, label: String, extra: Option<String>) -> bool {
     let q = query.trim().to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();

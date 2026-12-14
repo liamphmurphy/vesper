@@ -215,7 +215,7 @@ extension PRWorkbenchScreen {
             context.showToast(ToastItemModel(
                 id: "pr.submitted",
                 title: "Review submitted to GitHub",
-                description: "\(PRWorkbenchLogic.reviewEventLabel(confirm.event)) · \(res.submittedComments) inline \(res.submittedComments == 1 ? "comment" : "comments")",
+                description: "\(enPrWbReviewEventLabel(event: confirm.event)) · \(res.submittedComments) inline \(res.submittedComments == 1 ? "comment" : "comments")",
                 tone: .success
             ))
         } catch {

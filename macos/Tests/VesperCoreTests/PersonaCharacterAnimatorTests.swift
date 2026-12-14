@@ -33,7 +33,7 @@ final class PersonaCharacterAnimatorTests: XCTestCase {
                 XCTAssertEqual(motion, CharacterMotion.none)
                 continue
             }
-            XCTAssertTrue(PersonaCharacterSanitizer.renderHTML(svg: Self.minimal, color: "#000000", state: .idle)?
+            XCTAssertTrue(renderPersonaCharacterHtml(svg: Self.minimal, color: "#000000", state: .idle)?
                 .contains("@keyframes pc-\(motion.rawValue) ") == true, "\(motion) has CSS")
             XCTAssertEqual(spec.keyframes.map(\.offset), spec.keyframes.map(\.offset).sorted(), "\(motion) stops in order")
             XCTAssertTrue(spec.keyframes.allSatisfy { (0...1).contains($0.offset) })

@@ -745,7 +745,7 @@ struct KnowledgeExplorerView: View {
         let active = controller.activeDestination.activePageId == page.id
         let isSelected = controller.selection.selected.contains(rowId)
         let isRenaming = controller.inlineRenameRowId == rowId
-        let parentFolder = KnowledgeShellLogic.parentOf(page.path)
+        let parentFolder = knShellParentOf(path: page.path)
         let symbol = KnowledgeShellLogic.pageSymbol(for: page)
         let isPlainDocument = symbol == KnowledgeShellLogic.pageSymbol(kind: .document)
 
@@ -765,8 +765,8 @@ struct KnowledgeExplorerView: View {
                     .onSubmit { controller.commitInlineRename(in: context) }
                     .onExitCommand { controller.cancelInlineRename() }
             } else {
-                Text(KnowledgeShellLogic.explorerTitle(
-                    KnowledgeShellLogic.displayTitle(for: page),
+                Text(knShellExplorerTitle(
+                    title: KnowledgeShellLogic.displayTitle(for: page),
                     droppingPrefix: decor.titlePrefixes[parentFolder]
                 ))
                     .font(.system(size: theme.pointSize(.small), weight: active ? .semibold : .regular))
@@ -1044,7 +1044,7 @@ struct KnowledgeExplorerView: View {
                 controller.copyPageLink(page, in: context)
             }
             Button("New Page Beside It") {
-                controller.createDocument(inFolder: KnowledgeShellLogic.parentOf(page.path), in: context)
+                controller.createDocument(inFolder: knShellParentOf(path: page.path), in: context)
             }
             Divider()
             Button("Select for Multi-Action") {

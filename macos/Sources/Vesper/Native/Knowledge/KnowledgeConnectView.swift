@@ -220,7 +220,7 @@ struct KnowledgeConnectView: View {
                             .foregroundStyle(p.tertiaryText)
                         Button(creatingTarget == target.name ? "Creating\u{2026}" : "Create page") {
                             creatingTarget = target.name
-                            let pageTitle = KnowledgeShellLogic.nameOf(target.name)
+                            let pageTitle = knShellNameOf(path: target.name)
                             Task {
                                 defer { creatingTarget = nil }
                                 do {
@@ -228,7 +228,7 @@ struct KnowledgeConnectView: View {
                                         KnowledgeAPI.createPage(KnowledgePageInput(title: pageTitle, path: target.name, bodyMd: "")),
                                         invalidating: KnowledgeAPI.invalidation
                                     )
-                                    context.navigate(KnowledgeShellLogic.pageHref(id: page.id, title: page.title))
+                                    context.navigate(knShellPageHref(id: page.id, title: page.title))
                                 } catch {
                                     controller.showErrorToast(id: "knowledge.connect.create", title: "Couldn\u{2019}t create page", error: error, in: context)
                                 }
@@ -276,7 +276,7 @@ struct KnowledgeConnectView: View {
                                 .vesperText(.body, theme)
                                 .foregroundStyle(p.text)
                             Spacer()
-                            Text(KnowledgeShellLogic.folderDisplay(of: row.path))
+                            Text(knShellFolderDisplay(path: row.path))
                                 .vesperText(.small, theme)
                                 .foregroundStyle(p.tertiaryText)
                         }

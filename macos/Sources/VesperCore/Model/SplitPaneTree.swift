@@ -98,10 +98,6 @@ public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendab
         return out
     }
 
-    static func clampRatio(_ ratio: Double) -> Double {
-        shNavSplitClampRatio(ratio: ratio)
-    }
-
     fileprivate func flatten(extraContent: Leaf? = nil) -> (tree: ShNavSplitTree, leaves: [Leaf]) {
         var nodes: [ShNavSplitFlatNode] = []
         var leaves: [Leaf] = []
@@ -371,7 +367,7 @@ public indirect enum SavedSplitNode: Codable, Sendable, Equatable {
             let s = second.decode(contentForIndex: contentForIndex, used: &used)
             switch (f, s) {
             case (let f?, let s?):
-                return .split(id: UUID(), axis: axis, ratio: SplitPaneNode<Leaf>.clampRatio(ratio), first: f, second: s)
+                return .split(id: UUID(), axis: axis, ratio: shNavSplitClampRatio(ratio: ratio), first: f, second: s)
             case (let f?, nil):
                 return f
             case (nil, let s?):

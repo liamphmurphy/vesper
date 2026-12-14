@@ -22,11 +22,6 @@ public struct DockMenuInput: Sendable {
 }
 
 public enum DockModel {
-    /// The web app's "new chat" page, with a persona when it's a valid id.
-    public static func newChatHref(personaId: String? = nil) -> String {
-        shSetDockNewChatHref(personaId: personaId)
-    }
-
     public static func buildDockMenu(_ input: DockMenuInput) -> [TrayMenuItem] {
         let ffiInput = ShSetDockMenuInput(
             items: input.items.map(\.shSetFFI),

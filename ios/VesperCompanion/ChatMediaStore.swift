@@ -17,8 +17,8 @@ final class ChatMediaStore {
         var loadedAt: Date?
 
         var anyInProgress: Bool {
-            audios.contains { CompanionChatCardsLogic.isMediaInProgress($0.state.rawValue) }
-                || videos.contains { CompanionChatCardsLogic.isMediaInProgress($0.state.rawValue) }
+            audios.contains { ccCompChatCardsIsMediaInProgress(state: $0.state.rawValue) }
+                || videos.contains { ccCompChatCardsIsMediaInProgress(state: $0.state.rawValue) }
         }
     }
 
@@ -61,8 +61,8 @@ final class ChatMediaStore {
             await refreshIfDue(chatId: chatId, client: client)
             let snap = snapshot(chatId)
             let mine = CompanionChatCardsLogic.media(for: messageId, audios: snap.audios, videos: snap.videos)
-            let busy = mine.audios.contains { CompanionChatCardsLogic.isMediaInProgress($0.state.rawValue) }
-                || mine.videos.contains { CompanionChatCardsLogic.isMediaInProgress($0.state.rawValue) }
+            let busy = mine.audios.contains { ccCompChatCardsIsMediaInProgress(state: $0.state.rawValue) }
+                || mine.videos.contains { ccCompChatCardsIsMediaInProgress(state: $0.state.rawValue) }
             guard busy else { return }
             try? await Task.sleep(for: .seconds(3))
         }

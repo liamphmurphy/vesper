@@ -4,11 +4,7 @@ import VesperClient
 /// Supported playback speed steps for on-demand message Read Aloud.
 public typealias ChatPlaybackRate = CcChatPlaybackRate
 
-extension CcChatPlaybackRate: CaseIterable {
-    public static var allCases: [CcChatPlaybackRate] {
-        [.x1, .x125, .x15, .x2]
-    }
-
+extension CcChatPlaybackRate {
     public var rawValue: Double {
         switch self {
         case .x1: 1.0

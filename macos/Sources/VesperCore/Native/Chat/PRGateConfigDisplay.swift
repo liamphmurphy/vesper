@@ -48,14 +48,6 @@ public enum PRGateConfigDisplay {
             || !(cfg.testGlobs ?? []).isEmpty || !(cfg.ignoreGlobs ?? []).isEmpty
     }
 
-    public static func parseRequiredSections(_ raw: String) -> [String] {
-        ccChatPrGateParseRequiredSections(raw: raw)
-    }
-
-    public static func formatRequiredSections(_ sections: [String]?) -> String {
-        ccChatPrGateFormatRequiredSections(sections: sections)
-    }
-
     public static func detectedPreset(for g: API.PersonaPRGates) -> API.PRGatePreset {
         let rust = ccChatPrGateDetectPreset(g: CcChatPersonaPrGatesInput(
             prContract: g.prContract,

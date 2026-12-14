@@ -56,11 +56,11 @@ struct TextSizeZoomTests {
     }
 
     @Test func contentTextScaleClampsAndFormats() {
-        #expect(AppearancePreference.clampContentTextScale(0.1) == 0.80)
-        #expect(AppearancePreference.clampContentTextScale(3.0) == 1.75)
-        #expect(AppearancePreference.clampContentTextScale(.nan) == 1.0)
-        #expect(AppearancePreference.clampContentTextScale(.infinity) == 1.0)
-        #expect(AppearancePreference.clampContentTextScale(1.254) == 1.25)
+        #expect(shSetClampContentTextScale(value: 0.1) == 0.80)
+        #expect(shSetClampContentTextScale(value: 3.0) == 1.75)
+        #expect(shSetClampContentTextScale(value: .nan) == 1.0)
+        #expect(shSetClampContentTextScale(value: .infinity) == 1.0)
+        #expect(shSetClampContentTextScale(value: 1.254) == 1.25)
 
         let pref = AppearancePreference(contentTextScale: 1.35)
         #expect(pref.contentTextScale == 1.35)

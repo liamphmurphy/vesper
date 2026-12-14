@@ -875,7 +875,7 @@ fn readable_str(color: &str, backgrounds: &[&str], minimum: f64) -> String {
 }
 
 /// Nudges `color` toward white or black until it meets `minimum` WCAG contrast against all `backgrounds`.
-#[uniffi::export]
+#[uniffi::export(default(minimum = 4.5))]
 pub fn sh_set_palette_readable(color: String, backgrounds: Vec<String>, minimum: f64) -> String {
     let bg_refs: Vec<&str> = backgrounds.iter().map(String::as_str).collect();
     readable_str(&color, &bg_refs, minimum)

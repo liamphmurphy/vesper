@@ -465,7 +465,7 @@ button, input, select, textarea {{ font: inherit; color: inherit; }}
     )
 }
 
-#[uniffi::export]
+#[uniffi::export(default(bridge_token = None))]
 pub fn sh_br_ca_build_host_html(
     _slug: String,
     name: String,
@@ -938,7 +938,7 @@ fn parse_timestamp_seconds(raw: Option<&str>) -> Option<i64> {
     if total > 0 { Some(total) } else { None }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(parent_host = "localhost"))]
 pub fn sh_br_ca_resolve_video_embed(
     raw_url: String,
     parent_host: String,

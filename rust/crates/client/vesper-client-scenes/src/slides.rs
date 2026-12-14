@@ -106,7 +106,7 @@ pub fn sl_gradient_line(angle: f64, x: f64, y: f64, w: f64, h: f64) -> SlGradien
     schema::gradient_line(angle, x, y, w, h)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(title = ""))]
 pub fn sl_placeholders(layout: SlLayoutKind, title: String) -> Vec<SlElement> {
     schema::placeholders(layout, &title)
         .into_iter()
@@ -148,7 +148,7 @@ pub fn sl_parse_hex_rgba(hex: String) -> SlRgba {
 
 // MARK: - Geometry & Arrange UniFFI Exports
 
-#[uniffi::export]
+#[uniffi::export(default(radius = 24.0))]
 pub fn sl_shape_geometry(shape: SlShapeKind, frame: SlFrame, radius: f64) -> SlShapeGeom {
     geometry::shape_geometry(shape, frame, radius)
 }

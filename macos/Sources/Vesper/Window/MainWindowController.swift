@@ -116,7 +116,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                     "return window.getSelection()?.toString() ?? ''",
                     arguments: [:], in: nil, contentWorld: .page
                 )) as? String
-                guard let normalized = FindLogic.normalizeSelection(raw) else { return }
+                guard let normalized = shNavFindNormalizeSelection(raw: raw) else { return }
                 self.publishFindPasteboard(normalized)
                 self.showFindBar(initialQuery: normalized)
             }
@@ -1033,7 +1033,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func replaceWithNewChat(_ tab: WebContentController) {
-        let path = DockModel.newChatHref()
+        let path = shSetDockNewChatHref()
         // A separate-layout playground window has no sidebar or toolbar to show Vesper in, so the
         // chat opens in a Vesper window (tabbed onto this one) and this one closes.
         guard hasSidebar else {

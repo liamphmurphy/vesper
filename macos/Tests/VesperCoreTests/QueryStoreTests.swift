@@ -395,8 +395,8 @@ final class LiveUpdatesTests: XCTestCase {
     }
 
     func testQuietHintsSkipTheDashboards() {
-        XCTAssertEqual(LiveUpdates.invalidatedRoots("video.updated"), ["videos"])
-        XCTAssertEqual(LiveUpdates.invalidatedRoots("video.created"), ["videos", "dashboard", "epics", "agent-overviews"])
+        XCTAssertEqual(seLiveUpdateInvalidatedRoots(eventType: "video.updated"), ["videos"])
+        XCTAssertEqual(seLiveUpdateInvalidatedRoots(eventType: "video.created"), ["videos", "dashboard", "epics", "agent-overviews"])
     }
 
     func testRunEventsWithIdsArePathPrefixes() {
@@ -417,16 +417,16 @@ final class LiveUpdatesTests: XCTestCase {
     }
 
     func testUnknownEntitiesOnlyRefreshDashboards() {
-        XCTAssertEqual(LiveUpdates.invalidatedRoots("mystery.updated"), ["dashboard", "epics", "agent-overviews"])
+        XCTAssertEqual(seLiveUpdateInvalidatedRoots(eventType: "mystery.updated"), ["dashboard", "epics", "agent-overviews"])
     }
 
     func testSSELineCarriesIds() {
         XCTAssertEqual(
-            SSE.event(fromLine: #"data: {"type":"run.events","ids":["r1",7,"r2"]}"#),
+            seParseSseLine(line: #"data: {"type":"run.events","ids":["r1",7,"r2"]}"#),
             ServerEvent(type: "run.events", ids: ["r1", "r2"])
         )
-        XCTAssertEqual(SSE.event(fromLine: #"data: {"type":"inbox.updated"}"#), ServerEvent(type: "inbox.updated"))
-        XCTAssertNil(SSE.event(fromLine: ": keepalive"))
+        XCTAssertEqual(seParseSseLine(line: #"data: {"type":"inbox.updated"}"#), ServerEvent(type: "inbox.updated"))
+        XCTAssertNil(seParseSseLine(line: ": keepalive"))
     }
 
     func testSettingsHintsInvalidateMatchingSettingsEndpoints() {

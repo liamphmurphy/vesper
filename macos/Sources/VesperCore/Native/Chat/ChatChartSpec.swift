@@ -28,15 +28,7 @@ public struct ChatChartError: Error, Sendable, Equatable, LocalizedError {
 
 public typealias ChatChartType = RbChartType
 
-extension RbChartType: CaseIterable {
-    public static var allCases: [RbChartType] {
-        [
-            .bar, .stackedBar, .line, .area, .stackedArea, .scatter,
-            .histogram, .heatmap, .calendarHeatmap, .radar, .sparkline,
-            .waterfall, .sankey,
-        ]
-    }
-
+extension RbChartType {
     public var rawValue: String {
         switch self {
         case .bar: "bar"

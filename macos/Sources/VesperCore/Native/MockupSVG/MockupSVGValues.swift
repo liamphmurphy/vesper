@@ -14,28 +14,12 @@ enum MockupSVGValues {
 
     // MARK: Numbers and lengths
 
-    static func number(_ raw: String) -> Double? {
-        msParseNumber(raw: raw)
-    }
-
-    static func length(_ raw: String, percent: Bool) -> Length? {
-        msParseLength(raw: raw, percent: percent)
-    }
-
-    static func numberList(_ raw: String) -> [Double]? {
-        msParseNumberList(raw: raw)
-    }
-
     static func viewBox(_ raw: String) -> CGRect? {
         msParseViewBox(raw: raw).map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
     }
 
     static func points(_ raw: String) -> [CGPoint]? {
         msParsePoints(raw: raw)?.map { CGPoint(x: $0.x, y: $0.y) }
-    }
-
-    static func dashArray(_ raw: String) -> [Double]? {
-        msParseDashArray(raw: raw)
     }
 
     // MARK: Keywords
@@ -50,44 +34,12 @@ enum MockupSVGValues {
         return allowed.contains(k) ? k : nil
     }
 
-    static func fontWeight(_ raw: String) -> String? {
-        msParseFontWeight(raw: raw)
-    }
-
-    static func aspectRatio(_ raw: String) -> AspectRatio? {
-        msParseAspectRatio(raw: raw)
-    }
-
-    // MARK: Colours and paint
-
-    static func color(_ raw: String) -> Color? {
-        msParseColor(raw: raw)
-    }
-
-    static func paint(_ raw: String) -> Paint? {
-        msParsePaint(raw: raw)
-    }
-
-    static func reference(_ raw: String) -> String? {
-        msParseReference(raw: raw)
-    }
-
-    static func fragment(_ raw: String) -> String? {
-        msParseFragment(raw: raw)
-    }
-
     // MARK: Transforms
 
     static func transform(_ raw: String) -> CGAffineTransform? {
         msParseTransform(raw: raw).map {
             CGAffineTransform(a: $0.a, b: $0.b, c: $0.c, d: $0.d, tx: $0.tx, ty: $0.ty)
         }
-    }
-
-    // MARK: Data URIs
-
-    static func imageData(_ raw: String) -> Data? {
-        msParseImageData(raw: raw)
     }
 }
 

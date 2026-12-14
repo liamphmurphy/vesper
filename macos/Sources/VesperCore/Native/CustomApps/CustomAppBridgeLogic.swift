@@ -69,22 +69,6 @@ public enum CustomAppBridgeLogic: Sendable {
 
     // MARK: - Slug & Input Validation
 
-    public static func validateSlug(_ slug: String) -> String? {
-        shBrCaValidateSlug(slug: slug)
-    }
-
-    public static func isValidNixPackage(_ name: String) -> Bool {
-        shBrCaIsValidNixPackage(name: name)
-    }
-
-    public static func isValidMountName(_ name: String) -> Bool {
-        shBrCaIsValidMountName(name: name)
-    }
-
-    public static func isValidHostMountPath(_ path: String) -> Bool {
-        shBrCaIsValidHostMountPath(path: path)
-    }
-
     public static func formatBytes(_ bytes: Int) -> String {
         shBrCaFormatBytes(bytes: Int64(bytes))
     }
@@ -93,10 +77,6 @@ public enum CustomAppBridgeLogic: Sendable {
 
     public static func themeVars(from theme: ThemeTokens) -> [String: String] {
         shBrCaThemeVars(isDark: theme.mode == .dark, colors: theme.colors)
-    }
-
-    public static func formatThemeVarsCSS(_ vars: [String: String]) -> String {
-        shBrCaFormatThemeVarsCss(vars: vars)
     }
 
     // MARK: - Sandboxed srcDoc + Host Container HTML
@@ -117,26 +97,6 @@ public enum CustomAppBridgeLogic: Sendable {
         )
     }
 
-    /// Tiny self-contained host HTML document loaded in `WKWebView` at the Vesper server origin.
-    /// Hosts the sandboxed `<iframe sandbox="allow-scripts">` (opaque origin) plus the host-layer
-    /// video player stage (native WebKit AirPlay/HLS/Local `<video>` + YouTube/Twitch embeds)
-    /// and same-origin proxy WebSocket/Image relays, forwarding all bridge traffic to Swift.
-    public static func buildHostHTML(
-        slug: String,
-        name: String,
-        srcDoc: String,
-        themeVars: [String: String],
-        bridgeToken: String? = nil
-    ) -> String {
-        shBrCaBuildHostHtml(
-            slug: slug,
-            name: name,
-            srcDoc: srcDoc,
-            themeVars: themeVars,
-            bridgeToken: bridgeToken
-        )
-    }
-
     // MARK: - URL & Video Embed Resolution
 
     public static func parseSafeURL(_ raw: String?, allowedSchemes: Set<String>) -> String? {
@@ -153,26 +113,6 @@ public enum CustomAppBridgeLogic: Sendable {
 
     public static func parseSafeWssURL(_ raw: String?) -> String? {
         parseSafeURL(raw, allowedSchemes: ["wss"])
-    }
-
-    public static func localMediaId(_ raw: String?) -> String? {
-        shBrCaLocalMediaId(raw: raw)
-    }
-
-    public static func hlsRelayStreamId(_ raw: String?) -> String? {
-        shBrCaHlsRelayStreamId(raw: raw)
-    }
-
-    public static func localMediaEmbed(rawURL: String, slug: String) -> VideoEmbed? {
-        shBrCaLocalMediaEmbed(rawUrl: rawURL, slug: slug)
-    }
-
-    public static func resolveVideoEmbed(rawURL: String, parentHost: String = "localhost") -> VideoEmbed? {
-        shBrCaResolveVideoEmbed(rawUrl: rawURL, parentHost: parentHost)
-    }
-
-    public static func externalLinkLabel(provider: VideoEmbed.Provider, externalURL: String) -> String {
-        shBrCaExternalLinkLabel(provider: provider, externalUrl: externalURL)
     }
 
     // MARK: - Bridge Message Parsing
@@ -263,20 +203,6 @@ public enum CustomAppBridgeLogic: Sendable {
     }
 
     public typealias AskDockDecision = ShBrAskDockDecision
-
-    public static func sanitizeAskDockPrompt(_ raw: String) -> String? {
-        shBrCaSanitizeAskDockPrompt(raw: raw)
-    }
-
-    /// Custom Apps must never autonomously submit prompts to a live persona turn.
-    /// Every `ask-dock` bridge message requires explicit user confirmation, and new
-    /// requests are ignored while one is already pending to prevent flooding or TOCTOU swaps.
-    public static func evaluateAskDockBridgeRequest(
-        prompt: String,
-        hasPendingConfirmation: Bool
-    ) -> AskDockDecision {
-        shBrCaEvaluateAskDock(prompt: prompt, hasPendingConfirmation: hasPendingConfirmation)
-    }
 
     /// Verifies that an incoming `WKScriptMessage` originates from the trusted main-frame
     /// Custom App host document at the expected `http`/`https` origin.

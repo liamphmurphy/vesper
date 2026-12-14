@@ -4,9 +4,7 @@ import VesperClient
 
 public typealias MockupSVGShapeKind = MsShapeKind
 
-extension MsShapeKind: CaseIterable, RawRepresentable {
-    public static let allCases: [MockupSVGShapeKind] = [.rect, .ellipse, .line, .text]
-
+extension MsShapeKind: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .rect: "rect"

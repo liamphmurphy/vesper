@@ -30,11 +30,6 @@ public enum Drop {
         )
     }
 
-    /// A filename safe inside a multipart Content-Disposition header.
-    public static func safeMultipartFilename(_ name: String) -> String {
-        shBrDropSafeMultipartFilename(name: name)
-    }
-
     /// One file as multipart/form-data with a single `file` field.
     public static func buildMultipartBody(
         fileName: String, mime: String, data: Data, boundary: String = "----vesper\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"

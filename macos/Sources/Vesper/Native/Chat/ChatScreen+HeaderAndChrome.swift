@@ -537,7 +537,7 @@ extension ChatScreen {
             model.inspectorOpen = true
         }
         if let panel = query["panel"] {
-            if let wbMode = ChatInspectorLogic.workbenchMode(forLegacyPanel: panel) {
+            if let wbMode = ccChatInspectorWorkbenchMode(panel: panel) {
                 if wbMode == .branch { model.forceShowCode = true }
                 model.workbenchInitialMode = wbMode
                 model.inspectorTabId = ChatInspectorLogic.turnTabId
@@ -733,7 +733,7 @@ extension ChatScreen {
                     }
                     model.inspectorOpen = false
                 } else if tabId == ChatInspectorLogic.designTabId, event == "review",
-                          let on = ChatInspectorLogic.parseDesignReviewToggle(from: payloadJson) {
+                          let on = ccChatInspectorParseDesignReviewToggle(payloadJson: payloadJson) {
                     model.designReviewing = on
                 }
                 return

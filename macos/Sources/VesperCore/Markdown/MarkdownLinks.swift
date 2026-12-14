@@ -76,10 +76,6 @@ extension KeLinkState {
 /// Heading ids matching `rust/crates/vesper-knowledge/src/artifacts/outline.rs`, so
 /// "#section" links find their heading.
 public enum MarkdownAnchors {
-    public static func slug(_ s: String) -> String {
-        keMarkdownLinksSlug(text: s)
-    }
-
     /// Dedupes anchors in document order: notes, notes-2, notes-3.
     public struct Anchorer {
         private var seen: [String: Int] = [:]
@@ -87,7 +83,7 @@ public enum MarkdownAnchors {
         public init() {}
 
         public mutating func next(_ text: String) -> String {
-            let base = slug(text)
+            let base = keMarkdownLinksSlug(text: text)
             let n = seen[base] ?? 0
             seen[base] = n + 1
             return n == 0 ? base : "\(base)-\(n + 1)"
@@ -98,7 +94,7 @@ public enum MarkdownAnchors {
 /// Where the find bar's query occurs in rendered text, matched as `NativeFindModel.matches` does.
 public enum MarkdownFind {
     public static func ranges(of query: String, in text: String, caseSensitive: Bool) -> [NSRange] {
-        guard FindLogic.shouldSearch(query: query) else { return [] }
+        guard shNavFindShouldSearch(query: query) else { return [] }
         return keMarkdownLinksFindRanges(query: query, text: text, caseSensitive: caseSensitive)
             .map { NSRange(location: Int($0.location), length: Int($0.length)) }
     }

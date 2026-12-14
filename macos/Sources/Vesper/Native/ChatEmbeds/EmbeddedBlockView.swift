@@ -6,7 +6,7 @@ import VesperCore
 /// Everything in a native chat message that isn't markdown text or a card: display math, ```mermaid,
 /// ```svg-image, ```svg-steps and ```app fences. The transcript hands each such block here.
 ///
-/// - `kind`/`source`: what `EmbeddedBlockKind.classify(info:)` said and the fence's text (for math,
+/// - `kind`/`source`: what `emBlockClassify(info: )` said and the fence's text (for math,
 ///   the TeX without its `$$`).
 /// - `messageID`: the assistant reply the block is in. It keys the render cache, and diagrams offer
 ///   Save to Library only when it's set (POST /library/diagrams needs it).
@@ -23,7 +23,7 @@ struct EmbeddedBlockView: View {
 
     /// The block for a fence, or nil when the fence stays a code block.
     init?(fence info: String?, code: String, messageID: String? = nil, index: Int = 0) {
-        guard let kind = EmbeddedBlockKind.classify(info: info) else { return nil }
+        guard let kind = emBlockClassify(info: info) else { return nil }
         self.init(kind: kind, source: code, messageID: messageID, info: info, index: index)
     }
 
@@ -155,7 +155,7 @@ struct DiagramEmbedView: View {
     var body: some View {
         let palette = VizPalette(theme: theme)
         let (svg, captions) = parsed
-        let themed = kind == .mermaid || ChatSVG.isThemed(svg)
+        let themed = kind == .mermaid || emSvgIsThemed(source: svg)
         let count = kind == .mermaid ? 1 : ChatSVG.stepCount(svg, captions: captions)
         let stepped = count > 1
         let at = min(step, max(count - 1, 0))
@@ -164,7 +164,7 @@ struct DiagramEmbedView: View {
         let didFail = native == nil
         let showCode = view == "Code" || (didFail && kind == .mermaid)
         let label = kind == .mermaid ? "Diagram" : stepped ? "Step-through" : "SVG image"
-        let name = ChatSVG.title(svg) ?? label
+        let name = emSvgTitle(source: svg) ?? label
 
         EmbedFrame(
             icon: kind == .mermaid ? "point.3.connected.trianglepath.dotted" : "photo.on.rectangle",

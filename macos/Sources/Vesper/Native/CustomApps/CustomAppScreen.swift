@@ -548,7 +548,7 @@ struct CustomAppRuntimeView: View {
             if let activeId { activeNav = activeId }
 
         case .askDock(let prompt):
-            let decision = CustomAppBridgeLogic.evaluateAskDockBridgeRequest(
+            let decision = shBrCaEvaluateAskDock(
                 prompt: prompt,
                 hasPendingConfirmation: activeDockPrompt != nil
             )
@@ -835,7 +835,7 @@ struct CustomAppRuntimeView: View {
         hlsRequestSeq += 1
         let reqSeq = hlsRequestSeq
 
-        if let streamId = CustomAppBridgeLogic.hlsRelayStreamId(rawURL) {
+        if let streamId = shBrCaHlsRelayStreamId(raw: rawURL) {
             Task {
                 do {
                     let stream = try await context.store.mutate(API.getCustomAppHlsStream(slug: app.slug, streamId: streamId))
@@ -858,8 +858,8 @@ struct CustomAppRuntimeView: View {
             return
         }
 
-        if let mediaId = CustomAppBridgeLogic.localMediaId(rawURL) {
-            let fallback = CustomAppBridgeLogic.localMediaEmbed(rawURL: rawURL, slug: app.slug)
+        if let mediaId = shBrCaLocalMediaId(raw: rawURL) {
+            let fallback = shBrCaLocalMediaEmbed(rawUrl: rawURL, slug: app.slug)
             Task {
                 do {
                     let relay = try await context.store.mutate(API.startCustomAppMediaRelay(slug: app.slug, mediaId: mediaId))
@@ -893,7 +893,7 @@ struct CustomAppRuntimeView: View {
         }
 
         let parentHost = context.baseURL()?.host ?? "localhost"
-        if let embed = CustomAppBridgeLogic.resolveVideoEmbed(rawURL: rawURL, parentHost: parentHost) {
+        if let embed = shBrCaResolveVideoEmbed(rawUrl: rawURL, parentHost: parentHost) {
             hostController.playVideo(
                 provider: embed.provider,
                 embedURL: embed.embedURL,
@@ -902,7 +902,7 @@ struct CustomAppRuntimeView: View {
                 theater: theater,
                 sidePanel: sidePanel
             )
-        } else if CustomAppBridgeLogic.localMediaId(rawURL) == nil,
+        } else if shBrCaLocalMediaId(raw: rawURL) == nil,
                   let safe = CustomAppBridgeLogic.parseSafeExternalURL(rawURL) {
             context.openExternal(safe)
         }
@@ -1434,7 +1434,7 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
             bundleCSS: bundleCSS,
             themeVars: themeVars
         )
-        let hostHTML = CustomAppBridgeLogic.buildHostHTML(
+        let hostHTML = shBrCaBuildHostHtml(
             slug: slug,
             name: name,
             srcDoc: srcDoc,
@@ -1515,7 +1515,7 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
             "embedUrl": embedURL,
             "title": title,
             "externalUrl": externalURL,
-            "externalLabel": CustomAppBridgeLogic.externalLinkLabel(provider: provider, externalURL: externalURL),
+            "externalLabel": shBrCaExternalLinkLabel(provider: provider, externalUrl: externalURL),
             "sidePanel": sidePanel,
         ]
         if let theater { spec["theater"] = theater }

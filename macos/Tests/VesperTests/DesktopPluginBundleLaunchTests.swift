@@ -32,7 +32,7 @@ struct DesktopPluginBundleLaunchTests {
     private static let connectorId = "0193a8f2-7c1e-7d4b-9a2f-5e6d7c8b9a01"
 
     private static func bundleSha(script: String = serverScript()) -> String {
-        DesktopPluginLogic.computeBundleSHA256(spec: spec.wbSpec, files: ["server.sh": script])
+        wbDesktopPluginComputeBundleSha256(spec: spec.wbSpec, files: ["server.sh": script])
     }
 
     private static func bundlePayload(

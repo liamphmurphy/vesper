@@ -223,7 +223,7 @@ struct KnowledgeReviewView: View {
     }
 
     private func diffBlock(before: String, after: String) -> some View {
-        let lines = KnowledgePanelsLogic.diffLines(before: before, after: after)
+        let lines = klPanelsDiffLines(before: before, after: after)
         let removedBg = theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.14))
         let removedFg = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         let addedBg = theme.swiftUIColor("pill-done-bg", fallback: Color.green.opacity(0.14))

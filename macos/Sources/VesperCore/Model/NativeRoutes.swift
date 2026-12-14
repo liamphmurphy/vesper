@@ -123,8 +123,4 @@ public struct NativeRouteRegistry: Sendable {
               let screen = NativeScreen(rawValue: matched.screen) else { return nil }
         return NativeRouteMatch(screen: screen, path: matched.path, params: matched.params, query: matched.query)
     }
-
-    static func match(_ pattern: String, _ segments: [String]) -> [String: String]? {
-        shNavMatchNativeRoute(pattern: pattern, segments: segments)
-    }
 }

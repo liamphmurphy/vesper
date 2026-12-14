@@ -201,11 +201,7 @@ public enum LocalModelsLogic: Sendable {
     }
 
     public static func kindLabel(_ kind: LocalModelProviderKind) -> String {
-        kindLabel(rawKind: kind.rawValue)
-    }
-
-    public static func kindLabel(rawKind: String) -> String {
-        peLlmKindLabel(rawKind: rawKind)
+        peLlmKindLabel(rawKind: kind.rawValue)
     }
 
     public static func statusTone(for provider: LocalModelProvider) -> String {

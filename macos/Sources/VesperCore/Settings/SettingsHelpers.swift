@@ -11,15 +11,6 @@ public enum MemoryUIHelpers {
 
     public static let importPrompt = shSetMemoryImportPrompt()
 
-    public static func typeLabel(_ t: String) -> String {
-        shSetMemoryTypeLabel(t: t)
-    }
-
-    /// `"a, B ,a,,c"` -> `["a", "b", "c"]`: lowercase, trimmed, `#` stripped, deduped, <=40 chars, max 12.
-    public static func parseTags(_ text: String) -> [String] {
-        shSetMemoryParseTags(text: text)
-    }
-
     public static func exportMarkdown(memories: [API.Memory], exportedAt: String) -> String {
         let items = memories.map { m in
             ShSetMemoryExportItem(
@@ -87,20 +78,12 @@ public enum PersonaUIHelpers {
         shSetPersonaToneLabel(tone: tone.rawValue)
     }
 
-    public static func parseHex(_ input: String) -> String? {
-        shSetPersonaParseHex(input: input)
-    }
-
     public static func unusedPreset(in personas: [API.Persona]) -> String {
         shSetPersonaUnusedPreset(usedColors: personas.map(\.color))
     }
 
     public static func contrastWarning(hex: String, against bg: String = chatBg) -> PersonaContrastWarning? {
         shSetPersonaContrastWarning(hex: hex, bg: bg)
-    }
-
-    public static func initial(for name: String) -> String {
-        shSetPersonaInitial(name: name)
     }
 
     public static func sortPersonas(_ personas: [API.Persona]) -> [API.Persona] {
@@ -194,10 +177,6 @@ public enum ProviderSecretsHelpers {
         secrets.filter { !shSetProviderIsKnownConnection(name: $0.name) }
     }
 
-    public static func savedMessage(name: String) -> String {
-        shSetProviderSavedMessage(name: name)
-    }
-
     public static func signInView(_ s: API.SignIn) -> SignInViewState {
         shSetProviderSignInView(
             status: s.status.rawValue,
@@ -255,14 +234,6 @@ public enum APISecretsHelpers {
         shSetApiSecretPlacementLabel(placement: placement.rawValue, key: key)
     }
 
-    public static func handleFor(name: String) -> String {
-        shSetApiSecretHandleFor(name: name)
-    }
-
-    public static func hostOf(_ raw: String) -> String? {
-        shSetApiSecretHostOf(raw: raw)
-    }
-
     public static func jwtExpiry(_ value: String) -> Date? {
         shSetApiSecretJwtExpiryEpoch(value: value).map { Date(timeIntervalSince1970: $0) }
     }
@@ -278,10 +249,6 @@ public enum APISecretsHelpers {
             expiresAtEpochSecs: expiresAt?.timeIntervalSince1970,
             nowEpochSecs: now.timeIntervalSince1970
         )
-    }
-
-    public static func splitScopes(_ raw: String) -> [String] {
-        shSetApiSecretSplitScopes(raw: raw)
     }
 
     public static func oauthStatus(_ oauth: API.ApiSecretOAuth?) -> (label: String, tone: SettingsBadgeTone, action: String)? {

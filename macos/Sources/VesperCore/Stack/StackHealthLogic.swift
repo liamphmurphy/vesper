@@ -107,12 +107,12 @@ extension ShBrSandboxPrepState {
 
     public var rateText: String? {
         guard stage == .downloading, let rate = bytesPerSecond, rate > 0 else { return nil }
-        return StackHealthLogic.formatRate(rate)
+        return shBrStackFormatRate(bytesPerSecond: rate)
     }
 
     public var etaText: String? {
         guard stage == .downloading else { return nil }
-        return StackHealthLogic.formatETA(downloadedBytes: downloadedBytes, totalBytes: totalBytes, bytesPerSecond: bytesPerSecond)
+        return shBrStackFormatEta(downloadedBytes: downloadedBytes, totalBytes: totalBytes, bytesPerSecond: bytesPerSecond)
     }
 
     public var pillHeadline: String {
@@ -208,22 +208,6 @@ public enum StackHealthLogic {
         shBrStackDarwinMajor(release: release).map(Int.init)
     }
 
-    public static func formatBytes(_ n: Int64) -> String {
-        shBrStackFormatBytes(n: n)
-    }
-
-    public static func formatRate(_ bytesPerSecond: Int64) -> String {
-        shBrStackFormatRate(bytesPerSecond: bytesPerSecond)
-    }
-
-    public static func formatETA(downloadedBytes: Int64, totalBytes: Int64, bytesPerSecond: Int64?) -> String? {
-        shBrStackFormatEta(
-            downloadedBytes: downloadedBytes,
-            totalBytes: totalBytes,
-            bytesPerSecond: bytesPerSecond
-        )
-    }
-
     public static func sandboxPrep(
         health: StackHealth, image: RootfsStatus?, runnerOnline: Bool?, runnerStarting: Bool
     ) -> SandboxPrepState? {
@@ -233,11 +217,6 @@ public enum StackHealthLogic {
             runnerOnline: runnerOnline,
             runnerStarting: runnerStarting
         )
-    }
-
-    /// Turns a start error or crash output into a named failure with a next step. First match wins.
-    public static func classifyStackError(_ text: String) -> ClassifiedStackError {
-        shBrStackClassifyError(text: text)
     }
 
     public static func derive(_ input: StackHealthInput) -> StackHealth {

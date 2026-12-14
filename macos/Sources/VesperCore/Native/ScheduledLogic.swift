@@ -58,10 +58,6 @@ public enum ScheduledLogic {
         (0, "S", "Sunday"),
     ]
 
-    public static func clockLabel(_ atTime: String) -> String {
-        shWsScheduledClockLabel(atTime: atTime)
-    }
-
     public static func ordinal(_ n: Int) -> String {
         shWsScheduledOrdinal(n: Int64(n))
     }
@@ -137,10 +133,6 @@ public enum ScheduledLogic {
     /// Compact duration between `startedAt` and `finishedAt` (or `now` if running), e.g. "38s", "2m 14s".
     public static func runDurationLabel(startedAt: String, finishedAt: String?, now: Date = Date()) -> String? {
         shWsScheduledRunDurationLabel(startedAt: startedAt, finishedAt: finishedAt, nowEpoch: now.timeIntervalSince1970)
-    }
-
-    public static func triggerLabel(_ rawTrigger: String) -> String {
-        shWsScheduledTriggerLabel(rawTrigger: rawTrigger)
     }
 
     /// Human-friendly timestamp for a run divider or run history card ("Today · 8:00 AM", "Yesterday · 8:00 AM", "Nov 29 · 8:00 AM").
@@ -235,12 +227,6 @@ public enum ScheduledLogic {
     // MARK: - Cron Validation & Helpers
 
     public typealias CronValidation = ShWsScheduledCronValidation
-
-    /// Validates a standard 5-field cron expression (`minute hour dom month dow`) and returns
-    /// either a short description or a validation error.
-    public static func validateCron(_ expression: String) -> CronValidation {
-        shWsScheduledValidateCron(expression: expression)
-    }
 
     // MARK: - Form Draft & Validation
 

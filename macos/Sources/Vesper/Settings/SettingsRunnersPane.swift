@@ -340,7 +340,7 @@ struct SettingsRunnersPane: View {
                                     if !packages.isEmpty {
                                         FlowLayout(spacing: 6) {
                                             ForEach(packages, id: \.self) { pkg in
-                                                let cleanName = VMDepsDisplay.normalizeNixAttr(pkg) ?? pkg
+                                                let cleanName = enTlVmNormalizeNixAttr(raw: pkg) ?? pkg
                                                 HStack(spacing: 4) {
                                                     Text(cleanName)
                                                         .font(.caption.monospaced())
@@ -579,7 +579,7 @@ struct SettingsRunnersPane: View {
                                 .fill(bucketColor(bucket.kind))
                                 .frame(width: 8, height: 8)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(VMDepsDisplay.bucketLabel(bucket.kind))
+                                Text(enTlVmBucketLabel(kind: bucket.kind))
                                     .font(.caption.weight(.medium))
                                 Text("\(VMDepsDisplay.formatBytes(bucket.bytes)) · \(VMDepsDisplay.formatHitRate(hits: bucket.hits, misses: bucket.misses))")
                                     .font(.caption2.monospaced())
@@ -601,7 +601,7 @@ struct SettingsRunnersPane: View {
                         .foregroundStyle(.secondary)
                     ForEach(vmDeps.recentJobs.prefix(4), id: \.id) { job in
                         HStack(spacing: 8) {
-                            Text(VMDepsDisplay.jobDisplayTitle(op: job.op, target: job.target))
+                            Text(enTlVmJobDisplayTitle(op: job.op, target: job.target))
                                 .font(.caption.monospaced())
                             Spacer()
                             if !job.error.isEmpty {
@@ -1052,7 +1052,7 @@ struct SettingsRunnersPane: View {
 
     private func addToolboxPackage() {
         guard let store else { return }
-        guard let clean = VMDepsDisplay.normalizeNixAttr(newToolboxPkg) else {
+        guard let clean = enTlVmNormalizeNixAttr(raw: newToolboxPkg) else {
             errorMessage = "Invalid nixpkgs attribute name."
             return
         }
@@ -1126,7 +1126,7 @@ struct SettingsRunnersPane: View {
     private func addRepoNixPackage(env: API.TestEnvironment) {
         guard let store else { return }
         let raw = repoNewPkgDrafts[env.repo] ?? ""
-        guard let clean = VMDepsDisplay.normalizeNixAttr(raw) else {
+        guard let clean = enTlVmNormalizeNixAttr(raw: raw) else {
             errorMessage = "Invalid nixpkgs attribute name."
             return
         }

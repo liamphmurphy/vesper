@@ -103,14 +103,6 @@ public struct ParsedChatMessage: Sendable, Equatable {
 public enum ChatTranscriptLogic {
     public static let citeScheme = "cite:"
 
-    // MARK: Context Stripping
-
-    /// Splits appended dock context markers (`knowledge-context`, `custom-app-context`, legacy `work-context`)
-    /// and internal scheduled prompt notes from the user's typed text.
-    public static func stripContext(_ body: String) -> ChatStrippedContext {
-        csStripContext(body: body)
-    }
-
     // MARK: Sources Extraction & Citations
 
     public static func splitSourceList(_ markdown: String) -> (body: String, sources: [ChatListedSource]) {
@@ -120,10 +112,6 @@ public enum ChatTranscriptLogic {
 
     public static func linkCitations(_ markdown: String, numbers: [Int]) -> String {
         csLinkCitations(markdown: markdown, numbers: numbers.map(Int64.init))
-    }
-
-    public static func summaryText(_ markdown: String) -> String {
-        csSummaryText(markdown: markdown)
     }
 
     public static func sourceSplitLabel(vesper: Int, web: Int) -> String {
@@ -146,7 +134,7 @@ public enum ChatTranscriptLogic {
             interactiveChecklists: interactiveChecklists,
             suppressInlineMaps: suppressInlineMaps
         )
-        let entityRefs = extractSources ? ChatEntityRefExtractor.extract(from: parsed.bodyWithoutSources) : []
+        let entityRefs = extractSources ? ccChatEntityRefExtract(markdown: parsed.bodyWithoutSources) : []
         return ParsedChatMessage(
             typedBody: parsed.typedBody,
             context: parsed.context,
@@ -173,19 +161,7 @@ public enum ChatTranscriptLogic {
         return mapSegments(parsed.segments)
     }
 
-    /// Returns `bodyMd` with suppressed ` ```map ` fences removed when inline maps are hidden,
-    /// so long map JSON payloads targeting the main canvas don't trigger reply folding or leak
-    /// into collapsed previews.
-    public static func bodyForReplyFolding(_ bodyMd: String, suppressInlineMaps: Bool) -> String {
-        csBodyForReplyFolding(bodyMd: bodyMd, suppressInlineMaps: suppressInlineMaps)
-    }
-
     // MARK: Multi-Persona @Mention Parsing
-
-    /// Extracts `@mentions` outside code fences and inline code, matching known multi-word persona names first.
-    public static func parseMentions(in text: String, knownNames: [String] = []) -> [String] {
-        csParseMentions(text: text, knownNames: knownNames)
-    }
 
     // MARK: Rust Record Mapping
 
@@ -219,7 +195,7 @@ public enum ChatTranscriptLogic {
                     out.append(mapped)
                 }
             case .recommendGroup(let sources):
-                let cards = sources.compactMap { ChatRecommendCard.parse($0) }
+                let cards = sources.compactMap { parseRbRecommend(source: $0) }
                 if !cards.isEmpty {
                     out.append(.recommend(cards))
                 }
@@ -295,11 +271,11 @@ public enum ChatTranscriptLogic {
         case "http": wrap(kind, source, ChatHTTPSpec.parse(source), ChatMessageSegment.http)
         case "tabs": wrap(kind, source, ChatTabsSpec.parse(source), ChatMessageSegment.tabs)
         case "details": wrap(kind, source, ChatDetailsSpec.parse(source, info: info), ChatMessageSegment.details)
-        case "choices": ChatChoicesCard.parse(source).map(ChatMessageSegment.choices)
-        case "gallery": ChatGallerySpec.parse(source).map(ChatMessageSegment.gallery)
-        case "product": ChatProductSpec.parse(source).map(ChatMessageSegment.product)
-        case "workflow-run": ChatWorkflowRunCard.parse(source).map(ChatMessageSegment.workflowRun)
-        case "research-plan": ChatResearchPlanCard.parse(source).map(ChatMessageSegment.researchPlan)
+        case "choices": parseRbChoices(source: source).map(ChatMessageSegment.choices)
+        case "gallery": parseRbGallery(source: source).map(ChatMessageSegment.gallery)
+        case "product": parseRbProduct(source: source).map(ChatMessageSegment.product)
+        case "workflow-run": parseRbWorkflowRun(source: source).map(ChatMessageSegment.workflowRun)
+        case "research-plan": parseRbResearchPlan(source: source).map(ChatMessageSegment.researchPlan)
         default: nil
         }
     }
@@ -385,12 +361,6 @@ public enum ChatTranscriptWindow {
     public static let pageSize = 30
     public static let targetContextBefore = 5
 
-    /// Holds the skeleton until the first payload arrives (even before `.task` flips `isFetching`
-    /// to true), while allowing an already-loaded empty chat to render normally.
-    public static func loadState(hasData: Bool, hasError: Bool, isEmpty: Bool) -> ChatTranscriptLoadState {
-        csTranscriptLoadState(hasData: hasData, hasError: hasError, isEmpty: isEmpty)
-    }
-
     /// Returns the effective visible count needed to show at least `visibleLimit` trailing messages
     /// plus `targetMessageId` (with `contextBefore` earlier messages) when jumping to an older turn.
     public static func effectiveLimit(
@@ -458,56 +428,11 @@ public enum ChatTranscriptWindow {
 public enum ChatScrollLockLogic: Sendable {
     public static let bottomThreshold: Double = 72
 
-    public static func distanceFromBottom(
-        contentHeight: Double,
-        containerHeight: Double,
-        contentOffsetY: Double,
-        contentInsetBottom: Double = 0
-    ) -> Double {
-        csScrollDistanceFromBottom(
-            contentHeight: contentHeight,
-            containerHeight: containerHeight,
-            contentOffsetY: contentOffsetY,
-            contentInsetBottom: contentInsetBottom
-        )
-    }
-
     public static func isNearBottom(
         distanceFromBottom: Double,
         threshold: Double = bottomThreshold
     ) -> Bool {
         csScrollIsNearBottom(distanceFromBottom: distanceFromBottom, threshold: threshold)
-    }
-
-    public static func shouldAutoScrollOnNewMessage(
-        isNearBottom: Bool,
-        isUserMessage: Bool,
-        isActiveTab: Bool = true
-    ) -> Bool {
-        csScrollShouldAutoScrollOnNewMessage(
-            isNearBottom: isNearBottom,
-            isUserMessage: isUserMessage,
-            isActiveTab: isActiveTab
-        )
-    }
-
-    public static func shouldAutoScrollOnRunningStart(
-        isNearBottom: Bool,
-        lastMessageIsUser: Bool,
-        isActiveTab: Bool = true
-    ) -> Bool {
-        csScrollShouldAutoScrollOnRunningStart(
-            isNearBottom: isNearBottom,
-            lastMessageIsUser: lastMessageIsUser,
-            isActiveTab: isActiveTab
-        )
-    }
-
-    public static func shouldAutoScrollWhileStreaming(
-        isNearBottom: Bool,
-        isActiveTab: Bool = true
-    ) -> Bool {
-        csScrollShouldAutoScrollWhileStreaming(isNearBottom: isNearBottom, isActiveTab: isActiveTab)
     }
 
     public static func jumpPillLabel(unreadReplies: Int, isRunning: Bool) -> String {

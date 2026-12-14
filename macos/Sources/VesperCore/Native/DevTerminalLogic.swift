@@ -28,12 +28,6 @@ public enum DevTerminalLogic {
 
     public static let fullscreenHint = "⌘⇧↵"
 
-    /// ⌘⇧↵ (or ⌃⇧↵) toggles full screen; the terminal never sees it. `key` is the event's characters
-    /// ignoring modifiers ("\r" for Return, "\u{3}" for keypad Enter).
-    public static func isFullscreenShortcut(key: String, command: Bool, control: Bool, option: Bool, shift: Bool) -> Bool {
-        enTlTermIsFullscreenShortcut(key: key, command: command, control: control, option: option, shift: shift)
-    }
-
     // MARK: Clipboard
 
     /// Largest OSC 52 payload the terminal copies, in base64 characters (web OSC52_MAX_PAYLOAD).
@@ -45,14 +39,6 @@ public enum DevTerminalLogic {
     public static func osc52Text(_ content: Data) -> String? {
         guard !content.isEmpty, content.count <= osc52MaxPayload / 4 * 3 else { return nil }
         return enTlTermOsc52Text(content: content)
-    }
-
-    // MARK: Secure Keyboard Entry
-
-    /// Whether secure event input should be on: the person turned it on and a terminal has the
-    /// keyboard in the key window (Terminal.app's Secure Keyboard Entry).
-    public static func wantsSecureInput(enabled: Bool, terminalFocused: Bool, windowIsKey: Bool) -> Bool {
-        enTlTermWantsSecureInput(enabled: enabled, terminalFocused: terminalFocused, windowIsKey: windowIsKey)
     }
 }
 

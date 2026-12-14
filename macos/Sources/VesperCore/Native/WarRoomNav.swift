@@ -209,7 +209,7 @@ public enum WarRoomNav: Sendable {
             )
 
         case .calibration:
-            let brierText = WarRoomLogic.brierScoreText(calibration?.brierScore)
+            let brierText = peWrBrierScoreText(score: calibration?.brierScore)
             let grade = calibration.map { WarRoomLogic.calibrationGrade(for: $0) } ?? "Uncalibrated"
             let reviewed = calibration?.reviewedCount ?? decisions.filter { $0.status == "reviewed" }.count
 

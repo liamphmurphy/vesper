@@ -105,7 +105,7 @@ final class ChatStreamingTextController {
             segmentGeneration: turn.segmentGeneration,
             snapImmediately: false
         )
-        return (ChatStreamingMarkdownLogic.prepareForDisplay(preview.revealedText), true)
+        return (rbStreamingPrepareForDisplay(raw: preview.revealedText), true)
     }
 
     func stop() {

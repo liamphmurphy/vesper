@@ -124,8 +124,8 @@ struct KnowledgeChatInspectorView: View {
                         context.navigate("/chat/\(id)")
                     },
                     prepareBody: { body in
-                        WorkCompanionLogic.knowledgeContextBody(
-                            body,
+                        ccChatWorkCompanionKnowledgeContextBody(
+                            body: body,
                             pagePath: page?.path,
                             pageTitle: page?.title,
                             screen: page == nil ? screenLabel : nil

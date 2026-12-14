@@ -51,7 +51,7 @@ final class LiveActivityManager {
         startTokenTask = Task { [weak self] in
             for await tokenData in Activity<AgentRunActivityAttributes>.pushToStartTokenUpdates {
                 guard let self else { return }
-                let hex = CompanionPushLogic.hexToken(from: tokenData)
+                let hex = ccCompPushHexToken(bytes: tokenData)
                 self.startTokenHex = hex
                 await self.syncStartTokenIfReady(with: connection)
             }
@@ -174,7 +174,7 @@ final class LiveActivityManager {
             if let existingID = primaryActivityIDByRunID[run.id],
                let existing = activitiesByID[existingID]
             {
-                if !CompanionLiveActivityLogic.visiblyEqual(existing.content.state, nextState) {
+                if !ccCompLiveActivityVisiblyEqual(a: existing.content.state, b: nextState) {
                     await Self.updateActivity(id: existing.id, content: content)
                 }
                 continue
@@ -252,7 +252,7 @@ final class LiveActivityManager {
         observedActivityIDs.insert(activityID)
 
         if let existingToken = activity.pushToken {
-            let hex = CompanionPushLogic.hexToken(from: existingToken)
+            let hex = ccCompPushHexToken(bytes: existingToken)
             latestRunTokens[runID] = hex
             Task { [weak self] in
                 await self?.syncActivityToken(runID: runID, token: hex, with: connection)
@@ -262,7 +262,7 @@ final class LiveActivityManager {
         activityTokenTasks[activityID] = Task { [weak self] in
             for await tokenData in activity.pushTokenUpdates {
                 guard let self else { return }
-                let hex = CompanionPushLogic.hexToken(from: tokenData)
+                let hex = ccCompPushHexToken(bytes: tokenData)
                 self.latestRunTokens[runID] = hex
                 await self.syncActivityToken(runID: runID, token: hex, with: connection)
             }

@@ -42,31 +42,6 @@ public enum ChatWorkLogLogic {
     /// moment apart, so a note sorts this far ahead of its own timestamp.
     public static var noteLead: TimeInterval { taWorkLogNoteLead() }
 
-    /// The turn's rows in the order they happened. Steps keep their own order; thoughts and
-    /// notes slot in by time. A planned step that hasn't started sorts after everything.
-    public static func entries(
-        thoughts: [ChatThinkingBlock],
-        notes: [ChatWorkLogNote],
-        steps: [ChatTurnStep]
-    ) -> [ChatWorkLogEntry] {
-        taWorkLogEntries(thoughts: thoughts, notes: notes, steps: steps)
-    }
-
-    /// Groups `entries` (as `entries(thoughts:notes:steps:)` returns them) under the notes that
-    /// lead them. Planned steps that haven't started stay out of the chapters, in `planned`.
-    public static func chapters(_ entries: [ChatWorkLogEntry]) -> ChatWorkLogChapters {
-        taWorkLogChapters(entries: entries)
-    }
-
-    public static func counts(_ entries: [ChatWorkLogEntry]) -> ChatWorkLogCounts {
-        taWorkLogCounts(entries: entries)
-    }
-
-    /// "3 thoughts · 2 notes · 2 steps", leaving out what the turn didn't have.
-    public static func summary(_ counts: ChatWorkLogCounts) -> String {
-        taWorkLogSummary(counts: counts)
-    }
-
     /// The notes a running turn has already said: its closed text segments, oldest first.
     /// `seenAt` holds when the client first saw each segment close, by index.
     public static func liveNotes(settled: [String], seenAt: [Int: TimeInterval]) -> [ChatWorkLogNote] {

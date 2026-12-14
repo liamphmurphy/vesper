@@ -28,13 +28,6 @@ public enum CompanionChatActionsLogic {
         return (pinned, others)
     }
 
-    // MARK: Rename
-
-    /// The title to save, or nil when the draft is blank or unchanged.
-    public static func renamedTitle(draft: String, current: String) -> String? {
-        ccChatCompanionRenamedTitle(draft: draft, current: current)
-    }
-
     // MARK: Edit and fork
 
     /// The one message that can be edited: the last user message, while no turn runs and the chat
@@ -47,11 +40,6 @@ public enum CompanionChatActionsLogic {
         )
     }
 
-    /// The edited body to send, or nil when it's blank or unchanged.
-    public static func editedBody(draft: String, original: String) -> String? {
-        ccChatCompanionEditedBody(draft: draft, original: original)
-    }
-
     /// Messages after an edit: everything before the edited turn, then the edited message.
     public static func messagesAfterEdit(_ messages: [API.ChatMessage], edited: API.ChatMessage) -> [API.ChatMessage] {
         messages.filter { $0.seq < edited.seq } + [edited]
@@ -60,10 +48,6 @@ public enum CompanionChatActionsLogic {
     /// Messages after a send: the posted message appended unless the list already has it.
     public static func messagesAfterSend(_ messages: [API.ChatMessage], posted: API.ChatMessage) -> [API.ChatMessage] {
         messages.contains(where: { $0.id == posted.id }) ? messages : messages + [posted]
-    }
-
-    public static func forkDefaultTitle(chatTitle: String) -> String {
-        ccChatCompanionForkDefaultTitle(chatTitle: chatTitle)
     }
 
     /// Whether the fork sheet offers to branch the repository, and its default.
@@ -93,12 +77,6 @@ public enum CompanionChatActionsLogic {
     }
 
     // MARK: Asides
-
-    /// The default title of a chat forked from an aside: "Fork of" its question, without the
-    /// "Aside: "/"Thread: "/"Second opinion: " prefix.
-    public static func asideForkDefaultTitle(asideTitle: String) -> String {
-        ccChatAsideForkDefaultTitle(asideTitle: asideTitle)
-    }
 
     /// The aside message "Fork into new chat" forks at: its latest message from the person or
     /// persona, or nil while it is still answering or has none.

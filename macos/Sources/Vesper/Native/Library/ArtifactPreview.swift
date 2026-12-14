@@ -57,7 +57,7 @@ struct ArtifactPreviewPane: View {
             thumbnail(a)
             VStack(alignment: .leading, spacing: 8) {
                 Button { context.navigate("/artifacts/\(a.id)") } label: {
-                    Text(LibraryLogic.artifactTitle(title: a.title, displayId: a.displayId)).vesperText(.title, theme).multilineTextAlignment(.leading)
+                    Text(klLibraryArtifactTitle(title: a.title, displayId: a.displayId)).vesperText(.title, theme).multilineTextAlignment(.leading)
                 }
                 .buttonStyle(.plain)
                 if !a.summary.isEmpty {
@@ -75,7 +75,7 @@ struct ArtifactPreviewPane: View {
                 GridRow {
                     meta(markdown ? "Length" : "File") {
                         Text(markdown ? "\(a.outline.count) sections"
-                             : "\(LibraryLogic.fileKind(contentType: content.contentType, filename: content.filename)) · \(LibraryLogic.formatBytes(content.sizeBytes))")
+                             : "\(klLibraryFileKind(contentType: content.contentType, filename: content.filename)) · \(LibraryLogic.formatBytes(content.sizeBytes))")
                     }
                     if let review = a.currentVersion.review {
                         meta("Review") { ReviewChip(state: review.state) }
@@ -473,7 +473,7 @@ struct NewMockupSheet: View {
             .onChange(of: upload) { _, on in if on, let first = files.first, title.isEmpty { title = first.deletingPathExtension().lastPathComponent } }
             if upload {
                 FileList(files: $files, multiple: false, types: [.svg], hint: "One .svg file. Scripts, event handlers and external links are rejected.") { picked in
-                    files = picked.filter { LibraryLogic.isSVGFile(name: $0.lastPathComponent, mime: mimeType($0)) }
+                    files = picked.filter { klLibraryIsSvgFile(name: $0.lastPathComponent, mime: mimeType($0)) }
                     if let first = files.first, title.trimmingCharacters(in: .whitespaces).isEmpty { title = first.deletingPathExtension().lastPathComponent }
                 }
             } else {
@@ -509,7 +509,7 @@ struct NewMockupSheet: View {
             }
             f.addFile("file", filename: file.lastPathComponent, contentType: "image/svg+xml", data: data)
         } else {
-            f.addField("body_md", LibraryLogic.blankWireframe(title: title))
+            f.addField("body_md", klLibraryBlankWireframe(title: title))
         }
         do {
             let artifact = try await client.send(API.createArtifact(body: f), timeout: 120)

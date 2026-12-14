@@ -24,10 +24,6 @@ public struct ChatReplyVariantStore: Sendable, Equatable {
 
     public init() {}
 
-    public static func turnKey(chatId: String, userMessageId: String) -> String {
-        ccChatReplyVariantTurnKey(chatId: chatId, userMessageId: userMessageId)
-    }
-
     /// Saves a reply that is about to be replaced by regeneration, deduplicating by message id
     /// and resetting the selection to the newest (live) reply once it lands.
     public mutating func archiveBeforeRegenerate(
@@ -35,7 +31,7 @@ public struct ChatReplyVariantStore: Sendable, Equatable {
         userMessageId: String,
         reply: ChatReplyVariant
     ) {
-        let key = Self.turnKey(chatId: chatId, userMessageId: userMessageId)
+        let key = ccChatReplyVariantTurnKey(chatId: chatId, userMessageId: userMessageId)
         archivedByTurn[key] = ccChatReplyVariantArchive(
             existing: archivedByTurn[key] ?? [],
             reply: reply
@@ -50,7 +46,7 @@ public struct ChatReplyVariantStore: Sendable, Equatable {
         userMessageId: String,
         liveReply: ChatReplyVariant
     ) -> (items: [ChatReplyVariant], activeIndex: Int) {
-        let key = Self.turnKey(chatId: chatId, userMessageId: userMessageId)
+        let key = ccChatReplyVariantTurnKey(chatId: chatId, userMessageId: userMessageId)
         let resolved = ccChatReplyVariantResolve(
             archived: archivedByTurn[key] ?? [],
             liveReply: liveReply,
@@ -60,7 +56,7 @@ public struct ChatReplyVariantStore: Sendable, Equatable {
     }
 
     public mutating func select(chatId: String, userMessageId: String, index: Int) {
-        let key = Self.turnKey(chatId: chatId, userMessageId: userMessageId)
+        let key = ccChatReplyVariantTurnKey(chatId: chatId, userMessageId: userMessageId)
         selectedIndexByTurn[key] = max(0, index)
     }
 

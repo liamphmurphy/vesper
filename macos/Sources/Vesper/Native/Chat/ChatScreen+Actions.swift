@@ -553,7 +553,7 @@ extension ChatScreen {
                 }
             }
             Button("Summarize & Save to Knowledge") {
-                let prompt = ChatExportLogic.summarizeToKnowledgePrompt(chatTitle: session.title)
+                let prompt = ccChatExportSummarizeToKnowledgePrompt(chatTitle: session.title)
                 Task { _ = await sendMessage(prompt, activePersona: activePersona) }
             }
             .disabled(session.state == .running)
@@ -641,7 +641,7 @@ extension ChatScreen {
                 return event
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            guard let action = ChatKeyboardNavLogic.resolveAction(
+            guard let action = ccChatKeyboardResolveAction(
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 command: flags.contains(.command),

@@ -19,14 +19,7 @@ public protocol ChatRichBlockSpec: Sendable, Equatable, Hashable {
 /// in `ChatRichBlock`, and in its group's spec and view files.
 public typealias ChatRichBlockKind = CcChatRichBlockKind
 
-extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
-    public static let allCases: [CcChatRichBlockKind] = [
-        .run, .stacktrace, .changeset, .flame, .logs, .cron, .codeTour,
-        .estimate, .decision, .positions, .palette, .gauge, .annotate,
-        .ask, .quiz, .week, .workout, .recipe, .itinerary, .briefing,
-        .statblock, .initiative, .handout, .scene,
-    ]
-
+extension CcChatRichBlockKind: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .run: "run"
@@ -59,12 +52,6 @@ extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
     public init?(rawValue: String) {
         guard let match = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
         self = match
-    }
-
-    /// The kind for a fence's info string, nil for any other fence. Only the first word counts and
-    /// case doesn't, like every other chat fence.
-    public static func classify(info: String?) -> ChatRichBlockKind? {
-        ccChatRichBlockClassify(info: info)
     }
 
     /// Every fence tag, for the streaming and outline sets that key on the raw tag.
@@ -228,18 +215,6 @@ public enum ChatRichBlockKnowledgePath {
     /// The server allows nine levels.
     static let maxSegments = 9
 
-    /// One path segment: `[ ] # | ^`, slashes and control characters become spaces, whitespace
-    /// collapses, a trailing ".md" goes, and a blank or dot-only name becomes `fallback`.
-    public static func segment(_ raw: String, fallback: String = "Untitled") -> String {
-        ccChatRichBlockKnowledgeSegment(raw: raw, fallback: fallback)
-    }
-
-    /// Where a block saves: its own `path` when it gave one, where a trailing "/" names the folder
-    /// the page goes in, else `defaultFolder/name`. Every segment is made safe.
-    public static func path(explicit: String?, defaultFolder: String, name: String) -> String {
-        ccChatRichBlockKnowledgePath(explicit: explicit, defaultFolder: defaultFolder, name: name)
-    }
-
     /// The path to try on the given attempt when the first is taken: "Decisions/Name 2", " 3"…
     public static func candidate(_ path: String, attempt: Int) -> String {
         ccChatRichBlockKnowledgeCandidate(path: path, attempt: Int64(attempt))
@@ -272,11 +247,6 @@ public enum ChatRichBlockJSON {
             return .failure(ChatVisualizationError("A \(kind.rawValue) block must be a JSON object."))
         }
         return .success(obj)
-    }
-
-    /// Whether the fence body looks like JSON, for kinds that also accept raw text.
-    public static func looksLikeJSON(_ code: String) -> Bool {
-        ccChatRichBlockLooksLikeJson(code: code)
     }
 
     /// A string field, trimmed; nil when missing or blank.

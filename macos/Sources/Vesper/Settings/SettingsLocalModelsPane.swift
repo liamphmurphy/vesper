@@ -503,7 +503,7 @@ private struct LocalModelProviderCard: View {
     var body: some View {
         SettingsCard(provider.name, subtitle: provider.baseURL) {
             HStack(spacing: 6) {
-                SettingsBadge(label: LocalModelsLogic.kindLabel(rawKind: provider.kind), tone: .neutral)
+                SettingsBadge(label: peLlmKindLabel(rawKind: provider.kind), tone: .neutral)
                 SettingsBadge(label: statusLabel, tone: badgeTone)
             }
         } content: {

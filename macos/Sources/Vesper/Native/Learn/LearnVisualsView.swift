@@ -146,7 +146,7 @@ struct LessonChartView: View {
     ]
 
     var body: some View {
-        switch LearnLogic.parseChart(json) {
+        switch klLearnParseChart(code: json) {
         case .error(let reason):
             errorView(reason: reason)
         case .spec(let spec):
@@ -167,7 +167,7 @@ struct LessonChartView: View {
             }
             if showCodeOnError {
                 MarkdownView(
-                    markdown: LearnLogic.codeFenceMarkdown(code: json, lang: "json"),
+                    markdown: klLearnCodeFenceMarkdown(code: json, lang: "json"),
                     textStyle: .small,
                     textColor: "text-2",
                     chat: true,
@@ -337,7 +337,7 @@ struct LessonChartView: View {
                         AxisGridLine()
                         AxisValueLabel {
                             if let number = value.as(Double.self) {
-                                Text(LearnLogic.compactNumber(number))
+                                Text(klLearnCompactNumber(value: number))
                             }
                         }
                     }
@@ -351,7 +351,7 @@ struct LessonChartView: View {
                 AxisGridLine()
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
-                        Text(LearnLogic.withUnit(LearnLogic.compactNumber(number), unit: spec.yUnit))
+                        Text(klLearnWithUnit(value: klLearnCompactNumber(value: number), unit: spec.yUnit))
                     }
                 }
             }
@@ -379,9 +379,9 @@ struct LessonChartView: View {
                         ForEach(Array(s.points.enumerated()), id: \.offset) { _, pt in
                             GridRow {
                                 Text(name)
-                                Text(LearnLogic.formatChartValue(pt.x, unit: nil))
+                                Text(klLearnFormatChartValue(value: pt.x, unit: nil))
                                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                                Text(LearnLogic.formatChartValue(pt.y, unit: spec.yUnit))
+                                Text(klLearnFormatChartValue(value: pt.y, unit: spec.yUnit))
                                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
                             }
                             .padding(.horizontal, 12)
@@ -407,7 +407,7 @@ struct LessonChartView: View {
                             Text(category)
                             ForEach(Array(spec.series.enumerated()), id: \.offset) { _, s in
                                 let val = cIndex < s.values.count ? s.values[cIndex] : nil
-                                Text(val.map { LearnLogic.formatChartValue($0, unit: spec.yUnit) } ?? "–")
+                                Text(val.map { klLearnFormatChartValue(value: $0, unit: spec.yUnit) } ?? "–")
                                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
                             }
                         }
@@ -526,7 +526,7 @@ struct LessonDiagramView: View {
         let p = theme.palette
         let stepList = (steps ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let label = stepList.isEmpty ? "Diagram" : "Step-through"
-        let title = LearnLogic.svgTitle(svgSource) ?? alt ?? label
+        let title = klLearnSvgTitle(source: svgSource) ?? alt ?? label
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -621,7 +621,7 @@ struct LessonDiagramView: View {
                 .padding(12)
             } else {
                 MarkdownView(
-                    markdown: LearnLogic.codeFenceMarkdown(code: svgSource, lang: "html"),
+                    markdown: klLearnCodeFenceMarkdown(code: svgSource, lang: "html"),
                     textStyle: .small,
                     textColor: "text-2",
                     chat: true,

@@ -128,29 +128,6 @@ public enum OnboardingLogic {
 
     // MARK: - Profile helpers
 
-    /// The photo circle's live letter as the person types their name.
-    public static func initialOf(_ name: String) -> String {
-        shWsOnboardingInitialOf(name: name)
-    }
-
-    /// First-boot placeholder name isn't worth prefilling.
-    public static func prefillName(_ name: String?) -> String {
-        shWsOnboardingPrefillName(name: name)
-    }
-
-    /// First-boot placeholder email isn't worth prefilling.
-    public static func prefillEmail(_ email: String?) -> String {
-        shWsOnboardingPrefillEmail(email: email)
-    }
-
-    public static func isValidRole(_ role: String) -> Bool {
-        shWsOnboardingIsValidRole(role: role)
-    }
-
-    public static func isValidName(_ name: String) -> Bool {
-        shWsOnboardingIsValidName(name: name)
-    }
-
     /// Builds a `ProfilePatch` that updates name & role and promotes a typed email to primary
     /// without clearing existing addresses when the optional email field is left blank.
     public static func profilePatch(
@@ -161,11 +138,6 @@ public enum OnboardingLogic {
     ) -> API.ProfilePatch {
         let p = shWsOnboardingProfilePatch(name: name, role: role, email: email, existingEmails: existingEmails)
         return API.ProfilePatch(emails: p.emails, name: p.name, roleTitle: p.roleTitle)
-    }
-
-    /// Save "What I do" to Assistant memory once, not again when setup is re-run unchanged.
-    public static func shouldSaveWorkMemory(role: String, previousRole: String?) -> Bool {
-        shWsOnboardingShouldSaveWorkMemory(role: role, previousRole: previousRole)
     }
 
     // MARK: - Harness setup helpers
@@ -379,21 +351,6 @@ public enum OnboardingLogic {
         "A dry-witted D&D dungeon master",
         "A calm health coach",
     ]
-
-    /// The hidden setup chat's initial message. `(Vesper setup)` is also recognised by
-    /// `rust/bins/fake-harness`, which proposes a persona in reply.
-    public static func draftPrompt(_ description: String) -> String {
-        shWsOnboardingDraftPrompt(description: description)
-    }
-
-    public static func refinePrompt(_ change: String) -> String {
-        shWsOnboardingRefinePrompt(change: change)
-    }
-
-    /// Up to three concise bullets extracted from a drafted persona's instructions.
-    public static func draftBullets(_ instructions: String) -> [String] {
-        shWsOnboardingDraftBullets(instructions: instructions)
-    }
 
     public struct DraftEvaluation: Sendable, Equatable {
         public let fresh: API.PersonaProposal?

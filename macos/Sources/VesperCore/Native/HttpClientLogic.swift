@@ -158,19 +158,6 @@ public enum HttpClientLogic {
 
     public typealias HttpBodyPreview = EnTlHttpBodyPreview
 
-    /// Pretty-prints valid JSON objects or arrays. Returns nil for invalid JSON or top-level primitives.
-    public static func formatJSON(_ raw: String) -> String? {
-        enTlHttpFormatJson(raw: raw)
-    }
-
-    public static func contentType(from headers: [String: [String]]) -> String? {
-        enTlHttpContentType(headers: headers)
-    }
-
-    public static func formatBodyPreview(_ raw: String, contentType: String? = nil) -> HttpBodyPreview {
-        enTlHttpFormatBodyPreview(raw: raw, contentType: contentType)
-    }
-
     // MARK: Formatting & Status
 
     public static func formatBytes(_ bytes: Int) -> String {

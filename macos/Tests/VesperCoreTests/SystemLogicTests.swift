@@ -82,12 +82,12 @@ final class PowerThermalTests: XCTestCase {
 
 final class BackupsTests: XCTestCase {
     func testTimeMachineTargetsAreOnlyRebuildableFolders() {
-        XCTAssertEqual(Backups.timeMachineTargets(dataDirectory: "/Users/l/Library/Application Support/Vesper"), [
+        XCTAssertEqual(shSetBackupsTimeMachineTargets(dataDirectory: "/Users/l/Library/Application Support/Vesper"), [
             "/Users/l/Library/Application Support/Vesper/vm", "/Users/l/Library/Application Support/Vesper/images",
         ])
-        XCTAssertEqual(Backups.parseIsExcluded("[Excluded]    /a/vm\n"), true)
-        XCTAssertEqual(Backups.parseIsExcluded("[Included]    /a/vm\n"), false)
-        XCTAssertNil(Backups.parseIsExcluded("tmutil: error"))
+        XCTAssertEqual(shSetBackupsParseIsExcluded(stdout: "[Excluded]    /a/vm\n"), true)
+        XCTAssertEqual(shSetBackupsParseIsExcluded(stdout: "[Included]    /a/vm\n"), false)
+        XCTAssertNil(shSetBackupsParseIsExcluded(stdout: "tmutil: error"))
     }
 
     func testScheduledExportNamesDueTimesAndPruningOnlyOurFiles() {
@@ -215,14 +215,14 @@ final class UpdatesTests: XCTestCase {
         Authority=Developer ID Application: Liam Murphy (ABCD123456)
         TeamIdentifier=ABCD123456
         """
-        XCTAssertEqual(Updates.parseCodesignTeamIdentifier(signedOutput), "ABCD123456")
+        XCTAssertEqual(shSetUpdatesParseCodesignTeamId(output: signedOutput), "ABCD123456")
 
         let adhocOutput = """
         Executable=/Applications/Vesper.app/Contents/MacOS/Vesper
         Signature=adhoc
         TeamIdentifier=not set
         """
-        XCTAssertNil(Updates.parseCodesignTeamIdentifier(adhocOutput))
+        XCTAssertNil(shSetUpdatesParseCodesignTeamId(output: adhocOutput))
 
         let update = UpdateInfo(
             version: "0.8.0",
@@ -241,12 +241,12 @@ final class UpdatesTests: XCTestCase {
 final class WorkspaceOpenTests: XCTestCase {
     func testWorkspaceFoldersOpenOnlyInsideARunnersRoot() {
         let roots = ["/Users/l/Vesper Workspaces"]
-        XCTAssertTrue(WorkspaceOpen.isInsideRoots("/Users/l/Vesper Workspaces/run-1", roots: roots))
-        XCTAssertFalse(WorkspaceOpen.isInsideRoots("/Users/l/Vesper Workspaces", roots: roots), "the root itself isn't a workspace")
-        XCTAssertFalse(WorkspaceOpen.isInsideRoots("/Users/l/Vesper Workspaces-evil/x", roots: roots))
-        XCTAssertFalse(WorkspaceOpen.isInsideRoots("/Users/l/Vesper Workspaces/../.ssh", roots: roots))
-        XCTAssertFalse(WorkspaceOpen.isInsideRoots("relative/run-1", roots: roots))
-        XCTAssertFalse(WorkspaceOpen.isInsideRoots("/Users/l/Vesper Workspaces/run-1", roots: []))
+        XCTAssertTrue(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces/run-1", roots: roots))
+        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces", roots: roots), "the root itself isn't a workspace")
+        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces-evil/x", roots: roots))
+        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces/../.ssh", roots: roots))
+        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "relative/run-1", roots: roots))
+        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces/run-1", roots: []))
     }
 
     func testRealpathResolvesSymlinksBeforeTheContainmentCheck() throws {
@@ -275,9 +275,9 @@ final class WorkspaceOpenTests: XCTestCase {
         XCTAssertEqual(nvim.args[1], #"tell application "Terminal" to do script "cd '/Users/l/W/it'\\''s \"here\"' && nvim .""#)
         var hostile = ws; hostile.editor.command = "nvim; curl evil"
         XCTAssertTrue(try XCTUnwrap(WorkspaceOpen.openCommand(.editor, dir: "/w/x", workspaces: hostile)).args[1].hasSuffix("&& nvim .\""))
-        XCTAssertEqual(WorkspaceOpen.appleScriptString(#"a\b"c"#), #""a\\b\"c""#)
+        XCTAssertEqual(shNavAppleScriptString(input: #"a\b"c"#), #""a\\b\"c""#)
         XCTAssertThrowsError(try WorkspaceOpen.openCommand(.terminal, dir: "relative", workspaces: ws))
-        XCTAssertEqual(WorkspaceOpen.shQuote("/Applications/Ves'per.app"), #"'/Applications/Ves'\''per.app'"#)
+        XCTAssertEqual(shNavShQuote(input: "/Applications/Ves'per.app"), #"'/Applications/Ves'\''per.app'"#)
     }
 }
 

@@ -295,16 +295,6 @@ public enum RecordingsLogic: Sendable {
         }
     }
 
-    /// Formats a millisecond duration as `MM:SS` or `H:MM:SS` when at least one hour.
-    public static func formatDuration(ms: Int64) -> String {
-        peRecFormatDuration(ms: ms)
-    }
-
-    /// Formats a millisecond offset as `[MM:SS]`.
-    public static func formatTimestamp(ms: Int64) -> String {
-        peRecFormatTimestamp(ms: ms)
-    }
-
     /// Returns unique non-empty speaker labels in first-seen order.
     public static func uniqueSpeakers(in segments: [RecordingTranscriptSegment]) -> [String] {
         peRecUniqueSpeakers(segments: wireSegments(segments))

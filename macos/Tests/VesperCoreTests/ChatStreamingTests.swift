@@ -32,13 +32,13 @@ private final class ScopedStubServer: @unchecked Sendable {
 final class ChatStreamingTests: XCTestCase {
     func testSSEDecodesChatDeltaAndRunEvent() {
         let deltaLine = #"data: {"type":"chat.delta","ids":["c1"],"chat_id":"c1","run_id":"r1","turn_id":"t1","seq":2,"delta":"Hello ","reset":true,"done":false}"#
-        let ev = SSE.event(fromLine: deltaLine)
+        let ev = seParseSseLine(line: deltaLine)
         XCTAssertEqual(ev?.type, "chat.delta")
         XCTAssertEqual(ev?.ids, ["c1"])
         XCTAssertEqual(ev?.chatDelta, ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "Hello ", reset: true, done: false))
 
         let runLine = #"data: {"type":"run.event","ids":["r1"],"run_id":"r1","chat_id":"c1","event_type":"tool_call","at":"2026-11-29T01:00:00Z","payload":{"tool":"Read","id":"call-1"}}"#
-        let rev = SSE.event(fromLine: runLine)
+        let rev = seParseSseLine(line: runLine)
         XCTAssertEqual(rev?.type, "run.event")
         XCTAssertEqual(rev?.runEvent?.runId, "r1")
         XCTAssertEqual(rev?.runEvent?.eventType, "tool_call")
@@ -105,17 +105,17 @@ final class ChatStreamingTests: XCTestCase {
 
     func testStreamingMarkdownStabilizesRichAndCodeFences() {
         let partialChart = "Here is revenue:\n\n```chart\n{\"type\":\"bar\",\"title\":\"Q4"
-        let chartDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialChart)
+        let chartDisplay = rbStreamingPrepareForDisplay(raw: partialChart)
         XCTAssertEqual(chartDisplay.markdown, "Here is revenue:")
         XCTAssertEqual(chartDisplay.pendingRichBlockKind, "chart")
 
         let closedChart = partialChart + "\"}\n```\nDone."
-        let closedDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(closedChart)
+        let closedDisplay = rbStreamingPrepareForDisplay(raw: closedChart)
         XCTAssertEqual(closedDisplay.markdown, closedChart)
         XCTAssertNil(closedDisplay.pendingRichBlockKind)
 
         let partialCode = "Example:\n```swift\nlet x = 1"
-        let codeDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialCode)
+        let codeDisplay = rbStreamingPrepareForDisplay(raw: partialCode)
         XCTAssertEqual(codeDisplay.markdown, "Example:\n```swift\nlet x = 1\n```")
         XCTAssertNil(codeDisplay.pendingRichBlockKind)
     }
@@ -130,7 +130,7 @@ final class ChatStreamingTests: XCTestCase {
             "Here is the chart:\n\n```mer",
             "Here is the chart:\n\n```data-",
         ] {
-            let display = ChatStreamingMarkdownLogic.prepareForDisplay(partialOpener)
+            let display = rbStreamingPrepareForDisplay(raw: partialOpener)
             XCTAssertEqual(
                 display.markdown,
                 "Here is the chart:",
@@ -140,12 +140,12 @@ final class ChatStreamingTests: XCTestCase {
         }
 
         // Complete rich tag even before trailing newline should enter pending state immediately.
-        let completeTagNoNewline = ChatStreamingMarkdownLogic.prepareForDisplay("Here is the chart:\n\n```chart")
+        let completeTagNoNewline = rbStreamingPrepareForDisplay(raw: "Here is the chart:\n\n```chart")
         XCTAssertEqual(completeTagNoNewline.markdown, "Here is the chart:")
         XCTAssertEqual(completeTagNoNewline.pendingRichBlockKind, "chart")
 
         // Inline backtick mid-sentence must NOT be stripped.
-        let inlineCode = ChatStreamingMarkdownLogic.prepareForDisplay("Check `ChatStreamStore")
+        let inlineCode = rbStreamingPrepareForDisplay(raw: "Check `ChatStreamStore")
         XCTAssertEqual(inlineCode.markdown, "Check `ChatStreamStore")
         XCTAssertNil(inlineCode.pendingRichBlockKind)
     }
@@ -161,7 +161,7 @@ final class ChatStreamingTests: XCTestCase {
           "categories": ["Oct", "Nov"],
           "series": [{"name": "ARR", "values": [12, 15
         """
-        let chartDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialChart)
+        let chartDisplay = rbStreamingPrepareForDisplay(raw: partialChart)
         XCTAssertEqual(chartDisplay.markdown, "Breakdown:")
         guard let pendingChart = chartDisplay.pendingRichBlock else {
             return XCTFail("Expected pendingRichBlock for streaming chart")
@@ -179,7 +179,7 @@ final class ChatStreamingTests: XCTestCase {
 
         // Unclosed JSON title string must wait for its closing quote rather than showing gibberish.
         let partialTitle = "Intro:\n```chart\n{\"title\":\"Halfway"
-        let partialTitleDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialTitle)
+        let partialTitleDisplay = rbStreamingPrepareForDisplay(raw: partialTitle)
         XCTAssertNil(partialTitleDisplay.pendingRichBlock?.title)
 
         // Graph live node & edge counters.
@@ -188,7 +188,7 @@ final class ChatStreamingTests: XCTestCase {
         ```graph
         {"title":"Sync Flow","nodes":[{"id":"a"},{"id":"b"},{"id":"c"}],"edges":[{"from":"a","to":"b"
         """
-        let graphDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialGraph)
+        let graphDisplay = rbStreamingPrepareForDisplay(raw: partialGraph)
         XCTAssertEqual(graphDisplay.pendingRichBlock?.title, "Sync Flow")
         XCTAssertTrue(graphDisplay.pendingRichBlock?.chips.contains { $0.id == "nodes" && $0.label == "nodes (3)" && $0.isParsed } == true)
         XCTAssertTrue(graphDisplay.pendingRichBlock?.chips.contains { $0.id == "edges" && $0.label == "edges (1)" && $0.isParsed } == true)
@@ -201,7 +201,7 @@ final class ChatStreamingTests: XCTestCase {
           %% title: Token Pipeline
           A[SSE] --> B[Pacer]
         """
-        let mermaidDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialMermaid)
+        let mermaidDisplay = rbStreamingPrepareForDisplay(raw: partialMermaid)
         XCTAssertEqual(mermaidDisplay.pendingRichBlock?.title, "Token Pipeline")
         XCTAssertEqual(mermaidDisplay.pendingRichBlock?.subtype, "flowchart")
         XCTAssertTrue(mermaidDisplay.pendingRichBlock?.chips.contains { $0.id == "edges" && $0.isParsed } == true)
@@ -214,7 +214,7 @@ final class ChatStreamingTests: XCTestCase {
         ]
         for alias in aliases {
             let raw = "Summary:\n\n```\(alias)\n{\"title\":\"Test\""
-            let display = ChatStreamingMarkdownLogic.prepareForDisplay(raw)
+            let display = rbStreamingPrepareForDisplay(raw: raw)
             XCTAssertEqual(display.markdown, "Summary:", "Alias '\(alias)' should suppress raw payload while streaming")
             XCTAssertEqual(display.pendingRichBlockKind, alias)
         }
@@ -228,7 +228,7 @@ final class ChatStreamingTests: XCTestCase {
         for ch in full {
             prefix.append(ch)
             let isClosed = prefix.hasSuffix("\n```") || prefix.contains("\n```\n")
-            let display = ChatStreamingMarkdownLogic.prepareForDisplay(prefix)
+            let display = rbStreamingPrepareForDisplay(raw: prefix)
             if !isClosed {
                 if display.pendingRichBlockKind == "chart" {
                     sawPending = true
@@ -591,7 +591,7 @@ final class ChatStreamingTests: XCTestCase {
         store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: true, messagesAuthoritative: false)
         XCTAssertNotNil(store.stream(for: "c1"), "Stream must stay mounted during getChat-before-listChatMessages handoff race")
         XCTAssertFalse(store.ephemeralEvents(for: "r1").isEmpty, "Ephemeral run events must stay available while settling")
-        XCTAssertTrue(ChatStreamStore.shouldKeepLiveTurnMounted(
+        XCTAssertTrue(csShouldKeepLiveTurnMounted(
             isRunning: false,
             wasShowingLiveTurn: true,
             hasActiveStream: true,
@@ -602,7 +602,7 @@ final class ChatStreamingTests: XCTestCase {
         // 3. API.listChatMessages delivers the persisted short reply (with server-stripped followups).
         let a1 = API.ChatMessage(bodyMd: "Done!", createdAt: "2026-12-05T17:00:05Z", id: "a1", role: .assistant, runId: "r1", seq: 2)
         XCTAssertTrue(store.isSuperseded(chatId: "c1", runId: "r1", messages: [u1, a1]), "Short reply with stripped followups must match synchronously")
-        XCTAssertFalse(ChatStreamStore.shouldKeepLiveTurnMounted(
+        XCTAssertFalse(csShouldKeepLiveTurnMounted(
             isRunning: false,
             wasShowingLiveTurn: true,
             hasActiveStream: true,
@@ -632,7 +632,7 @@ final class ChatStreamingTests: XCTestCase {
         // Cleared once messages refetch confirms no reply landed (stopped/cancelled turn)
         store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: true, messagesAuthoritative: true)
         XCTAssertNil(store.stream(for: "c1"))
-        XCTAssertFalse(ChatStreamStore.shouldKeepLiveTurnMounted(
+        XCTAssertFalse(csShouldKeepLiveTurnMounted(
             isRunning: false,
             wasShowingLiveTurn: true,
             hasActiveStream: false,
@@ -697,7 +697,7 @@ final class ChatStreamingTests: XCTestCase {
         var sawPendingChart = false
         var steps = 0
         while pacer.hasPendingText && steps < 60 {
-            let display = ChatStreamingMarkdownLogic.prepareForDisplay(pacer.revealedText)
+            let display = rbStreamingPrepareForDisplay(raw: pacer.revealedText)
             if display.pendingRichBlockKind == "chart" {
                 sawPendingChart = true
             }
@@ -727,7 +727,7 @@ final class ChatStreamingTests: XCTestCase {
         alphas = timeline.activeAlphas(at: 1.10)
         XCTAssertEqual(alphas.count, 2)
         XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
-        XCTAssertEqual(alphas[0].alpha, StreamingFadeTimeline.easeOutCubic(0.5), accuracy: 0.001)
+        XCTAssertEqual(alphas[0].alpha, csFadeEaseOutCubic(progress: 0.5), accuracy: 0.001)
         XCTAssertEqual(alphas[1].run.nsRange, NSRange(location: 6, length: 5))
         XCTAssertEqual(alphas[1].alpha, 0.0, accuracy: 0.001)
 

@@ -76,12 +76,6 @@ public enum DocEditorLogic: Sendable {
         ))
     }
 
-    /// Splits a Markdown document into top-level blocks (headings, paragraphs, lists, tables,
-    /// fenced code blocks, blockquotes, horizontal rules) so review changes group naturally.
-    public static func splitMarkdownBlocks(_ markdown: String) -> [String] {
-        klDocSplitMarkdownBlocks(markdown: markdown)
-    }
-
     /// Computes block-level diff segments between `base` and `head`.
     public static func reviewSegments(base: String, head: String) -> [DocReviewSegment] {
         klDocReviewSegments(base: base, head: head).map { seg in
@@ -116,10 +110,6 @@ public enum DocEditorLogic: Sendable {
         }
     }
 
-    public static func stripInlineMarkdown(_ md: String) -> String {
-        klDocStripInlineMarkdown(md: md)
-    }
-
     /// Locates a plain-text selection inside Markdown source (skipping inline syntax markers),
     /// returning UTF-16 offsets (matching the server's `ChatCanvasAnchor` UTF-16 convention).
     public static func locateQuote(in markdown: String, quote: String, nearUTF16: Int = 0) -> DocQuoteRange? {
@@ -137,23 +127,5 @@ public enum DocEditorLogic: Sendable {
                 lineRange: NSRange(location: Int($0.lineLocation), length: Int($0.lineLength))
             )
         }
-    }
-
-    /// Sanitizes a document title for saving to disk.
-    public static func sanitizedFileName(_ title: String, ext: String) -> String {
-        klDocSanitizedFileName(title: title, ext: ext)
-    }
-
-    /// Renders basic semantic HTML from Markdown for rich-text clipboard copy and print/PDF export.
-    public static func renderHTML(markdown: String, title: String) -> String {
-        klDocRenderHtml(markdown: markdown, title: title)
-    }
-
-    // MARK: - DOCX Export (Rust OpenXML + ZIP)
-
-    /// Exports a Markdown document to a valid Word `.docx` binary archive (headings, inline marks,
-    /// links, bullet/ordered/task lists, blockquotes, code blocks, tables, horizontal rules).
-    public static func exportDocx(markdown: String, title: String) -> Data {
-        klDocExportDocx(markdown: markdown, title: title)
     }
 }

@@ -85,22 +85,6 @@ public enum ReportsLogic {
         return (r.from, r.to)
     }
 
-    public static func rangeError(from: String, to: String) -> String? {
-        shWsReportsRangeError(from: from, to: to)
-    }
-
-    public static func formatUTCShortDay(_ ymd: String) -> String {
-        shWsReportsFormatUtcShortDay(ymd: ymd)
-    }
-
-    public static func formatUTCWeekday(_ ymd: String) -> String {
-        shWsReportsFormatUtcWeekday(ymd: ymd)
-    }
-
-    public static func formatUTCYearDay(_ ymd: String) -> String {
-        shWsReportsFormatUtcYearDay(ymd: ymd)
-    }
-
     // MARK: - Currency & Number Formatting
 
     /// `412_370_000` -> `"$412.37"`; spend under a cent keeps three decimals so it never reads `$0.00`.
@@ -278,14 +262,6 @@ public enum ReportsLogic {
             self.personas = personas; self.models = models; self.efforts = efforts
             self.levels = levels; self.reasons = reasons
         }
-    }
-
-    public static func effortName(_ raw: String) -> String {
-        shWsReportsEffortName(raw: raw)
-    }
-
-    public static func reasonName(_ raw: String) -> String {
-        shWsReportsReasonName(raw: raw)
     }
 
     public static func filterBuckets(

@@ -42,12 +42,8 @@ public enum ChatSuggestedPromptsPreference {
 /// Shared typography sizing for the suggested follow-up prompts rail, tied to both
 /// Settings → Appearance → Interface text size (`typeScale`) and Content text size (`contentScale`).
 public enum ChatSuggestedPromptsTypography: Sendable {
-    public static func effectiveScale(typeScale: Double, contentScale: Double) -> Double {
-        ccChatSuggestedPromptsEffectiveScale(typeScale: typeScale, contentScale: contentScale)
-    }
-
     public static func effectiveScale(for theme: ThemeTokens) -> Double {
-        effectiveScale(typeScale: theme.typeScale, contentScale: theme.contentScale)
+        ccChatSuggestedPromptsEffectiveScale(typeScale: theme.typeScale, contentScale: theme.contentScale)
     }
 
     public static func headerFontSize(scale: Double) -> Double {
@@ -146,13 +142,5 @@ public enum ChatSuggestedPromptsLogic {
         ccChatSuggestedPromptsSubtitlePreview(
             item: CcChatSuggestedPromptItem(label: item.label, prompt: item.prompt, subtitle: item.subtitle)
         )
-    }
-
-    public static func isFollowupsFence(_ info: String?) -> Bool {
-        ccChatSuggestedPromptsIsFollowupsFence(info: info)
-    }
-
-    public static func hasInteractivePromptFence(_ markdown: String) -> Bool {
-        ccChatSuggestedPromptsHasInteractiveFence(markdown: markdown)
     }
 }

@@ -15,9 +15,7 @@ public enum SlideConstants {
 
 public typealias SlideFontSlot = SlFontSlot
 
-extension SlFontSlot: CaseIterable {
-    public static var allCases: [SlFontSlot] { [.sans, .serif, .mono] }
-
+extension SlFontSlot {
     public var rawValue: String {
         switch self {
         case .sans: "sans"
@@ -70,11 +68,7 @@ extension SlFontSlot: CaseIterable {
 
 public typealias SlideThemeColorKey = SlThemeColorKey
 
-extension SlThemeColorKey: CaseIterable {
-    public static var allCases: [SlThemeColorKey] {
-        [.background, .text, .heading, .accent, .accent2, .muted, .surface]
-    }
-
+extension SlThemeColorKey {
     public var rawValue: String {
         switch self {
         case .background: "background"
@@ -129,9 +123,7 @@ public typealias SlideResolvedPaint = SlResolvedPaint
 
 public typealias SlideDash = SlDash
 
-extension SlDash: CaseIterable {
-    public static var allCases: [SlDash] { [.solid, .dash, .dot, .dashDot, .longDash] }
-
+extension SlDash {
     public var rawValue: String {
         switch self {
         case .solid: "solid"
@@ -251,17 +243,7 @@ extension SlCrop: Codable {
 
 public typealias SlideShapeKind = SlShapeKind
 
-extension SlShapeKind: CaseIterable {
-    public static var allCases: [SlShapeKind] {
-        [
-            .rect, .roundRect, .ellipse,
-            .triangle, .rtTriangle, .diamond, .pentagon, .hexagon, .octagon,
-            .rightArrow, .leftArrow, .upArrow, .downArrow, .chevron, .homePlate,
-            .wedgeRectCallout, .wedgeRoundRectCallout,
-            .star5, .plus, .donut, .heart,
-        ]
-    }
-
+extension SlShapeKind {
     public var rawValue: String {
         switch self {
         case .rect: "rect"
@@ -517,14 +499,7 @@ extension SlElement: Identifiable {
 
 public typealias SlideLayoutKind = SlLayoutKind
 
-extension SlLayoutKind: CaseIterable {
-    public static var allCases: [SlLayoutKind] {
-        [
-            .title, .titleBody, .twoColumn, .imageRight, .section, .blank, .quote,
-            .bigNumber, .threeColumn, .comparison, .imageFull, .imageLeft, .agenda, .closing,
-        ]
-    }
-
+extension SlLayoutKind {
     public var rawValue: String {
         switch self {
         case .title: "title"
@@ -675,10 +650,6 @@ public enum SlideSchema: Sendable {
 
     public static let builtInThemes: [String: SlideTheme] = slBuiltInThemes()
 
-    public static func newId(prefix: String) -> String {
-        slNewId(prefix: prefix)
-    }
-
     public static func parseDeck(_ json: String) throws -> SlideDeck {
         try slParseDeck(json: json)
     }
@@ -695,33 +666,9 @@ public enum SlideSchema: Sendable {
         slResolvePaint(theme: theme, fill: fill, fallback: fallback)
     }
 
-    public static func slotOf(_ theme: SlideTheme, font: String?) -> SlideFontSlot {
-        slSlotOf(theme: theme, font: font)
-    }
-
     public static func gradientLine(angle: Double, x: Double, y: Double, w: Double, h: Double) -> (x1: Double, y1: Double, x2: Double, y2: Double) {
         let g = slGradientLine(angle: angle, x: x, y: y, w: w, h: h)
         return (g.x1, g.y1, g.x2, g.y2)
-    }
-
-    public static func placeholders(for layout: SlideLayoutKind, title: String = "") -> [SlideElement] {
-        slPlaceholders(layout: layout, title: title)
-    }
-
-    public static func newSlide(layout: SlideLayoutKind) -> Slide {
-        slNewSlide(layout: layout)
-    }
-
-    public static func relayout(_ slide: Slide, to layout: SlideLayoutKind) -> Slide {
-        slRelayout(slide: slide, layout: layout)
-    }
-
-    public static func slideTitle(_ slide: Slide) -> String {
-        slSlideTitle(slide: slide)
-    }
-
-    public static func contrastRatio(_ a: String, _ b: String) -> Double {
-        slContrastRatio(a: a, b: b)
     }
 
     public static func contrastIssues(in theme: SlideTheme) -> [(fg: SlideThemeColorKey, bg: SlideThemeColorKey, ratio: Double)] {
@@ -741,10 +688,6 @@ public typealias SlidePathSeg = SlPathSeg
 public typealias SlideShapeGeom = SlShapeGeom
 
 public enum SlideShapeGeometry: Sendable {
-    public static func geometry(for shape: SlideShapeKind, in f: SlideFrame, radius: Double = 24) -> SlideShapeGeom {
-        slShapeGeometry(shape: shape, frame: f, radius: radius)
-    }
-
     public static func cgPath(from segs: [SlidePathSeg]) -> CGPath {
         let path = CGMutablePath()
         for seg in segs {
@@ -757,9 +700,5 @@ public enum SlideShapeGeometry: Sendable {
             }
         }
         return path
-    }
-
-    public static func svgPath(from segs: [SlidePathSeg]) -> String {
-        slSvgPath(segs: segs)
     }
 }

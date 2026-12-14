@@ -14,7 +14,7 @@ struct CommandPaletteView: View {
 
     private var prefersWhiteOnAccent: Bool {
         let hex = theme.colors["accent"] ?? (isDark ? "#0a84ff" : "#007aff")
-        return CommandPaletteLogic.prefersLightText(onAccentHex: hex)
+        return shWsCpPrefersLightText(hex: hex)
     }
 
     private var selectedPrimaryText: Color {
@@ -662,7 +662,7 @@ struct CommandPaletteView: View {
         let highlightParts: [CommandPaletteTextPart]? = if let parts = row.titleMatchParts {
             parts
         } else if row.highlightTitle, !model.highlightQuery.isEmpty {
-            CommandPaletteLogic.matchParts(text: row.title, query: model.highlightQuery)
+            shWsCpMatchParts(text: row.title, query: model.highlightQuery)
         } else {
             nil
         }

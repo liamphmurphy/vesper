@@ -138,7 +138,7 @@ extension MarkdownDocument {
     public var codeBlocks: [MarkdownCodeBlock] {
         allBlocks.compactMap { block in
             guard case .code(let info, let code) = block else { return nil }
-            return MarkdownCodeBlock(code: code, language: MarkdownSource.language(fromFence: info))
+            return MarkdownCodeBlock(code: code, language: keMarkdownSourceLanguageFromFence(info: info))
         }
     }
 

@@ -5,17 +5,6 @@ import VesperClient
 public typealias SSEConnector = @Sendable (URLRequest) async throws -> AsyncThrowingStream<String, Error>
 
 public enum SSE {
-    /// The event type of one stream line: Vesper sends `data: {"type":"run.updated",…}`. Nil for
-    /// comments, other fields and malformed frames.
-    public static func eventType(fromLine line: String) -> String? {
-        seParseSseEventType(line: line)
-    }
-
-    /// The whole hint of one stream line: its type, ids, and optional ephemeral streaming payload.
-    public static func event(fromLine line: String) -> ServerEvent? {
-        seParseSseLine(line: line)
-    }
-
     /// Builds an `SSEConnector` backed by a custom `URLSession` (e.g. a TLS-pinned companion session).
     public static func urlSessionConnector(session: URLSession) -> SSEConnector {
         { request in

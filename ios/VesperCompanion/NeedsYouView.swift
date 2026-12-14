@@ -135,7 +135,7 @@ struct NeedsYouView: View {
                     NeedsYouRow(
                         pill: "Push",
                         title: req.title.isEmpty ? req.branch : req.title,
-                        subtitle: [ChatCodeReviewLogic.repoName(req.repository), req.branch, req.persona?.name]
+                        subtitle: [enPrCrRepoName(url: req.repository), req.branch, req.persona?.name]
                             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
                         createdAt: req.createdAt
                     )
@@ -145,7 +145,7 @@ struct NeedsYouView: View {
             ForEach(store.items.prReviews) { review in
                 NavigationLink(value: NeedsYouRoute.prReview(review.id)) {
                     NeedsYouRow(
-                        pill: PRWorkbenchLogic.reviewEventLabel(review.draftEvent),
+                        pill: enPrWbReviewEventLabel(event: review.draftEvent),
                         title: review.title.isEmpty ? "\(review.repoName)#\(review.prNumber)" : review.title,
                         subtitle: "\(review.repoOwner)/\(review.repoName)#\(review.prNumber)",
                         createdAt: review.createdAt
@@ -158,7 +158,7 @@ struct NeedsYouView: View {
                     NeedsYouRow(
                         pill: draft.inReplyTo.isEmpty ? "Draft" : "Reply",
                         title: draft.subject.isEmpty ? "(No subject)" : draft.subject,
-                        subtitle: "To: \(MailComposeLogic.formatAddressList(draft.to))",
+                        subtitle: "To: \(peCompFormatAddressList(addrs: draft.to))",
                         createdAt: draft.createdAt
                     )
                 }

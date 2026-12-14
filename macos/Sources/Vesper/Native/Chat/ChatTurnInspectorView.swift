@@ -322,7 +322,7 @@ struct ChatTurnInspectorView: View {
             Circle()
                 .fill(summary.isRunning ? p.accent : Color.green)
                 .frame(width: 8, height: 8)
-            Text(ChatHarnessCapabilityLogic.liveDiffStatusText(isRunning: summary.isRunning, supportsSteer: harnessSupportsSteer))
+            Text(ccChatCapabilityLiveDiffStatus(isRunning: summary.isRunning, supportsSteer: harnessSupportsSteer))
                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
@@ -553,7 +553,7 @@ struct ChatTurnInspectorView: View {
     private func inlineLineSteerBox(target: LineSteerTarget, p: NativePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("⚡ Mid-Turn Steer at \(ChatCodeReviewLogic.baseName(target.filePath)):\(target.lineNumber)")
+                Text("⚡ Mid-Turn Steer at \(enPrCrBaseName(path: target.filePath)):\(target.lineNumber)")
                     .font(.system(size: theme.pointSize(.micro), weight: .bold))
                     .foregroundStyle(p.accent)
                 Spacer()
@@ -635,7 +635,7 @@ struct ChatTurnInspectorView: View {
                 steerDraft = ""
                 context.showToast(ToastItemModel(
                     id: "workbench.steer.\(target.lineNumber)",
-                    title: "Queued steer at \(ChatCodeReviewLogic.baseName(target.filePath)):\(target.lineNumber)",
+                    title: "Queued steer at \(enPrCrBaseName(path: target.filePath)):\(target.lineNumber)",
                     tone: .success
                 ))
             } catch {
