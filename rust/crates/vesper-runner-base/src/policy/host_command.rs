@@ -68,7 +68,7 @@ pub fn label_of(tool: &str, program: &str, subcommand: &str) -> String {
 }
 
 /// Reports a harness's shell tool.
-fn is_shell_tool(tool: &str) -> bool {
+pub(crate) fn is_shell_tool(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "shell_command")
 }
 
@@ -224,27 +224,27 @@ fn is_plain_word(arg: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@' | '+'))
 }
 
-fn basename(word: &str) -> &str {
+pub(crate) fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
 /// `python3.12` → `python3`… → `python`; `pip3` → `pip`.
-fn strip_version(program: &str) -> &str {
+pub(crate) fn strip_version(program: &str) -> &str {
     program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
 }
 
 /// One simple command found in a shell line: its words after assignments
 /// and wrappers, and whether `sudo`/`doas` ran it.
 #[derive(Debug, Default)]
-struct FoundCommand {
-    words: Vec<String>,
-    sudo: bool,
+pub(crate) struct FoundCommand {
+    pub(crate) words: Vec<String>,
+    pub(crate) sudo: bool,
 }
 
 /// Splits `command` into simple commands, leniently: segments break at
 /// `;`, `&`, `|`, `(`, `)`, newlines, backticks and `$(`; quotes and
 /// backslashes are honored; `sh -c '…'` is read recursively.
-fn lenient_commands(command: &str, depth: usize, out: &mut Vec<FoundCommand>) {
+pub(crate) fn lenient_commands(command: &str, depth: usize, out: &mut Vec<FoundCommand>) {
     if depth > 4 {
         return;
     }
@@ -445,7 +445,7 @@ fn is_assignment(word: &str) -> bool {
 
 /// `osascript -e 'do shell script "…" with administrator privileges'`
 /// opens a password dialog.
-fn is_admin_applescript(words: &[String]) -> bool {
+pub(crate) fn is_admin_applescript(words: &[String]) -> bool {
     words.first().is_some_and(|w| basename(w) == "osascript")
         && words[1..]
             .iter()

@@ -16,6 +16,7 @@
 //! ```
 
 mod app_wiring;
+mod approval_explainer;
 mod commands;
 mod companion_tls;
 #[cfg(test)]

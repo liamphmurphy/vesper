@@ -1899,7 +1899,7 @@ pub async fn pending_approval_for_run<'e>(
     run_id: Uuid,
 ) -> sqlx::Result<Option<ApprovalRequest>> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 AND state = 'pending' ORDER BY created_at DESC LIMIT 1"#,
+        r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE run_id = $1 AND state = 'pending' ORDER BY created_at DESC LIMIT 1"#,
     )
     .bind(run_id)
     .fetch_optional(db)
