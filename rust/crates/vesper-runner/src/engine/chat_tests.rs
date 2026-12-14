@@ -971,6 +971,18 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
             )
             .await
             .unwrap();
+        let junk = b"notes.png\0not an image";
+        let junk_slot = image_slot_key(&c.run.id.to_string(), &turn.id.to_string(), 1);
+        store
+            .put(
+                "run-logs",
+                &junk_slot,
+                &junk[..],
+                junk.len() as u64,
+                "application/octet-stream",
+            )
+            .await
+            .unwrap();
 
         let out = settle_node_chat_turn(
             &e.pool,
@@ -1007,6 +1019,25 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
             matches!(store.get("run-logs", &slot).await, Err(BlobError::NotFound)),
             "the staged slot is deleted (image_generation={option})"
         );
+        assert!(matches!(
+            store.get("run-logs", &junk_slot).await,
+            Err(BlobError::NotFound)
+        ));
+        // Like the legacy harvest, a rejected file is named for the person.
+        let skipped: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT payload->'detail' FROM run_events \
+             WHERE run_id = $1 AND payload->>'state' = 'chat_images_skipped'",
+        )
+        .bind(c.run.id)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap();
+        let expected = if generates {
+            vec![json!(["notes.png: not a png, jpeg, webp or gif image"])]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(skipped, expected);
     }
     e.finish().await;
 }
