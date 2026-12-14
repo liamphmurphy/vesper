@@ -977,6 +977,7 @@ pub struct NodeLinkClient {
     workload_handler: Option<Arc<dyn WorkloadHandler>>,
     job_registry: NodeJobRegistry,
     config_handler: Option<NodeConfigHandler>,
+    inference: Option<crate::inference::InferenceAdvertiser>,
     drained_tx: watch::Sender<bool>,
     drained_rx: watch::Receiver<bool>,
     active_slots_tx: watch::Sender<u32>,
@@ -1004,6 +1005,7 @@ impl NodeLinkClient {
             workload_handler: None,
             job_registry: NodeJobRegistry::new(),
             config_handler: None,
+            inference: None,
             drained_tx,
             drained_rx,
             active_slots_tx,
@@ -1080,6 +1082,17 @@ impl NodeLinkClient {
         self.active_slots_rx.clone()
     }
 
+    /// Advertises discovered `inference:*` capabilities, refreshed while the
+    /// client runs and carried by every `NodeHello`/`Heartbeat`.
+    #[must_use]
+    pub fn with_inference_advertiser(
+        mut self,
+        advertiser: crate::inference::InferenceAdvertiser,
+    ) -> Self {
+        self.inference = Some(advertiser);
+        self
+    }
+
     /// Resolved WebSocket endpoint URL (`ws(s)://.../api/v1/runner-nodes/ws`).
     #[must_use]
     pub fn ws_url(&self) -> &Url {
@@ -1092,6 +1105,13 @@ impl NodeLinkClient {
         let mut caps = self.config.capabilities.clone();
         if !caps.iter().any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK) {
             caps.push(NODE_FEATURE_TURN_COMPLETE_ACK.to_string());
+        }
+        if let Some(adv) = &self.inference {
+            for cap in adv.snapshot() {
+                if !caps.contains(&cap) {
+                    caps.push(cap);
+                }
+            }
         }
         caps
     }
@@ -1115,6 +1135,23 @@ impl NodeLinkClient {
         let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<InternalMsg>();
         let mut state = SessionState::new(self.drained_tx.clone(), self.active_slots_tx.clone());
         let mut backoff = self.config.reconnect_delay;
+
+        if let Some(adv) = &self.inference {
+            // Best effort and bounded: the first hello carries what is found
+            // now; the loop below keeps the set fresh for heartbeats.
+            let _ =
+                tokio::time::timeout(crate::inference::INFERENCE_PROBE_TIMEOUT * 2, adv.refresh())
+                    .await;
+        }
+        let refresh_cancel = shutdown.child_token();
+        let _refresh_guard = refresh_cancel.clone().drop_guard();
+        if let Some(adv) = self.inference.clone() {
+            let token = refresh_cancel.clone();
+            tokio::spawn(async move {
+                adv.run_refresh_loop(crate::inference::INFERENCE_REFRESH_INTERVAL, token)
+                    .await;
+            });
+        }
 
         loop {
             if shutdown.is_cancelled() {
