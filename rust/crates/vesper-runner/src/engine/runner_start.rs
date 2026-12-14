@@ -4,26 +4,12 @@
 //! `testenv.rs` and `dependencies.rs`; the parts of those still stubbed are
 //! listed in `runner.rs`.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use serde_json::json;
-use vesper_core::error::AppError;
-use vesper_harness::agentdef::HARNESS_LOCAL;
-
-use super::backend::{ExecSpec, Process};
-use super::chat::{idle_chat, lock_run_chat};
-use super::checkpoint::SCRIPT_TIMEOUT;
 use super::execution::{Ctx, db, one};
-use super::prepare::{SSH_KEY_ENV, SecretDecision};
-use super::process::capture_process;
-use super::repomap::REPO_MAP_EVENT;
-use super::runner_lifecycle::{RunCtx, Runner, redact};
-use super::subagent_worktree::last_lines;
-use super::testenv::{take_test_files, test_files_script};
-use crate::runs::{self, VERB_RUN_FAILED, is_chat_purpose};
+use super::prepare::SecretDecision;
+use super::runner_lifecycle::Runner;
 use crate::store::models::Run;
-use crate::store::{chat as qc, runner as qr, runs as qs};
+use crate::store::runner as qr;
+use vesper_core::error::AppError;
 
 /// Whether the spec grants `scope` outright.
 pub use vesper_harness::core::scope_allowed as allowed_scope;
@@ -79,9 +65,34 @@ impl Runner {
             .map_err(db)
     }
 
+}
+#[cfg(test)]
+mod fixtures {
+use super::*;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use vesper_harness::agentdef::HARNESS_LOCAL;
+
+use super::super::backend::{ExecSpec, Process};
+use super::super::chat::{idle_chat, lock_run_chat};
+use super::super::checkpoint::SCRIPT_TIMEOUT;
+use super::super::prepare::SSH_KEY_ENV;
+use super::super::process::capture_process;
+use super::super::repomap::REPO_MAP_EVENT;
+use super::super::runner_lifecycle::{RunCtx, redact};
+use super::super::subagent_worktree::last_lines;
+use super::super::testenv::{take_test_files, test_files_script};
+use crate::runs::{self, VERB_RUN_FAILED, is_chat_purpose};
+use crate::store::{chat as qc, runs as qs};
+
+#[cfg(test)]
+impl Runner {
     /// Prepares a queued run's workspace and marks it running; its first
     /// turn (created at dispatch) is picked up by the next tick.
-    pub async fn start(self: &Arc<Self>, ctx: &Ctx, run: Run) {
+    pub(crate) async fn start(self: &Arc<Self>, ctx: &Ctx, run: Run) {
         let mut c = match self.load(run.id).await {
             Ok(c) => c,
             Err(err) => {
@@ -454,4 +465,5 @@ impl Runner {
             .map_err(db)?;
         tx.commit().await.map_err(db)
     }
+}
 }

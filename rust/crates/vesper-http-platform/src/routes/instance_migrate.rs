@@ -40,7 +40,7 @@ use vesper_core::blob::{self, BlobError, Store};
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity::User;
 use vesper_dev::transfer::{
-    BucketEntry, Column, FORMAT_VERSION, Importer, MANIFEST_NAME, Manifest, TableEntry,
+    BucketEntry, Column, FORMAT_VERSION, Handover, Importer, MANIFEST_NAME, Manifest, TableEntry,
     TransferError, decrypt_stream, discover, exclude_blob_reason, has_encrypted_magic,
     key_fingerprint,
 };
@@ -214,6 +214,7 @@ struct MigrateSession {
     workspace_id: Uuid,
     source_schema_version: i64,
     key_fingerprint: String,
+    handover: Option<std::sync::Arc<Handover>>,
     replace: bool,
     drop_secrets: bool,
     expected_blobs: u64,
@@ -387,53 +388,36 @@ fn resolve_target_secrets_key(state: &AppState) -> Result<(String, bool), ApiErr
     Ok((raw, key_configured))
 }
 
-fn validate_wrapped_secrets_key(wrapped_hex: &str, expected_fp: &str) -> Result<(), ApiError> {
-    let trimmed = wrapped_hex.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let decoded = hex::decode(trimmed).map_err(|_| {
+fn unwrap_source_key(
+    wrapped: &str,
+    expected: &str,
+    passphrase: &str,
+) -> Result<Handover, ApiError> {
+    let invalid = || {
         invalid_field(
             "wrapped_secrets_key_hex",
-            "wrapped_secrets_key_hex must be valid hex-encoded VSPBENC1 ciphertext",
+            "invalid wrapped source key, passphrase or fingerprint",
         )
-    })?;
+    };
+    if passphrase.trim().is_empty() || expected.is_empty() || wrapped.len() > 4096 {
+        return Err(invalid());
+    }
+    let decoded = hex::decode(wrapped).map_err(|_| invalid())?;
     if !has_encrypted_magic(&decoded) {
-        return Err(invalid_field(
-            "wrapped_secrets_key_hex",
-            "wrapped_secrets_key_hex must carry VSPBENC1 encrypted stream header",
-        ));
+        return Err(invalid());
     }
-    if let Ok(passphrase) = std::env::var("VESPER_MIGRATE_PASSPHRASE")
-        && !passphrase.trim().is_empty()
-    {
-        let mut cursor = io::Cursor::new(&decoded);
-        let mut plain = Vec::new();
-        decrypt_stream(&mut cursor, &mut plain, passphrase.trim()).map_err(|e| {
-            invalid_field(
-                "wrapped_secrets_key_hex",
-                format!("failed to unwrap SECRETS_KEY with target passphrase: {e}"),
-            )
-        })?;
-        let unwrapped_key = String::from_utf8(plain).map_err(|_| {
-            invalid_field(
-                "wrapped_secrets_key_hex",
-                "unwrapped SECRETS_KEY is not UTF-8",
-            )
-        })?;
-        SecretBox::new(&unwrapped_key).map_err(|_| {
-            invalid_field(
-                "wrapped_secrets_key_hex",
-                "unwrapped SECRETS_KEY is not a valid 32-byte base64 key",
-            )
-        })?;
-        if !expected_fp.is_empty() && key_fingerprint(&unwrapped_key) != expected_fp {
-            return Err(conflict(
-                "unwrapped SECRETS_KEY does not match source key_fingerprint",
-            ));
-        }
-    }
-    Ok(())
+    let mut input = decoded.as_slice();
+    let mut plain = Vec::new();
+    let result = decrypt_stream(&mut input, &mut plain, passphrase.trim());
+    let key = if result.is_ok() && input.is_empty() {
+        std::str::from_utf8(&plain)
+            .ok()
+            .and_then(|raw| Handover::new(raw, expected).ok())
+    } else {
+        None
+    };
+    plain.fill(0);
+    key.ok_or_else(invalid)
 }
 
 /// Checks whether the target database only contains `vesper_db::seed::run`'s
@@ -544,19 +528,31 @@ async fn handle_begin(State(state): State<AppState>, ext: Extensions, body: Body
     let target_fp = key_fingerprint(&target_secrets_key);
     let source_fp = req.key_fingerprint.trim();
 
-    if let Some(wrapped) = req.wrapped_secrets_key_hex.as_deref() {
-        validate_wrapped_secrets_key(wrapped, source_fp)?;
-    }
+    let handover = if let Some(wrapped) = req.wrapped_secrets_key_hex {
+        if req.drop_secrets {
+            return Err(bad_request("cannot combine key handover and drop_secrets"));
+        }
+        let passphrase = std::env::var("VESPER_MIGRATE_PASSPHRASE").unwrap_or_default();
+        let expected = source_fp.to_owned();
+        let key = tokio::task::spawn_blocking(move || {
+            unwrap_source_key(&wrapped, &expected, &passphrase)
+        })
+        .await
+        .map_err(|e| ApiError::internal("unwrap migration key", e))??;
+        Some(std::sync::Arc::new(key))
+    } else {
+        None
+    };
 
     if !req.drop_secrets && !source_fp.is_empty() {
-        if !target_fp.is_empty() && target_fp != source_fp {
+        if target_fp.is_empty() {
             return Err(conflict(
-                "source SECRETS_KEY fingerprint does not match target SECRETS_KEY; set matching SECRETS_KEY on the target server or pass drop_secrets=true",
+                "configure a persistent target SECRETS_KEY before migrating secrets",
             ));
         }
-        if target_fp.is_empty() && !key_configured {
+        if target_fp != source_fp && handover.is_none() {
             return Err(conflict(
-                "source instance carries sealed secrets, but SECRETS_KEY is not configured on the target server",
+                "different SECRETS_KEY on target. Configure VESPER_MIGRATE_PASSPHRASE and use --passphrase-env for key handover",
             ));
         }
     }
@@ -594,6 +590,7 @@ async fn handle_begin(State(state): State<AppState>, ext: Extensions, body: Body
         workspace_id: user.workspace_id,
         source_schema_version: req.source_schema_version,
         key_fingerprint: source_fp.to_owned(),
+        handover,
         replace: req.replace,
         drop_secrets: req.drop_secrets,
         expected_blobs: req.expected_blobs,
@@ -1300,6 +1297,11 @@ async fn commit_session_inner(
         ));
     }
 
+    if let Some(manifest) = &session.manifest
+        && manifest.secrets_key_fingerprint != session.key_fingerprint
+    {
+        return Err(conflict("source key fingerprint changed during migration"));
+    }
     let manifest_buckets = session
         .manifest
         .as_ref()
@@ -1396,7 +1398,7 @@ async fn commit_session_inner(
         drop_secrets: session.drop_secrets,
     };
     importer
-        .import_dir(&session.staging_dir)
+        .import_dir_with_handover(&session.staging_dir, session.handover.as_deref())
         .await
         .map_err(map_transfer_error)?;
 
@@ -1448,6 +1450,21 @@ mod tests {
     use vesper_realtime::hub::Hub;
 
     use super::*;
+
+    #[test]
+    fn handover_requires_authenticated_key_and_matching_fingerprint() {
+        use std::io::Write;
+        let key = BASE64_STANDARD.encode([45u8; 32]);
+        let fp = key_fingerprint(&key);
+        let mut writer =
+            vesper_dev::transfer::EncryptWriter::new(Vec::new(), "test passphrase").expect("wrap");
+        writer.write_all(key.as_bytes()).expect("write");
+        let wrapped = hex::encode(writer.finish().expect("finish"));
+        assert!(unwrap_source_key(&wrapped, &fp, "test passphrase").is_ok());
+        assert!(unwrap_source_key(&wrapped, &fp, "").is_err());
+        assert!(unwrap_source_key(&wrapped, &fp, "wrong").is_err());
+        assert!(unwrap_source_key(&wrapped, "wrong", "test passphrase").is_err());
+    }
 
     struct MigrateTestEnv {
         src_db: TestDb,

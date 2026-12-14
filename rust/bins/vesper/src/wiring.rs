@@ -3,6 +3,9 @@
 //! builds a [`Runner`] (`vesper app`'s host-local fake, bwrap and microVM
 //! runners) calls [`wire_runner_collaborators`] so they cannot drift.
 
+mod workloads;
+pub use workloads::start_workloads;
+
 #[allow(unused_imports)]
 pub use crate::app_wiring::*;
 

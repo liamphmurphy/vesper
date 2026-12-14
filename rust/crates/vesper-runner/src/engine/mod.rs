@@ -46,6 +46,7 @@ pub mod local_turn;
 pub mod mail_triage;
 pub mod model_listings;
 mod node_images;
+pub mod node_control;
 pub mod node_turn_env;
 pub mod playgrounds;
 pub mod pr_gates;

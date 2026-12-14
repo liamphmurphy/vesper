@@ -463,7 +463,7 @@ impl Runner {
         let mut prepare_err = None;
         if job.isolated && job.agent_type == HELPER_AGENT {
             match self
-                .prepare_subagent_worktree(ctx, &ws_id(&c.run), &env.dir, job.id, &worktree_env)
+                .worktrees().prepare_subagent_worktree(ctx, &ws_id(&c.run), &env.dir, job.id, &worktree_env)
                 .await
             {
                 Ok(Some(w)) => {
@@ -496,7 +496,7 @@ impl Runner {
         }
         // Deferred calls, last first.
         if let Some(w) = &wt {
-            self.cleanup_subagent_worktree(&ws_id(&c.run), &env.dir, job.id, w, &worktree_env)
+            self.worktrees().cleanup_subagent_worktree(&ws_id(&c.run), &env.dir, job.id, w, &worktree_env)
                 .await;
         }
         if let Some(tok) = policy_tok {
@@ -762,7 +762,7 @@ impl Runner {
         let mut synth = SubagentSynthResult::default();
         if let Some(w) = wt {
             synth = match self
-                .synthesize_subagent_worktree(
+                .worktrees().synthesize_subagent_worktree(
                     &fin,
                     &ws_id(&c.run),
                     &env.dir,

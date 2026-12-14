@@ -61,7 +61,7 @@ pub struct MigrateArgs {
     /// Replace existing workspace data on the target server.
     #[arg(long = "replace", default_value_t = false)]
     pub replace: bool,
-    /// Environment variable holding the passphrase used to wrap `SECRETS_KEY` verification metadata.
+    /// Environment variable holding the passphrase used to wrap `SECRETS_KEY` for re-encryption on the target.
     #[arg(long = "passphrase-env")]
     pub passphrase_env: Option<String>,
     /// Run Phase A online CAS blob pre-sync only without final table cutover.
@@ -868,6 +868,8 @@ async fn run_cutover_with_source(
     let mut checkpoint = match load_checkpoint(state_file, target_url) {
         Some(existing)
             if existing.replace == args.replace
+                && existing.key_fingerprint == key_fp
+                && existing.source_schema_version == source_schema_version
                 && probe_existing_session(client, target_url, existing.session_id).await? =>
         {
             println!(

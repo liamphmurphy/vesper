@@ -348,7 +348,12 @@ async fn runner_on_heartbeat_clears_starting_after_registration() {
     let run = {
         let r = Arc::clone(&e.runner);
         let cancel = cancel.clone();
-        tokio::spawn(async move { r.run(cancel).await })
+        tokio::spawn(async move {
+            let ctx = Ctx::new(cancel);
+            r.recover(&ctx).await?;
+            r.heartbeat(&ctx).await;
+            Ok::<_, vesper_core::error::AppError>(())
+        })
     };
 
     cleaning.notified().await;
@@ -379,6 +384,6 @@ async fn runner_on_heartbeat_clears_starting_after_registration() {
     );
 
     cancel.cancel();
-    run.await.unwrap().expect("runner run exit");
+    run.await.unwrap().expect("recover and register");
     e.finish().await;
 }

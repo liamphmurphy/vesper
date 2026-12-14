@@ -1369,6 +1369,14 @@ async fn handle_node_text_frame(
     };
 
     match frame {
+        ClientFrame::EmbeddedTurnRequest(request) => {
+            // Job staging can legitimately outlive its turn. Its one-use
+            // capability is minted locally for the assigned job only.
+            vesper_runner::engine::node_control::dispatch(authed_node_id,request,|turn,run| {
+                state.node_leases.node_accepted_leases(authed_node_id).iter().any(|(t,r)|t==turn && r==run)
+            });
+            true
+        }
         ClientFrame::NodeHello { .. } => {
             let _ = close_ws(ws_tx, 1008, "duplicate node_hello").await;
             false

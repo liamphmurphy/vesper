@@ -692,6 +692,7 @@ struct ActiveNodeJobHandle {
 }
 
 enum InternalMsg {
+    Embedded(vesper_proto::runner_node::EmbeddedTurnRequest),
     TurnEvent {
         turn_id: String,
         lease_id: String,
@@ -715,6 +716,15 @@ enum InternalMsg {
     TunnelClosed {
         tunnel_id: String,
     },
+}
+
+tokio::task_local! {
+    static TURN_LINK: mpsc::UnboundedSender<InternalMsg>;
+}
+
+/// Send only on the link that assigned this turn or job.
+pub fn request_embedded_service(request:vesper_proto::runner_node::EmbeddedTurnRequest)->bool {
+    TURN_LINK.try_with(|tx| tx.send(InternalMsg::Embedded(request)).is_ok()).unwrap_or(false)
 }
 
 /// A turn's settlement frames (`TurnCheckpoint` + `TurnComplete`) kept until
@@ -1722,7 +1732,7 @@ impl NodeLinkClient {
                     }
                 })
             };
-            let res = executor.execute_turn_job(req, job_cancel, job_ev_tx).await;
+            let res = TURN_LINK.scope(tx.clone(),executor.execute_turn_job(req, job_cancel, job_ev_tx)).await;
             let _ = ev_forwarder.await;
             cancel_watcher.abort();
             let _ = tx.send(InternalMsg::JobResult(res));
@@ -1859,7 +1869,7 @@ impl NodeLinkClient {
                 }
             });
 
-            let result = executor.execute_turn(exec_ctx).await;
+            let result = TURN_LINK.scope(tx.clone(),executor.execute_turn(exec_ctx)).await;
             let _ = forward_task.await;
 
             let _ = tx.send(InternalMsg::TurnSettled {
@@ -1916,6 +1926,7 @@ fn drain_offline_internal_msgs(
                     .pending_settlements
                     .push_back(ClientFrame::NodeJobResult(res));
             }
+            InternalMsg::Embedded(req) => state.pending_settlements.push_back(ClientFrame::EmbeddedTurnRequest(req)),
             InternalMsg::WorkloadStatus(frame) => {
                 state.pending_settlements.push_back(frame);
             }
@@ -1974,6 +1985,7 @@ where
                 .push_back(ClientFrame::NodeJobResult(res));
             flush_pending_settlements(ws_write, state).await
         }
+        InternalMsg::Embedded(req) => send_client_frame(ws_write,&ClientFrame::EmbeddedTurnRequest(req)).await,
         InternalMsg::WorkloadStatus(frame) => send_client_frame(ws_write, &frame).await,
         InternalMsg::TunnelText(frame) => send_client_frame(ws_write, &frame).await,
         InternalMsg::TunnelBinary(bytes, _permit) => {

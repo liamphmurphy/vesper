@@ -730,10 +730,28 @@ pub struct TunnelClose {
     pub reason: Option<String>,
 }
 
+/// An embedded service request. The one-use ticket identifies the local
+/// payload (including secrets and cancellation handles) and reply channel.
+/// Remote runners cannot construct a local ticket.
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct EmbeddedTurnRequest {
+    pub ticket:String,
+    pub run_id:String,
+    pub operation: EmbeddedTurnOperation,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(tag="op",rename_all="snake_case")]
+pub enum EmbeddedTurnOperation {
+    Start {turn_id:String},
+    Finish {turn_id:String},
+    Job {job_id:String,kind:TurnJobKind},
+}
+
 /// Frames sent from a compute runner node (`vesper runner`) to `vesper serve`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientFrame {
+    EmbeddedTurnRequest(EmbeddedTurnRequest),
     NodeHello {
         protocol_version: u32,
         node_id: String,

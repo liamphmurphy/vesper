@@ -277,6 +277,9 @@ async fn apply_folder_sync_batch(
     let sync_id = parse_uuid(&id, "id")?;
     let req: FolderSyncBatchRequest = decode_json(body, MAX_BATCH_BODY_BYTES).await?;
     let binding = load_owned_binding(&state.pool, user.workspace_id, user.id, sync_id).await?;
+    if !binding.enabled {
+        return Err(AppError::conflict("Folder sync is disabled").into());
+    }
     let prefix = clean_knowledge_prefix(&binding.knowledge_prefix);
     let ws = binding.workspace_id;
     let uid = binding.user_id;

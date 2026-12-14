@@ -101,6 +101,23 @@ impl NodeJobDispatcher {
         candidates.into_iter().next().map(|n| n.node_id)
     }
 
+    /// Model jobs need an explicit handler and an exact model on the same live
+    /// connection. A legacy job wildcard does not imply inference support.
+    #[must_use]
+    pub fn inference_nodes(
+        &self,
+        workspace_id: Uuid,
+    ) -> Vec<crate::node_lease::ConnectedNodeSnapshot> {
+        let mut nodes = self.leases.connected_nodes(workspace_id);
+        nodes.retain(|n| {
+            n.pinned_chat_id.is_none()
+                && n.can_accept_turn("", false)
+                && n.capabilities.iter().any(|c| c == "job:inference")
+        });
+        nodes.sort_by_key(|n| n.effective_active_slots());
+        nodes
+    }
+
     /// Picks a capable node in `workspace_id` and executes `req`, awaiting its
     /// terminal [`NodeJobResult`] up to `timeout`.
     pub async fn dispatch(
@@ -365,6 +382,29 @@ mod tests {
             running_turn_ids: Vec::new(),
             pinned_chat_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn mesh_inference_requires_live_available_unpinned_explicit_handler() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws = Uuid::now_v7();
+        let dispatcher = NodeJobDispatcher::new(Arc::clone(&leases));
+        let mut connections = Vec::new();
+        for id in ["wildcard", "other", "busy", "pinned", "draining", "ready"] {
+            let mut node = reg(id, ws, vec!["job:inference"]);
+            match id {
+                "wildcard" => node.capabilities = vec!["job:*".into()],
+                "other" => node.workspace_id = Uuid::now_v7(),
+                "busy" => node.active_slots = node.slot_limit,
+                "pinned" => node.pinned_chat_id = Some("private".into()),
+                "draining" => node.admin_state = NodeAdminState::Draining,
+                _ => {}
+            }
+            connections.push(leases.register_node(node).expect("register"));
+        }
+        let nodes = dispatcher.inference_nodes(ws);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].node_id, "ready");
     }
 
     #[tokio::test]

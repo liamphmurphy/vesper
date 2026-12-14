@@ -1,157 +1,218 @@
-//! Node-side [`WorkloadHandler`] backed by [`MicroVm`] for executing
-//! `ServerFrame::ManageWorkload` (`Playground`, `CustomApp`, `DesktopVm`).
-
-use std::collections::BTreeMap;
+//! Node Link workloads. A handle owns exactly one run's guest resources.
+use std::collections::{BTreeMap,HashMap};
 use std::sync::Arc;
 
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_customapps::customapps::{VmAppSpec, VmBackend as _};
 use vesper_node::{BoxNodeFuture, WorkloadHandler, WorkloadStatusOutcome};
 use vesper_proto::runner_node::{WorkloadAction, WorkloadKind, WorkloadSpec, WorkloadState};
 use vesper_runner::engine::desktop_vm::DesktopVmBackend as _;
-use vesper_runner::engine::execution::Ctx;
-use vesper_runner::engine::microvm_backend::MicroVm;
-use vesper_runner::engine::runner_lifecycle::Runner;
+use vesper_runner::engine::microvm_backend::{MicroVm,path_join};
+use vesper_runner::engine::playgrounds::{LivePlayground,PlaygroundGateway,validate_playground_spec};
+use vesper_runner::engine::sandbox_shared::{PLAYGROUND_HOST, PlaygroundBackend,PlaygroundRun,PlaygroundSpec, StopFn};
+use vesper_runner::testenv::Recipe;
 
 use crate::app_wiring::MicroVmCustomAppAdapter;
 
-/// Executes managed non-turn workloads on a microVM-capable compute node.
+mod terminal;
+
+#[derive(PartialEq,Eq)]
+struct Scope {
+    workspace: Uuid,
+    run: Uuid,
+    chat: Uuid,
+    handle: Uuid,
+    kind: WorkloadKind,
+}
+
+impl Scope {
+    fn parse(s:&WorkloadSpec)->anyhow::Result<Self>{
+        let workspace=Uuid::parse_str(&s.workspace_id)?;
+        let run=Uuid::parse_str(s.run_id.as_deref().unwrap_or_default())?;
+        let chat:Uuid=serde_json::from_value(s.config["chat_id"].clone())?;
+        let handle:Uuid=serde_json::from_value(s.config["handle"].clone())?;
+        let prefix=match s.kind {
+            WorkloadKind::DevSession=>"dev",
+            WorkloadKind::Playground=>"playground",
+            WorkloadKind::TestEnvironment=>"test",
+            _=>anyhow::bail!("invalid workload kind"),
+        };
+        anyhow::ensure!(s.workload_id==format!("{prefix}:{chat}") && ![workspace,run,chat,handle].iter().any(Uuid::is_nil),"invalid workload scope");
+        Ok(Self{workspace,run,chat,handle,kind:s.kind})
+    }
+}
+
+struct Live {
+    scope:Scope,
+    outcome:WorkloadStatusOutcome,
+    cancel:CancellationToken,
+    services:Option<StopFn>,
+    playground:Option<Uuid>,
+    env:HashMap<String,String>,
+    networks:Vec<String>,
+}
+
+impl Live {
+    async fn stop(&mut self,mv:&MicroVm)->anyhow::Result<()>{
+        self.cancel.cancel();
+        if let Some(stop)=self.services.take(){stop().await;}
+        if let Some(id)=self.playground {
+            mv.stop_playground(&CancellationToken::new(),id).await?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
 pub struct MicroVmWorkloadHandler {
     mv: Arc<MicroVm>,
-    /// Owns the playground gateway ports and launch path; without it playgrounds can't start.
-    runner: Option<Arc<Runner>>,
-    /// Ends with the process; the gateway port listeners live under it.
     cancel: CancellationToken,
+    live:Arc<Mutex<HashMap<String,Live>>>,
+    // Same-workload transitions serialize. Other runs can boot concurrently.
+    locks:Arc<std::sync::Mutex<HashMap<String,std::sync::Weak<Mutex<()>>>>>,
 }
 
 impl MicroVmWorkloadHandler {
-    #[must_use]
-    pub fn new(mv: Arc<MicroVm>, runner: Option<Arc<Runner>>, cancel: CancellationToken) -> Self {
-        Self { mv, runner, cancel }
+    pub fn new(mv:Arc<MicroVm>,cancel:CancellationToken)->Self{
+        let handler=Self{mv,cancel,live:Default::default(),locks:Default::default()};
+        let shutdown=handler.clone();
+        tokio::spawn(async move{
+            shutdown.cancel.cancelled().await;
+            shutdown.stop_all().await;
+        });
+        handler
     }
-}
 
-/// The outcome for a Start/Restart this node can't carry out, or `None` when it can try.
-/// Never claims Running for something that wasn't launched.
-fn unsupported_launch(
-    kind: WorkloadKind,
-    action: WorkloadAction,
-    has_runner: bool,
-) -> Option<WorkloadStatusOutcome> {
-    if action == WorkloadAction::Stop {
-        return None;
+    async fn stop_all(&self){
+        let entries=std::mem::take(&mut *self.live.lock().await);
+        for (_,mut live) in entries {
+            if let Err(err)=live.stop(&self.mv).await{tracing::warn!(%err,"stop node workload");}
+        }
     }
-    let label = match kind {
-        WorkloadKind::DevSession => "dev session",
-        WorkloadKind::TestEnvironment => "test environment",
-        WorkloadKind::Playground if !has_runner => "playground",
-        _ => return None,
-    };
-    Some(WorkloadStatusOutcome {
-        state: WorkloadState::Failed,
-        endpoints: BTreeMap::new(),
-        message: Some(format!("{label} launch isn't supported on this node")),
-    })
+
+    pub async fn environment(&self, workspace:&str,run:&str)->(HashMap<String,String>,Vec<String>){
+        let mut env=HashMap::new();
+        let mut networks=vec![];
+        for live in self.live.lock().await.values(){
+            if live.scope.workspace.to_string()==workspace && live.scope.run.to_string()==run && !live.cancel.is_cancelled(){
+                env.extend(live.env.clone());
+                networks.extend(live.networks.clone());
+            }
+        }
+        (env,networks)
+    }
+
+    async fn transition(&self,action:WorkloadAction,s:&WorkloadSpec)->anyhow::Result<WorkloadStatusOutcome>{
+        let scope=Scope::parse(s)?;
+        let id=&s.workload_id;
+        let lock={
+            let mut locks=self.locks.lock().unwrap_or_else(|e|e.into_inner());
+            locks.retain(|_,v|v.strong_count()>0);
+            let lock=locks.get(id).and_then(std::sync::Weak::upgrade).unwrap_or_default();
+            locks.insert(id.clone(),Arc::downgrade(&lock));
+            lock
+        };
+        let _guard=lock.lock().await;
+        let previous={
+            let mut entries=self.live.lock().await;
+            if let Some(old)=entries.get(id){
+                anyhow::ensure!(old.scope==scope,"workload belongs to a different scope");
+                if action==WorkloadAction::Start {return Ok(old.outcome.clone());}
+            }
+            entries.remove(id)
+        };
+        if let Some(mut old)=previous && let Err(e)=old.stop(&self.mv).await {
+            self.live.lock().await.insert(id.clone(),old);
+            return Err(e);
+        }
+        if action==WorkloadAction::Stop {
+            return Ok(WorkloadStatusOutcome{state:WorkloadState::Stopped,endpoints:BTreeMap::new(),message:None});
+        }
+        let run=scope.run.to_string();
+        anyhow::ensure!(!self.cancel.is_cancelled() && self.mv.has_workspace(&run).await?,"run workspace unavailable on this node");
+        let mut live=Live{scope,cancel:self.cancel.child_token(),outcome:WorkloadStatusOutcome{state:WorkloadState::Running,endpoints:BTreeMap::new(),message:None},services:None,playground:None,env:HashMap::new(),networks:vec![]};
+        let result=self.launch(&mut live,&s.config["payload"]).await;
+        let mut entries=self.live.lock().await;
+        if result.is_err() || live.cancel.is_cancelled(){
+            drop(entries);
+            live.stop(&self.mv).await?;
+            result?;
+            anyhow::bail!("workload cancelled");
+        }
+        let status=live.outcome.clone();
+        entries.insert(id.clone(),live);
+        Ok(status)
+    }
+
+    async fn launch(&self,live:&mut Live,payload:&serde_json::Value)->anyhow::Result<()>{
+        let run=live.scope.run.to_string();
+        let token=live.scope.handle.to_string();
+        let cancel=&live.cancel;
+        if live.scope.kind==WorkloadKind::TestEnvironment {
+            let mut recipe:Recipe=serde_json::from_value(payload.clone())?;
+            recipe.validate()?;
+            anyhow::ensure!(!recipe.is_empty(),"empty test recipe");
+            if !recipe.nix_packages.is_empty(){
+                let installed=self.mv.list_run_nix_packages(cancel,&run).await?;
+                let missing=vesper_runner::engine::vm_deps::missing_nix_packages(&recipe.nix_packages,&installed);
+                for chunk in missing.chunks(10){
+                    self.mv.install_nix_packages(cancel,&run,"",chunk,false).await.map_err(|e|e.error)?;
+                }
+            }
+            if !recipe.services.is_empty(){
+                let key=Uuid::new_v4().simple().to_string();
+                let (network,stop)=self.mv.start_services(cancel,&run,&key,&recipe.services,None).await?;
+                live.services=Some(stop);
+                live.networks.push(network);
+                for service in recipe.services {live.env.extend(service.expose);}
+            }
+            return Ok(());
+        }
+        let ln=TcpListener::bind(("127.0.0.1",0)).await?;
+        let port=ln.local_addr()?.port();
+        let (name,router)=if live.scope.kind==WorkloadKind::Playground {
+            let id:Uuid=serde_json::from_value(payload["id"].clone())?;
+            let mut spec:PlaygroundSpec=serde_json::from_value(payload["spec"].clone())?;
+            validate_playground_spec(&mut spec).map_err(anyhow::Error::msg)?;
+            let pg=PlaygroundRun{id,run_id:run,spec:spec.clone()};
+            let addrs=self.mv.start_playground(cancel,pg,&|step|tracing::debug!(%id,step,"playground")).await?;
+            live.playground=Some(id);
+            if !spec.openapi.is_empty(){spec.openapi=path_join(&spec.directory,&spec.openapi);}
+            let gateway=Arc::new(PlaygroundGateway::new(None,vec![],self.mv.clone()));
+            let mut pg=LivePlayground::new(id,spec,addrs);
+            pg.token=token.clone();
+            gateway.serve(port,pg);
+            let base=format!("http://{PLAYGROUND_HOST}:{port}");
+            live.env.insert("PLAYGROUND_ENTER_URL".into(),format!("{base}/__vesper/enter?token={token}"));
+            live.env.insert("PLAYGROUND_TOKEN".into(),token);
+            live.env.insert("PLAYGROUND_URL".into(),base);
+            live.networks.push(self.mv.playground_network(id));
+            ("http",gateway.handler(port))
+        }else{
+            ("pty",terminal::router(self.clone(),live.scope.workspace,run,token,cancel.clone()))
+        };
+        let end=cancel.clone();
+        tokio::spawn(async move{
+            let _=axum::serve(ln,router).with_graceful_shutdown(end.cancelled_owned()).await;
+        });
+        live.outcome.endpoints.insert(name.into(),format!("127.0.0.1:{port}"));
+        Ok(())
+    }
 }
 
 impl WorkloadHandler for MicroVmWorkloadHandler {
-    fn manage(
-        &self,
-        action: WorkloadAction,
-        spec: WorkloadSpec,
-    ) -> BoxNodeFuture<WorkloadStatusOutcome> {
-        let mv = Arc::clone(&self.mv);
-        let runner = self.runner.clone();
-        let cancel = self.cancel.clone();
-        Box::pin(async move {
-            if let Some(out) = unsupported_launch(spec.kind, action, runner.is_some()) {
-                return out;
-            }
-            match spec.kind {
-                WorkloadKind::Playground => {
-                    handle_playground(&mv, runner.as_ref(), &cancel, action, &spec).await
-                }
-                WorkloadKind::DesktopVm => handle_desktop_vm(&mv, action, &spec).await,
-                WorkloadKind::CustomApp => handle_custom_app(&mv, action, &spec).await,
-                WorkloadKind::DevSession | WorkloadKind::TestEnvironment => {
-                    // Only Stop reaches here: nothing was ever launched for these.
-                    WorkloadStatusOutcome {
-                        state: WorkloadState::Stopped,
-                        endpoints: BTreeMap::new(),
-                        message: None,
-                    }
-                }
+    fn manage(&self,action:WorkloadAction,spec:WorkloadSpec)->BoxNodeFuture<WorkloadStatusOutcome>{
+        let handler=self.clone();
+        Box::pin(async move{
+            match spec.kind{
+                WorkloadKind::DesktopVm=>handle_desktop_vm(&handler.mv,action,&spec).await,
+                WorkloadKind::CustomApp=>handle_custom_app(&handler.mv,action,&spec).await,
+                _=>handler.transition(action,&spec).await.unwrap_or_else(|err|WorkloadStatusOutcome{state:WorkloadState::Failed,endpoints:BTreeMap::new(),message:Some(err.to_string())}),
             }
         })
-    }
-}
-
-fn failed(message: String) -> WorkloadStatusOutcome {
-    WorkloadStatusOutcome {
-        state: WorkloadState::Failed,
-        endpoints: BTreeMap::new(),
-        message: Some(message),
-    }
-}
-
-async fn handle_playground(
-    mv: &Arc<MicroVm>,
-    runner: Option<&Arc<Runner>>,
-    cancel: &CancellationToken,
-    action: WorkloadAction,
-    spec: &WorkloadSpec,
-) -> WorkloadStatusOutcome {
-    let uuid_at = |s: Option<&str>| s.and_then(|s| Uuid::parse_str(s).ok());
-    let chat_id = uuid_at(spec.config.get("chat_id").and_then(|v| v.as_str()));
-    let pg_id = uuid_at(spec.config.get("playground_id").and_then(|v| v.as_str()))
-        .or(chat_id)
-        .or_else(|| uuid_at(spec.run_id.as_deref()));
-    let Some(pg_id) = pg_id else {
-        return failed("playground workload missing playground_id/chat_id".to_owned());
-    };
-    let ctx = Ctx::new(cancel.clone());
-    match action {
-        WorkloadAction::Stop => {
-            if let (Some(runner), Some(chat_id), Some(ws)) =
-                (runner, chat_id, uuid_at(Some(spec.workspace_id.as_str())))
-                && let Err(err) = runner.stop_playground_for_node(&ctx, ws, chat_id).await
-            {
-                return failed(format!("stop playground: {err}"));
-            }
-            if let Err(err) = mv.stop_playground(&ctx.cancel, pg_id).await {
-                return failed(format!("stop playground: {err}"));
-            }
-            WorkloadStatusOutcome {
-                state: WorkloadState::Stopped,
-                endpoints: BTreeMap::new(),
-                message: None,
-            }
-        }
-        WorkloadAction::Start | WorkloadAction::Restart => {
-            // `unsupported_launch` guarantees a runner here.
-            let Some(runner) = runner else {
-                return failed("playground launch isn't supported on this node".to_owned());
-            };
-            let (Some(chat_id), Some(ws)) = (chat_id, uuid_at(Some(spec.workspace_id.as_str())))
-            else {
-                return failed("playground workload missing chat_id/workspace_id".to_owned());
-            };
-            match runner
-                .launch_playground_for_node(&ctx, ws, chat_id, action == WorkloadAction::Restart)
-                .await
-            {
-                Ok(port) => WorkloadStatusOutcome {
-                    state: WorkloadState::Running,
-                    endpoints: BTreeMap::from([(
-                        "http".to_owned(),
-                        format!("http://127.0.0.1:{port}"),
-                    )]),
-                    message: None,
-                },
-                Err(err) => failed(err),
-            }
-        }
     }
 }
 
@@ -303,38 +364,3 @@ async fn handle_custom_app(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn launches_nothing_claims_nothing() {
-        for kind in [WorkloadKind::DevSession, WorkloadKind::TestEnvironment] {
-            for action in [WorkloadAction::Start, WorkloadAction::Restart] {
-                for has_runner in [false, true] {
-                    let out = unsupported_launch(kind, action, has_runner).expect("unsupported");
-                    assert_eq!(out.state, WorkloadState::Failed);
-                    assert!(out.message.unwrap().contains("launch isn't supported"));
-                }
-            }
-            assert!(unsupported_launch(kind, WorkloadAction::Stop, false).is_none());
-        }
-    }
-
-    #[test]
-    fn playground_needs_a_runner_to_start() {
-        let out = unsupported_launch(WorkloadKind::Playground, WorkloadAction::Start, false)
-            .expect("no runner");
-        assert_eq!(out.state, WorkloadState::Failed);
-        assert_eq!(
-            out.message.as_deref(),
-            Some("playground launch isn't supported on this node")
-        );
-        assert!(
-            unsupported_launch(WorkloadKind::Playground, WorkloadAction::Restart, true).is_none()
-        );
-        assert!(
-            unsupported_launch(WorkloadKind::Playground, WorkloadAction::Stop, false).is_none()
-        );
-    }
-}

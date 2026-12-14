@@ -1,4 +1,4 @@
-//! The runner's configuration, host-local poll loop (sign-ins, listings, playgrounds, VM
+//! The runner's configuration, host-local operations (sign-ins, listings, playgrounds, VM
 //! dependencies, sweeps, heartbeat), slots, run context loading, run events and endings.
 //!
 //! Runs and turns are never claimed from the database here: the control
@@ -22,7 +22,6 @@ use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -81,7 +80,6 @@ pub const PURPOSE_WORKFLOW: &str = "workflow";
 
 const DEFAULT_ACTIVE_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_IDLE_POLL: Duration = Duration::from_secs(30);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const FAST_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const GC_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_TOOL_APPROVAL_WAIT: Duration = Duration::from_secs(90);
@@ -376,16 +374,12 @@ pub struct Runner {
     /// crowd this runner's sweeps. Only a sweep touches it (one at a time).
     pub(crate) other_backend: Mutex<Vec<Uuid>>,
     pub(crate) wg: WaitGroup,
-    /// Keeps `run` to one fast sweep in flight.
-    sweeping: AtomicBool,
-    /// Keeps `run` to one GC sweep in flight.
-    gc_sweeping: AtomicBool,
     /// Whether the Postgres LISTEN connection is up, so `run` can back off
     /// to the idle poll.
     listener_up: AtomicBool,
     /// Serialises worktree creation, merges and removal per workspace within
     /// this process (`wt_lock`).
-    wt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    wt_locks: WorktreeLocks,
     /// Generated repo maps by repository and commit (`repomap.rs`).
     pub(crate) repo_maps: RepoMapCache,
     /// Parked warm harness sessions (`warm_session.rs`).
@@ -447,11 +441,6 @@ impl RunCtx {
 pub struct PendingRunEvent {
     pub typ: String,
     pub payload: Vec<u8>,
-}
-
-/// Wakes the run loop without blocking.
-fn signal(tx: &mpsc::Sender<()>) {
-    let _ = tx.try_send(());
 }
 
 /// Which loops a notification wakes: (tick, slot limit). Runs, turns,
@@ -551,10 +540,8 @@ impl Runner {
             war_rooms: AtomicI32::new(0),
             other_backend: Mutex::new(Vec::new()),
             wg: WaitGroup::default(),
-            sweeping: AtomicBool::new(false),
-            gc_sweeping: AtomicBool::new(false),
             listener_up: AtomicBool::new(false),
-            wt_locks: Mutex::new(HashMap::new()),
+            wt_locks: Default::default(),
             repo_maps: RepoMapCache::default(),
             warm_sessions: Arc::default(),
             pr_gate_hist: PrGateCommandCache::default(),
@@ -649,148 +636,6 @@ impl Runner {
                 _ = gc.tick() => self.sweep_host_gc(&ctx).await,
             }
         }
-    }
-
-    /// Polls until `cancel` fires. In-flight processes are killed on exit;
-    /// their turns run again when a runner starts (the harness resumes).
-    pub async fn run(self: &Arc<Self>, cancel: CancellationToken) -> Result<(), AppError> {
-        let ctx = Ctx::new(cancel);
-        let (active_poll, idle_poll) = self.poll_intervals();
-        self.recover(&ctx).await?;
-        // Hydrate the nixpkgs pin before booting spares, then kick off the
-        // async bootstrap.
-        self.sync_nixpkgs_rev_from_db(&ctx).await;
-        if let Some(w) = &self.caps.spares {
-            w.warm_spares(); // after recover, which clears spares a previous runner left
-        }
-        self.refresh_nixpkgs_async(&ctx);
-        self.expire_model_listings(&ctx).await;
-        self.serve_playgrounds(&ctx).await;
-        let mut beat = ticker(HEARTBEAT_INTERVAL);
-        let mut sweep = ticker(FAST_SWEEP_INTERVAL);
-        let mut gc_sweep = ticker(GC_SWEEP_INTERVAL);
-        let (wake_tx, mut wake) = mpsc::channel::<()>(1);
-        let (slot_limit_wake_tx, mut slot_limit_wake) = mpsc::channel::<()>(1);
-        {
-            self.wg.add();
-            let r = Arc::clone(self);
-            let ctx = ctx.clone();
-            tokio::spawn(async move {
-                r.listen_for_work(&ctx, wake_tx, slot_limit_wake_tx).await;
-                r.wg.done();
-            });
-        }
-        self.heartbeat(&ctx).await;
-        let poll = tokio::time::sleep(self.next_poll_interval(active_poll, idle_poll));
-        tokio::pin!(poll);
-        loop {
-            tokio::select! {
-                () = ctx.cancel.cancelled() => {
-                    self.warm_sessions.close_all().await;
-                    self.wg.wait().await;
-                    let _ = tokio::time::timeout(
-                        CONTROL_TIMEOUT,
-                        qr::delete_runner(&self.pool, &self.cfg.id),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                _ = beat.tick() => self.heartbeat(&ctx).await,
-                Some(()) = slot_limit_wake.recv() => self.refresh_slot_limit(&ctx).await,
-                _ = sweep.tick() => {
-                    // Off this loop: a sweep runs checkpoint pushes, and while
-                    // one is slow nothing would be claimed and no heartbeat
-                    // sent. One at a time.
-                    if self.sweeping.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                        self.wg.add();
-                        let r = Arc::clone(self);
-                        let ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            r.sweep_fast(&ctx).await;
-                            r.sweeping.store(false, Ordering::SeqCst);
-                            r.wg.done();
-                        });
-                    }
-                }
-                _ = gc_sweep.tick() => {
-                    if self.gc_sweeping.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                        self.wg.add();
-                        let r = Arc::clone(self);
-                        let ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            r.sweep_gc(&ctx).await;
-                            r.gc_sweeping.store(false, Ordering::SeqCst);
-                            r.wg.done();
-                        });
-                    }
-                }
-                () = &mut poll => {
-                    self.tick(&ctx).await;
-                    poll.as_mut().reset(tokio::time::Instant::now() + self.next_poll_interval(active_poll, idle_poll));
-                }
-                Some(()) = wake.recv() => {
-                    self.tick(&ctx).await;
-                    poll.as_mut().reset(tokio::time::Instant::now() + self.next_poll_interval(active_poll, idle_poll));
-                }
-            }
-        }
-    }
-
-    /// Wakes `run` as soon as Postgres notifies a run, chat or background
-    /// work change, letting the fallback poll back off while idle.
-    async fn listen_for_work(
-        &self,
-        ctx: &Ctx,
-        wake: mpsc::Sender<()>,
-        slot_limit_wake: mpsc::Sender<()>,
-    ) {
-        while !ctx.is_cancelled() {
-            self.listen_once(ctx, &wake, &slot_limit_wake).await;
-            self.listener_up.store(false, Ordering::SeqCst);
-            tokio::select! {
-                () = ctx.cancel.cancelled() => return,
-                () = tokio::time::sleep(Duration::from_secs(1)) => {}
-            }
-        }
-    }
-
-    async fn listen_once(
-        &self,
-        ctx: &Ctx,
-        wake: &mpsc::Sender<()>,
-        slot_limit_wake: &mpsc::Sender<()>,
-    ) {
-        // PgListener holds its own connection, never one of the general
-        // pool's, and closes it when dropped.
-        let connected = tokio::select! {
-            l = async {
-                let mut l = PgListener::connect_with(&self.pool).await?;
-                l.listen_all(["vesper_changes", "vesper_work"]).await?;
-                Ok::<_, sqlx::Error>(l)
-            } => l,
-            () = ctx.cancel.cancelled() => return,
-        };
-        let Ok(mut listener) = connected else { return };
-        self.listener_up.store(true, Ordering::SeqCst);
-        // Recover any work queued before LISTEN took effect.
-        signal(wake);
-        loop {
-            let n = tokio::select! {
-                n = listener.try_recv() => n,
-                () = ctx.cancel.cancelled() => break,
-            };
-            // `None` is a lost connection: reconnect from scratch, which
-            // wakes the loop to catch up on what was missed.
-            let Ok(Some(n)) = n else { break };
-            let (tick, slot_limit) = classify_runner_notify(n.channel(), n.payload());
-            if tick {
-                signal(wake);
-            }
-            if slot_limit {
-                signal(slot_limit_wake);
-            }
-        }
-        self.listener_up.store(false, Ordering::SeqCst);
     }
 
     /// Requeues work a dead runner left half-done.
@@ -1436,6 +1281,28 @@ impl Runner {
         script: &str,
         env: HashMap<String, String>,
     ) -> (String, i32, Option<String>) {
+        self.worktrees().exec_in(ctx,ws,dir,name,script,env).await
+    }
+
+    pub fn worktrees(&self) -> WorktreeRunner {
+        WorktreeRunner {backend: self.backend.clone(), wt_locks:self.wt_locks.clone()}
+    }
+    pub async fn wt_lock(&self, ws:&str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.worktrees().wt_lock(ws).await
+    }
+}
+
+type WorktreeLocks = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// Backend-only workspace operations. Helpers share checkpoint locks without
+/// receiving a database pool or the control plane's credential stores.
+pub struct WorktreeRunner {
+    backend: Arc<dyn Backend>,
+    wt_locks: WorktreeLocks,
+}
+
+impl WorktreeRunner {
+    pub(super) async fn exec_in(&self,ctx:&Ctx,ws:&str,dir:&str,name:&str,script:&str,env:HashMap<String,String>)->(String,i32,Option<String>){
         let spec = super::backend::ExecSpec {
             name: name.to_string(),
             argv: vec!["sh".into(), "-c".into(), script.to_string()],

@@ -3,6 +3,7 @@
 
 pub mod crypto;
 pub mod export;
+mod handover;
 pub mod import;
 pub mod manifest;
 pub mod schema;
@@ -12,6 +13,7 @@ pub use crypto::{
     decrypt_archive_to_temp, decrypt_stream, has_encrypted_magic, is_encrypted_file,
 };
 pub use export::{Exporter, TransferError};
+pub use handover::Handover;
 pub use import::{Importer, inspect_archive_path, inspect_archive_path_with_password};
 pub use manifest::{
     BucketEntry, FORMAT_VERSION, MANIFEST_NAME, Manifest, ObjectEntry, TableEntry, key_fingerprint,

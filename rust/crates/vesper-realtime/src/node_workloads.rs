@@ -19,6 +19,10 @@ use crate::node_lease::{NodeLeaseCoordinator, NodeLeaseError};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NodeWorkloadError {
+    #[error("workload scope does not match the assigned node or run")]
+    InvalidScope,
+    #[error("workload action already in progress")]
+    Busy,
     #[error("node lease error: {0}")]
     Lease(#[from] NodeLeaseError),
     #[error("timed out waiting for workload {0} status")]
@@ -104,8 +108,17 @@ fn parse_endpoint_port(endpoint: &str) -> Option<u16> {
     port_str.parse::<u16>().ok().filter(|&p| p > 0)
 }
 
+struct Scope {
+    node: String,
+    workspace: Uuid,
+    run: Uuid,
+    kind: WorkloadKind,
+    handle: Uuid,
+}
+
 #[derive(Default)]
 struct TrackerState {
+    scopes: HashMap<String, Scope>,
     workloads: HashMap<String, TrackedWorkload>,
     waiters: HashMap<String, Vec<oneshot::Sender<TrackedWorkload>>>,
     /// Node a `ManageWorkload` for each workload id was dispatched to; only that node may
@@ -156,6 +169,14 @@ impl NodeWorkloadTracker {
         };
         let waiters = {
             let mut guard = self.lock();
+            if let Some(scope) = guard.scopes.get(&workload_id) {
+                if scope.workspace != workspace_id || scope.kind != kind || scope.node != node_id {
+                    return None;
+                }
+                if matches!(state, WorkloadState::Stopped | WorkloadState::Failed) {
+                    guard.scopes.remove(&workload_id);
+                }
+            }
             if guard
                 .expected_nodes
                 .get(&workload_id)
@@ -201,6 +222,60 @@ impl NodeWorkloadTracker {
             .filter(|w| w.workspace_id == workspace_id)
             .cloned()
             .collect()
+    }
+
+    /// Prepare a scoped launch on the node holding the run. The capability is
+    /// private to this dispatch and the authenticated proxy, never a status field.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn manage_scoped(
+        &self, leases: &NodeLeaseCoordinator, node_id: &str, workspace: Uuid,
+        chat: Uuid, run: Uuid, kind: WorkloadKind, action: WorkloadAction,
+        payload: serde_json::Value,
+    ) -> Result<TrackedWorkload, NodeWorkloadError> {
+        use vesper_proto::runner_node::NodeAdminState;
+        let prefix = match kind {
+            WorkloadKind::Playground => "playground",
+            WorkloadKind::DevSession => "dev",
+            WorkloadKind::TestEnvironment => "test",
+            _ => return Err(NodeWorkloadError::InvalidScope),
+        };
+        let id = format!("{prefix}:{chat}");
+        let node = leases.connected_node(node_id).ok_or(NodeWorkloadError::InvalidScope)?;
+        if node.workspace_id != workspace ||
+            node.pinned_chat_id.as_ref().is_some_and(|c| c != &chat.to_string()) ||
+            (action != WorkloadAction::Stop && node.admin_state != NodeAdminState::Active) {
+            return Err(NodeWorkloadError::InvalidScope);
+        }
+        let handle = {
+            let mut g = self.lock();
+            if g.waiters.get(&id).is_some_and(|w| w.iter().any(|s| !s.is_closed())) {
+                return Err(NodeWorkloadError::Busy);
+            }
+            if let Some(scope) = g.scopes.get(&id) {
+                if scope.node != node_id || scope.workspace != workspace || scope.run != run || scope.kind != kind {
+                    return Err(NodeWorkloadError::InvalidScope);
+                }
+            }
+            let scope = g.scopes.entry(id.clone()).or_insert_with(|| Scope {
+                node: node_id.into(), workspace, run, kind, handle: Uuid::new_v4(),
+            });
+            scope.handle
+        };
+        let spec = WorkloadSpec {
+            workload_id: id.clone(), kind, workspace_id: workspace.to_string(), run_id: Some(run.to_string()),
+            config: serde_json::json!({"chat_id":chat, "handle":handle, "payload":payload}),
+            env: BTreeMap::new(), exposed_ports: vec![],
+        };
+        self.manage_and_wait(leases,node_id,action,spec,Duration::from_secs(600)).await
+    }
+
+    pub fn scoped_handle(&self, id: &str, workspace: Uuid, run: Uuid, node: &str) -> Option<Uuid> {
+        let g = self.lock();
+        let scope = g.scopes.get(id)?;
+        let current = g.workloads.get(id)?;
+        (scope.workspace == workspace && scope.run == run && scope.node == node &&
+            current.state == WorkloadState::Running && current.kind == scope.kind &&
+            current.node_id == node && current.workspace_id == workspace).then_some(scope.handle)
     }
 
     /// Sends `ServerFrame::ManageWorkload` to `node_id` and waits up to
@@ -256,6 +331,13 @@ impl NodeWorkloadTracker {
         let mut wakeups = Vec::new();
         {
             let mut guard = self.lock();
+            guard.scopes.retain(|_, s| s.node != node_id);
+            let pending: Vec<_> = guard.expected_nodes.iter().filter(|(_,n)| *n == node_id).map(|(id,_)| id.clone()).collect();
+            for id in pending {
+                if !guard.workloads.contains_key(&id) {
+                    guard.waiters.remove(&id);
+                }
+            }
             guard.expected_nodes.retain(|_, n| n != node_id);
             let keys: Vec<String> = guard
                 .workloads
