@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::client::{ApiHeaderPair, api_auth_header, api_build_url};
+use crate::generated::domain_schemas::{OwnerAuthField, OwnerAuthStatus};
 use crate::transport::{
     ApiHttpRequest, ApiHttpTransport, ApiSessionConfig, ApiTransportClient, ApiTransportError,
 };
@@ -1159,26 +1160,14 @@ pub async fn api_mail_reject_draft(
 // MARK: - Owner Auth
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiOwnerAuthStatus {
-    #[serde(default)]
-    pub claimed: bool,
-    #[serde(default)]
-    pub password_set: bool,
-    #[serde(default)]
-    pub signed_in: bool,
-    #[serde(default)]
-    pub login: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ApiOwnerCredentialsResult {
     Success {
-        status: ApiOwnerAuthStatus,
+        status: OwnerAuthStatus,
     },
     Failure {
         message: String,
-        field: Option<String>,
+        field: Option<OwnerAuthField>,
     },
 }
 
@@ -1247,23 +1236,22 @@ async fn submit_owner_auth(
     };
 
     if (200..300).contains(&response.status_code) {
-        let status = serde_json::from_slice::<ApiOwnerAuthStatus>(&response.body).unwrap_or(
-            ApiOwnerAuthStatus {
+        let status =
+            serde_json::from_slice::<OwnerAuthStatus>(&response.body).unwrap_or(OwnerAuthStatus {
                 claimed: true,
                 password_set: true,
                 signed_in: true,
                 login: None,
-            },
-        );
+            });
         return ApiOwnerCredentialsResult::Success { status };
     }
 
     let err = serde_json::from_slice::<OwnerAuthErrorPayload>(&response.body).ok();
-    let field = err
-        .as_ref()
-        .and_then(|e| e.field.as_deref())
-        .filter(|f| matches!(*f, "login" | "password"))
-        .map(String::from);
+    let field = err.as_ref().and_then(|e| match e.field.as_deref() {
+        Some("login") => Some(OwnerAuthField::Login),
+        Some("password") => Some(OwnerAuthField::Password),
+        _ => None,
+    });
     let message = err
         .and_then(|e| e.message)
         .map(|s| s.trim().to_string())
@@ -1279,7 +1267,7 @@ pub async fn api_owner_auth_status(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     timeout_secs: f64,
-) -> Result<ApiOwnerAuthStatus, ApiTransportError> {
+) -> Result<OwnerAuthStatus, ApiTransportError> {
     let client = ApiTransportClient::from_config(config, transport);
     client.get_json("/api/v1/auth/status", timeout_secs).await
 }
@@ -2265,7 +2253,7 @@ mod tests {
             setup_res,
             ApiOwnerCredentialsResult::Failure {
                 message: "use 8 to 256 characters".into(),
-                field: Some("password".into()),
+                field: Some(OwnerAuthField::Password),
             }
         );
 
@@ -2302,7 +2290,7 @@ mod tests {
         assert_eq!(
             pw_res,
             ApiOwnerCredentialsResult::Success {
-                status: ApiOwnerAuthStatus {
+                status: OwnerAuthStatus {
                     claimed: true,
                     password_set: true,
                     signed_in: true,

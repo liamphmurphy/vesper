@@ -1282,6 +1282,8 @@ struct DomainFieldSpec {
     json_key: Option<String>,
     #[serde(default)]
     init_default: Option<String>,
+    #[serde(default)]
+    decode_fallback: Option<String>,
 }
 
 fn generate_domain_schemas(raw_yaml: &str) -> String {
@@ -1308,6 +1310,7 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
     );
 
     out.push_str(DOMAIN_INT_DECL);
+    let mut fallback_fns = String::new();
 
     for e in &doc.enums {
         out.push_str("#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize");
@@ -1351,6 +1354,11 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
                 swift_type_to_rust(&f.ty, &s.name, &defined_all)
             };
             if s.rust_owned {
+                // Swift's `Codable` omits a nil optional rather than writing `null`, and request
+                // bodies go to handlers whose non-optional fields reject `null`.
+                if f.ty.trim().ends_with('?') {
+                    out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                }
                 // Swift's generated init defaulted optionals to nil unless the type declared
                 // its own init; keep that so existing call sites still compile.
                 let implicit_nil =
@@ -1363,13 +1371,58 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
                 {
                     let _ = writeln!(out, "    #[uniffi({default})]");
                 }
+                // The Swift decoder this record replaced fell back to `decode_fallback` for a
+                // missing key; the container's derived `Default` only knows zero values.
+                if let Some(expr) = f
+                    .decode_fallback
+                    .as_deref()
+                    .and_then(|d| serde_fallback(d, &f.ty))
+                {
+                    let func = format!(
+                        "domain_fallback_{}_{}",
+                        to_snake_raw(&s.name),
+                        ident.trim_start_matches("r#")
+                    );
+                    let _ = writeln!(out, "    #[serde(default = \"{func}\")]");
+                    let _ = writeln!(fallback_fns, "fn {func}() -> {rust_ty} {{ {expr} }}");
+                }
             }
             let _ = writeln!(out, "    pub {ident}: {rust_ty},");
         }
         out.push_str("}\n\n");
     }
 
+    out.push_str(&fallback_fns);
     out
+}
+
+/// Translates a Swift `decode_fallback` literal into the Rust expression a rust-owned field's
+/// serde default returns, or `None` when the type's zero value already matches or the fallback
+/// is an expression over other fields that serde can't evaluate.
+fn serde_fallback(swift: &str, ty: &str) -> Option<String> {
+    let d = swift.trim();
+    match ty.trim() {
+        "String" if d.len() > 2 && d.starts_with('"') && d.ends_with('"') && !d.contains('\\') => {
+            Some(format!("{d}.to_string()"))
+        }
+        "Bool" if d == "true" => Some("true".to_string()),
+        "Int" => d
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n != 0)
+            .map(|n| format!("DomainInt({n})")),
+        "Int64" => d
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n != 0)
+            .map(|n| n.to_string()),
+        "Double" => d
+            .parse::<f64>()
+            .ok()
+            .filter(|n| *n != 0.0)
+            .map(|n| format!("{n:?}")),
+        _ => None,
+    }
 }
 
 /// Swift's `Int` is 64-bit on every Apple target Vesper ships, so rust-owned records carry it
