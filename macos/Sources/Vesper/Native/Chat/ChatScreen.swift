@@ -270,6 +270,13 @@ struct ChatScreen: View {
                     }
                 }
 
+                if let chatId {
+                    ChatGoalBannerView(chatId: chatId) {
+                        model.inspectorTabId = ChatInspectorLogic.goalTabId
+                        model.inspectorOpen = true
+                    }
+                }
+
                 Group {
                     if let chatId {
                         transcriptSection(

@@ -582,6 +582,20 @@ struct ChatComposerView: View {
                     .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
             }
 
+            if canCode, let chatId {
+                ChatGoalComposerPill(
+                    chatId: chatId,
+                    personas: personas,
+                    harnessModels: harnessModels,
+                    repoName: (selectedRepoUrl ?? session?.pendingRepoUrl ?? session?.repoUrl).map { Self.repoShortName($0) },
+                    draftText: trimmedDraft,
+                    onGoalStarted: {
+                        setDraftProgrammatically("", cursorUTF16: 0, save: false)
+                    }
+                )
+                .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
+            }
+
             Button {
                 researchMode.toggle()
             } label: {

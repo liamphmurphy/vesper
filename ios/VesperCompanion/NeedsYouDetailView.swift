@@ -206,6 +206,40 @@ private struct InboxItemDetail: View {
                             body: API.SpaceThreadBudgetDecision(action: .stop)
                         )
                     }
+                } else if item.kind == "goal_paused",
+                          let goalId = shWsInboxGoalPausedId(itemId: item.id) {
+                    TextField("Optional reply to steer & resume…", text: $replyText, axis: .vertical)
+                        .lineLimit(2...5)
+                    ActionButton(
+                        title: replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Continue Goal" : "Reply & Resume Goal",
+                        systemImage: "play.fill",
+                        prominent: true,
+                        disabled: busy
+                    ) {
+                        let note = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let body = note.isEmpty
+                            ? API.GoalResolvePauseRequest(action: "retry_now")
+                            : API.GoalResolvePauseRequest(action: "custom_reply", message: .value(note))
+                        return await store.resolveGoalPause(itemId: item.id, goalId: goalId, body: body)
+                    }
+                    ActionButton(title: "Extend Budget (+4 iters, +$10)", systemImage: "plus.circle", disabled: busy) {
+                        await store.resolveGoalPause(
+                            itemId: item.id,
+                            goalId: goalId,
+                            body: API.GoalResolvePauseRequest(
+                                action: "extend_budget",
+                                addIterations: .value(4),
+                                addSpendUsd: .value(10.0),
+                                addTokens: .value(2_000_000)
+                            )
+                        )
+                    }
+                    ActionButton(title: "Accept as Done", systemImage: "checkmark.seal", disabled: busy) {
+                        await store.acceptGoalDone(itemId: item.id, goalId: goalId)
+                    }
+                    ActionButton(title: "Stop Goal", systemImage: "stop.circle", role: .destructive, disabled: busy) {
+                        await store.stopGoal(itemId: item.id, goalId: goalId)
+                    }
                 } else if item.kind == "space_memory_proposal",
                           let spaceId = item.spaceId, !spaceId.isEmpty,
                           let proposalId = shWsSpaceCoordMemoryProposalId(inboxItemId: item.id) {
