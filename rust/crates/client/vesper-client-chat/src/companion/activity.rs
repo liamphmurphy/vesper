@@ -59,7 +59,47 @@ pub struct CcCompRunFileEntry {
     pub reads: i64,
     pub additions: i64,
     pub deletions: i64,
+    /// One compact hunk per edit or write, in the order the turn made them.
+    pub hunks: Vec<CcCompDiffHunk>,
+    /// The turn's first write to the file was a whole-file `Write` and it never read the file
+    /// first, so it most likely created it.
+    pub is_new_file: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CcCompDiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// A piece of a diff line; `changed` marks the words that differ from its paired line.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CcCompDiffSegment {
+    pub text: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CcCompDiffLine {
+    pub kind: CcCompDiffLineKind,
+    /// The line's number in the file (the new file for context and added lines, the old file for
+    /// removed ones), or nil when the tool call didn't reveal where the edit landed.
+    pub line_number: Option<i64>,
+    pub segments: Vec<CcCompDiffSegment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CcCompDiffHunk {
+    pub lines: Vec<CcCompDiffLine>,
+    /// Changed lines past the cap that are left out of `lines`.
+    pub omitted_lines: i64,
+}
+
+/// Most lines kept per hunk; a whole-file write of thousands of lines keeps only its start.
+const HUNK_LINE_CAP: usize = 80;
+/// Unchanged lines kept on each side of an edit.
+const HUNK_CONTEXT: usize = 1;
 
 #[uniffi::export]
 pub fn cc_comp_activity_needs_attention(state: String, wait_reason: Option<String>) -> bool {
@@ -307,18 +347,37 @@ pub fn cc_comp_activity_fold_files(
         reads: i64,
         additions: i64,
         deletions: i64,
+        hunks: Vec<CcCompDiffHunk>,
+        is_new_file: bool,
     }
 
-    let mut order: Vec<String> = Vec::new();
-    let mut tallies: HashMap<String, Tally> = HashMap::new();
-
+    // A Claude `Edit` result quotes the edited region with `cat -n` line numbers, which is the
+    // only place the edit's position in the file shows up.
+    let mut results: HashMap<String, String> = HashMap::new();
+    let mut parsed: Vec<serde_json::Value> = Vec::new();
     for event in events {
-        if event.event_type != "tool_call" {
+        let is_call = event.event_type == "tool_call";
+        if !is_call && event.event_type != "tool_result" {
             continue;
         }
         let Ok(payload) = serde_json::from_str::<serde_json::Value>(&event.payload_json) else {
             continue;
         };
+        if is_call {
+            parsed.push(payload);
+        } else if let (Some(id), Some(output)) = (
+            payload.get("id").and_then(|v| v.as_str()),
+            payload.get("output").and_then(|v| v.as_str()),
+        ) && payload.get("is_error").and_then(|v| v.as_bool()) != Some(true)
+        {
+            results.insert(id.to_string(), output.to_string());
+        }
+    }
+
+    let mut order: Vec<String> = Vec::new();
+    let mut tallies: HashMap<String, Tally> = HashMap::new();
+
+    for payload in parsed {
         let raw_tool = payload.get("tool").and_then(|v| v.as_str()).unwrap_or("");
         let tool = ta_bare_tool(raw_tool.to_string());
         let is_write = WRITE_TOOLS.contains(&tool.as_str());
@@ -344,10 +403,19 @@ pub fn cc_comp_activity_fold_files(
         }
         let tally = tallies.entry(path).or_default();
         if is_write {
+            if tally.writes == 0 && tally.reads == 0 && matches!(tool.as_str(), "Write" | "write") {
+                tally.is_new_file = true;
+            }
             tally.writes += 1;
             let (added, removed) = line_counts(&tool, &input);
             tally.additions += added;
             tally.deletions += removed;
+            let result = payload
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|id| results.get(id))
+                .map(String::as_str);
+            tally.hunks.extend(tool_hunks(&tool, &input, result));
         } else {
             tally.reads += 1;
         }
@@ -366,6 +434,8 @@ pub fn cc_comp_activity_fold_files(
                     reads: t.reads,
                     additions: t.additions,
                     deletions: t.deletions,
+                    hunks: t.hunks,
+                    is_new_file: t.is_new_file,
                 },
             )
         })
@@ -428,28 +498,76 @@ fn line_counts(tool: &str, input: &serde_json::Value) -> (i64, i64) {
     }
 }
 
-/// Mirrors `RunFilesLogic.synthesizeEditDiff`: trims common prefix and suffix lines,
-/// returning `(additions, deletions)`.
+/// `(additions, deletions)` of an `old_string` -> `new_string` replacement, from the same line
+/// diff `edit_hunks` shows, so the counts match the lines on screen.
 fn edit_diff_counts(old_str: &str, new_str: &str) -> (i64, i64) {
-    let old_lines = split_diff_lines(old_str);
-    let new_lines = split_diff_lines(new_str);
+    let ops = line_diff(&split_diff_lines(old_str), &split_diff_lines(new_str));
+    let count = |want: DiffOp| ops.iter().filter(|op| **op == want).count() as i64;
+    (count(DiffOp::Insert), count(DiffOp::Delete))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffOp {
+    Equal,
+    Delete,
+    Insert,
+}
+
+/// Above this many cells the middle of an edit isn't diffed line by line; its old lines are
+/// all removed and its new lines all added, as the prefix/suffix trim alone would.
+const LCS_CELL_CAP: usize = 250_000;
+
+/// A line-level diff of `old` against `new`: common start and end trimmed, the middle aligned by
+/// longest common subsequence, deletions before insertions within each change.
+fn line_diff(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
     let mut prefix = 0usize;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
         prefix += 1;
     }
     let mut suffix = 0usize;
-    while suffix < (old_lines.len() - prefix)
-        && suffix < (new_lines.len() - prefix)
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    while suffix < old.len() - prefix
+        && suffix < new.len() - prefix
+        && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix]
     {
         suffix += 1;
     }
-    let deletions = (old_lines.len() - prefix - suffix) as i64;
-    let additions = (new_lines.len() - prefix - suffix) as i64;
-    (additions, deletions)
+    let a = &old[prefix..old.len() - suffix];
+    let b = &new[prefix..new.len() - suffix];
+
+    let mut ops = vec![DiffOp::Equal; prefix];
+    if (a.len() + 1) * (b.len() + 1) > LCS_CELL_CAP {
+        ops.extend(std::iter::repeat_n(DiffOp::Delete, a.len()));
+        ops.extend(std::iter::repeat_n(DiffOp::Insert, b.len()));
+    } else {
+        // lcs[i][j] = LCS length of a[i..] and b[j..].
+        let w = b.len() + 1;
+        let mut lcs = vec![0u32; (a.len() + 1) * w];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                lcs[i * w + j] = if a[i] == b[j] {
+                    lcs[(i + 1) * w + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < a.len() || j < b.len() {
+            if i < a.len() && j < b.len() && a[i] == b[j] {
+                ops.push(DiffOp::Equal);
+                i += 1;
+                j += 1;
+            } else if i < a.len() && (j == b.len() || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+                ops.push(DiffOp::Delete);
+                i += 1;
+            } else {
+                ops.push(DiffOp::Insert);
+                j += 1;
+            }
+        }
+    }
+    ops.extend(std::iter::repeat_n(DiffOp::Equal, suffix));
+    ops
 }
 
 fn split_diff_lines(s: &str) -> Vec<&str> {
@@ -458,6 +576,287 @@ fn split_diff_lines(s: &str) -> Vec<&str> {
         lines.pop();
     }
     lines
+}
+
+/// The hunks one write tool call made, matching what `line_counts` counted.
+fn tool_hunks(tool: &str, input: &serde_json::Value, result: Option<&str>) -> Vec<CcCompDiffHunk> {
+    let str_field = |v: &serde_json::Value, key: &str| {
+        v.get(key)
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    match tool {
+        "Edit" | "edit" => edit_hunks(
+            &str_field(input, "old_string"),
+            &str_field(input, "new_string"),
+            result,
+        ),
+        "MultiEdit" => input
+            .get("edits")
+            .and_then(|v| v.as_array())
+            .map(|edits| {
+                edits
+                    .iter()
+                    .flat_map(|e| {
+                        edit_hunks(
+                            &str_field(e, "old_string"),
+                            &str_field(e, "new_string"),
+                            result,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "Write" | "write" => {
+            let content = str_field(input, "content");
+            if content.is_empty() {
+                return Vec::new();
+            }
+            let lines: Vec<CcCompDiffLine> = split_diff_lines(&content)
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| plain_line(CcCompDiffLineKind::Added, Some(i as i64 + 1), text))
+                .collect();
+            vec![capped_hunk(lines)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Compact hunks for an `old_string` -> `new_string` replacement: each run of changed lines with
+/// `HUNK_CONTEXT` unchanged lines either side (runs closer than that share a hunk), and similar
+/// removed/added lines marked word by word.
+fn edit_hunks(old_str: &str, new_str: &str, result: Option<&str>) -> Vec<CcCompDiffHunk> {
+    let old_lines = split_diff_lines(old_str);
+    let new_lines = split_diff_lines(new_str);
+    let ops = line_diff(&old_lines, &new_lines);
+    // The old and new text start on the same file line, so one start numbers both sides.
+    let start = result.and_then(|r| find_start_line(r, &new_lines));
+    let number = |idx: usize| start.map(|s| s + idx as i64);
+
+    // Each op with the old/new line index it stands on.
+    let mut rows: Vec<(DiffOp, usize, usize)> = Vec::with_capacity(ops.len());
+    let (mut oi, mut ni) = (0usize, 0usize);
+    for op in ops {
+        rows.push((op, oi, ni));
+        match op {
+            DiffOp::Equal => {
+                oi += 1;
+                ni += 1;
+            }
+            DiffOp::Delete => oi += 1,
+            DiffOp::Insert => ni += 1,
+        }
+    }
+
+    let changed: Vec<usize> = (0..rows.len())
+        .filter(|&r| rows[r].0 != DiffOp::Equal)
+        .collect();
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    for &r in &changed {
+        match groups.last_mut() {
+            Some((_, end)) if r <= *end + 2 * HUNK_CONTEXT + 1 => *end = r,
+            _ => groups.push((r, r)),
+        }
+    }
+
+    groups
+        .into_iter()
+        .map(|(first, last)| {
+            let from = first.saturating_sub(HUNK_CONTEXT);
+            let to = (last + HUNK_CONTEXT + 1).min(rows.len());
+            let mut lines: Vec<CcCompDiffLine> = Vec::new();
+            let mut r = from;
+            while r < to {
+                let (op, _, n) = rows[r];
+                if op == DiffOp::Equal {
+                    lines.push(plain_line(
+                        CcCompDiffLineKind::Context,
+                        number(n),
+                        new_lines[n],
+                    ));
+                    r += 1;
+                    continue;
+                }
+                // One change block: its deletions, then its insertions.
+                let block_end = (r..to).find(|&k| rows[k].0 == DiffOp::Equal).unwrap_or(to);
+                let removed: Vec<usize> = (r..block_end)
+                    .filter(|&k| rows[k].0 == DiffOp::Delete)
+                    .map(|k| rows[k].1)
+                    .collect();
+                let added: Vec<usize> = (r..block_end)
+                    .filter(|&k| rows[k].0 == DiffOp::Insert)
+                    .map(|k| rows[k].2)
+                    .collect();
+                let pairs = pair_similar(
+                    &removed.iter().map(|&i| old_lines[i]).collect::<Vec<_>>(),
+                    &added.iter().map(|&i| new_lines[i]).collect::<Vec<_>>(),
+                );
+                for (k, &i) in removed.iter().enumerate() {
+                    lines.push(CcCompDiffLine {
+                        kind: CcCompDiffLineKind::Removed,
+                        line_number: number(i),
+                        segments: match pairs.iter().find(|p| p.0 == k) {
+                            Some(&(_, m)) => word_segments(old_lines[i], new_lines[added[m]]),
+                            None => unchanged(old_lines[i]),
+                        },
+                    });
+                }
+                for (m, &i) in added.iter().enumerate() {
+                    lines.push(CcCompDiffLine {
+                        kind: CcCompDiffLineKind::Added,
+                        line_number: number(i),
+                        segments: match pairs.iter().find(|p| p.1 == m) {
+                            Some(&(k, _)) => word_segments(new_lines[i], old_lines[removed[k]]),
+                            None => unchanged(new_lines[i]),
+                        },
+                    });
+                }
+                r = block_end;
+            }
+            capped_hunk(lines)
+        })
+        .collect()
+}
+
+/// Pairs removed with added lines (in order, each used once) when they're similar enough that
+/// marking the changed words helps: a rewrite of one line, not two unrelated lines.
+fn pair_similar(removed: &[&str], added: &[&str]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut next = 0usize;
+    for (k, old) in removed.iter().enumerate() {
+        if let Some(m) = (next..added.len()).find(|&m| similarity(old, added[m]) >= 0.5) {
+            pairs.push((k, m));
+            next = m + 1;
+        }
+    }
+    pairs
+}
+
+/// Share of the longer line (indentation aside) covered by the two lines' common start and end.
+fn similarity(a: &str, b: &str) -> f64 {
+    let (a, b) = (a.trim_start(), b.trim_start());
+    let (ac, bc): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let longest = ac.len().max(bc.len());
+    if longest == 0 {
+        return 1.0;
+    }
+    let mut start = 0usize;
+    while start < ac.len() && start < bc.len() && ac[start] == bc[start] {
+        start += 1;
+    }
+    let mut end = 0usize;
+    while end < ac.len() - start
+        && end < bc.len() - start
+        && ac[ac.len() - 1 - end] == bc[bc.len() - 1 - end]
+    {
+        end += 1;
+    }
+    (start + end) as f64 / longest as f64
+}
+
+fn capped_hunk(mut lines: Vec<CcCompDiffLine>) -> CcCompDiffHunk {
+    let omitted = lines.len().saturating_sub(HUNK_LINE_CAP);
+    lines.truncate(HUNK_LINE_CAP);
+    CcCompDiffHunk {
+        lines,
+        omitted_lines: omitted as i64,
+    }
+}
+
+fn unchanged(text: &str) -> Vec<CcCompDiffSegment> {
+    vec![CcCompDiffSegment {
+        text: text.to_string(),
+        changed: false,
+    }]
+}
+
+fn plain_line(kind: CcCompDiffLineKind, line_number: Option<i64>, text: &str) -> CcCompDiffLine {
+    CcCompDiffLine {
+        kind,
+        line_number,
+        segments: unchanged(text),
+    }
+}
+
+/// Splits `text` into unchanged and changed runs against `other`: the common start and end are
+/// trimmed and the changed middle widened to whole words. Lines that share nothing but
+/// indentation come back as one unmarked run, since marking the whole line adds nothing.
+fn word_segments(text: &str, other: &str) -> Vec<CcCompDiffSegment> {
+    let a: Vec<char> = text.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    let mut start = 0usize;
+    while start < a.len() && start < b.len() && a[start] == b[start] {
+        start += 1;
+    }
+    let mut end = 0usize;
+    while end < a.len() - start
+        && end < b.len() - start
+        && a[a.len() - 1 - end] == b[b.len() - 1 - end]
+    {
+        end += 1;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    while start > 0 && is_word(a[start - 1]) && start < a.len() - end && is_word(a[start]) {
+        start -= 1;
+    }
+    let mut stop = a.len() - end;
+    while stop < a.len() && stop > start && is_word(a[stop]) && is_word(a[stop - 1]) {
+        stop += 1;
+    }
+    while start < stop && a[start].is_whitespace() {
+        start += 1;
+    }
+    while stop > start && a[stop - 1].is_whitespace() {
+        stop -= 1;
+    }
+    let indent = a.iter().take_while(|c| c.is_whitespace()).count();
+    let shared = start.saturating_sub(indent) + (a.len() - stop);
+    if shared == 0 || start == stop {
+        return unchanged(text);
+    }
+    let run = |r: &[char], changed: bool| CcCompDiffSegment {
+        text: r.iter().collect(),
+        changed,
+    };
+    let mut out = Vec::new();
+    if start > 0 {
+        out.push(run(&a[..start], false));
+    }
+    out.push(run(&a[start..stop], true));
+    if stop < a.len() {
+        out.push(run(&a[stop..], false));
+    }
+    out
+}
+
+/// The file line where `new_lines` begins, read from an edit result's `cat -n` excerpt
+/// (`    41\ttext` or `    41→text`). Matches up to three lines so a common first line like
+/// `}` doesn't land on the wrong spot.
+fn find_start_line(result: &str, new_lines: &[&str]) -> Option<i64> {
+    let numbered: Vec<(i64, &str)> = result
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            let digits = trimmed.find(|c: char| !c.is_ascii_digit())?;
+            if digits == 0 {
+                return None;
+            }
+            let rest = &trimmed[digits..];
+            let text = rest.strip_prefix('\t').or_else(|| rest.strip_prefix('→'))?;
+            Some((trimmed[..digits].parse().ok()?, text))
+        })
+        .collect();
+    let want = new_lines.len().min(3);
+    if want == 0 {
+        return None;
+    }
+    numbered.windows(want).find_map(|w| {
+        let contiguous = w.windows(2).all(|p| p[1].0 == p[0].0 + 1);
+        let matches = w.iter().zip(new_lines).all(|((_, t), n)| t == n);
+        (contiguous && matches).then_some(w[0].0)
+    })
 }
 
 fn relative_path(path: &str, workspace: Option<&str>) -> String {
@@ -646,11 +1045,167 @@ mod tests {
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["src/app.swift", "new.txt", "README.md"]);
         assert_eq!(files[0].writes, 2);
-        assert_eq!(files[0].additions, 4);
-        assert_eq!(files[0].deletions, 3);
+        // `b` -> `B` and a new `d` (the unchanged `c` between them isn't counted), plus `x` -> `y`.
+        assert_eq!(files[0].additions, 3);
+        assert_eq!(files[0].deletions, 2);
         assert_eq!(files[1].additions, 2);
         assert_eq!(files[2].writes, 0);
         assert_eq!(files[2].reads, 1);
+    }
+
+    fn ev(kind: &str, payload: serde_json::Value) -> CcCompRunFileEventInput {
+        CcCompRunFileEventInput {
+            event_type: kind.to_string(),
+            payload_json: payload.to_string(),
+        }
+    }
+
+    fn line_text(line: &CcCompDiffLine) -> String {
+        line.segments.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn fold_files_builds_numbered_hunks_from_edit_results() {
+        let events = vec![
+            ev(
+                "tool_call",
+                serde_json::json!({
+                    "id": "t1", "tool": "Edit",
+                    "input": {
+                        "file_path": "/w/src/lease.rs",
+                        "old_string": "fn renew() {\n    if expires < now {\n        return;\n    }",
+                        "new_string": "fn renew() {\n    if expires <= now {\n        return;\n    }\n    count += 1;"
+                    }
+                }),
+            ),
+            ev(
+                "tool_result",
+                serde_json::json!({
+                    "id": "t1", "tool": "Edit",
+                    "output": "The file has been updated. Here's the result of running `cat -n`:\n    40\t// renew\n    41\tfn renew() {\n    42\t    if expires <= now {\n    43\t        return;\n    44\t    }\n    45\t    count += 1;"
+                }),
+            ),
+        ];
+        let files = cc_comp_activity_fold_files(events, Some("/w".to_string()));
+        assert_eq!(files[0].path, "src/lease.rs");
+        assert!(!files[0].is_new_file);
+        let hunk = &files[0].hunks[0];
+        let shape: Vec<(CcCompDiffLineKind, Option<i64>, String)> = hunk
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.line_number, line_text(l)))
+            .collect();
+        use CcCompDiffLineKind::*;
+        assert_eq!(
+            shape,
+            vec![
+                (Context, Some(41), "fn renew() {".to_string()),
+                (Removed, Some(42), "    if expires < now {".to_string()),
+                (Added, Some(42), "    if expires <= now {".to_string()),
+                (Context, Some(43), "        return;".to_string()),
+                (Context, Some(44), "    }".to_string()),
+                (Added, Some(45), "    count += 1;".to_string()),
+            ]
+        );
+        assert_eq!((files[0].additions, files[0].deletions), (2, 1));
+        let marked = |l: &CcCompDiffLine| -> Vec<String> {
+            l.segments
+                .iter()
+                .filter(|s| s.changed)
+                .map(|s| s.text.clone())
+                .collect()
+        };
+        // `<` -> `<=` only inserts, so the removed line has nothing to mark.
+        assert!(marked(&hunk.lines[1]).is_empty());
+        assert_eq!(marked(&hunk.lines[2]), vec!["=".to_string()]);
+    }
+
+    #[test]
+    fn edit_hunks_without_result_have_no_line_numbers() {
+        let hunks = edit_hunks("a\nold\nc", "a\nnew\nc", None);
+        assert_eq!(hunks.len(), 1);
+        assert!(hunks[0].lines.iter().all(|l| l.line_number.is_none()));
+        let kinds: Vec<CcCompDiffLineKind> = hunks[0].lines.iter().map(|l| l.kind).collect();
+        use CcCompDiffLineKind::*;
+        assert_eq!(kinds, vec![Context, Removed, Added, Context]);
+        assert!(edit_hunks("same", "same", None).is_empty());
+    }
+
+    #[test]
+    fn edit_hunks_split_far_apart_changes() {
+        let old = "a\nb\nc\nd\ne\nf\ng";
+        let new = "A\nb\nc\nd\ne\nf\nG";
+        let hunks = edit_hunks(old, new, None);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].lines.len(), 3, "-a +A and one line of context");
+        assert_eq!(hunks[1].lines.len(), 3);
+        assert_eq!(edit_diff_counts(old, new), (2, 2));
+    }
+
+    #[test]
+    fn unrelated_lines_are_not_word_marked() {
+        let hunks = edit_hunks(
+            "    return Err(Expired);",
+            "    tracing::debug!(\"near expiry\");\n    return Err(Expired);",
+            None,
+        );
+        let lines = &hunks[0].lines;
+        assert!(lines.iter().all(|l| l.segments.iter().all(|s| !s.changed)));
+        assert_eq!(
+            pair_similar(
+                &["store.save(&l)?;"],
+                &["count += 1;", "store.save(&l).await?;"]
+            ),
+            vec![(0, 1)]
+        );
+    }
+
+    #[test]
+    fn write_hunk_is_new_file_and_capped() {
+        let content: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        let events = vec![ev(
+            "tool_call",
+            serde_json::json!({ "id": "w", "tool": "Write", "input": { "file_path": "/w/n.md", "content": content } }),
+        )];
+        let files = cc_comp_activity_fold_files(events, Some("/w".to_string()));
+        assert!(files[0].is_new_file);
+        let hunk = &files[0].hunks[0];
+        assert_eq!(hunk.lines.len(), HUNK_LINE_CAP);
+        assert_eq!(hunk.omitted_lines, 100 - HUNK_LINE_CAP as i64);
+        assert_eq!(hunk.lines[0].line_number, Some(1));
+        assert_eq!(line_text(&hunk.lines[0]), "line 1");
+    }
+
+    #[test]
+    fn word_segments_mark_whole_changed_words() {
+        let segs = word_segments("store.save(&lease)?;", "store.save(&lease).await?;");
+        assert_eq!(
+            segs.len(),
+            1,
+            "a pure insertion leaves nothing to mark on the shorter line"
+        );
+        let segs = word_segments("let ttl = LEASE_TTL;", "let ttl = LEASE_GRACE;");
+        let changed: Vec<&str> = segs
+            .iter()
+            .filter(|s| s.changed)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(changed, vec!["LEASE_TTL"]);
+        assert!(
+            !word_segments("    foo", "    bar")
+                .iter()
+                .any(|s| s.changed)
+        );
+    }
+
+    #[test]
+    fn find_start_line_reads_tab_and_arrow_excerpts() {
+        assert_eq!(
+            find_start_line("  9\tx\n 10\ty\n 11\tz", &["y", "z"]),
+            Some(10)
+        );
+        assert_eq!(find_start_line("     7→a\n     8→b", &["a", "b"]), Some(7));
+        assert_eq!(find_start_line("no numbers here", &["a"]), None);
     }
 
     #[test]

@@ -26,6 +26,31 @@ final class ChatLiveDiffSummaryTests: XCTestCase {
         XCTAssertFalse(summary.files.contains { $0.fileName == "readonly.md" })
     }
 
+    func testFoldCarriesHunksWithLineNumbersFromEditResults() {
+        let result = ChatRunEvent(
+            seq: 3, type: "tool_result", at: "2026-12-13T00:00:03Z",
+            payload: [
+                "id": .string("c2"), "tool": .string("Edit"),
+                "output": .string("Updated:\n    10\tone\n    11\tTWO\n    12\tthree"),
+            ]
+        )
+        let summary = ChatLiveDiffSummary.fold(events: [
+            call(1, tool: "Write", path: "/w/new.md", content: "hello\n"),
+            call(2, tool: "Edit", path: "/w/a.swift", old: "one\ntwo\nthree", new: "one\nTWO\nthree"),
+            result,
+        ])
+        let newFile = summary.files.first { $0.fileName == "new.md" }
+        XCTAssertEqual(newFile?.isNewFile, true)
+        XCTAssertEqual(newFile?.hunks.first?.lines.first?.lineNumber, 1)
+
+        let edit = summary.files.first { $0.fileName == "a.swift" }
+        XCTAssertEqual(edit?.isNewFile, false)
+        let lines = edit?.hunks.first?.lines ?? []
+        XCTAssertEqual(lines.map(\.kind), [.context, .removed, .added, .context])
+        XCTAssertEqual(lines.map(\.lineNumber), [10, 11, 11, 12])
+        XCTAssertEqual(lines[2].segments.map(\.text).joined(), "TWO")
+    }
+
     func testFoldIsEmptyWithoutWrites() {
         XCTAssertTrue(ChatLiveDiffSummary.fold(events: []).isEmpty)
         XCTAssertTrue(ChatLiveDiffSummary.fold(events: [call(1, tool: "Read", path: "/w/a.swift")]).isEmpty)
@@ -33,7 +58,7 @@ final class ChatLiveDiffSummaryTests: XCTestCase {
 
     func testAddedFractionHandlesZeroAndMix() {
         XCTAssertEqual(ChatLiveDiffSummary().addedFraction, 0)
-        let s = ChatLiveDiffSummary(files: [.init(path: "a", fileName: "a", directory: "", additions: 3, deletions: 1)])
+        let s = ChatLiveDiffSummary(files: [.init(path: "a", writes: 1, reads: 0, additions: 3, deletions: 1, language: nil, snippets: [])])
         XCTAssertEqual(s.addedFraction, 0.75, accuracy: 0.0001)
     }
 }
