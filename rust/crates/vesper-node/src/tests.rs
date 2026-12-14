@@ -3170,3 +3170,104 @@ fn contained_runs_are_tracked_per_live_turn() {
     assert_eq!(exec.mode_for("", "r1"), NodeSandboxMode::Process);
     assert_eq!(exec.mode_for("host", "r1"), NodeSandboxMode::Process);
 }
+
+#[tokio::test]
+async fn prepare_repo_checkouts_isolates_per_repo_checkpoints_and_supports_legacy_refs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let make_repo = |name: &str, base_content: &str| {
+        let bare = tmp.path().join(format!("{name}.git"));
+        let seed = tmp.path().join(format!("{name}-seed"));
+        git_sync(
+            tmp.path(),
+            &["init", "-q", "--bare", bare.to_str().unwrap()],
+        );
+        git_sync(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                seed.to_str().unwrap(),
+            ],
+        );
+        git_sync(&seed, &["checkout", "-q", "-B", "main"]);
+        git_sync(&seed, &["config", "user.name", "Tester"]);
+        git_sync(&seed, &["config", "user.email", "test@example.com"]);
+        std::fs::write(seed.join("file.txt"), base_content).unwrap();
+        git_sync(&seed, &["add", "file.txt"]);
+        git_sync(&seed, &["commit", "-q", "-m", "base"]);
+        git_sync(&seed, &["push", "-q", "origin", "main"]);
+        (bare, seed)
+    };
+
+    let (bare_a, _seed_a) = make_repo("repo-a", "repo-a-base\n");
+    let (bare_b, seed_b) = make_repo("repo-b", "repo-b-base\n");
+
+    // Push a migrated legacy checkpoint ref ONLY to repo B (stored under the
+    // hidden `refs/vesper/checkpoints/...` namespace while the DB holds the
+    // legacy `vesper-checkpoint/...` name).
+    std::fs::write(seed_b.join("file.txt"), "repo-b-checkpoint\n").unwrap();
+    git_sync(&seed_b, &["add", "file.txt"]);
+    git_sync(&seed_b, &["commit", "-q", "-m", "checkpoint"]);
+    git_sync(
+        &seed_b,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/vesper/checkpoints/chat/b/run-legacy",
+        ],
+    );
+
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let legacy_name = "vesper-checkpoint/chat/b/run-legacy";
+    let repos = vec![
+        RepoCheckoutSpec {
+            repo_id: "repo-a".into(),
+            name: "repo-a".into(),
+            clone_url: bare_a.to_str().unwrap().to_owned(),
+            target_dir: "repo-a".into(),
+            default_branch: Some("main".into()),
+            checkout_ref: Some("main".into()),
+            checkpoint_branch: None,
+            writable: true,
+        },
+        RepoCheckoutSpec {
+            repo_id: "repo-b".into(),
+            name: "repo-b".into(),
+            clone_url: bare_b.to_str().unwrap().to_owned(),
+            target_dir: "repo-b".into(),
+            default_branch: Some("main".into()),
+            checkout_ref: Some("main".into()),
+            checkpoint_branch: Some(legacy_name.into()),
+            writable: true,
+        },
+    ];
+
+    // Even when `turn_checkpoint_branch` mirrors repo B's checkpoint (as
+    // `assemble_turn_spec` does), repo A must NOT attempt to fetch repo B's
+    // checkpoint from repo A's origin, and repo B must hydrate its legacy ref.
+    crate::git::prepare_repo_checkouts(
+        &ws,
+        &repos,
+        true,
+        Some(legacy_name),
+        &BTreeMap::new(),
+        "Tester",
+        "test@example.com",
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("multi-repo checkpoint hydration should succeed");
+
+    assert_eq!(
+        std::fs::read_to_string(ws.join("repo-a/file.txt")).unwrap(),
+        "repo-a-base\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("repo-b/file.txt")).unwrap(),
+        "repo-b-checkpoint\n"
+    );
+}

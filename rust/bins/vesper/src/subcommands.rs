@@ -1278,6 +1278,11 @@ impl MicroVmNodeTurnExecutor {
             }
 
             if !ctx.spec.repo_checkouts.is_empty() {
+                let any_repo_checkpoint = ctx.spec.repo_checkouts.iter().any(|r| {
+                    r.checkpoint_branch
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                });
                 for (idx, repo) in ctx.spec.repo_checkouts.iter().enumerate() {
                     let dir = if repo.target_dir.trim().is_empty() || repo.target_dir.trim() == "."
                     {
@@ -1296,14 +1301,17 @@ impl MicroVmNodeTurnExecutor {
                         && let Some(cp) = repo
                             .checkpoint_branch
                             .as_deref()
-                            .or(ctx.spec.checkpoint_branch.as_deref())
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                (!any_repo_checkpoint)
+                                    .then_some(ctx.spec.checkpoint_branch.as_deref())
+                                    .flatten()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
                     {
-                        let quoted = vesper_runner::engine::backend::shell_quote(cp);
-                        script.push_str(&format!(
-                            "\ngit fetch --quiet origin {quoted} 2>/dev/null && git checkout -q -f FETCH_HEAD || true\n"
-                        ));
+                        script.push_str(&microvm_checkpoint_hydrate_script(cp));
                     }
                     let (code, out) = self
                         .run_exec_capture(
@@ -3130,6 +3138,31 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
     res
 }
 
+/// Builds the shell snippet appended to `chat_repo_setup_script` when a
+/// microVM turn needs to hydrate a saved checkpoint ref from `origin`.
+///
+/// Accepts hidden refs (`refs/vesper/checkpoints/...`), legacy checkpoint
+/// branches (`vesper-checkpoint/...`, including ones migrated to hidden refs),
+/// and bare shadow-checkpoint suffixes stored under `refs/vesper/checkpoints/`.
+fn microvm_checkpoint_hydrate_script(cp: &str) -> String {
+    let cp = cp.trim();
+    if cp.is_empty() || cp.starts_with('-') {
+        return String::new();
+    }
+    let mut fetch_cmd = vesper_runner::repositories::fetch_checkpoint(cp);
+    if !cp.starts_with("refs/") && !cp.starts_with("vesper-checkpoint/") {
+        let hidden = format!("refs/vesper/checkpoints/{}", cp.trim_matches('/'));
+        fetch_cmd.push_str(&format!(
+            " || git fetch --quiet origin {} 2>/dev/null",
+            vesper_runner::engine::backend::shell_quote(&hidden)
+        ));
+    }
+    let clean = cp.replace('\'', "");
+    format!(
+        "\nif {fetch_cmd}; then git checkout -q -f --detach FETCH_HEAD; echo '→ recovered checkpoint {clean}'; else echo '→ checkpoint {clean} is no longer on origin: starting without it'; fi\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -3219,5 +3252,141 @@ mod tests {
         let text = doctor::format_text(&rep);
         assert!(text.contains("vesper doctor"));
         assert!(text.contains("Postgres & Schema"));
+    }
+
+    #[test]
+    fn microvm_checkpoint_hydrate_script_recovers_hidden_legacy_and_suffix_refs() {
+        use std::process::Command;
+        use vesper_runner::engine::prepare::chat_repo_setup_script;
+
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {args:?} in {dir:?} failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bare = tmp.path().join("origin.git");
+        let seed = tmp.path().join("seed");
+        git(
+            tmp.path(),
+            &["init", "-q", "--bare", bare.to_str().unwrap()],
+        );
+        git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                seed.to_str().unwrap(),
+            ],
+        );
+        git(&seed, &["checkout", "-q", "-B", "main"]);
+        std::fs::write(seed.join("state.txt"), "base\n").unwrap();
+        git(&seed, &["add", "state.txt"]);
+        git(&seed, &["commit", "-q", "-m", "base"]);
+        git(&seed, &["push", "-q", "origin", "main"]);
+
+        let cases = [
+            (
+                "hidden",
+                "refs/vesper/checkpoints/chat/abc/run1",
+                "refs/vesper/checkpoints/chat/abc/run1",
+            ),
+            (
+                "legacy-moved",
+                "vesper-checkpoint/chat/abc/moved",
+                "refs/vesper/checkpoints/chat/abc/moved",
+            ),
+            (
+                "bare-suffix",
+                "shadow-run-42",
+                "refs/vesper/checkpoints/shadow-run-42",
+            ),
+        ];
+
+        for (label, stored, remote_ref) in cases {
+            std::fs::write(seed.join("state.txt"), format!("{label}\n")).unwrap();
+            git(&seed, &["add", "state.txt"]);
+            git(&seed, &["commit", "-q", "-m", label]);
+            let want_sha = git(&seed, &["rev-parse", "HEAD"]);
+            git(
+                &seed,
+                &["push", "-q", "origin", &format!("HEAD:{remote_ref}")],
+            );
+
+            let ws = tmp.path().join(format!("ws-{label}"));
+            std::fs::create_dir_all(&ws).unwrap();
+            let mut script = chat_repo_setup_script(
+                &format!("file://{}", bare.display()),
+                &[],
+                "Tester",
+                "test@example.com",
+            );
+            script.push_str(&microvm_checkpoint_hydrate_script(stored));
+
+            let out = Command::new("sh")
+                .args(["-c", &script])
+                .current_dir(&ws)
+                .output()
+                .expect("run setup+hydrate script");
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{label}: script failed:\n{combined}");
+            assert_eq!(
+                git(&ws, &["rev-parse", "HEAD"]),
+                want_sha,
+                "{label}: wrong HEAD:\n{combined}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(ws.join("state.txt")).unwrap(),
+                format!("{label}\n"),
+                "{label}: checkpoint content not restored"
+            );
+        }
+
+        // Missing checkpoint degrades cleanly instead of failing the setup script.
+        let ws_missing = tmp.path().join("ws-missing");
+        std::fs::create_dir_all(&ws_missing).unwrap();
+        let mut script = chat_repo_setup_script(
+            &format!("file://{}", bare.display()),
+            &[],
+            "Tester",
+            "test@example.com",
+        );
+        script.push_str(&microvm_checkpoint_hydrate_script(
+            "refs/vesper/checkpoints/chat/abc/deleted",
+        ));
+        let out = Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(&ws_missing)
+            .output()
+            .expect("run missing checkpoint script");
+        assert!(
+            out.status.success(),
+            "missing checkpoint should fall back gracefully: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_missing.join("state.txt")).unwrap(),
+            "base\n"
+        );
     }
 }
