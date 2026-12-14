@@ -1589,3 +1589,12 @@ mod lease_protocol_tests {
         assert!(format!("{job:?}").contains("GITHUB_TOKEN"));
     }
 }
+
+/// Staged image slots belong to the same lease as the transcript. Each object
+/// is a UTF-8 basename, a NUL byte, then the original image bytes.
+pub const IMAGE_SLOTS: usize = 8;
+pub const IMAGE_BYTES: usize = 20 << 20;
+
+pub fn image_slot_key(run: &str, turn: &str, slot: usize) -> String {
+    format!("runs/{run}/turns/{turn}.image-{slot}")
+}

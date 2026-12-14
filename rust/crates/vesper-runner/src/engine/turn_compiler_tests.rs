@@ -558,3 +558,103 @@ async fn missing_attachment_blob_has_no_digest_or_url() {
     assert_eq!(sha, digest);
     assert!(url.expect("url").ends_with(&digest));
 }
+
+#[tokio::test]
+async fn workflow_judge_requires_the_previous_steps_image_even_without_generation() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let run = c.run.id;
+    sqlx::query("UPDATE runs SET purpose = 'workflow' WHERE id = $1")
+        .bind(run)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let graph = serde_json::json!({
+        "nodes": [{"id":"gen","type":"agent","title":"Generate"},{"id":"judge","type":"agent","title":"Judge"}],
+        "edges": [{"from":"gen","to":"judge"}]
+    });
+    let workflow: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow_runs (workspace_id,user_id,chat_id,name,version,graph,input)
+         VALUES ($1,$2,$3,'Art',1,$4,'go') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat)
+    .bind(graph)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let step: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow_steps (run_id,node_id,attempt,state,output)
+         VALUES ($1,'gen',1,'done','made one') RETURNING id",
+    )
+    .bind(workflow)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workflow_steps (run_id,node_id,attempt,state,agent_run_id)
+                 VALUES ($1,'judge',1,'running',$2)",
+    )
+    .bind(workflow)
+    .bind(run)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workflow_step_images (step_id,run_id,filename,content_type,size_bytes,blob_key)
+                 VALUES ($1,$2,'source.png','image/png',5,'gen/key')")
+        .bind(step).bind(workflow).execute(&e.pool).await.unwrap();
+
+    let input = CompileTurnInput::from_run_and_turn(&c.run, &turn, Some(chat));
+    let compiler = TurnCompiler::new(e.pool.clone(), None, "https://x.test");
+    assert!(compiler.compile(input.clone()).await.is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(blob::Store::with_dir(dir.path(), vec!["artifacts".into()]));
+    store.ensure_buckets().await.unwrap();
+    let compiler = compiler.with_blobs(store.clone(), "artifacts");
+    assert!(compiler.compile(input.clone()).await.is_err());
+    // A small declared length cannot bypass the bound on actual bytes.
+    let large = vec![0u8; MAX_CHAT_ATTACHMENT_BYTES as usize + 1];
+    store
+        .put(
+            "artifacts",
+            "gen/key",
+            &large[..],
+            large.len() as u64,
+            "image/png",
+        )
+        .await
+        .unwrap();
+    assert!(compiler.compile(input.clone()).await.is_err());
+    let hash = store
+        .put_returning_sha256("artifacts", "gen/key", &b"photo"[..], 5, "image/png")
+        .await
+        .unwrap();
+    let spec = compiler.compile(input.clone()).await.unwrap();
+    assert_eq!(spec.attachment_digests.len(), 1);
+    let image = &spec.attachment_digests[0];
+    assert_eq!(image.disk_path, ".vesper-run/workflow-images/1.png");
+    assert_eq!(image.content_type, "image/png");
+    assert_eq!(image.sha256, hash);
+    assert!(image.download_url.as_ref().unwrap().ends_with(&hash));
+    assert!(
+        !spec
+            .rules_files
+            .iter()
+            .any(|f| f.path == ".vesper-run/outbox/.keep")
+    );
+
+    sqlx::query(r#"UPDATE runs SET resolved_spec = jsonb_set(resolved_spec, '{harness_options}', '{"image_generation":"true"}') WHERE id = $1"#)
+        .bind(run).execute(&e.pool).await.unwrap();
+    let spec = compiler.compile(input).await.unwrap();
+    assert!(
+        spec.rules_files
+            .iter()
+            .any(|f| f.path == ".vesper-run/outbox/.keep" && f.content.is_empty())
+    );
+    e.finish().await;
+}

@@ -287,6 +287,36 @@ fn open_existing_parent(root: &Path, rel: &Path) -> Option<(OwnedFd, CString)> {
     Some((cur, file_name.clone()))
 }
 
+/// Drain only single-link regular files from the directory the node prepared.
+/// Open every file relative to the pinned outbox, even if the workspace is
+/// concurrently changed by a background process.
+pub(crate) fn drain_images(root:&Path)->Vec<(String,Vec<u8>)>{
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS};
+    let Some((dir,_))=open_existing_parent(root,Path::new(".vesper-run/outbox/.keep")) else {return vec![]};
+    #[cfg(target_os="linux")]
+    let path=format!("/proc/self/fd/{}",dir.as_raw_fd());
+    #[cfg(not(target_os="linux"))]
+    let path=format!("/dev/fd/{}",dir.as_raw_fd());
+    let Ok(entries)=std::fs::read_dir(path) else {return vec![]};
+    let mut files=vec![];
+    for entry in entries.flatten().take(1024){
+        let Ok(name)=entry.file_name().into_string() else {continue};
+        if name.starts_with('.') {continue}
+        let Ok(n)=CString::new(name.as_bytes()) else {continue};
+        let Ok(fd)=openat(&dir,&n,libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_NONBLOCK,0) else {continue};
+        let file=File::from(fd);
+        let _=unlinkat(&dir,&n);
+        if files.len()>=IMAGE_SLOTS || !file.metadata().is_ok_and(|m|m.is_file() && m.nlink()==0 && m.len()<=IMAGE_BYTES as u64){continue}
+        let mut bytes=vec![];
+        if file.take(IMAGE_BYTES as u64+1).read_to_end(&mut bytes).is_ok() && bytes.len()<=IMAGE_BYTES {
+            files.push((name,bytes));
+        }
+    }
+    files
+}
+
 /// Whether `root/rel` exists as a regular file reached without links.
 pub(crate) fn regular_file_exists_in_root(root: &Path, rel: &Path) -> bool {
     let Some((parent, file_name)) = open_existing_parent(root, rel) else {

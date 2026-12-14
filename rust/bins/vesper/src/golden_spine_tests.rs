@@ -110,14 +110,14 @@ fn fake_harness() -> &'static Path {
 /// A `claude` for the executor: the fake harness under that name (it picks
 /// the CLI it plays from argv[0]), started in `chat` mode with `hold` as its
 /// hold file (a prompt `held` waits until it exists).
-fn claude_wrapper(dir: &Path, hold: &Path) -> PathBuf {
+fn harness_wrapper(dir: &Path, hold: &Path, name:&str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
 
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("bin dir");
-    let claude = bin.join("claude");
+    let claude = bin.join(name);
     std::os::unix::fs::symlink(fake_harness(), &claude).expect("symlink claude");
-    let wrapper = dir.join("claude-chat");
+    let wrapper = dir.join(format!("{name}-chat"));
     std::fs::write(
         &wrapper,
         format!(
@@ -217,7 +217,7 @@ impl Spine {
         let data_dir = dir.path().join("loopback-node");
         let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir)
             .with_sandbox_mode(NodeSandboxMode::Process)
-            .with_binary_override("claude", claude_wrapper(dir.path(), &hold));
+            .with_binary_override("claude", harness_wrapper(dir.path(), &hold,"claude")).with_binary_override("codex",harness_wrapper(dir.path(), &hold,"codex"));
         let token = provision_local_loopback_node(&pool, "fake", 2, "0.2.0-test")
             .await
             .expect("provision loopback node");
@@ -944,3 +944,23 @@ async fn golden_spine_honors_session_rollover_once() {
     assert!(!turns[2].prompt.contains(intro));
     assert_eq!(events, 1);
 }
+
+#[tokio::test]
+async fn golden_spine_binds_only_this_turns_generated_images() {
+    let Some(spine) = Spine::start().await else { return };
+    sqlx::query("UPDATE personas SET can_generate_images=true WHERE workspace_id=$1").bind(spine.workspace_id).execute(&spine.pool).await.unwrap();
+    let chat=spine.runs.start_chat(spine.workspace_id,spine.user_id,ChatInput{title:"Image delivery".into(),harness:"codex".into(),..Default::default()}).await.unwrap().id;
+    spine.post(chat, "sh: mkdir -p .vesper-run/outbox && printf 'GIF89a1234' > .vesper-run/outbox/demo.gif && echo nope > .vesper-run/outbox/bad.png && echo drew").await;
+    let run=spine.run_id(chat).await;
+    let turn = spine.settled_turn(run,1).await;
+    assert_eq!(turn.exit_code,Some(0),"{turn:?}");
+    let images: Vec<(String,String,Uuid)> = sqlx::query_as("SELECT a.filename,a.content_type,m.run_turn_id FROM chat_attachments a JOIN chat_messages m ON m.id=a.message_id WHERE m.session_id=$1 AND a.source='generated'")
+        .bind(chat).fetch_all(&spine.pool).await.unwrap();
+    assert_eq!(images,vec![("demo.gif".into(),"image/gif".into(),turn.id)]);
+    spine.post(chat,"again").await;
+    let next=spine.settled_turn(run,2).await;
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM chat_attachments a JOIN chat_messages m ON m.id=a.message_id WHERE m.run_turn_id=$1").bind(next.id).fetch_one(&spine.pool).await.unwrap();
+    assert_eq!(count,0);
+    spine.stop().await;
+}
+mod image_inputs;

@@ -8,6 +8,7 @@ pub mod error;
 pub mod executor;
 pub mod git;
 pub mod jobs;
+pub mod images;
 pub mod link;
 mod redact;
 mod safe_fs;

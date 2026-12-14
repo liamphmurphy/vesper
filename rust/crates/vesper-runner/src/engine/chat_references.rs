@@ -201,6 +201,31 @@ async fn chat_reference_items(
     chat_references(&mut conn, &chat).await
 }
 
+/// Non-inline chats may name available roles but never receive the photographs.
+pub(super) async fn engine_reference_hint(pool: &PgPool, run_id: Uuid) -> Option<String> {
+    let r: Result<Option<String>, AppError> = async {
+        let mut conn = pool.acquire().await.map_err(db)?;
+        let chat = qc::chat_session_for_run(&mut *conn, Some(run_id))
+            .await
+            .map_err(db)?
+            .ok_or_else(|| db(sqlx::Error::RowNotFound))?;
+        if !chat_images_on(&mut conn, &chat).await.unwrap_or(false) {
+            return Ok(None);
+        }
+        let refs = chat_references(&mut conn, &chat).await?;
+        Ok(Some(via_engine_reference_prompt(&refs)))
+    }
+    .await;
+    match r {
+        Ok(Some(prompt)) => Some(prompt),
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!(run = %run_id, %err, "chat references");
+            None
+        }
+    }
+}
+
 impl Runner {
     /// Reads a chat attachment's bytes, at most one more than an attachment may hold. A missing
     /// object is [`AppError::NotFound`].
@@ -246,27 +271,9 @@ impl Runner {
             let prompt = codex_chat_reference_prompt(&refs);
             return Some((refs.files, prompt));
         }
-        let r: Result<Option<String>, AppError> = async {
-            let mut conn = self.pool.acquire().await.map_err(db)?;
-            let chat = qc::chat_session_for_run(&mut *conn, Some(c.run.id))
-                .await
-                .map_err(db)?
-                .ok_or_else(|| db(sqlx::Error::RowNotFound))?;
-            if !chat_images_on(&mut conn, &chat).await.unwrap_or(false) {
-                return Ok(None);
-            }
-            let refs = chat_references(&mut conn, &chat).await?;
-            Ok(Some(via_engine_reference_prompt(&refs)))
-        }
-        .await;
-        match r {
-            Ok(Some(prompt)) => Some((HashMap::new(), prompt)),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::warn!(run = %c.run.id, %err, "chat references");
-                None
-            }
-        }
+        engine_reference_hint(&self.pool, c.run.id)
+            .await
+            .map(|hint| (HashMap::new(), hint))
     }
 }
 

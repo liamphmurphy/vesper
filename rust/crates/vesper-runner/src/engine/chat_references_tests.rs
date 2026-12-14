@@ -205,3 +205,46 @@ async fn a_chat_turn_is_told_about_its_references() {
     assert!(!prompt.contains("person.png") && prompt.contains("persona.webp shows you"));
     e.finish().await;
 }
+
+#[tokio::test]
+async fn node_link_only_advertises_engine_roles_on_user_turns() {
+    use crate::engine::turn_compiler::{CompileTurnInput, TurnCompiler};
+    use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
+    use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
+
+    let Some(e) = setup().await else { return };
+    let persona = artist(&e).await;
+    reference(
+        &e,
+        &MemStore::default(),
+        "persona",
+        Some(persona),
+        "image/png",
+        "private",
+    )
+    .await;
+    let (c, mut turn, chat) = running_chat(&e, "claude-code").await;
+    let compiler = TurnCompiler::new(e.pool.clone(), None, "https://x.test");
+    let input = CompileTurnInput::from_run_and_turn(&c.run, &turn, Some(chat));
+    for trigger in ["user", TRIGGER_IMAGE_FOLLOWUP, TRIGGER_PR_GATE_REMEDIATION] {
+        turn.trigger = trigger.into();
+        let (spec, _) = compiler
+            .compile_for_dispatch(input.clone(), &c.run, &turn)
+            .await
+            .unwrap();
+        assert_eq!(
+            spec.prompt
+                .contains(r#"generate_image references "persona""#),
+            trigger == "user"
+        );
+        assert!(!spec.prompt.contains("persona.png"));
+        assert!(spec.attachment_digests.is_empty());
+        assert!(
+            !spec
+                .rules_files
+                .iter()
+                .any(|f| f.path == ".vesper-run/outbox/.keep")
+        );
+    }
+    e.finish().await;
+}
