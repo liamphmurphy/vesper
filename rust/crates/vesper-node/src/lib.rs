@@ -1,6 +1,7 @@
 //! Zero-DB Plane 2 compute runner execution & outbound WebSocket Node Link client.
 
 pub mod blobs;
+pub mod contained;
 pub mod credentials;
 pub mod enroll;
 pub mod error;

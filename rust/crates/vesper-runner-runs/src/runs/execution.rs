@@ -24,11 +24,13 @@ use super::chat_personas::{chat_speaker_id, owner_personas};
 use super::coordinator::sync_coordinator_child_state;
 use super::{PURPOSE_CHAT, Service, TERMINAL, event};
 use crate::execution::{
-    APPROVAL_PROMPT, APPROVAL_YOLO, BACKEND_HOST, BACKEND_MICROVM, MARKER_HOST_REFUSED_LOCKED,
-    MARKER_SWITCHED_TO_MICROVM, OPTION_HOST_APPROVALS, OPTION_HOST_NODE, OPTION_ISOLATION,
-    SEGMENT_REASON_BACKEND_CHANGED, marker_following_space_default, marker_ran_in_microvm_instead,
-    marker_switched_to_host, marker_switched_to_host_approved, marker_switched_to_microvm_by,
-    node_is_host, normalize_isolation, run_host_node, run_isolation,
+    APPROVAL_PROMPT, APPROVAL_YOLO, BACKEND_CONTAINED, BACKEND_HOST, BACKEND_MICROVM,
+    MARKER_HOST_REFUSED_LOCKED, MARKER_SWITCHED_TO_MICROVM, OPTION_HOST_APPROVALS,
+    OPTION_HOST_NODE, OPTION_ISOLATION, SEGMENT_REASON_BACKEND_CHANGED, is_host_class,
+    marker_following_space_default, marker_ran_in_microvm_instead, marker_switched_to_contained,
+    marker_switched_to_contained_approved, marker_switched_to_host,
+    marker_switched_to_host_approved, marker_switched_to_microvm_by, node_is_host,
+    normalize_isolation, run_host_node, run_isolation,
 };
 use crate::personas::store::Persona;
 use crate::store::chat::{self as qc, AppendChatMessageParams};
@@ -50,15 +52,17 @@ pub const MAX_EXECUTION_PROPOSAL_REASON_LEN: usize = 800;
 /// Where a chat's next person-started turn runs, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedExecution {
-    /// `microvm` or `host`: where a turn the person starts runs.
+    /// `microvm`, `host` or `contained`: where a turn the person starts
+    /// runs.
     pub backend: &'static str,
     /// The chat's own choice, if any.
     pub backend_override: Option<String>,
     /// The space's default (`microvm` without a space).
     pub space_default: &'static str,
-    /// The chat's space never allows host.
+    /// The chat's space never allows host or contained.
     pub locked: bool,
-    /// The machine host turns run on; `None` is any online host node.
+    /// The machine host and contained turns run on; `None` is any online
+    /// host node.
     pub host_node_id: Option<String>,
     /// `prompt` or `yolo`.
     pub approval_mode: &'static str,
@@ -123,17 +127,17 @@ pub(crate) struct DesiredExecution {
     pub(crate) approval_mode: &'static str,
 }
 
-/// A turn runs on host only when the person started it, the chat resolves
-/// to host, and nothing forces it into a microVM. Everything else is
-/// microVM.
+/// A turn runs on the person's machine (host, or contained in a sandbox
+/// there) only when the person started it, the chat resolves to one of
+/// those, and nothing forces it into a microVM. Everything else is microVM.
 pub(crate) fn desired_execution(
     resolved: &ResolvedExecution,
     person_initiated: bool,
     force_microvm: bool,
 ) -> DesiredExecution {
-    if person_initiated && !force_microvm && resolved.backend == BACKEND_HOST {
+    if person_initiated && !force_microvm && is_host_class(resolved.backend) {
         DesiredExecution {
-            isolation: BACKEND_HOST,
+            isolation: resolved.backend,
             host_node_id: resolved.host_node_id.clone(),
             approval_mode: resolved.approval_mode,
         }
@@ -146,17 +150,18 @@ pub(crate) fn desired_execution(
     }
 }
 
-/// Writes a host turn's options into a new segment's spec; a microVM turn
+/// Writes a host or contained turn's options (its actual isolation value,
+/// machine and approval mode) into a new segment's spec; a microVM turn
 /// writes none (and drops any it carried).
 pub(crate) fn apply_execution_options(spec: &mut Resolved, d: &DesiredExecution) {
     for k in [OPTION_ISOLATION, OPTION_HOST_NODE, OPTION_HOST_APPROVALS] {
         spec.harness_options.remove(k);
     }
-    if d.isolation != BACKEND_HOST {
+    if !is_host_class(d.isolation) {
         return;
     }
     spec.harness_options
-        .insert(OPTION_ISOLATION.to_owned(), BACKEND_HOST.to_owned());
+        .insert(OPTION_ISOLATION.to_owned(), d.isolation.to_owned());
     if let Some(node) = &d.host_node_id {
         spec.harness_options
             .insert(OPTION_HOST_NODE.to_owned(), node.clone());
@@ -166,13 +171,14 @@ pub(crate) fn apply_execution_options(spec: &mut Resolved, d: &DesiredExecution)
 }
 
 /// Whether an idle segment with `resolved_spec` can take a turn that wants
-/// `d`: the same isolation and, on host, the same machine.
+/// `d`: the same isolation (host and contained are different segments) and,
+/// on the person's machine, the same machine.
 pub(crate) fn segment_matches(resolved_spec: &Value, d: &DesiredExecution) -> bool {
     let have = run_isolation(resolved_spec);
     if have != d.isolation {
         return false;
     }
-    have != BACKEND_HOST || run_host_node(resolved_spec) == d.host_node_id.as_deref()
+    !is_host_class(have) || run_host_node(resolved_spec) == d.host_node_id.as_deref()
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +233,11 @@ pub struct ChatExecutionView {
     pub waiting_for_host: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<DateTime<Utc>>,
+    /// Segments that ran on the person's machine (host or contained).
     pub host_run_ids: Vec<Uuid>,
+    /// The subset of `host_run_ids` that ran contained (sandboxed).
+    #[serde(default)]
+    pub contained_run_ids: Vec<Uuid>,
     pub host_nodes: Vec<HostNodeView>,
     /// What the person allowed for the rest of this chat on host, oldest
     /// first. Installs, `sudo` and chained commands are never here.
@@ -309,7 +319,7 @@ pub fn remove_host_tool_allows(allows: &Value, labels: &[String], clear: bool) -
 /// `ChatExecutionUpdate`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatExecutionUpdate {
-    /// `microvm`, `host` or `default` (follow the space).
+    /// `microvm`, `host`, `contained` or `default` (follow the space).
     #[serde(default)]
     pub backend: Option<String>,
     /// A host runner node id, or empty for the space's machine.
@@ -378,7 +388,7 @@ pub struct ExecutionBackendProposalView {
 /// What `propose_execution_backend` submits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposeExecutionBackendInput {
-    /// `host` or `microvm`.
+    /// `host`, `contained` or `microvm`.
     pub backend: String,
     #[serde(default)]
     pub reason: String,
@@ -389,8 +399,9 @@ pub struct ProposeExecutionBackendInput {
 /// What `propose_execution_backend` returns to the persona.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposeExecutionBackendResult {
-    /// `applied` (microVM, at once) or `pending` (host, waiting for the
-    /// person).
+    /// `applied` (microVM, or host -> contained, at once), `pending` (a
+    /// card waiting for the person) or `unchanged` (the chat already runs
+    /// there).
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_id: Option<Uuid>,
@@ -427,7 +438,11 @@ fn parse_backend(field: &str, raw: &str) -> Result<&'static str, AppError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "microvm" => Ok(BACKEND_MICROVM),
         "host" => Ok(BACKEND_HOST),
-        _ => Err(AppError::invalid(field, "must be microvm or host")),
+        "contained" => Ok(BACKEND_CONTAINED),
+        _ => Err(AppError::invalid(
+            field,
+            "must be microvm, host or contained",
+        )),
     }
 }
 
@@ -460,7 +475,7 @@ async fn require_host_node(
 }
 
 /// Validates a Space's execution settings against its current row (`None`
-/// when creating): a locked space can't default to host, and the machine
+/// when creating): a locked space can't default to host or contained, and the machine
 /// must be one of the workspace's host nodes. Locking a space also needs
 /// [`qe::clear_space_host_overrides`] in the same transaction;
 /// [`crate::store::chat_spaces::update_chat_space`] does it.
@@ -495,10 +510,13 @@ pub async fn check_space_execution(
         .clone()
         .or(current.map(|c| c.default_backend.clone()))
         .unwrap_or_else(|| BACKEND_MICROVM.to_owned());
-    if locked && default == BACKEND_HOST {
+    if locked && is_host_class(&default) {
         return Err(AppError::invalid(
             "default_backend",
-            "a Space that never allows host can't default to host",
+            format!(
+                "a Space that never allows host can't default to {}",
+                normalize_isolation(&default)
+            ),
         ));
     }
     Ok(out)
@@ -597,7 +615,7 @@ impl Service {
                 "default" => None,
                 other => Some(parse_backend("backend", other)?.to_owned()),
             };
-            if override_.as_deref() == Some(BACKEND_HOST) && before.locked {
+            if override_.as_deref().is_some_and(is_host_class) && before.locked {
                 let space = before.space_name.as_deref().unwrap_or("This chat's Space");
                 return Err(AppError::conflict(format!("{space} never allows host")));
             }
@@ -637,23 +655,24 @@ impl Service {
             let nodes = qe::list_host_nodes(&mut *tx, ws).await.map_err(db)?;
             let marker = if chose == "default" {
                 marker_following_space_default(after.backend)
-            } else if after.backend == BACKEND_HOST {
-                marker_switched_to_host(&host_label(
-                    after.host_node_id.as_deref(),
-                    &nodes,
-                    Utc::now(),
-                ))
+            } else if is_host_class(after.backend) {
+                let label = host_label(after.host_node_id.as_deref(), &nodes, Utc::now());
+                if after.backend == BACKEND_CONTAINED {
+                    marker_switched_to_contained(&label)
+                } else {
+                    marker_switched_to_host(&label)
+                }
             } else {
                 MARKER_SWITCHED_TO_MICROVM.to_owned()
             };
             append_marker(&mut tx, chat.id, marker).await?;
         }
-        // A running host turn on the same machine picks up a new approval
-        // mode at its next tool call.
+        // A running host or contained turn picks up a new approval mode at
+        // its next tool call.
         if after.approval_mode != before.approval_mode
             && let Some(run_id) = chat.current_run_id
             && let Some(run) = q::lock_run(&mut *tx, run_id).await.map_err(db)?
-            && run_isolation(&run.resolved_spec) == BACKEND_HOST
+            && is_host_class(run_isolation(&run.resolved_spec))
             && let Some(mut opts) = run
                 .resolved_spec
                 .get("harness_options")
@@ -775,8 +794,9 @@ impl Service {
         Ok(view)
     }
 
-    /// A persona asks to move its chat: to microVM (applied at once) or to
-    /// host (a card the person approves). `run_id` is the caller's run;
+    /// A persona asks to move its chat: to microVM (applied at once), from
+    /// host to contained (a privilege drop, applied at once), or otherwise to
+    /// host or contained (a card the person approves). `run_id` is the caller's run;
     /// `persona_id` the calling persona, when known (else the chat's
     /// speaker).
     pub async fn propose_execution_backend(
@@ -834,10 +854,42 @@ impl Service {
                 "This chat's Space never allows host; keep working in the microVM",
             ));
         }
-        if run_isolation(&run.resolved_spec) == BACKEND_HOST {
-            return Err(AppError::conflict(
-                "this turn already runs on the person's machine",
-            ));
+        if resolved.backend == backend {
+            let place = if backend == BACKEND_CONTAINED {
+                "in a sandbox on the person's machine"
+            } else {
+                "directly on the person's machine"
+            };
+            return Ok(ProposeExecutionBackendResult {
+                state: "unchanged".to_owned(),
+                proposal_id: None,
+                tell_the_person: format!(
+                    "Nothing to switch: turns the person starts in this chat already run {place}."
+                ),
+            });
+        }
+        if resolved.backend == BACKEND_HOST && backend == BACKEND_CONTAINED {
+            // Host -> contained only takes access away: no approval needed.
+            qe::set_chat_execution(
+                &mut *tx,
+                chat.id,
+                Some(BACKEND_CONTAINED),
+                chat.host_node_id.as_deref(),
+                chat.host_approval_mode.as_deref(),
+            )
+            .await
+            .map_err(db)?;
+            let nodes = qe::list_host_nodes(&mut *tx, ws).await.map_err(db)?;
+            let label = host_label(resolved.host_node_id.as_deref(), &nodes, Utc::now());
+            append_marker(&mut tx, chat.id, marker_switched_to_contained(&label)).await?;
+            tx.commit().await.map_err(db)?;
+            return Ok(ProposeExecutionBackendResult {
+                state: "applied".to_owned(),
+                proposal_id: None,
+                tell_the_person: format!(
+                    "Done: this chat's next turns run on {label} inside a sandbox (no files outside the workspace, network only through the allowlisted proxy). This turn finishes where it is."
+                ),
+            });
         }
         let reason = input.reason.trim().to_owned();
         let n = reason.chars().count();
@@ -878,6 +930,7 @@ impl Service {
                 chat_id: chat.id,
                 run_id: Some(run.id),
                 proposed_by: by,
+                backend: backend.to_owned(),
                 host_node_id: host_node_id.clone(),
                 reason,
                 approval_mode: resolved.approval_mode.to_owned(),
@@ -893,11 +946,19 @@ impl Service {
             &nodes,
             Utc::now(),
         );
+        let (place, why) = if backend == BACKEND_CONTAINED {
+            (
+                format!("in a sandbox on {label}"),
+                "why you need their machine's tools",
+            )
+        } else {
+            (format!("on {label}"), "why you need their machine")
+        };
         Ok(ProposeExecutionBackendResult {
             state: "pending".to_owned(),
             proposal_id: Some(prop.id),
             tell_the_person: format!(
-                "The person now sees a card asking to run this chat on {label}. Tell them in a sentence or two why you need their machine, then end your turn now. Don't claim you switched: if they approve, Vesper starts your next turn there."
+                "The person now sees a card asking to run this chat {place}. Tell them in a sentence or two {why}, then end your turn now. Don't claim you switched: if they approve, Vesper starts your next turn there."
             ),
         })
     }
@@ -924,7 +985,7 @@ impl Service {
     }
 
     /// Approves or declines a pending switch proposal. Approving switches the
-    /// chat to host and starts the persona's next turn there (person-started)
+    /// chat to the proposal's backend (host or contained) and starts the persona's next turn there (person-started)
     /// when the chat is idle, or queues a follow-up when it's busy.
     pub async fn decide_execution_backend_proposal(
         &self,
@@ -973,28 +1034,35 @@ impl Service {
         let mode =
             mode.unwrap_or_else(|| crate::execution::normalize_approval_mode(&prop.approval_mode));
         let node = prop.host_node_id.clone().or(chat.host_node_id.clone());
-        qe::set_chat_execution(
-            &mut *tx,
-            chat.id,
-            Some(BACKEND_HOST),
-            node.as_deref(),
-            Some(mode),
-        )
-        .await
-        .map_err(db)?;
+        let target = if normalize_isolation(&prop.backend) == BACKEND_CONTAINED {
+            BACKEND_CONTAINED
+        } else {
+            BACKEND_HOST
+        };
+        qe::set_chat_execution(&mut *tx, chat.id, Some(target), node.as_deref(), Some(mode))
+            .await
+            .map_err(db)?;
         let nodes = qe::list_host_nodes(&mut *tx, ws).await.map_err(db)?;
         let after = {
             let c = one(qc::get_chat_session(&mut *tx, chat.id, ws).await)?;
             resolve_chat_execution(&mut tx, &c).await?
         };
         let label = host_label(after.host_node_id.as_deref(), &nodes, Utc::now());
-        append_marker(&mut tx, chat.id, marker_switched_to_host_approved(&label)).await?;
+        let (marker, place) = if target == BACKEND_CONTAINED {
+            (
+                marker_switched_to_contained_approved(&label),
+                format!("{label} (sandboxed)"),
+            )
+        } else {
+            (marker_switched_to_host_approved(&label), label)
+        };
+        append_marker(&mut tx, chat.id, marker).await?;
         let decided =
             qe::decide_execution_backend_proposal(&mut *tx, prop.id, "approved", Some(mode))
                 .await
                 .map_err(db)?;
         let chat = one(qc::get_chat_session(&mut *tx, chat.id, ws).await)?;
-        self.continue_on_host(&mut tx, chat, prop.proposed_by, &label)
+        self.continue_on_host(&mut tx, chat, prop.proposed_by, &place)
             .await?;
         let chat = one(qc::bump_chat_revision(&mut *tx, chat_id).await)?;
         sync_coordinator_child_state(&mut tx, chat.id).await?;
@@ -1112,7 +1180,7 @@ pub async fn chat_execution_view(
     {
         let iso = run_isolation(&run.resolved_spec);
         current_backend = Some(iso.to_owned());
-        if iso == BACKEND_HOST
+        if is_host_class(iso)
             && let Some((_, started_at, _)) =
                 qe::pending_turn(&mut *conn, run.id).await.map_err(db)?
         {
@@ -1126,9 +1194,13 @@ pub async fn chat_execution_view(
             }
         }
     }
-    let host_run_ids = qe::chat_host_run_ids(&mut *conn, chat.id)
-        .await
-        .map_err(db)?;
+    let host_runs = qe::chat_host_runs(&mut *conn, chat.id).await.map_err(db)?;
+    let host_run_ids: Vec<Uuid> = host_runs.iter().map(|(id, _)| *id).collect();
+    let contained_run_ids: Vec<Uuid> = host_runs
+        .iter()
+        .filter(|(_, iso)| iso == BACKEND_CONTAINED)
+        .map(|(id, _)| *id)
+        .collect();
     Ok(ChatExecutionView {
         backend: resolved.backend.to_owned(),
         backend_override: resolved.backend_override.clone(),
@@ -1140,6 +1212,7 @@ pub async fn chat_execution_view(
         waiting_for_host,
         waiting_since,
         host_run_ids,
+        contained_run_ids,
         host_nodes: nodes
             .iter()
             .map(|n| HostNodeView::from_node(n, now))

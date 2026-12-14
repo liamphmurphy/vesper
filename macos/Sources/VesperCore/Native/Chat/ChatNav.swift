@@ -149,7 +149,7 @@ public enum ChatNav {
                 personaAvatarUrl: session.persona?.avatarUrl,
                 participantNames: (session.participants ?? []).map(\.name),
                 scheduledTask: session.scheduledTask,
-                runsOnHost: session.executionBackend == .host
+                runsOnHost: session.executionBackend.map { $0 != .microvm } == true
             )
         }
     }

@@ -1,5 +1,8 @@
 [workspace]
 resolver = "2"
+# Its own workspace: `nono` would unify serde_json's `preserve_order` into
+# every crate here (see rust/contained-exec/Cargo.toml).
+exclude = ["contained-exec"]
 members = [
     "vesper-sandbox",
     "vesper-codegraph",

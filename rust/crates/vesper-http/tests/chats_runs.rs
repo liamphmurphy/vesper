@@ -892,6 +892,30 @@ async fn execution_backends_follow_space_defaults_overrides_and_lock() {
     .await;
     assert!(resp.status().is_client_error());
 
+    // The sandboxed host backend is a third choice, kept as `contained`.
+    let resp = send_json(
+        &app,
+        Method::PUT,
+        &exec_path,
+        Some(&cookie),
+        Some(json!({"backend": "contained"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let exec = json_body(resp).await;
+    assert_eq!(exec["backend"], "contained");
+    assert_eq!(exec["override"], "contained");
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(&cookie),
+        Some(json!({"default_backend": "contained"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["default_backend"], "contained");
+
     // A locked Space can't default to host, and locking it drops host
     // overrides.
     let resp = send_json(
@@ -935,6 +959,24 @@ async fn execution_backends_follow_space_defaults_overrides_and_lock() {
     )
     .await;
     assert!(resp.status().is_client_error());
+    let resp = send_json(
+        &app,
+        Method::PUT,
+        &exec_path,
+        Some(&cookie),
+        Some(json!({"backend": "contained"})),
+    )
+    .await;
+    assert!(resp.status().is_client_error());
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(&cookie),
+        Some(json!({"default_backend": "contained"})),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     // Nothing waits for a host machine, and there are no proposals yet.
     let resp = send_json(

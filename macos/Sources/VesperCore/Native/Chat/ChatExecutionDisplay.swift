@@ -10,7 +10,7 @@ public enum ChatExecutionDisplay {
 
     public static func marker(forSystemBody body: String) -> MarkerKind? { ccChatExecMarker(body: body) }
 
-    static func labels(_ node: API.HostNode?, persona: String? = nil) -> CcChatExecHostLabels {
+    public static func labels(_ node: API.HostNode?, persona: String? = nil) -> CcChatExecHostLabels {
         ccChatExecHostLabels(nodeName: node?.name, persona: persona)
     }
 
@@ -22,8 +22,8 @@ public enum ChatExecutionDisplay {
     }
 
     static func input(_ exec: API.ChatExecution) -> CcChatExecInput {
-        CcChatExecInput(backendHost: exec.backend == .host, hasOverride: exec.override != nil,
-                        spaceDefaultHost: exec.spaceDefault == .host, locked: exec.locked,
+        CcChatExecInput(backend: ccChatExecBackend(raw: exec.backend.rawValue), hasOverride: exec.override != nil,
+                        spaceDefault: ccChatExecBackend(raw: exec.spaceDefault.rawValue), locked: exec.locked,
                         hostNodeName: exec.hostNode.map { $0.name },
                         hostAllowLabels: exec.hostToolAllows.map { $0.label },
                         allowAll: exec.approvalMode == .yolo)

@@ -1718,6 +1718,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                 run_id: "run-jobs-1".to_string(),
                 turn_id: None,
                 kind: TurnJobKind::Subagent,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "prompt": "conflict test",
                     "isolated": true,
@@ -1851,6 +1852,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::Subagent,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "prompt": "add feature.txt",
                             "isolated": true,
@@ -1883,6 +1885,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::PrGate,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "clean_worktree": true,
                             "checks": [
@@ -1908,6 +1911,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::PrGate,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "clean_worktree": false,
                             "checks": [
@@ -1942,6 +1946,7 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
                         run_id: "run-jobs-1".to_string(),
                         turn_id: None,
                         kind: TurnJobKind::PushStage,
+                        isolation: String::new(),
                         payload: serde_json::json!({
                             "branch": "feat/stage-branch",
                             "remote": "origin",
@@ -2171,6 +2176,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
                 run_id: "run-gates-yaml-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::PrGate,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "op": "run",
                     "clean_worktree": true,
@@ -2199,6 +2205,7 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
                 run_id: "run-gates-yaml-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::PushStage,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "branch": "feat/staged",
                     "remote": "origin",
@@ -2260,6 +2267,7 @@ async fn subagent_turn_job_forwards_tool_events_and_counts_tool_calls() {
                 run_id: "run-sub-events-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::Subagent,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "prompt": "inspect readme",
                     "isolated": false,
@@ -2807,6 +2815,7 @@ async fn pr_gate_runs_in_repo_dir_with_bounded_redacted_output() {
                 run_id: "run-gate-cwd-1".into(),
                 turn_id: None,
                 kind: TurnJobKind::PrGate,
+                isolation: String::new(),
                 payload: serde_json::json!({
                     "directory": "sub",
                     "env": {"GATE_SECRET": "gate-secret-value"},
@@ -2921,6 +2930,14 @@ fn isolation_mismatch_rejects_cross_isolation_turns() {
     assert!(host_vs_empty.contains("needs microvm"), "{host_vs_empty}");
     assert!(isolation_mismatch("host", "microvm").is_some());
     assert!(isolation_mismatch("host", "host").is_none());
+    // A host node runs contained turns too (sandboxed per turn).
+    assert!(isolation_mismatch("host", "contained").is_none());
+    let vm_vs_contained =
+        isolation_mismatch("microvm", "contained").expect("microvm node rejects contained");
+    assert!(
+        vm_vs_contained.contains("needs contained"),
+        "{vm_vs_contained}"
+    );
     // Microvm node: refuses host specs, accepts empty and microvm.
     let vm_vs_host = isolation_mismatch("microvm", "host").expect("microvm node rejects host");
     assert!(vm_vs_host.contains("runs microvm"), "{vm_vs_host}");
@@ -2940,4 +2957,216 @@ fn process_executor_config_extra_env_defaults_empty_and_builds() {
     assert!(cfg.extra_env.is_empty());
     let cfg = cfg.with_extra_env(BTreeMap::from([("PATH".into(), "/a:/b".into())]));
     assert_eq!(cfg.extra_env.get("PATH").map(String::as_str), Some("/a:/b"));
+}
+
+/// Contained mode refuses a turn where the kernel can't enforce the policy
+/// (Vesper's own microVM kernel has no Landlock), and never runs the command.
+#[tokio::test]
+async fn contained_turn_refuses_without_kernel_support() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    if crate::contained::preflight().await.is_ok() {
+        eprintln!("this machine runs contained turns; refusal path not exercised");
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let marker = tmp.path().join("ran");
+    // A host node (plain process mode) asked for a contained turn.
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(tmp.path().join("data"))
+            .with_sandbox_mode(NodeSandboxMode::Process)
+            .with_custom_command(vec!["touch".into(), marker.to_string_lossy().into_owned()]),
+        None,
+    );
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let res = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-contained-0".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-contained-0".into(),
+                run_id: "run-contained-0".into(),
+                backend: "command".into(),
+                prompt: "x".into(),
+                isolation: "contained".into(),
+                ..PreparedTurnSpec::default()
+            },
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    let msg = match res {
+        Err(e) => e.to_string(),
+        Ok(s) => s.error.unwrap_or_default(),
+    };
+    assert!(msg.contains("contained sandbox unavailable"), "{msg}");
+    assert!(!marker.exists(), "command ran without a sandbox");
+}
+
+/// The policy handed to the helper: this run's workspace and cache are
+/// writable, the node data dir as a whole is not granted, the network is
+/// the turn's proxy plus Vesper's MCP port, and the child gets the proxy
+/// env and a private TMPDIR.
+#[tokio::test]
+async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
+    let _env_guard = ENV_TEST_RWLOCK.write().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    let policy_log = tmp.path().join("policy.json");
+    let env_log = tmp.path().join("env.txt");
+    let fake_helper = tmp.path().join("fake-sandbox-exec.sh");
+    std::fs::write(
+        &fake_helper,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf '%s' \"$1\" > '{}'\nshift\n[ \"$1\" = '--' ]\nshift\nexec \"$@\"\n",
+            policy_log.display()
+        ),
+    )
+    .expect("write fake helper");
+    std::fs::set_permissions(&fake_helper, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake helper");
+    // Linux wraps the helper in bubblewrap: a stand-in that runs what
+    // follows its `--`.
+    let fake_bwrap = tmp.path().join("fake-bwrap.sh");
+    std::fs::write(
+        &fake_bwrap,
+        "#!/bin/sh\nwhile [ \"$1\" != '--' ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .expect("write fake bwrap");
+    std::fs::set_permissions(&fake_bwrap, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake bwrap");
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(true, Ordering::SeqCst);
+    // SAFETY: serialized across env-mutating tests in this binary via ENV_TEST_RWLOCK.
+    unsafe {
+        std::env::set_var(crate::contained::SANDBOX_EXEC_BIN_ENV, &fake_helper);
+        std::env::set_var("VESPER_BWRAP_BIN", &fake_bwrap);
+    }
+    // A host node (plain process mode): the turn's isolation picks the sandbox.
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Process)
+            .with_custom_command(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("env > '{}'; echo CONTAINED-OK", env_log.display()),
+            ]),
+        None,
+    );
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let settlement = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-contained-1".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-contained-1".into(),
+                run_id: "run-contained-1".into(),
+                backend: "command".into(),
+                prompt: "x".into(),
+                isolation: "contained".into(),
+                mcp_url: Some("http://127.0.0.1:8123/mcp".into()),
+                ..PreparedTurnSpec::default()
+            },
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    unsafe {
+        std::env::remove_var(crate::contained::SANDBOX_EXEC_BIN_ENV);
+        std::env::remove_var("VESPER_BWRAP_BIN");
+    }
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(false, Ordering::SeqCst);
+    // The run is contained only while its turn runs.
+    assert_eq!(
+        exec.mode_for_run("run-contained-1"),
+        NodeSandboxMode::Process
+    );
+    let settlement = settlement.expect("contained execute_turn");
+    assert_eq!(
+        settlement.final_text.trim(),
+        "CONTAINED-OK",
+        "{settlement:?}"
+    );
+
+    let policy: crate::contained::ContainedPolicy =
+        serde_json::from_str(&std::fs::read_to_string(&policy_log).expect("policy log"))
+            .expect("policy json");
+    let data = std::fs::canonicalize(&data_dir).expect("canonical data");
+    let ws = std::fs::canonicalize(exec.workspace_dir_for_run("run-contained-1").unwrap())
+        .expect("canonical ws");
+    let cache = data.join("cache/runs/run-contained-1");
+    assert!(policy.rw.contains(&ws), "{policy:?}");
+    assert!(policy.rw.contains(&cache), "{policy:?}");
+    // Linux grants /tmp and $HOME too: inside bubblewrap both are the
+    // sandbox's own empty tmpfs mounts, not the host's.
+    let private: Vec<std::path::PathBuf> = if cfg!(target_os = "linux") {
+        let mut v = vec![std::path::PathBuf::from("/tmp")];
+        v.extend(std::env::var_os("HOME").map(std::path::PathBuf::from));
+        v
+    } else {
+        Vec::new()
+    };
+    assert!(
+        !policy
+            .rw
+            .iter()
+            .chain(&policy.ro)
+            .filter(|p| !private.contains(p))
+            .any(|p| p == &data || data.starts_with(p) && p != std::path::Path::new("/")),
+        "node data dir granted: {policy:?}"
+    );
+    let proxy_port = policy.proxy_port.expect("proxy port");
+    assert_eq!(policy.localhost_ports, vec![8123]);
+    // The person's harness config is never granted; the run has its own home.
+    assert!(
+        !policy
+            .rw
+            .iter()
+            .chain(&policy.ro)
+            .any(|p| p.ends_with(".claude")
+                || p.ends_with(".claude.json")
+                || p.ends_with(".codex")),
+        "{policy:?}"
+    );
+    assert!(cache.join("home").is_dir());
+
+    let env = std::fs::read_to_string(&env_log).expect("env log");
+    assert!(
+        env.contains(&format!("@127.0.0.1:{proxy_port}")),
+        "no proxy env:\n{env}"
+    );
+    assert!(
+        env.contains(&format!("TMPDIR={}", cache.join("tmp").display())),
+        "{env}"
+    );
+    // The proxy token is a secret like any other: it must not leak into output.
+    assert!(!settlement.final_text.contains("nono:"), "{settlement:?}");
+}
+
+/// Subagent and gate jobs of a run follow its live contained turn, and the
+/// run goes back to the node's own mode when the last turn ends.
+#[test]
+fn contained_runs_are_tracked_per_live_turn() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(tmp.path()).with_sandbox_mode(NodeSandboxMode::Process),
+        None,
+    );
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Process);
+    let a = exec.enter_contained_run("r1");
+    let b = exec.enter_contained_run("r1");
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Contained);
+    assert_eq!(exec.mode_for_run("r2"), NodeSandboxMode::Process);
+    drop(a);
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Contained);
+    drop(b);
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Process);
+    // A job the server stamps contained is contained with no live turn.
+    assert_eq!(exec.mode_for("contained", "r1"), NodeSandboxMode::Contained);
+    assert_eq!(
+        exec.mode_for(" Contained ", "r9"),
+        NodeSandboxMode::Contained
+    );
+    assert_eq!(exec.mode_for("", "r1"), NodeSandboxMode::Process);
+    assert_eq!(exec.mode_for("host", "r1"), NodeSandboxMode::Process);
 }

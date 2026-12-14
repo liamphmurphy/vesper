@@ -16,8 +16,8 @@ use vesper_realtime::broker;
 use super::command_risk;
 use super::shell::{parse_single_literal_call, shell_scopes};
 use crate::execution::{
-    APPROVAL_YOLO, BACKEND_HOST, HOST_APPROVAL_WAIT, OPTION_HOST_APPROVALS, OPTION_ISOLATION,
-    normalize_approval_mode, normalize_isolation, run_isolation,
+    APPROVAL_YOLO, HOST_APPROVAL_WAIT, OPTION_HOST_APPROVALS, OPTION_ISOLATION, is_host_class,
+    normalize_approval_mode, run_isolation,
 };
 
 pub const PURPOSE_CHAT: &str = "chat";
@@ -758,7 +758,8 @@ impl ToolPolicyService {
         // it") or skips it, and the persona is told which. microVM runs never
         // get here.
         let mut host_scope: Option<String> = None;
-        let on_host = normalize_isolation(spec.option(OPTION_ISOLATION)) == BACKEND_HOST;
+        // Contained turns run on the person's machine too: same approvals.
+        let on_host = is_host_class(spec.option(OPTION_ISOLATION));
         let host_kind = if on_host {
             host_command_kind(&check.tool, &check.input)
         } else {
@@ -1184,7 +1185,7 @@ impl ToolPolicyService {
             model: String::new(),
             state: EXPLANATION_NONE,
         };
-        if run_isolation(&run.resolved_spec) != BACKEND_HOST {
+        if !is_host_class(run_isolation(&run.resolved_spec)) {
             return Ok(out);
         }
         let tool = detail

@@ -7569,7 +7569,7 @@ components:
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
-        default_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "422 host while the space is (or becomes) locked" }
+        default_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "422 host or contained while the space is (or becomes) locked" }
         host_node_id: { type: string, description: "A host runner node id, or empty to clear (any online host node)" }
         host_locked: { type: boolean, description: "Locking moves chats here that were switched to host back to the microVM on their next turn" }
         host_approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
@@ -11667,8 +11667,8 @@ components:
         decided_at: { type: string, format: date-time }
     ExecutionBackend:
       type: string
-      enum: [microvm, host]
-      description: "microvm: an isolated sandbox (a microVM, or bwrap on Linux). host: directly on an enrolled host runner node, the person's own machine."
+      enum: [microvm, host, contained]
+      description: "microvm: an isolated sandbox (a microVM, or bwrap on Linux). host: directly on an enrolled host runner node, the person's own machine. contained: on a host runner node with its toolchains, inside a kernel sandbox (Seatbelt on macOS; bubblewrap and Landlock on Linux) that grants only the workspace and toolchains and sends network traffic through a domain-allowlisting proxy."
     HostApprovalMode:
       type: string
       enum: [prompt, yolo]
@@ -11689,13 +11689,14 @@ components:
         backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the next turn started by the person's message runs" }
         override: { $ref: "#/components/schemas/ExecutionBackend", description: "The chat's own choice; absent: it follows the space default" }
         space_default: { $ref: "#/components/schemas/ExecutionBackend" }
-        locked: { type: boolean, description: "The chat's space never allows host" }
+        locked: { type: boolean, description: "The chat's space never allows host or contained" }
         current_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the chat's current segment runs; absent with no segment" }
         host_node: { $ref: "#/components/schemas/HostNode", description: "The machine host turns run on; absent: any online host node" }
         approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
         waiting_for_host: { type: boolean, description: "A turn is waiting for its host machine to come online" }
         waiting_since: { type: string, format: date-time }
-        host_run_ids: { type: array, items: { type: string, format: uuid }, description: "This chat's segments that ran on host; assistant messages with these run ids get a HOST badge" }
+        host_run_ids: { type: array, items: { type: string, format: uuid }, description: "This chat's segments that ran on the person's machine (host or contained); assistant messages with these run ids get a HOST badge (SANDBOXED when also in contained_run_ids)" }
+        contained_run_ids: { type: array, items: { type: string, format: uuid }, description: "The subset of host_run_ids that ran contained" }
         host_nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" }, description: "Enrolled host runner nodes in the workspace" }
         host_tool_allows: { type: array, items: { $ref: "#/components/schemas/HostToolAllow" }, description: "What the person allowed for the rest of this chat on host, oldest first. Installs, sudo and chained commands always ask, so they're never here." }
     HostToolAllow:
@@ -11709,7 +11710,7 @@ components:
     ChatExecutionUpdate:
       type: object
       properties:
-        backend: { type: string, enum: [microvm, host, default], description: "default follows the space default. 409 host in a locked space." }
+        backend: { type: string, enum: [microvm, host, contained, default], description: "default follows the space default. 409 host or contained in a locked space." }
         host_node_id: { type: string, description: "A host runner node id, or empty for the space's machine" }
         approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
         remove_host_tool_allows: { type: array, items: { type: string }, description: "Labels of allow-in-this-chat entries to remove" }

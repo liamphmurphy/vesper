@@ -94,6 +94,19 @@ if command -v cargo >/dev/null 2>&1; then
     -p vesper-sandbox --bin vesper-sandbox \
     -p vesper-codegraph --bin vesper-codegraph
 fi
+# vesper-contained-exec (contained turns' Seatbelt helper) is a workspace of
+# its own (rust/contained-exec/Cargo.toml explains why); the node finds it
+# beside bin/vesper. Without it, contained turns refuse to run.
+if command -v cargo >/dev/null 2>&1; then
+  echo "Building the contained-turn sandbox helper (vesper-contained-exec)..."
+  cargo build --manifest-path "${repo_root}/rust/contained-exec/Cargo.toml" --release
+fi
+if [[ -x "${repo_root}/rust/contained-exec/target/release/vesper-contained-exec" ]]; then
+  cp -f "${repo_root}/rust/contained-exec/target/release/vesper-contained-exec" "${res_dir}/bin/vesper-contained-exec"
+  chmod 0755 "${res_dir}/bin/vesper-contained-exec"
+else
+  echo "warning: vesper-contained-exec missing; contained turns will refuse to run" >&2
+fi
 for rust_bin in vesper-sandbox vesper-codegraph; do
   if [[ -x "${repo_root}/rust/target/release/${rust_bin}" ]]; then
     cp -f "${repo_root}/rust/target/release/${rust_bin}" "${res_dir}/bin/${rust_bin}"

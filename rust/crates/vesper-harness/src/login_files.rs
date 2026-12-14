@@ -24,6 +24,17 @@ pub const HARNESS_LOGIN_FILES: &[&str] = &[
     ".config/gcloud/application_default_credentials.json",
 ];
 
+/// Harness login files under `$HOME` that a contained (sandboxed host) run
+/// gets a copy of in its own home, and that are synced back after the turn.
+/// Only the logins themselves: never harness config (hooks, MCP servers,
+/// settings), which unsandboxed runs read.
+pub const HOME_LOGIN_FILES: &[&str] = &[
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".gemini/oauth_creds.json",
+    ".gemini/google_accounts.json",
+];
+
 /// A POSIX extended regular expression matching a repository-relative path
 /// (`/`-separated, no leading `/`) of a credential file. Match it
 /// case-insensitively: Rust prefixes `(?i)`, shell uses `grep -iE`, Python

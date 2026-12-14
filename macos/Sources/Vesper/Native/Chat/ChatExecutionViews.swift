@@ -112,13 +112,17 @@ struct ChatExecutionHeaderPill: View {
         let state = ChatExecutionDisplay.menuState(for: exec, spaceName: spaceName)
         return Menu {
             Section("Run this chat on") {
-                Toggle(isOn: Binding(get: { !state.hostChecked }, set: { _ in apply(.init(backend: .microvm)) })) {
+                Toggle(isOn: Binding(get: { !state.hostChecked && !state.containedChecked }, set: { _ in apply(.init(backend: .microvm)) })) {
                     Text("microVM · \(state.microvmSubtitle)")
                 }
                 Toggle(isOn: Binding(get: { state.hostChecked }, set: { _ in apply(.init(backend: .host)) })) {
                     Text("\(state.hostTitle) · Your files, apps and Keychain")
                 }
                 .disabled(!state.hostEnabled)
+                Toggle(isOn: Binding(get: { state.containedChecked }, set: { _ in apply(.init(backend: .contained)) })) {
+                    Text("\(state.containedTitle) · Sandboxed, workspace only")
+                }
+                .disabled(!state.containedEnabled)
                 if let caption = state.hostDisabledCaption {
                     Button(caption) {}.disabled(true)
                 }
@@ -170,7 +174,7 @@ struct ChatExecutionHeaderPill: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(exec.backend == .host ? "This chat runs on your machine. Click to change." : "This chat runs in an isolated microVM. Click to change.")
+        .help(exec.backend == .contained ? "This chat runs in a sandbox on your machine. Click to change." : exec.backend == .host ? "This chat runs on your machine. Click to change." : "This chat runs in an isolated microVM. Click to change.")
         .alert("Host is locked in \(spaceName)", isPresented: $showWhyLocked) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -181,7 +185,7 @@ struct ChatExecutionHeaderPill: View {
     private func pillLabel(_ pill: ChatExecutionDisplay.Pill) -> some View {
         let p = theme.palette
         return HStack(spacing: 5) {
-            Image(systemName: pill.isHost ? "laptopcomputer" : "shield")
+            Image(systemName: pill.isContained ? "lock.shield" : pill.isHost ? "laptopcomputer" : "shield")
                 .font(.system(size: 10, weight: .medium))
             Text(pill.label)
                 .font(.system(size: theme.pointSize(.micro), weight: .medium))
@@ -323,6 +327,8 @@ struct ChatExecutionProposalCardView: View {
     private var pendingCard: some View {
         let p = theme.palette
         let node = proposal.hostNode
+        let contained = proposal.backend == .contained
+        let labels = ChatExecutionDisplay.labels(node)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
@@ -334,10 +340,10 @@ struct ChatExecutionProposalCardView: View {
                 }
                 .frame(width: 32, height: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ChatExecutionDisplay.proposalTitle(node))
+                    Text(contained ? labels.containedProposalTitle : labels.proposalTitle)
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
-                    Text("\(proposal.proposedBy?.name ?? "A persona") is asking for host access · waiting for you")
+                    Text("\(proposal.proposedBy?.name ?? "A persona") is asking for \(contained ? "sandboxed host" : "host") access · waiting for you")
                         .font(.system(size: theme.pointSize(.small)))
                         .foregroundStyle(p.secondaryText)
                 }
@@ -364,7 +370,7 @@ struct ChatExecutionProposalCardView: View {
                 Image(systemName: "laptopcomputer")
                     .font(.system(size: 11))
                     .foregroundStyle(HostTone.text(theme))
-                Text(ChatExecutionDisplay.nodeName(node))
+                Text(labels.nodeName)
                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                     .foregroundStyle(p.text)
                 if let node { HostNodeStatusLabel(online: node.online) }
@@ -372,9 +378,15 @@ struct ChatExecutionProposalCardView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 sectionLabel("WHAT CHANGES")
-                changeRow("+", "Can read and change your files and run your apps")
-                changeRow("+", "Uses your Keychain and installed tools")
-                changeRow("–", "No Docker, services or Nix")
+                if contained {
+                    changeRow("+", "Runs on your Mac, limited to this chat\u{2019}s workspace and toolchains")
+                    changeRow("–", "Network only through an allowlisting proxy")
+                    changeRow("–", "No access to your other files or Keychain")
+                } else {
+                    changeRow("+", "Can read and change your files and run your apps")
+                    changeRow("+", "Uses your Keychain and installed tools")
+                    changeRow("–", "No Docker, services or Nix")
+                }
                 changeRow("–", "Starts a new session; recent messages carry over")
             }
 
@@ -399,7 +411,7 @@ struct ChatExecutionProposalCardView: View {
                 Button("Not now") { decide(.decline) }
                     .buttonStyle(.vesper(.outline))
                     .disabled(busy)
-                Button(ChatExecutionDisplay.runButtonLabel(node)) { decide(.approve) }
+                Button(contained ? labels.runContainedButton : labels.runButton) { decide(.approve) }
                     .buttonStyle(.vesper(.primary))
                     .disabled(busy)
             }
@@ -417,7 +429,7 @@ struct ChatExecutionProposalCardView: View {
         let label: String = {
             let who = proposal.proposedBy?.name ?? "A persona"
             switch proposal.state {
-            case .approved: return "Host access approved · \(ChatExecutionDisplay.nodeName(proposal.hostNode))"
+            case .approved: return "\(proposal.backend == .contained ? "Sandboxed host" : "Host") access approved · \(ChatExecutionDisplay.nodeName(proposal.hostNode))"
             case .declined: return "Host request from \(who) declined"
             default: return "Host request from \(who) superseded"
             }

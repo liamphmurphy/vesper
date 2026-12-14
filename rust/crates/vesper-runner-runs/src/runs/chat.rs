@@ -53,7 +53,7 @@ use super::{
 use crate::agents::assistant::{assistant_instructions_for, ensure_assistant};
 use crate::agents::{Agent, resolve};
 use crate::chatmodels::{Catalog, Selection, auto_effort, auto_model, local_models_from_pool};
-use crate::execution::{BACKEND_HOST, SEGMENT_REASON_BACKEND_CHANGED, run_host_approval_mode};
+use crate::execution::{SEGMENT_REASON_BACKEND_CHANGED, is_host_class, run_host_approval_mode};
 use crate::personas::store::{Persona, default_persona, get_persona};
 use crate::repositories::{self, Owner};
 use crate::store::chat::{
@@ -1648,7 +1648,7 @@ impl Service {
                 run.model = chat.model.clone();
             }
             if !fresh
-                && exec.isolation == BACKEND_HOST
+                && is_host_class(exec.isolation)
                 && run_host_approval_mode(&run.resolved_spec) != exec.approval_mode
             {
                 // Same host machine: the approval mode applies in place.

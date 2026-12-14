@@ -68,9 +68,9 @@ pub async fn claim_pending_turn<'e>(
     AND r.mode = 'managed'
     AND r.state = 'running'
     AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
-    -- Host turns go only to an enrolled host node through the node
-    -- scheduler, never to a legacy runner.
-    AND lower(btrim(coalesce(r.resolved_spec->'harness_options'->>'isolation', ''))) <> 'host'
+    -- Host and contained turns go only to an enrolled host node through
+    -- the node scheduler, never to a legacy runner.
+    AND lower(btrim(coalesce(r.resolved_spec->'harness_options'->>'isolation', ''))) NOT IN ('host', 'contained')
     AND NOT EXISTS (
       SELECT 1 FROM run_turns b
       WHERE b.run_id = t.run_id

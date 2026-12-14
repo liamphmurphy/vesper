@@ -389,9 +389,10 @@ pub struct PreparedTurnSpec {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_unfree: bool,
     /// Where the turn may run: [`ISOLATION_MICROVM`] (a sandboxed node: a
-    /// microVM, or bwrap on Linux) or [`ISOLATION_HOST`] (directly on an
-    /// enrolled host node). Empty means [`ISOLATION_MICROVM`]. A node refuses
-    /// a turn whose isolation doesn't match its own.
+    /// microVM, or bwrap on Linux), [`ISOLATION_HOST`] (directly on an
+    /// enrolled host node) or [`ISOLATION_CONTAINED`] (on a host node, inside
+    /// a kernel sandbox). Empty means [`ISOLATION_MICROVM`]. A node refuses a
+    /// turn whose [`isolation_class`] doesn't match its own.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub isolation: String,
     /// How long a tool call's policy hook may wait for the person's live
@@ -410,16 +411,43 @@ fn is_zero_u64(v: &u64) -> bool {
 pub const ISOLATION_MICROVM: &str = "microvm";
 /// A turn that runs directly on an enrolled host node (the person's machine).
 pub const ISOLATION_HOST: &str = "host";
+/// A turn that runs on an enrolled host node, with the machine's own
+/// toolchains, inside a kernel sandbox (Seatbelt on macOS, bubblewrap +
+/// Landlock on Linux) with a per-turn egress proxy. Placed like
+/// [`ISOLATION_HOST`]; the node picks the sandbox from this value.
+pub const ISOLATION_CONTAINED: &str = "contained";
 
-/// Normalizes a turn or node isolation value: anything but `host` is
-/// [`ISOLATION_MICROVM`], so an unknown or empty value never widens access.
+/// Normalizes a turn or node isolation value: anything but `host` or
+/// `contained` is [`ISOLATION_MICROVM`], so an unknown or empty value never
+/// widens access.
 #[must_use]
 pub fn normalize_isolation(raw: &str) -> &'static str {
-    if raw.trim().eq_ignore_ascii_case(ISOLATION_HOST) {
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case(ISOLATION_HOST) {
         ISOLATION_HOST
+    } else if raw.eq_ignore_ascii_case(ISOLATION_CONTAINED) {
+        ISOLATION_CONTAINED
     } else {
         ISOLATION_MICROVM
     }
+}
+
+/// The kind of node an isolation value runs on: [`ISOLATION_HOST`] for
+/// `host` and `contained` (both run on the person's machine), else
+/// [`ISOLATION_MICROVM`]. Scheduling, node pinning, the node's own refusal
+/// check, locked Spaces and tool approvals all go by the class.
+#[must_use]
+pub fn isolation_class(raw: &str) -> &'static str {
+    match normalize_isolation(raw) {
+        ISOLATION_HOST | ISOLATION_CONTAINED => ISOLATION_HOST,
+        _ => ISOLATION_MICROVM,
+    }
+}
+
+/// Whether an isolation value runs on a host node (`host` or `contained`).
+#[must_use]
+pub fn is_host_class(raw: &str) -> bool {
+    isolation_class(raw) == ISOLATION_HOST
 }
 
 /// Sequence-numbered turn event item streamed in [`ClientFrame::TurnEvents`].
@@ -559,6 +587,10 @@ pub struct TurnJobRequest {
     pub kind: TurnJobKind,
     #[serde(default)]
     pub payload: serde_json::Value,
+    /// The run's isolation (`contained` makes the node sandbox the job);
+    /// empty from servers that predate it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub isolation: String,
 }
 
 /// Live progress event emitted by a mid-turn [`TurnJobRequest`] (e.g. subagent tool calls).
@@ -1005,6 +1037,7 @@ impl fmt::Debug for TurnJobRequest {
             .field("turn_id", &self.turn_id)
             .field("kind", &self.kind)
             .field("payload", &PayloadKeys(&self.payload))
+            .field("isolation", &self.isolation)
             .finish()
     }
 }
@@ -1031,6 +1064,12 @@ mod tests {
         assert_eq!(normalize_isolation(" HOST "), ISOLATION_HOST);
         assert_eq!(normalize_isolation(""), ISOLATION_MICROVM);
         assert_eq!(normalize_isolation("bwrap"), ISOLATION_MICROVM);
+        assert_eq!(normalize_isolation(" Contained "), ISOLATION_CONTAINED);
+        assert_eq!(isolation_class("contained"), ISOLATION_HOST);
+        assert_eq!(isolation_class("host"), ISOLATION_HOST);
+        assert_eq!(isolation_class("weird"), ISOLATION_MICROVM);
+        assert!(is_host_class("contained"));
+        assert!(!is_host_class(""));
         let spec: PreparedTurnSpec = serde_json::from_value(serde_json::json!({
             "turn_id": "t", "run_id": "r", "workspace_id": "w", "seq": 1,
             "backend": "claude", "prompt": "hi"
@@ -1504,6 +1543,7 @@ mod lease_protocol_tests {
             turn_id: None,
             kind: TurnJobKind::PushStage,
             payload: serde_json::json!({"credentials": {"env": {"T": "supersecret"}}}),
+            isolation: String::new(),
         };
         for dbg in [
             format!("{frame:?}"),

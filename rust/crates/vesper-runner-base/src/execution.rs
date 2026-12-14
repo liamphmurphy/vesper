@@ -2,7 +2,8 @@
 //!
 //! A chat turn runs in a sandbox ([`BACKEND_MICROVM`]) unless it was started
 //! by the person's own message in a chat set to run on their machine
-//! ([`BACKEND_HOST`]), through an enrolled host runner node. Every other
+//! ([`BACKEND_HOST`], or [`BACKEND_CONTAINED`]: on that machine inside a
+//! kernel sandbox), through an enrolled host runner node. Every other
 //! run (scheduled tasks, workflows, research, evals, …) is always microVM.
 //! A run's backend is frozen in its resolved spec's harness options
 //! ([`OPTION_ISOLATION`]); a missing or unknown value means microVM, so
@@ -14,10 +15,12 @@ use std::time::Duration;
 
 use serde_json::Value;
 pub use vesper_proto::runner_node::{
-    ISOLATION_HOST as BACKEND_HOST, ISOLATION_MICROVM as BACKEND_MICROVM, normalize_isolation,
+    ISOLATION_CONTAINED as BACKEND_CONTAINED, ISOLATION_HOST as BACKEND_HOST,
+    ISOLATION_MICROVM as BACKEND_MICROVM, is_host_class, isolation_class, normalize_isolation,
 };
 
-/// Harness option naming where a run executes (`microvm` or `host`).
+/// Harness option naming where a run executes (`microvm`, `host` or
+/// `contained`).
 pub const OPTION_ISOLATION: &str = "isolation";
 /// Harness option pinning a host run to one host runner node.
 pub const OPTION_HOST_NODE: &str = "host_node_id";
@@ -102,6 +105,16 @@ pub fn marker_switched_to_host_approved(node: &str) -> String {
     format!("Switched to host · {node} · approved by you")
 }
 
+/// "Switched to sandboxed host · {node}"
+pub fn marker_switched_to_contained(node: &str) -> String {
+    format!("Switched to sandboxed host · {node}")
+}
+
+/// "Switched to sandboxed host · {node} · approved by you"
+pub fn marker_switched_to_contained_approved(node: &str) -> String {
+    format!("Switched to sandboxed host · {node} · approved by you")
+}
+
 /// "Switched to microVM"
 pub const MARKER_SWITCHED_TO_MICROVM: &str = "Switched to microVM";
 
@@ -143,6 +156,10 @@ mod tests {
             run_isolation(&json!({"harness_options": {"isolation": " Host "}})),
             BACKEND_HOST
         );
+        let contained = json!({"harness_options": {"isolation": "contained"}});
+        assert_eq!(run_isolation(&contained), BACKEND_CONTAINED);
+        assert!(is_host_class(run_isolation(&contained)));
+        assert_eq!(isolation_class(run_isolation(&contained)), BACKEND_HOST);
         assert_eq!(
             run_host_node(&json!({"harness_options": {"host_node_id": "mbp"}})),
             Some("mbp")
@@ -171,6 +188,14 @@ mod tests {
         assert_eq!(
             marker_switched_to_host_approved("MBP"),
             "Switched to host · MBP · approved by you"
+        );
+        assert_eq!(
+            marker_switched_to_contained("MBP"),
+            "Switched to sandboxed host · MBP"
+        );
+        assert_eq!(
+            marker_switched_to_contained_approved("MBP"),
+            "Switched to sandboxed host · MBP · approved by you"
         );
         assert_eq!(
             marker_switched_to_microvm_by("Ada"),

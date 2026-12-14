@@ -66,6 +66,7 @@ ifeq ($(RUST_NEXTEST),yes)
 else
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/Cargo.toml --workspace
 endif
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/contained-exec/Cargo.toml
 
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
 	$(MAKE) -C macos check
@@ -95,6 +96,8 @@ lint-rust: ## Run cargo fmt --check, clippy, the vesper-node zero-DB dependency 
 	@$(XTASK) check-node-deps
 	@$(XTASK) check-run-transitions
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+	cargo fmt --manifest-path rust/contained-exec/Cargo.toml -- --check
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo clippy --manifest-path rust/contained-exec/Cargo.toml --all-targets -- -D warnings
 
 check-rust-sql: ## Check every Rust SQL literal against the migrated schema (needs TEST_DATABASE_URL)
 	@CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo run -q --manifest-path rust/Cargo.toml -p xtask -- check-sql

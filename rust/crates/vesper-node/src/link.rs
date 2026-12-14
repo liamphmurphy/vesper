@@ -33,7 +33,7 @@ use vesper_proto::runner_node::{
     NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
     RUNNER_NODE_WS_PATH, RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen,
     TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction,
-    WorkloadSpec, WorkloadState, normalize_isolation,
+    WorkloadSpec, WorkloadState, isolation_class, normalize_isolation,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -433,13 +433,19 @@ pub fn build_node_ws_url(server_url: &str) -> Result<Url, NodeError> {
 }
 
 /// Why a node running `node_isolation` must refuse a turn that asks for
-/// `spec_isolation` (`None` when they match). Empty means microvm.
+/// `spec_isolation` (`None` when they match). Empty means microvm. A host
+/// node runs both `host` and `contained` turns (the executor picks the
+/// sandbox per turn from the spec).
 #[must_use]
 pub fn isolation_mismatch(node_isolation: &str, spec_isolation: &str) -> Option<String> {
-    let have = normalize_isolation(node_isolation);
-    let want = normalize_isolation(spec_isolation);
-    (have != want)
-        .then(|| format!("isolation mismatch: this node runs {have} turns; the turn needs {want}"))
+    let have = isolation_class(node_isolation);
+    let want = isolation_class(spec_isolation);
+    (have != want).then(|| {
+        format!(
+            "isolation mismatch: this node runs {have} turns; the turn needs {}",
+            normalize_isolation(spec_isolation)
+        )
+    })
 }
 
 /// Configuration for [`NodeLinkClient`].
@@ -465,8 +471,8 @@ pub struct NodeLinkConfig {
     pub heartbeat_override: Option<Duration>,
     pub pinned_chat_id: Option<String>,
     /// Isolation this node runs turns in: `ISOLATION_MICROVM` (sandboxed) or
-    /// `ISOLATION_HOST` (directly on the machine). Turns whose spec asks for
-    /// the other isolation are rejected.
+    /// `ISOLATION_HOST` (on the machine: `host` and `contained` turns).
+    /// Turns of the other class are rejected.
     pub isolation: String,
 }
 

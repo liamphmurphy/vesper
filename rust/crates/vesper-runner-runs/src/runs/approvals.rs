@@ -89,7 +89,7 @@ impl Service {
         approval_id: Uuid,
         note: &str,
     ) -> Result<ApprovalRequest, AppError> {
-        use crate::execution::{APPROVAL_YOLO, BACKEND_HOST, run_isolation};
+        use crate::execution::{APPROVAL_YOLO, is_host_class, run_isolation};
         use crate::policy::host_command::HostCommandKind;
         use crate::policy::tool::{LIVE_TOOL_APPROVAL_RISK, host_approval_kind};
         use crate::store::execution as qexec;
@@ -123,7 +123,7 @@ impl Service {
             .map_err(AppError::internal)?
             .ok_or_else(AppError::not_found)?;
         if cur.risk_summary != LIVE_TOOL_APPROVAL_RISK
-            || run_isolation(&run.resolved_spec) != BACKEND_HOST
+            || !is_host_class(run_isolation(&run.resolved_spec))
         {
             return Err(AppError::invalid(
                 "allow_all_in_chat",

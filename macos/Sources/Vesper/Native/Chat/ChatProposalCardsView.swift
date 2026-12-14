@@ -48,7 +48,7 @@ struct ChatProposalsSectionView: View {
         if hasAny {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(approvals, id: \.id) { approval in
-                    ChatToolApprovalCardView(approval: approval, hostExecution: execution?.currentBackend == .host ? execution : nil)
+                    ChatToolApprovalCardView(approval: approval, hostExecution: execution?.currentBackend.map { $0 != .microvm } == true ? execution : nil)
                 }
                 ForEach(connectorApprovals, id: \.id) { approval in
                     ChatConnectorApprovalCardView(approval: approval)

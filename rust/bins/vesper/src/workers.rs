@@ -1692,6 +1692,7 @@ async fn dispatch_mid_turn_jobs(
                 run_id: run_id.to_string(),
                 turn_id: Some(turn_id.to_string()),
                 kind: TurnJobKind::Subagent,
+                isolation: vesper_runner::execution::run_isolation(&run.resolved_spec).to_owned(),
                 payload: json!({
                     "prompt": job.prompt,
                     "backend": backend,
@@ -1791,6 +1792,20 @@ async fn dispatch_mid_turn_jobs(
         }) else {
             continue;
         };
+        // The node sandboxes a contained run's checks: without the run's
+        // isolation, hold the jobs rather than risk sending them unmarked.
+        let gate_isolation =
+            match sqlx::query_scalar::<_, Value>("SELECT resolved_spec FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(pool)
+                .await
+            {
+                Ok(spec) => vesper_runner::execution::run_isolation(&spec).to_owned(),
+                Err(err) => {
+                    tracing::warn!(%run_id, %err, "node dispatch: reading run isolation failed");
+                    continue;
+                }
+            };
 
         loop {
             let job = match claim_next_pr_gate_job(pool, run_id).await {
@@ -1807,6 +1822,7 @@ async fn dispatch_mid_turn_jobs(
                 run_id: run_id.to_string(),
                 turn_id: Some(gate_turn_id.to_string()),
                 kind: TurnJobKind::PrGate,
+                isolation: gate_isolation.clone(),
                 payload,
             };
             if let Err(err) = leases
@@ -1925,6 +1941,7 @@ async fn dispatch_mid_turn_jobs(
             run_id: run_id.to_string(),
             turn_id: turn_id.map(|t| t.to_string()),
             kind: TurnJobKind::PushStage,
+            isolation: String::new(),
             payload: json!({
                 "push_request_id": pr_id.to_string(),
                 "repo_url": repo_url,

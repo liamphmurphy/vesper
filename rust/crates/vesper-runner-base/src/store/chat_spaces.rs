@@ -1154,7 +1154,7 @@ WHERE id = $11 AND workspace_id = $12 AND user_id = $13
 RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode
 ), unlocked AS (
 UPDATE chat_sessions c SET backend_override = NULL, revision = c.revision + 1, updated_at = now()
-FROM up WHERE c.space_id = up.id AND up.host_locked AND c.backend_override = 'host'
+FROM up WHERE c.space_id = up.id AND up.host_locked AND c.backend_override IN ('host', 'contained')
 RETURNING c.id
 )
 SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM up",

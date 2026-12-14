@@ -17,17 +17,19 @@ enum HostTone {
 /// Small "HOST" capsule after a speaker name.
 struct HostBadgeView: View {
     @Environment(\.vesperTheme) private var theme
+    /// The turn ran in the sandboxed host: "SANDBOXED" instead of "HOST".
+    var contained: Bool = false
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: "laptopcomputer").font(.system(size: 8.5, weight: .semibold))
-            Text("HOST").font(.system(size: 9.5, weight: .bold)).tracking(0.4)
+            Image(systemName: contained ? "lock.shield" : "laptopcomputer").font(.system(size: 8.5, weight: .semibold))
+            Text(contained ? "SANDBOXED" : "HOST").font(.system(size: 9.5, weight: .bold)).tracking(0.4)
         }
         .foregroundStyle(HostTone.text(theme))
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(HostTone.fill(theme), in: Capsule())
         .overlay(Capsule().stroke(HostTone.stroke(theme), lineWidth: 1))
-        .help("This turn ran on your machine")
+        .help(contained ? "This turn ran in a sandbox on your machine" : "This turn ran on your machine")
     }
 }
 
@@ -39,9 +41,9 @@ struct ChatExecutionMarkerChip: View {
 
     var body: some View {
         let p = theme.palette
-        let host = kind == .host
+        let host = kind == .host || kind == .contained
         HStack(spacing: 5) {
-            Image(systemName: host ? "laptopcomputer" : (kind == .refused ? "lock" : "shield"))
+            Image(systemName: host ? (kind == .contained ? "lock.shield" : "laptopcomputer") : (kind == .refused ? "lock" : "shield"))
                 .font(.system(size: 10, weight: .medium))
             Text(text).font(.system(size: theme.pointSize(.micro), weight: .medium))
         }
