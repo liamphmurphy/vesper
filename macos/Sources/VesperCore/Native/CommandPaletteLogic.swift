@@ -193,10 +193,6 @@ public enum CommandPaletteLogic {
         )
     }
 
-    public static func ticketKeyFrom(_ query: String, project: String? = nil) -> String? {
-        shWsCpTicketKeyFrom(query: query, project: project)
-    }
-
     public static func parseKnowledgeQuery(_ raw: String) -> (text: String, tag: String) {
         let q = shWsCpParseKnowledgeQuery(raw: raw)
         return (q.text, q.tag)
@@ -253,10 +249,6 @@ public enum CommandPaletteLogic {
         case .all, .none:
             return nil
         }
-    }
-
-    public static func projectFromRoute(path: String, search: String? = nil) -> String? {
-        shWsCpProjectFromRoute(path: path, search: search)
     }
 
     public static func knowledgePageHref(id: String) -> String {

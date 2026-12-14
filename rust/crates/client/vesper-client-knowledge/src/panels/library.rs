@@ -809,12 +809,12 @@ pub fn kl_library_sanitized_embed_label(raw: String) -> String {
     sanitized_embed_label(&raw)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(title = None, filename = None))]
 pub fn kl_library_embed_ref(id: String, title: Option<String>, filename: Option<String>) -> String {
     embed_ref(&id, title.as_deref(), filename.as_deref())
 }
 
-#[uniffi::export]
+#[uniffi::export(default(title = None, filename = None))]
 pub fn kl_library_embed_markdown(
     id: String,
     title: Option<String>,
@@ -828,7 +828,7 @@ pub fn kl_library_item_id_from_url(raw: String) -> Option<String> {
     library_item_id_from_url(&raw)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(download = false))]
 pub fn kl_library_content_path(id: String, download: bool) -> String {
     content_path(&id, download)
 }

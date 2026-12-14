@@ -50,7 +50,7 @@ final class DisplayLinkCanvasNSView: NSView {
         }
     }
 
-    var frameRateProfile: AnimationPolicy.FrameRateProfile = AnimationPolicy.displayLinkFrameRate(working: true) {
+    var frameRateProfile: AnimationPolicy.FrameRateProfile = shNavAnimationDisplayLinkFps(working: true) {
         didSet {
             if frameRateProfile != oldValue {
                 applyFrameRateRange()

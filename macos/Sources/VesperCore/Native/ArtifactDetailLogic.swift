@@ -53,14 +53,6 @@ public enum ArtifactDetailLogic {
         shWsArtifactWikiRedirectPath(artifactType: type.rawValue, path: path, showVersions: showVersions)
     }
 
-    public static func contentPath(artifactId: String, versionId: String, download: Bool = false) -> String {
-        shWsArtifactContentPath(artifactId: artifactId, versionId: versionId, download: download)
-    }
-
-    public static func isPDF(contentType: String, filename: String? = nil) -> Bool {
-        shWsArtifactIsPdf(contentType: contentType, filename: filename)
-    }
-
     /// Picks the default comparison version: chosen if valid, else the version just before `primary`,
     /// else the newest other version.
     public static func compareVersion(

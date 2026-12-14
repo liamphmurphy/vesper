@@ -178,7 +178,7 @@ struct ArtifactDetailScreen: View {
             case "artifact.download":
                 let filename = viewing.content.filename ?? "\(klLibraryArtifactTitle(title: artifact.title, displayId: artifact.displayId)).md"
                 LibraryFiles.saveCopy(
-                    path: ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: viewing.id, download: true),
+                    path: shWsArtifactContentPath(artifactId: artifact.id, versionId: viewing.id, download: true),
                     filename: filename,
                     contentType: viewing.content.contentType,
                     client: context.store.client,
@@ -226,7 +226,7 @@ struct ArtifactDetailScreen: View {
         guard let client = context.store.client else { return }
         loadingOldVersion = true
         defer { loadingOldVersion = false }
-        let path = ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: viewing.id)
+        let path = shWsArtifactContentPath(artifactId: artifact.id, versionId: viewing.id)
         if let data = try? await client.request("GET", path, headers: ["Accept": "*/*"], timeout: 60),
            let text = String(data: data, encoding: .utf8) {
             oldVersionBody = text
@@ -552,11 +552,11 @@ private struct ArtifactFileBodyView: View {
     @State private var videoError: String?
 
     private var contentPath: String {
-        ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: version.id)
+        shWsArtifactContentPath(artifactId: artifact.id, versionId: version.id)
     }
 
     private var downloadPath: String {
-        ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: version.id, download: true)
+        shWsArtifactContentPath(artifactId: artifact.id, versionId: version.id, download: true)
     }
 
     private var quickLookItem: QuickLookItem {
@@ -614,7 +614,7 @@ private struct ArtifactFileBodyView: View {
                         videoError = (error as? APIError)?.userMessage ?? error.localizedDescription
                     }
                 }
-            } else if ArtifactDetailLogic.isPDF(contentType: content.contentType, filename: content.filename) {
+            } else if shWsArtifactIsPdf(contentType: content.contentType, filename: content.filename) {
                 PDFViewerView(model: pdfModel) {
                     Task { await pdfModel.load(path: contentPath, client: context.store.client) }
                 }

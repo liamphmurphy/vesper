@@ -129,20 +129,6 @@ public func sessionState(urls: [String?], activeIndex: Int, bounds: WindowBounds
 public enum TabStripLogic: Sendable {
     public typealias Overflow = ShNavTabStripOverflow
 
-    public static func overflow(
-        contentWidth: Double,
-        containerWidth: Double,
-        contentOffsetX: Double,
-        threshold: Double = 4
-    ) -> Overflow {
-        shNavTabStripOverflow(
-            contentWidth: contentWidth,
-            containerWidth: containerWidth,
-            contentOffsetX: contentOffsetX,
-            threshold: threshold
-        )
-    }
-
     public static func tooltip(
         title: String,
         activity: TabActivityStatus?,

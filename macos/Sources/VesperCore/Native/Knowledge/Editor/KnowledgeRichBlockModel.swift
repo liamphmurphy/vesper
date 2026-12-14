@@ -216,6 +216,7 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
         Int(keRichBlockMinimumSafeFenceLength(body: body, fenceChar: String(char)))
     }
 
+    // Stays in Swift: UniFFI 0.33 writes a string default like "\n" into Swift unescaped.
     /// Formats a fenced markdown block with a fence marker guaranteed not to collide with `body`.
     public static func fencedMarkdown(tag: String, body: String, lineEnding: String = "\n") -> String {
         keRichBlockFencedMarkdown(tag: tag, body: body, lineEnding: lineEnding)

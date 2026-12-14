@@ -18,24 +18,6 @@ public struct BackupImportError: Error, Equatable, Sendable, LocalizedError {
 }
 
 public enum BackupImport {
-    /// The environment for `inspect`: SECRETS_KEY is the current key (so it can report a match), or "".
-    public static func inspectEnvironment(base: [String: String], currentKey: String?, backupPassword: String? = nil) -> [String: String] {
-        shSetBackupImportInspectEnv(base: base, currentKey: currentKey, backupPassword: backupPassword)
-    }
-
-    /// The environment for the import itself: Postgres location, the archive's key (or "" when dropping secrets).
-    public static func importEnvironment(
-        base: [String: String], postgresBinDir: String, secretsKey: String?, dropSecrets: Bool, backupPassword: String? = nil
-    ) -> [String: String] {
-        shSetBackupImportEnv(
-            base: base,
-            postgresBinDir: postgresBinDir,
-            secretsKey: secretsKey,
-            dropSecrets: dropSecrets,
-            backupPassword: backupPassword
-        )
-    }
-
     // MARK: Running
 
     typealias Output = ProcessRunner.Output
@@ -51,7 +33,7 @@ public enum BackupImport {
     ) async throws -> BackupInspection {
         let out = try await run(
             executable: vesperBin, arguments: shSetBackupImportInspectArgs(archive: archive),
-            environment: inspectEnvironment(base: environment, currentKey: currentKey, backupPassword: backupPassword), timeout: 30
+            environment: shSetBackupImportInspectEnv(base: environment, currentKey: currentKey, backupPassword: backupPassword), timeout: 30
         )
         guard out.status == 0 else {
             throw BackupImportError(shSetBackupImportExtractCliError(stdout: out.stdout, stderr: out.stderr, fallback: "Vesper couldn't read that archive."))
@@ -70,7 +52,7 @@ public enum BackupImport {
         let out = try await run(
             executable: vesperBin,
             arguments: shSetBackupImportArgs(dataDirectory: dataDirectory, archive: archive, dropSecrets: dropSecrets),
-            environment: importEnvironment(
+            environment: shSetBackupImportEnv(
                 base: environment, postgresBinDir: postgresBinDir.path, secretsKey: secretsKey, dropSecrets: dropSecrets,
                 backupPassword: backupPassword
             ),

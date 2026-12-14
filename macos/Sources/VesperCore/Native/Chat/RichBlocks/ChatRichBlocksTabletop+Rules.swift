@@ -251,11 +251,6 @@ public enum TabRollText {
     /// The link scheme rolls use inside the markdown built by `markdown(_:)`.
     public static let linkScheme = "tabroll"
 
-    /// Splits text into markdown and rolls.
-    public static func segments(_ text: String, bareBonuses: Bool = false) -> [TabRollSegment] {
-        ccChatTabRollSegments(text: text, bareBonuses: bareBonuses)
-    }
-
     /// The segments as one markdown string, each roll a `tabroll:<index>` link around its text as
     /// written and every "DC 13" in bold, so emphasis around and across rolls still renders.
     public static func markdown(_ segments: [TabRollSegment]) -> String {

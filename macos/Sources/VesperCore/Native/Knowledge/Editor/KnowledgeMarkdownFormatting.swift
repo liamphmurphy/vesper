@@ -96,7 +96,7 @@ public enum KnowledgeMarkdownFormatting {
               let id = klLibraryItemIdFromUrl(raw: pastedString) else {
             return nil
         }
-        let replacement = LibraryLogic.embedMarkdown(id: id, title: title)
+        let replacement = klLibraryEmbedMarkdown(id: id, title: title)
         return keFormattingPasteLibraryEmbed(
             text: text,
             selection: toKeRange(selection),

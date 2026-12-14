@@ -352,7 +352,7 @@ struct StudyView: View {
 
         case .code:
             MarkdownView(
-                markdown: LearnLogic.codeFenceMarkdown(code: block.text, lang: block.lang),
+                markdown: klLearnCodeFenceMarkdown(code: block.text, lang: block.lang),
                 textStyle: .reading,
                 textColor: "text-2",
                 chat: true,

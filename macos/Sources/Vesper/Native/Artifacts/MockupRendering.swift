@@ -94,7 +94,7 @@ enum MockupRendering {
 
     /// Fetches a version's SVG source when the caller only has ids (the inbox).
     static func source(client: APIClient, artifactId: String, versionId: String) async -> String? {
-        let path = ArtifactDetailLogic.contentPath(artifactId: artifactId, versionId: versionId)
+        let path = shWsArtifactContentPath(artifactId: artifactId, versionId: versionId)
         guard let data = try? await client.request("GET", path, headers: ["Accept": "*/*"], timeout: 60) else { return nil }
         return String(data: data, encoding: .utf8)
     }

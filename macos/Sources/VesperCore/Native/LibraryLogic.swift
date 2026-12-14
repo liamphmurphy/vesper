@@ -211,18 +211,8 @@ public enum LibraryLogic {
         klLibraryIsKnowledgeEmbeddable(kind: item.kind.rawValue, contentType: item.contentType)
     }
 
-    /// The target inside `![[...]]` for a Library item, e.g. `library:<uuid>/Harbour map`.
-    public static func embedRef(id: String, title: String? = nil, filename: String? = nil) -> String {
-        klLibraryEmbedRef(id: id, title: title, filename: filename)
-    }
-
     public static func embedRef(for item: API.LibraryItem) -> String {
-        embedRef(id: item.id, title: item.title, filename: item.filename)
-    }
-
-    /// Full Knowledge markdown embed for a Library item, e.g. `![[library:<uuid>/Harbour map]]`.
-    public static func embedMarkdown(id: String, title: String? = nil, filename: String? = nil) -> String {
-        klLibraryEmbedMarkdown(id: id, title: title, filename: filename)
+        klLibraryEmbedRef(id: item.id, title: item.title, filename: item.filename)
     }
 
     public static func embedMarkdown(for item: API.LibraryItem) -> String {
@@ -242,15 +232,10 @@ public enum LibraryLogic {
             ref: rawRef,
             kind: embedKind,
             title: item.title.isEmpty ? item.filename : item.title,
-            url: contentPath(item.id),
+            url: klLibraryContentPath(id: item.id),
             contentType: item.contentType,
             available: true
         )
-    }
-
-    /// The item's content and its download, as API paths.
-    public static func contentPath(_ id: String, download: Bool = false) -> String {
-        klLibraryContentPath(id: id, download: download)
     }
 
     // MARK: Formatting

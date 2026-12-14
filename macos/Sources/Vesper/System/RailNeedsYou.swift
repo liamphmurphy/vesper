@@ -26,7 +26,7 @@ enum RailItemActions {
 
     /// What a row offers inline, per the web's trayAction. Updates carry no action.
     static func action(_ item: InboxItem) -> InboxTrayAction? {
-        item.needsYou ? InboxTray.action(kind: item.kind, hasRun: !(item.runId ?? "").isEmpty) : nil
+        item.needsYou ? shBrInboxAction(kind: item.kind, hasRun: !(item.runId ?? "").isEmpty) : nil
     }
 
     /// Approve and Decline: an approval the notification actions can decide.

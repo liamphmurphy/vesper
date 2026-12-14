@@ -215,12 +215,6 @@ public enum ChatRichBlockKnowledgePath {
     /// The server allows nine levels.
     static let maxSegments = 9
 
-    /// One path segment: `[ ] # | ^`, slashes and control characters become spaces, whitespace
-    /// collapses, a trailing ".md" goes, and a blank or dot-only name becomes `fallback`.
-    public static func segment(_ raw: String, fallback: String = "Untitled") -> String {
-        ccChatRichBlockKnowledgeSegment(raw: raw, fallback: fallback)
-    }
-
     /// The path to try on the given attempt when the first is taken: "Decisions/Name 2", " 3"…
     public static func candidate(_ path: String, attempt: Int) -> String {
         ccChatRichBlockKnowledgeCandidate(path: path, attempt: Int64(attempt))

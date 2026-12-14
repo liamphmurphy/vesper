@@ -161,7 +161,7 @@ struct KnowledgeInboxFilingBar: View {
                 )
                 mode = nil
                 inputText = ""
-                context.navigate(KnowledgeShellLogic.pageHref(id: filed.id, title: filed.title), replace: true)
+                context.navigate(knShellPageHref(id: filed.id, title: filed.title), replace: true)
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
             }

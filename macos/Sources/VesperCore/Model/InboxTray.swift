@@ -67,10 +67,6 @@ public enum InboxTray {
         return InboxTrayItems(needs: needs, updates: updates, unread: order.unreadIds)
     }
 
-    public static func action(kind: String, hasRun: Bool = true) -> InboxTrayAction {
-        shBrInboxAction(kind: kind, hasRun: hasRun)
-    }
-
     /// Opens directly onto Updates when nothing needs action and there are unread updates (e.g. finished scheduled runs).
     public static func defaultTab(for tray: InboxTrayItems) -> InboxTrayTab {
         shBrInboxDefaultTab(needsEmpty: tray.needs.isEmpty, unreadEmpty: tray.unread.isEmpty)

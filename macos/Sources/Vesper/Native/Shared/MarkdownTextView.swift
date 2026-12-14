@@ -258,7 +258,7 @@ final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManage
             if fadeDisplayLink == nil {
                 let trampoline = StreamingFadeDisplayLinkTrampoline(owner: self)
                 let link = self.displayLink(target: trampoline, selector: #selector(StreamingFadeDisplayLinkTrampoline.step(_:)))
-                let profile = AnimationPolicy.displayLinkFrameRate(
+                let profile = shNavAnimationDisplayLinkFps(
                     working: true,
                     lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
                 )

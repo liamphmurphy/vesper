@@ -338,7 +338,7 @@ private struct LinkCard: View {
                 Button { context.openExternal(url) } label: {
                     Color.clear
                         .aspectRatio(16 / 9, contentMode: .fit)
-                        .overlay { LibraryImageView(path: LibraryLogic.contentPath(item.id)) }
+                        .overlay { LibraryImageView(path: klLibraryContentPath(id: item.id)) }
                         .clipped()
                         .overlay {
                             if item.videoId != nil {

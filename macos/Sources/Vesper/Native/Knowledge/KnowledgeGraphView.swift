@@ -382,7 +382,7 @@ struct KnowledgeGraphView: View {
                         if let hit = KnowledgeGraphLogic.hitTest(worldPoint: world, nodes: snapshot.nodes, minHitRadius: minHit) {
                             selectedNodeId = hit.id
                             if !hit.isUnresolved {
-                                context.navigate(KnowledgeShellLogic.pageHref(id: hit.id, title: hit.title))
+                                context.navigate(knShellPageHref(id: hit.id, title: hit.title))
                             }
                         } else {
                             selectedNodeId = nil

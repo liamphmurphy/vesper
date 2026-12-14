@@ -915,7 +915,7 @@ pub fn kl_graph_layout(
     layout_graph(&nodes, &links, iterations as usize)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(margin = 60.0))]
 pub fn kl_graph_bounds(placed: Vec<KlGraphPlacedNode>, margin: f64) -> KlGraphBounds {
     bounds_of(&placed, margin)
 }

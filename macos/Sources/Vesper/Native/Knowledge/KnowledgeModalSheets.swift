@@ -243,7 +243,7 @@ struct KnowledgeMoveSheet: View {
         let folders = KnowledgeShellLogic.folderPaths(in: tree)
         let options: [String] = sourcePath.isEmpty
             ? ([""] + folders).filter { filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.localizedCaseInsensitiveContains(filter) }
-            : KnowledgeShellLogic.moveTargets(folders: folders, path: sourcePath, isFolder: isFolder, filter: filter)
+            : knShellMoveTargets(folders: folders, path: sourcePath, isFolder: isFolder, filter: filter)
 
         VStack(alignment: .leading, spacing: 12) {
             Text(title)

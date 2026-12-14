@@ -431,7 +431,7 @@ final class AppModel {
 
     /// Creates a companion tab when splitting a shell pane (`⌘D` / `⇧⌘D`).
     func makeSplitCompanionTab(for tab: WebContentController) -> WebContentController {
-        makeCopy(of: tab) ?? makeTab(kind: .vesper, path: DockModel.newChatHref())
+        makeCopy(of: tab) ?? makeTab(kind: .vesper, path: shSetDockNewChatHref())
     }
 
     /// A fresh tab at `tab`'s page: its Vesper path with the query, or its playground URL.

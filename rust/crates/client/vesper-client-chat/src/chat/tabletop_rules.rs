@@ -414,7 +414,7 @@ pub fn cc_chat_tab_dice_average(expr: CcChatTabDiceExpression) -> i64 {
     (dice + (expr.modifier as f64)).floor() as i64
 }
 
-#[uniffi::export]
+#[uniffi::export(default(bare_bonuses = false))]
 pub fn cc_chat_tab_roll_segments(text: String, bare_bonuses: bool) -> Vec<CcChatTabRollSegment> {
     let mut matches: Vec<(usize, usize, CcChatTabDiceExpression)> = Vec::new();
     for caps in roll_regex().captures_iter(&text).flatten() {

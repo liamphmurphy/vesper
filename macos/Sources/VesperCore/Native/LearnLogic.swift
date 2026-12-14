@@ -181,11 +181,6 @@ public enum LearnLogic {
         klLearnCitationsMarkdown(numbers: numbers?.map(Int64.init))
     }
 
-    /// Wraps `code` in a Markdown fenced code block safe for `MarkdownView`.
-    public static func codeFenceMarkdown(code: String, lang: String? = nil) -> String {
-        klLearnCodeFenceMarkdown(code: code, lang: lang)
-    }
-
     public struct ModelSelection: Sendable, Equatable, Hashable {
         public var harness: String
         public var model: String

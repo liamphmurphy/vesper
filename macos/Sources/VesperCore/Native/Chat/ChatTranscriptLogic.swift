@@ -163,11 +163,6 @@ public enum ChatTranscriptLogic {
 
     // MARK: Multi-Persona @Mention Parsing
 
-    /// Extracts `@mentions` outside code fences and inline code, matching known multi-word persona names first.
-    public static func parseMentions(in text: String, knownNames: [String] = []) -> [String] {
-        csParseMentions(text: text, knownNames: knownNames)
-    }
-
     // MARK: Rust Record Mapping
 
     private static func mapSource(_ raw: CsListedSource) -> ChatListedSource {
@@ -433,56 +428,11 @@ public enum ChatTranscriptWindow {
 public enum ChatScrollLockLogic: Sendable {
     public static let bottomThreshold: Double = 72
 
-    public static func distanceFromBottom(
-        contentHeight: Double,
-        containerHeight: Double,
-        contentOffsetY: Double,
-        contentInsetBottom: Double = 0
-    ) -> Double {
-        csScrollDistanceFromBottom(
-            contentHeight: contentHeight,
-            containerHeight: containerHeight,
-            contentOffsetY: contentOffsetY,
-            contentInsetBottom: contentInsetBottom
-        )
-    }
-
     public static func isNearBottom(
         distanceFromBottom: Double,
         threshold: Double = bottomThreshold
     ) -> Bool {
         csScrollIsNearBottom(distanceFromBottom: distanceFromBottom, threshold: threshold)
-    }
-
-    public static func shouldAutoScrollOnNewMessage(
-        isNearBottom: Bool,
-        isUserMessage: Bool,
-        isActiveTab: Bool = true
-    ) -> Bool {
-        csScrollShouldAutoScrollOnNewMessage(
-            isNearBottom: isNearBottom,
-            isUserMessage: isUserMessage,
-            isActiveTab: isActiveTab
-        )
-    }
-
-    public static func shouldAutoScrollOnRunningStart(
-        isNearBottom: Bool,
-        lastMessageIsUser: Bool,
-        isActiveTab: Bool = true
-    ) -> Bool {
-        csScrollShouldAutoScrollOnRunningStart(
-            isNearBottom: isNearBottom,
-            lastMessageIsUser: lastMessageIsUser,
-            isActiveTab: isActiveTab
-        )
-    }
-
-    public static func shouldAutoScrollWhileStreaming(
-        isNearBottom: Bool,
-        isActiveTab: Bool = true
-    ) -> Bool {
-        csScrollShouldAutoScrollWhileStreaming(isNearBottom: isNearBottom, isActiveTab: isActiveTab)
     }
 
     public static func jumpPillLabel(unreadReplies: Int, isRunning: Bool) -> String {

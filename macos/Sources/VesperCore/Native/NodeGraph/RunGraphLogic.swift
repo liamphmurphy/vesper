@@ -230,14 +230,9 @@ public enum RunGraphLogic {
         ngRunGraphNodeLabels(node: node)
     }
 
-    /// Builds a `NodeGraphDocument` using deterministic lane positions matching the web's RunGraphView.
-    public static func buildDocument(from layout: GraphLayout, selectedId: String? = nil) -> NodeGraphDocument {
-        ngRunGraphBuildDocument(layout: layout, selectedId: selectedId)
-    }
-
     /// Exports the laid-out run graph to an `ELKGraph` for `ELKLayoutEngine`.
     public static func toELKGraph(from layout: GraphLayout) -> ELKGraph {
-        let doc = buildDocument(from: layout)
+        let doc = ngRunGraphBuildDocument(layout: layout)
         let elkNodes = doc.nodes.map { ELKNode(id: $0.id, width: $0.frame.size.width, height: $0.frame.size.height) }
         let elkEdges = doc.edges.map { ELKEdge(id: $0.id, sources: [$0.from], targets: [$0.to]) }
         return ELKGraph(id: "run-graph", layoutOptions: ELKGraph.defaultLayeredOptions, children: elkNodes, edges: elkEdges)

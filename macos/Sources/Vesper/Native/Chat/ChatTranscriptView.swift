@@ -512,7 +512,7 @@ struct ChatTranscriptView: View {
                                         avatarSize: chatAvatarSize,
                                         chatEnteredAt: chatEnteredAt,
                                         onLiveTextGrowth: {
-                                            guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                                            guard csScrollShouldAutoScrollWhileStreaming(
                                                 isNearBottom: isNearBottom,
                                                 isActiveTab: context.isActiveTab
                                             ) else { return }
@@ -612,7 +612,7 @@ struct ChatTranscriptView: View {
                     }
                     .defaultScrollAnchor(.bottom)
                     .onScrollGeometryChange(for: Bool.self) { geo in
-                        let distance = ChatScrollLockLogic.distanceFromBottom(
+                        let distance = csScrollDistanceFromBottom(
                             contentHeight: geo.contentSize.height,
                             containerHeight: geo.containerSize.height,
                             contentOffsetY: geo.contentOffset.y,
@@ -681,7 +681,7 @@ struct ChatTranscriptView: View {
                     }
                     .onChange(of: activeSuggestions?.messageId) { _, newId in
                         guard newId != nil,
-                              ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                              csScrollShouldAutoScrollWhileStreaming(
                                   isNearBottom: isNearBottom,
                                   isActiveTab: context.isActiveTab
                               ) else { return }
@@ -717,7 +717,7 @@ struct ChatTranscriptView: View {
                         guard oldId != nil, lastId != nil else { return }
                         let lastRole = messages.last?.role
                         let isUser = lastRole == .user
-                        if ChatScrollLockLogic.shouldAutoScrollOnNewMessage(
+                        if csScrollShouldAutoScrollOnNewMessage(
                             isNearBottom: isNearBottom,
                             isUserMessage: isUser,
                             isActiveTab: context.isActiveTab
@@ -733,7 +733,7 @@ struct ChatTranscriptView: View {
                     .onChange(of: isRunning) { wasRunning, running in
                         if running {
                             let lastIsUser = messages.last?.role == .user
-                            if ChatScrollLockLogic.shouldAutoScrollOnRunningStart(
+                            if csScrollShouldAutoScrollOnRunningStart(
                                 isNearBottom: isNearBottom,
                                 lastMessageIsUser: lastIsUser,
                                 isActiveTab: context.isActiveTab

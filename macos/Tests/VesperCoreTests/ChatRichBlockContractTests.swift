@@ -87,9 +87,9 @@ final class ChatRichBlockContractTests: XCTestCase {
     }
 
     func testKnowledgePathsFollowTheServersRules() {
-        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("Adopt C# for [[links]] | now^"), "Adopt C for links now")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("a/b\\c\tnote.md"), "a b c note")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("  ..  "), "Untitled")
+        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "Adopt C# for [[links]] | now^"), "Adopt C for links now")
+        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "a/b\\c\tnote.md"), "a b c note")
+        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "  ..  "), "Untitled")
         XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: nil, defaultFolder: "Decisions", name: "Use C#"), "Decisions/Use C")
         // A trailing slash names a folder; otherwise the path names the page.
         XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "Umbra/NPCs/", defaultFolder: "NPCs", name: "Wight"), "Umbra/NPCs/Wight")

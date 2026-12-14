@@ -33,34 +33,6 @@ public enum DesignConnectorRouter: Sendable {
     public static let stubLen: Double = 20
     public static let clearance: Double = 14
     public static let bendPenalty: Double = 36
-
-    public static func routeOrthogonal(fb: DesignBox, fa: String, tb: DesignBox, ta: String, obstacles: [DesignBox] = []) -> [DesignPt] {
-        dsRouteOrthogonal(fb: fb, fa: fa, tb: tb, ta: ta, obstacles: obstacles)
-    }
-
-    public static func connectorPath(
-        fb: DesignBox,
-        tb: DesignBox,
-        fromAnchor: String?,
-        toAnchor: String?,
-        fromOutline: String = "box",
-        toOutline: String = "box",
-        straight: Bool = false,
-        storedPoints: [DesignPt]? = nil,
-        obstacles: [DesignBox] = []
-    ) -> [DesignPt] {
-        dsConnectorPath(
-            fb: fb,
-            tb: tb,
-            fromAnchor: fromAnchor,
-            toAnchor: toAnchor,
-            fromOutline: fromOutline,
-            toOutline: toOutline,
-            straight: straight,
-            storedPoints: storedPoints,
-            obstacles: obstacles
-        )
-    }
 }
 
 // MARK: - Design Display List & Layout Engine

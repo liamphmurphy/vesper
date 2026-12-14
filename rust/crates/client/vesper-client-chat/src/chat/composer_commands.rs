@@ -779,7 +779,7 @@ pub fn cc_chat_composer_strip_wiki_link_trigger(
     }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(viewing_page_path = None, attached_pages = [], attached_folders = [], passages = []))]
 pub fn cc_chat_composer_with_knowledge_context(
     body: String,
     viewing_page_path: Option<String>,

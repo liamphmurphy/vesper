@@ -1013,7 +1013,7 @@ pub fn kn_shell_markdown_embed_block(refs: Vec<String>) -> String {
     shell::markdown_embed_block(&refs)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(option_held = false))]
 pub fn kn_shell_dropped_markdown(item: KnDragItem, option_held: bool) -> Option<String> {
     shell::dropped_markdown(&item.to_wire(), option_held)
 }
@@ -1147,7 +1147,7 @@ pub fn kn_shell_slug(title: String) -> String {
     shell::slug(&title)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(title = ""))]
 pub fn kn_shell_page_href(id: String, title: String) -> String {
     shell::page_href(&id, &title)
 }
@@ -1198,7 +1198,7 @@ pub fn kn_shell_moved_path(path: String, from: String, to: String) -> String {
     shell::moved_path(&path, &from, &to)
 }
 
-#[uniffi::export]
+#[uniffi::export(default(filter = ""))]
 pub fn kn_shell_move_targets(
     folders: Vec<String>,
     path: String,

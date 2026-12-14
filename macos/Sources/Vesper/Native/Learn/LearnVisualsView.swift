@@ -167,7 +167,7 @@ struct LessonChartView: View {
             }
             if showCodeOnError {
                 MarkdownView(
-                    markdown: LearnLogic.codeFenceMarkdown(code: json, lang: "json"),
+                    markdown: klLearnCodeFenceMarkdown(code: json, lang: "json"),
                     textStyle: .small,
                     textColor: "text-2",
                     chat: true,
@@ -621,7 +621,7 @@ struct LessonDiagramView: View {
                 .padding(12)
             } else {
                 MarkdownView(
-                    markdown: LearnLogic.codeFenceMarkdown(code: svgSource, lang: "html"),
+                    markdown: klLearnCodeFenceMarkdown(code: svgSource, lang: "html"),
                     textStyle: .small,
                     textColor: "text-2",
                     chat: true,

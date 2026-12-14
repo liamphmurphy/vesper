@@ -601,7 +601,7 @@ pub fn cc_chat_picker_effort_label(effort_raw: String) -> String {
 
 // MARK: - Responsive Composer Controls Layout
 
-#[uniffi::export]
+#[uniffi::export(default(spacing = 6.0, row_spacing = 6.0, min_gap = 8.0))]
 pub fn cc_chat_composer_controls_layout(
     items: Vec<CcChatControlItem>,
     available_width: Option<f64>,

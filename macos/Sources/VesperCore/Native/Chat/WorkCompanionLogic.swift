@@ -16,24 +16,6 @@ public enum WorkCompanionLogic {
         return (rust.whereText, rust.intro, rust.starters)
     }
 
-    public static func knowledgeContextBody(
-        _ body: String,
-        pagePath: String?,
-        pageTitle: String?,
-        screen: String?,
-        unsavedDraft: String? = nil,
-        savedBody: String? = nil
-    ) -> String {
-        ccChatWorkCompanionKnowledgeContextBody(
-            body: body,
-            pagePath: pagePath,
-            pageTitle: pageTitle,
-            screen: screen,
-            unsavedDraft: unsavedDraft,
-            savedBody: savedBody
-        )
-    }
-
     public static func knowledgeWelcome(pageTitle: String?, screen: String?) -> (whereText: String, intro: String, starters: [DockedChatStarter]) {
         let rust = ccChatWorkCompanionKnowledgeWelcome(pageTitle: pageTitle, screen: screen)
         return (rust.whereText, rust.intro, rust.starters)

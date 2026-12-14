@@ -706,14 +706,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static let attachmentsFolderName = "attachments"
 
-    /// Formats a sidebar drag item dropped into a Knowledge markdown editor:
-    /// - `.page` -> `[[path]]` (or `![[path]]` when `optionHeld` is true)
-    /// - `.attachment` -> `![[ref]]`
-    /// - `.folder` -> `nil`
-    public static func droppedMarkdown(for item: KnowledgeDragItem, optionHeld: Bool = false) -> String? {
-        knShellDroppedMarkdown(item: item, optionHeld: optionHeld)
-    }
-
     /// Formats a word count compactly for the Knowledge explorer sidebar (e.g. `42`, `1.2k`, `125k`, `1.2M`).
     /// Returns an empty string for `<= 0` so empty pages, decks, designs, and attachments stay uncluttered.
     public static func formatWordCount(_ count: Int) -> String {
@@ -789,25 +781,12 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Paths, Slugs, Rename, Duplicate & Drag-to-Move
 
-    public static func pageHref(id: String, title: String = "") -> String {
-        knShellPageHref(id: id, title: title)
-    }
-
     public static func pageHref(for row: KnowledgePageRow) -> String {
         knShellPageHrefForRow(row: KnShellAdapters.fromPageRow(row))
     }
 
     public static func folderPaths(in root: KnowledgeTreeFolder) -> [String] {
         knShellFolderPaths(rootNodes: KnShellAdapters.fromTree(root))
-    }
-
-    public static func moveTargets(
-        folders: [String],
-        path: String,
-        isFolder: Bool,
-        filter: String = ""
-    ) -> [String] {
-        knShellMoveTargets(folders: folders, path: path, isFolder: isFolder, filter: filter)
     }
 
     public static func planDrop(

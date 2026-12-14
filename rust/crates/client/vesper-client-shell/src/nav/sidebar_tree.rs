@@ -162,7 +162,7 @@ pub fn sh_nav_sidebar_apps_menu_groups(app_ids: Vec<String>) -> Vec<ShNavAppsMen
 }
 
 /// Decides what clicking a left-sidebar area button does.
-#[uniffi::export]
+#[uniffi::export(default(is_apps_button = false, has_apps = false))]
 pub fn sh_nav_sidebar_area_click(
     href: String,
     is_apps_button: bool,

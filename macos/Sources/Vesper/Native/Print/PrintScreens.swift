@@ -236,7 +236,7 @@ struct PrintArtifactScreen: View {
                   let client = context.store.client, !loadingOldVersion else { return }
             loadingOldVersion = true
             defer { loadingOldVersion = false }
-            let path = ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: viewing.id, download: false)
+            let path = shWsArtifactContentPath(artifactId: artifact.id, versionId: viewing.id, download: false)
             if let data = try? await client.request("GET", path, headers: ["Accept": "*/*"], timeout: 60),
                let text = String(data: data, encoding: .utf8) {
                 oldVersionBody = text

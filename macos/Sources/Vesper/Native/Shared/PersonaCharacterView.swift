@@ -39,7 +39,7 @@ struct PersonaCharacterView: View {
         let rig = PersonaCharacterRigCache.rig(svg: svg, color: color)
         let shownState: CharacterState = liveAllowed ? state : .staticState
         let animates = rig?.animates(in: shownState) ?? false
-        let frameRate = AnimationPolicy.displayLinkFrameRate(
+        let frameRate = shNavAnimationDisplayLinkFps(
             working: isActiveState,
             lowPowerMode: power.isLowPowerMode
         )

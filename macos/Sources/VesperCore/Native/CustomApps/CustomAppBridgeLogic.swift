@@ -97,26 +97,6 @@ public enum CustomAppBridgeLogic: Sendable {
         )
     }
 
-    /// Tiny self-contained host HTML document loaded in `WKWebView` at the Vesper server origin.
-    /// Hosts the sandboxed `<iframe sandbox="allow-scripts">` (opaque origin) plus the host-layer
-    /// video player stage (native WebKit AirPlay/HLS/Local `<video>` + YouTube/Twitch embeds)
-    /// and same-origin proxy WebSocket/Image relays, forwarding all bridge traffic to Swift.
-    public static func buildHostHTML(
-        slug: String,
-        name: String,
-        srcDoc: String,
-        themeVars: [String: String],
-        bridgeToken: String? = nil
-    ) -> String {
-        shBrCaBuildHostHtml(
-            slug: slug,
-            name: name,
-            srcDoc: srcDoc,
-            themeVars: themeVars,
-            bridgeToken: bridgeToken
-        )
-    }
-
     // MARK: - URL & Video Embed Resolution
 
     public static func parseSafeURL(_ raw: String?, allowedSchemes: Set<String>) -> String? {
@@ -133,10 +113,6 @@ public enum CustomAppBridgeLogic: Sendable {
 
     public static func parseSafeWssURL(_ raw: String?) -> String? {
         parseSafeURL(raw, allowedSchemes: ["wss"])
-    }
-
-    public static func resolveVideoEmbed(rawURL: String, parentHost: String = "localhost") -> VideoEmbed? {
-        shBrCaResolveVideoEmbed(rawUrl: rawURL, parentHost: parentHost)
     }
 
     // MARK: - Bridge Message Parsing

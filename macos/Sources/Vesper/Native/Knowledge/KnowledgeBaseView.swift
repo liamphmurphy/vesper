@@ -281,7 +281,7 @@ struct KnowledgeBaseView: View {
                     toggleSort(key: key)
                 },
                 onOpenRow: { row, newTab in
-                    let href = KnowledgeShellLogic.pageHref(id: row.id, title: row.title)
+                    let href = knShellPageHref(id: row.id, title: row.title)
                     if newTab {
                         context.openInNewTab(href)
                     } else {
@@ -611,7 +611,7 @@ struct InlineBaseBlockView: View {
                         }
                     },
                     onOpenRow: { row, newTab in
-                        let href = KnowledgeShellLogic.pageHref(id: row.id, title: row.title)
+                        let href = knShellPageHref(id: row.id, title: row.title)
                         if newTab {
                             context.openInNewTab(href)
                         } else {

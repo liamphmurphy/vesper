@@ -226,10 +226,6 @@ public enum KnowledgeGraphLogic: Sendable {
         klGraphLayout(nodes: nodes, links: links, iterations: UInt32(max(0, iterations)))
     }
 
-    public static func bounds(of placed: [KnowledgeGraphPlacedNode], margin: Double = 60) -> KnowledgeGraphBounds {
-        klGraphBounds(placed: placed, margin: margin)
-    }
-
     /// Breadth-first neighborhood of `nodeId` within `hops` undirected steps.
     public static func neighborhood(
         of nodeId: String,

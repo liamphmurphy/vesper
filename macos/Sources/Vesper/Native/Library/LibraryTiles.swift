@@ -99,7 +99,7 @@ private struct ImageThumb: View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                LibraryImageView(path: LibraryLogic.contentPath(item.id), fill: !diagram)
+                LibraryImageView(path: klLibraryContentPath(id: item.id), fill: !diagram)
                     .padding(diagram ? 8 : 0)
                     .background(diagram ? Color.white : theme.palette.selected)
             }

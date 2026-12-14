@@ -36,7 +36,7 @@ pub(crate) fn is_uuid_str(s: &str) -> bool {
 }
 
 /// Returns `/chat?new` or `/chat?new&persona=<id>` when `persona_id` is a valid UUID.
-#[uniffi::export]
+#[uniffi::export(default(persona_id = None))]
 pub fn sh_set_dock_new_chat_href(persona_id: Option<String>) -> String {
     if let Some(id) = persona_id
         && is_uuid_str(&id)

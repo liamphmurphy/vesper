@@ -513,7 +513,7 @@ struct KnowledgeInlineDrawerView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(backlinks) { item in
                     Button {
-                        context.navigate(KnowledgeShellLogic.pageHref(id: item.id, title: item.title))
+                        context.navigate(knShellPageHref(id: item.id, title: item.title))
                     } label: {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.title)
@@ -547,7 +547,7 @@ struct KnowledgeInlineDrawerView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 4) {
                             Button(mention.pageTitle) {
-                                context.navigate(KnowledgeShellLogic.pageHref(id: mention.pageId, title: mention.pageTitle))
+                                context.navigate(knShellPageHref(id: mention.pageId, title: mention.pageTitle))
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: theme.pointSize(.small), weight: .semibold))
@@ -582,7 +582,7 @@ struct KnowledgeInlineDrawerView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(outgoingResolved) { item in
                     Button {
-                        context.navigate(KnowledgeShellLogic.pageHref(id: item.id, title: item.title))
+                        context.navigate(knShellPageHref(id: item.id, title: item.title))
                     } label: {
                         Text(item.title)
                             .font(.system(size: theme.pointSize(.small)))

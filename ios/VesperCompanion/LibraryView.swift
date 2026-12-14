@@ -108,7 +108,7 @@ struct LibraryView: View {
                     Button { open(item) } label: {
                         AuthenticatedRemoteImage(
                             client: client,
-                            path: LibraryLogic.contentPath(item.id),
+                            path: klLibraryContentPath(id: item.id),
                             contentMode: .fill,
                             maxHeight: 120,
                             allowFullscreen: false
@@ -180,7 +180,7 @@ struct LibraryView: View {
         do {
             let url = try await ChatMediaFiles.localFile(
                 client: client,
-                path: LibraryLogic.contentPath(item.id),
+                path: klLibraryContentPath(id: item.id),
                 cacheKey: "library-\(item.id)",
                 filename: item.filename,
                 contentType: item.contentType
@@ -305,7 +305,7 @@ private struct LibraryItemRow: View {
         if CompanionKnowledgeLogic.Library.opensAsImage(item) {
             AuthenticatedRemoteImage(
                 client: client,
-                path: LibraryLogic.contentPath(item.id),
+                path: klLibraryContentPath(id: item.id),
                 contentMode: .fill,
                 maxHeight: 52,
                 allowFullscreen: false
@@ -347,7 +347,7 @@ private struct LibraryImageSheet: View {
             ScrollView {
                 AuthenticatedRemoteImage(
                     client: client,
-                    path: LibraryLogic.contentPath(item.id),
+                    path: klLibraryContentPath(id: item.id),
                     maxHeight: nil,
                     allowFullscreen: true
                 )
@@ -373,7 +373,7 @@ private struct LibraryImageSheet: View {
                 guard let client else { return }
                 shareURL = try? await ChatMediaFiles.localFile(
                     client: client,
-                    path: LibraryLogic.contentPath(item.id),
+                    path: klLibraryContentPath(id: item.id),
                     cacheKey: "library-\(item.id)",
                     filename: item.filename,
                     contentType: item.contentType

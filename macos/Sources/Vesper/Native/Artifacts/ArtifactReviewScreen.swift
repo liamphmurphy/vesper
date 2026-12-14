@@ -737,7 +737,7 @@ struct ArtifactReviewScreen: View {
         if version.id == artifact.currentVersion.id {
             source = artifact.bodyMd
         } else if let client = context.store.client {
-            let path = ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: version.id)
+            let path = shWsArtifactContentPath(artifactId: artifact.id, versionId: version.id)
             if let data = try? await client.request("GET", path, headers: ["Accept": "*/*"], timeout: 60) {
                 source = String(data: data, encoding: .utf8)
             } else {

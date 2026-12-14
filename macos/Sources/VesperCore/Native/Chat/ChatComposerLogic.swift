@@ -319,30 +319,14 @@ public enum ChatComposerContextLogic {
         return refs.isEmpty ? nil : refs
     }
 
-    public static func withKnowledgeContext(
-        _ body: String,
-        viewingPagePath: String? = nil,
-        attachedPages: [String] = [],
-        attachedFolders: [String] = [],
-        passages: [ChatKnowledgePassage] = []
-    ) -> String {
-        ccChatComposerWithKnowledgeContext(
-            body: body,
-            viewingPagePath: viewingPagePath,
-            attachedPages: attachedPages,
-            attachedFolders: attachedFolders,
-            passages: passages
-        )
-    }
-
     /// Appends knowledge-context markers from active chips onto `typed`.
     public static func serializeBody(_ typed: String, chips: [ChatContextChip], passages: [ChatKnowledgePassage] = []) -> String {
         let knowledgeViewing = chips.first(where: { $0.kind == .knowledgePage && $0.pinned })?.label
         let knowledgePages = chips.filter { $0.kind == .knowledgePage && !$0.pinned }.map(\.label)
         let knowledgeFolders = chips.filter { $0.kind == .knowledgeFolder }.map(\.label)
 
-        return withKnowledgeContext(
-            typed,
+        return ccChatComposerWithKnowledgeContext(
+            body: typed,
             viewingPagePath: knowledgeViewing,
             attachedPages: knowledgePages,
             attachedFolders: knowledgeFolders,
@@ -669,22 +653,6 @@ public enum ChatComposerControlsLayoutLogic {
     public typealias Item = CcChatControlItem
     public typealias Frame = CcChatControlFrame
     public typealias Result = CcChatControlLayoutResult
-
-    public static func layout(
-        items: [Item],
-        availableWidth: Double?,
-        spacing: Double = 6,
-        rowSpacing: Double = 6,
-        minGap: Double = 8
-    ) -> Result {
-        ccChatComposerControlsLayout(
-            items: items,
-            availableWidth: availableWidth,
-            spacing: spacing,
-            rowSpacing: rowSpacing,
-            minGap: minGap
-        )
-    }
 }
 
 extension CcChatControlFrame {

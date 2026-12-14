@@ -1383,7 +1383,7 @@ struct KnowledgeEditorView: View {
         utf16Offset: Int?,
         optionHeld: Bool
     ) {
-        guard let markdown = KnowledgeShellLogic.droppedMarkdown(for: item, optionHeld: optionHeld) else { return }
+        guard let markdown = knShellDroppedMarkdown(item: item, optionHeld: optionHeld) else { return }
 
         if item.kind == .attachment {
             if let embed = item.asKnowledgeEmbed(), !resolvedEmbeds.contains(where: { $0.ref == embed.ref }) {
@@ -1441,7 +1441,7 @@ struct KnowledgeEditorView: View {
                 resolvedEmbeds.append(embed)
             }
         } else {
-            block = LibraryLogic.embedMarkdown(id: id)
+            block = klLibraryEmbedMarkdown(id: id)
         }
         insertDroppedEmbedBlock(
             block,

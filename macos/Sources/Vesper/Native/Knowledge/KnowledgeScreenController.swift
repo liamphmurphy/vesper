@@ -304,7 +304,7 @@ final class KnowledgeShellController {
     }
 
     func jumpToVaultHeading(_ row: KnowledgeHeadingRow, in context: NativeScreenContext, newTab: Bool = false) {
-        let href = KnowledgeShellLogic.pageHref(id: row.pageId, title: row.pageTitle)
+        let href = knShellPageHref(id: row.pageId, title: row.pageTitle)
         if newTab {
             context.openInNewTab(href)
             return
@@ -521,7 +521,7 @@ final class KnowledgeShellController {
                     invalidating: KnowledgeAPI.invalidation
                 )
                 reveal(folder: knShellParentOf(path: page.path ?? "Daily/"))
-                context.navigate(KnowledgeShellLogic.pageHref(id: page.id, title: page.title))
+                context.navigate(knShellPageHref(id: page.id, title: page.title))
             } catch {
                 showErrorToast(id: "knowledge.daily", title: "Couldn\u{2019}t open today\u{2019}s note", error: error, in: context)
             }
@@ -536,7 +536,7 @@ final class KnowledgeShellController {
         legacyResolutionError = nil
         do {
             let resolved = try await client.send(KnowledgeAPI.resolveLegacy(path: path))
-            let dest = resolved.url.isEmpty ? KnowledgeShellLogic.pageHref(id: resolved.id) : resolved.url
+            let dest = resolved.url.isEmpty ? knShellPageHref(id: resolved.id) : resolved.url
             context.navigate(dest)
         } catch {
             legacyResolutionError = (error as? APIError)?.userMessage ?? error.localizedDescription

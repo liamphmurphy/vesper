@@ -253,7 +253,7 @@ pub fn cc_chat_rich_block_meta(kind: CcChatRichBlockKind) -> CcChatRichBlockMeta
     }
 }
 
-#[uniffi::export]
+#[uniffi::export(default(fallback = "Untitled"))]
 pub fn cc_chat_rich_block_knowledge_segment(raw: String, fallback: String) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {

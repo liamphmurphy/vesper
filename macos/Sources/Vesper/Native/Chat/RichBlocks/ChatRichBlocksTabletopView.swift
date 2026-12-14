@@ -405,7 +405,7 @@ private struct TabRollableText: View {
     let onRoll: (TabDiceExpression, String, String?) -> Void
 
     var body: some View {
-        let segments = TabRollText.segments(text, bareBonuses: bareBonuses)
+        let segments = ccChatTabRollSegments(text: text, bareBonuses: bareBonuses)
         Text(attributed(segments))
             .font(.system(size: size, design: .serif))
             .foregroundStyle(ink.text)

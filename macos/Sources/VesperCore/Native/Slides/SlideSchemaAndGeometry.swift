@@ -671,10 +671,6 @@ public enum SlideSchema: Sendable {
         return (g.x1, g.y1, g.x2, g.y2)
     }
 
-    public static func placeholders(for layout: SlideLayoutKind, title: String = "") -> [SlideElement] {
-        slPlaceholders(layout: layout, title: title)
-    }
-
     public static func contrastIssues(in theme: SlideTheme) -> [(fg: SlideThemeColorKey, bg: SlideThemeColorKey, ratio: Double)] {
         slContrastIssues(theme: theme).map { ($0.fg, $0.bg, $0.ratio) }
     }
@@ -692,10 +688,6 @@ public typealias SlidePathSeg = SlPathSeg
 public typealias SlideShapeGeom = SlShapeGeom
 
 public enum SlideShapeGeometry: Sendable {
-    public static func geometry(for shape: SlideShapeKind, in f: SlideFrame, radius: Double = 24) -> SlideShapeGeom {
-        slShapeGeometry(shape: shape, frame: f, radius: radius)
-    }
-
     public static func cgPath(from segs: [SlidePathSeg]) -> CGPath {
         let path = CGMutablePath()
         for seg in segs {

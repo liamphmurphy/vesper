@@ -314,7 +314,7 @@ struct DeepReaderSheet: View {
             // Video header & controls
             HStack(spacing: 14) {
                 if item.sizeBytes > 0 {
-                    LibraryImageView(path: LibraryLogic.contentPath(item.id))
+                    LibraryImageView(path: klLibraryContentPath(id: item.id))
                         .frame(width: 112, height: 63)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))

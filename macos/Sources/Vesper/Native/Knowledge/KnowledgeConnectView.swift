@@ -228,7 +228,7 @@ struct KnowledgeConnectView: View {
                                         KnowledgeAPI.createPage(KnowledgePageInput(title: pageTitle, path: target.name, bodyMd: "")),
                                         invalidating: KnowledgeAPI.invalidation
                                     )
-                                    context.navigate(KnowledgeShellLogic.pageHref(id: page.id, title: page.title))
+                                    context.navigate(knShellPageHref(id: page.id, title: page.title))
                                 } catch {
                                     controller.showErrorToast(id: "knowledge.connect.create", title: "Couldn\u{2019}t create page", error: error, in: context)
                                 }

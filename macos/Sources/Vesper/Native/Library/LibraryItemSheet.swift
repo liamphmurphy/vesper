@@ -49,7 +49,7 @@ struct LibraryItemSheet: View {
                     .fixedSize()
             }
             Button {
-                let ql = QuickLookItem(url: LibraryLogic.contentPath(item.id), title: item.title, filename: item.filename, contentType: item.contentType)
+                let ql = QuickLookItem(url: klLibraryContentPath(id: item.id), title: item.title, filename: item.filename, contentType: item.contentType)
                 context.showQuickLook([ql], index: 0)
             } label: { Label("Quick Look", systemImage: "eye") }
                 .buttonStyle(.vesper())
@@ -113,7 +113,7 @@ struct LibraryItemSheet: View {
                 if klLibraryIsPdf(contentType: item.contentType) { LibraryPDFPane(item: item) } else { Spacer(minLength: 0) }
             }
         default:
-            LibraryImageView(path: LibraryLogic.contentPath(item.id), maxPixel: nil, fill: false)
+            LibraryImageView(path: klLibraryContentPath(id: item.id), maxPixel: nil, fill: false)
                 .padding(item.kind == .diagram ? 12 : 0)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
@@ -346,7 +346,7 @@ private struct LibraryPDFPane: View {
             .frame(minHeight: 420, maxHeight: .infinity)
             .task(id: item.id) {
                 await model.load(
-                    path: LibraryLogic.contentPath(item.id),
+                    path: klLibraryContentPath(id: item.id),
                     client: context.store.client,
                     sourceId: item.id,
                     sourceTitle: item.title
@@ -357,7 +357,7 @@ private struct LibraryPDFPane: View {
     private func load() {
         Task {
             await model.load(
-                path: LibraryLogic.contentPath(item.id),
+                path: klLibraryContentPath(id: item.id),
                 client: context.store.client,
                 sourceId: item.id,
                 sourceTitle: item.title
@@ -377,7 +377,7 @@ private final class LibraryMediaFile {
         guard url == nil else { return }
         guard let client else { error = APIError.unauthorized.userMessage; return }
         do {
-            url = try await LibraryFiles.localFile(path: LibraryLogic.contentPath(item.id), filename: item.filename,
+            url = try await LibraryFiles.localFile(path: klLibraryContentPath(id: item.id), filename: item.filename,
                                                    contentType: item.contentType, client: client)
         } catch is CancellationError {
             return

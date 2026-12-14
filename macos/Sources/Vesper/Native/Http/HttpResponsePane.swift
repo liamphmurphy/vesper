@@ -30,7 +30,7 @@ struct HttpResponsePane: View {
 
     var body: some View {
         let contentType = activeExecution.flatMap { enTlHttpContentType(headers: $0.responseHeaders) }
-        let preview = activeExecution.map { HttpClientLogic.formatBodyPreview($0.responseBody, contentType: contentType) }
+        let preview = activeExecution.map { enTlHttpFormatBodyPreview(raw: $0.responseBody, contentType: contentType) }
         let displayText = activeExecution.map { prettyMode ? (preview?.formatted ?? $0.responseBody) : $0.responseBody } ?? ""
         let highlightTaskId = "\(activeExecution?.id ?? "none")|\(prettyMode)|\(theme.mode.rawValue)|\(theme.colors["viz-1"] ?? "")|\(displayText.utf8.count)"
 

@@ -158,7 +158,7 @@ struct KnowledgeSidePanelsView: View {
             } else {
                 ForEach(backlinks) { item in
                     linkRow(title: item.title, subtitle: knShellFolderDisplay(path: item.path)) {
-                        context.navigate(KnowledgeShellLogic.pageHref(id: item.id, title: item.title))
+                        context.navigate(knShellPageHref(id: item.id, title: item.title))
                     }
                 }
             }
@@ -169,7 +169,7 @@ struct KnowledgeSidePanelsView: View {
             } else {
                 ForEach(outgoing.resolved) { item in
                     linkRow(title: item.title, subtitle: knShellFolderDisplay(path: item.path)) {
-                        context.navigate(KnowledgeShellLogic.pageHref(id: item.id, title: item.title))
+                        context.navigate(knShellPageHref(id: item.id, title: item.title))
                     }
                 }
                 ForEach(outgoing.unresolved, id: \.self) { missing in
@@ -198,7 +198,7 @@ struct KnowledgeSidePanelsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Button(mention.pageTitle) {
-                                context.navigate(KnowledgeShellLogic.pageHref(id: mention.pageId, title: mention.pageTitle))
+                                context.navigate(knShellPageHref(id: mention.pageId, title: mention.pageTitle))
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: theme.pointSize(.small), weight: .semibold))
@@ -457,7 +457,7 @@ struct KnowledgeSidePanelsView: View {
                 ForEach(rows) { row in
                     VStack(alignment: .leading, spacing: 4) {
                         Button(KnowledgeShellLogic.displayTitle(for: row)) {
-                            context.navigate(KnowledgeShellLogic.pageHref(id: row.id, title: row.title))
+                            context.navigate(knShellPageHref(id: row.id, title: row.title))
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: theme.pointSize(.small), weight: .semibold))

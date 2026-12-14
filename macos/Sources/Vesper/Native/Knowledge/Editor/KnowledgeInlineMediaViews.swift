@@ -1188,7 +1188,7 @@ struct KnowledgeAttachmentDetailView: View {
                         HStack(spacing: 6) {
                             ForEach(attachment.usedIn) { doc in
                                 Button {
-                                    context.navigate(KnowledgeShellLogic.pageHref(id: doc.id, title: doc.title))
+                                    context.navigate(knShellPageHref(id: doc.id, title: doc.title))
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "doc.text")

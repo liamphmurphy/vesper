@@ -186,10 +186,6 @@ public enum PaletteTokens {
 
     public static let advancedColorKeys: [String] = shSetPaletteAdvancedColorKeys()
 
-    public static func readable(_ color: String, against backgrounds: [String], minimum: Double = 4.5) -> String {
-        shSetPaletteReadable(color: color, backgrounds: backgrounds, minimum: minimum)
-    }
-
     public static let presets: [PalettePreset] = shSetPalettePresets()
 
     public static func withSystemAccent(_ tokens: [String: String], accent: String, mode: ColorMode) -> [String: String] {

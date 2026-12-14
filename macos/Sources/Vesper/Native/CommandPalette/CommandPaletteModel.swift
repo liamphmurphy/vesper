@@ -262,7 +262,7 @@ final class CommandPaletteModel {
         self.theme = theme
         self.hostPath = request.path ?? "/"
         self.hostSearch = request.search ?? ""
-        self.routeProject = CommandPaletteLogic.projectFromRoute(path: hostPath, search: hostSearch)
+        self.routeProject = shWsCpProjectFromRoute(path: hostPath, search: hostSearch)
         self.scope = CommandPaletteLogic.resolveScope(request: request)
         if let inc = request.includeAgent {
             self.includeAgent = inc

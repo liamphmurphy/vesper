@@ -27,7 +27,7 @@ extension KnowledgeShellController {
                     invalidating: KnowledgeAPI.invalidation
                 )
                 if !cleanFolder.isEmpty { reveal(folder: cleanFolder) }
-                context.navigate(KnowledgeShellLogic.pageHref(id: page.id, title: page.title))
+                context.navigate(knShellPageHref(id: page.id, title: page.title))
             } catch {
                 showErrorToast(id: "knowledge.create", title: "Couldn\u{2019}t create page", error: error, in: context)
             }
@@ -105,7 +105,7 @@ extension KnowledgeShellController {
             invalidating: KnowledgeAPI.invalidation
         )
         reveal(folder: folder)
-        context.navigate(KnowledgeShellLogic.pageHref(id: page.id, title: page.title))
+        context.navigate(knShellPageHref(id: page.id, title: page.title))
     }
 
     // MARK: Rename, Move, Duplicate, Audience & Delete
@@ -194,7 +194,7 @@ extension KnowledgeShellController {
                     invalidating: KnowledgeAPI.invalidation
                 )
                 reveal(folder: knShellParentOf(path: created.path ?? ""))
-                context.navigate(KnowledgeShellLogic.pageHref(id: created.id, title: created.title))
+                context.navigate(knShellPageHref(id: created.id, title: created.title))
             } catch {
                 showErrorToast(id: "knowledge.duplicate", title: "Couldn\u{2019}t duplicate page", error: error, in: context)
             }
@@ -383,7 +383,7 @@ extension KnowledgeShellController {
     }
 
     func copyPageLink(_ row: KnowledgePageRow, in context: NativeScreenContext) {
-        let href = KnowledgeShellLogic.pageHref(id: row.id, title: row.title)
+        let href = knShellPageHref(id: row.id, title: row.title)
         context.copyToClipboard(context.resolvedURL(href)?.absoluteString ?? href)
         context.showToast(ToastItemModel(id: "knowledge.link.\(row.id)", title: "Link copied", tone: .success))
     }
@@ -395,7 +395,7 @@ extension KnowledgeShellController {
     }
 
     func copyPageLink(page: KnowledgePage, in context: NativeScreenContext) {
-        let href = KnowledgeShellLogic.pageHref(id: page.id, title: page.title)
+        let href = knShellPageHref(id: page.id, title: page.title)
         context.copyToClipboard(context.resolvedURL(href)?.absoluteString ?? href)
         context.showToast(ToastItemModel(id: "knowledge.link.\(page.id)", title: "Link copied", tone: .success))
     }

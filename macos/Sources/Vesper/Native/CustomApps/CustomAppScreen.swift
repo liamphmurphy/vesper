@@ -893,7 +893,7 @@ struct CustomAppRuntimeView: View {
         }
 
         let parentHost = context.baseURL()?.host ?? "localhost"
-        if let embed = CustomAppBridgeLogic.resolveVideoEmbed(rawURL: rawURL, parentHost: parentHost) {
+        if let embed = shBrCaResolveVideoEmbed(rawUrl: rawURL, parentHost: parentHost) {
             hostController.playVideo(
                 provider: embed.provider,
                 embedURL: embed.embedURL,
@@ -1434,7 +1434,7 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
             bundleCSS: bundleCSS,
             themeVars: themeVars
         )
-        let hostHTML = CustomAppBridgeLogic.buildHostHTML(
+        let hostHTML = shBrCaBuildHostHtml(
             slug: slug,
             name: name,
             srcDoc: srcDoc,

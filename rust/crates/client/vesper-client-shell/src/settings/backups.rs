@@ -181,7 +181,7 @@ pub fn sh_set_backup_import_args(
 }
 
 /// Builds the environment for `vesper app-import -inspect`.
-#[uniffi::export]
+#[uniffi::export(default(backup_password = None))]
 pub fn sh_set_backup_import_inspect_env(
     mut base: HashMap<String, String>,
     current_key: Option<String>,
@@ -204,7 +204,7 @@ pub fn sh_set_backup_import_inspect_env(
 }
 
 /// Builds the environment for `vesper app-import`.
-#[uniffi::export]
+#[uniffi::export(default(backup_password = None))]
 pub fn sh_set_backup_import_env(
     mut base: HashMap<String, String>,
     postgres_bin_dir: String,

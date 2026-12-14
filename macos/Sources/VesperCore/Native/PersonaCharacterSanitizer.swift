@@ -159,20 +159,6 @@ public enum PersonaCharacterSanitizer {
         return isValidHex6(trimmed) ? trimmed : "#64748b"
     }
 
-    /// Renders a self-contained HTML document with strict CSP (`default-src 'none'; style-src 'unsafe-inline'`)
-    /// and the exact `.persona-character` keyframes from the old web CSS: the page WebKit used to
-    /// animate characters in the app. `PersonaCharacterRig` draws it natively, and
-    /// `PersonaCharacterWebKitParityTests` loads this page as the reference it must match.
-    public static func renderHTML(
-        svg: String,
-        color: String,
-        state: CharacterState,
-        clipped: Bool = false,
-        reduceMotion: Bool = false
-    ) -> String? {
-        renderPersonaCharacterHtml(svg: svg, color: color, state: state, clipped: clipped, reduceMotion: reduceMotion)
-    }
-
     private static func isValidHex6(_ s: String) -> Bool {
         guard s.count == 7, s.first == "#" else { return false }
         return s.dropFirst().unicodeScalars.allSatisfy { scalar in

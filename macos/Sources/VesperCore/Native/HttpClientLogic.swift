@@ -158,10 +158,6 @@ public enum HttpClientLogic {
 
     public typealias HttpBodyPreview = EnTlHttpBodyPreview
 
-    public static func formatBodyPreview(_ raw: String, contentType: String? = nil) -> HttpBodyPreview {
-        enTlHttpFormatBodyPreview(raw: raw, contentType: contentType)
-    }
-
     // MARK: Formatting & Status
 
     public static func formatBytes(_ bytes: Int) -> String {
