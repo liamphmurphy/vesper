@@ -19,7 +19,7 @@ use vesper_harness::instructions::{
 use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
-    AttachmentDigest, ISOLATION_CONTAINED, ISOLATION_HOST, ISOLATION_MICROVM,
+    AttachmentDigest, ISOLATION_CONTAINED, ISOLATION_HOST, ISOLATION_MICROVM, McpServerSpec,
     PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };
 
@@ -429,6 +429,8 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         repo_checkouts: params.repo_checkouts,
         mcp_url: Some(format_mcp_url(&params.public_url)),
         mcp_token: Some(params.mcp_token),
+        // `compile` sets these from the run's resolved spec.
+        mcp_servers: Vec::new(),
         scopes: params.scopes,
         env,
         credentials: params.credentials,
@@ -441,6 +443,20 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         isolation: ISOLATION_MICROVM.to_owned(),
         approval_wait_secs: 0,
     }
+}
+
+/// The extra MCP servers in a run's resolved spec, as sent to the node.
+pub fn prepared_mcp_servers(resolved: &Resolved) -> Vec<McpServerSpec> {
+    resolved
+        .mcp_servers
+        .iter()
+        .map(|m| McpServerSpec {
+            name: m.name.clone(),
+            url: m.url.clone(),
+            description: m.description.clone(),
+            connector: m.connector,
+        })
+        .collect()
 }
 
 /// A turn's isolation and approval wait from its run's resolved spec. The
@@ -936,6 +952,9 @@ impl TurnCompiler {
         if let Some(val) = hydrate_override {
             spec.hydrate_from_checkpoint = val && spec.checkpoint_branch.is_some();
         }
+        // Connectors, `vesper_secrets` and Custom App servers the run was
+        // resolved with: the node writes them into the harness config.
+        spec.mcp_servers = prepared_mcp_servers(&resolved_spec);
         // Where the turn runs comes only from the run's frozen spec; a node
         // refuses a turn whose isolation doesn't match its own.
         if let Some(run) = loaded_run.as_ref() {

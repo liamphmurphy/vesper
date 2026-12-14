@@ -274,6 +274,22 @@ pub struct NodeDiskStats {
     pub workspace_bytes: u64,
 }
 
+/// An extra MCP server the harness is configured with for a turn, beside
+/// Vesper's own: a person's connector, `vesper_secrets` or a Custom App
+/// server, copied from the run's resolved spec.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Reached through Vesper at `<MCP URL>/connectors/<name>` with the
+    /// turn's own token rather than at `url`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connector: bool,
+}
+
 /// Materialized instruction, skill, or context file written into the run workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesFileSpec {
@@ -368,6 +384,10 @@ pub struct PreparedTurnSpec {
     pub mcp_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_token: Option<String>,
+    /// MCP servers beyond Vesper's own (connectors, `vesper_secrets`,
+    /// Custom App servers) from the run's resolved spec.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1017,6 +1037,14 @@ impl fmt::Debug for PreparedTurnSpec {
             .field("repo_checkouts", &self.repo_checkouts)
             .field("mcp_url", &self.mcp_url)
             .field("mcp_token", &RedactedOpt(&self.mcp_token))
+            .field(
+                "mcp_servers",
+                &self
+                    .mcp_servers
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>(),
+            )
             .field("scopes", &self.scopes)
             .field("env", &RedactedMap(&self.env))
             .field("credentials", &self.credentials)
@@ -1335,6 +1363,11 @@ mod tests {
             }],
             mcp_url: Some("https://cp.example/mcp".into()),
             mcp_token: Some("mcp_turn_token".into()),
+            mcp_servers: vec![McpServerSpec {
+                name: "gamedev-mcp".into(),
+                connector: true,
+                ..McpServerSpec::default()
+            }],
             scopes: vec!["chat".into(), "repo:write".into()],
             env: turn_env,
             credentials: PreparedCredentialBundle {

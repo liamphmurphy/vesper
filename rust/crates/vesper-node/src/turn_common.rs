@@ -11,8 +11,11 @@
 use std::collections::BTreeMap;
 
 use tokio::sync::mpsc;
+use vesper_harness::agentdef::McpServer;
 use vesper_harness::core::{Event, EventBody, Parser, TurnResult};
-use vesper_proto::runner_node::{PreparedCredentialBundle, RunnerTurnEvent, RunnerTurnUsage};
+use vesper_proto::runner_node::{
+    PreparedCredentialBundle, PreparedTurnSpec, RunnerTurnEvent, RunnerTurnUsage,
+};
 
 use crate::blobs::NodeCasBlobClient;
 use crate::executor::{ContextTracker, stored_run_event};
@@ -245,6 +248,20 @@ impl HarnessOutputPump {
     pub fn into_transcript(self) -> Vec<u8> {
         self.transcript.into_bytes()
     }
+}
+
+/// The extra MCP servers (connectors, `vesper_secrets`, Custom App servers)
+/// a main turn's harness is configured with, from its prepared spec.
+pub fn harness_mcp_servers(spec: &PreparedTurnSpec) -> Vec<McpServer> {
+    spec.mcp_servers
+        .iter()
+        .map(|m| McpServer {
+            name: m.name.clone(),
+            url: m.url.clone(),
+            description: m.description.clone(),
+            connector: m.connector,
+        })
+        .collect()
 }
 
 /// The lifecycle event streamed when a steer message reaches the harness.

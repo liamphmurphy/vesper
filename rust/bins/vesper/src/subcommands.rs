@@ -1437,6 +1437,7 @@ impl MicroVmNodeTurnExecutor {
                     model: model_str.clone(),
                     scopes: resolved_scopes,
                     harness_options,
+                    mcp_servers: vesper_node::turn_common::harness_mcp_servers(&ctx.spec),
                     ..Resolved::default()
                 },
             };

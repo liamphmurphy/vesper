@@ -667,6 +667,7 @@ impl ProcessTurnExecutor {
                     model: model_str.clone(),
                     scopes: resolved_scopes,
                     harness_options,
+                    mcp_servers: crate::turn_common::harness_mcp_servers(spec),
                     ..Resolved::default()
                 },
             };

@@ -18,7 +18,9 @@
 //!   can't start subagents of its own;
 //! - every turn's transcript reaches the blob store, redacted;
 //! - a push requested as a turn's last step is still staged after the turn
-//!   settles and its lease is gone (`may_stage_push`).
+//!   settles and its lease is gone (`may_stage_push`);
+//! - a persona's connector in the run's resolved spec reaches the harness's
+//!   MCP config (`PreparedTurnSpec::mcp_servers`).
 //!
 //! Disk-budget eviction of Node Link workspaces (`workspace_volume IS NULL`)
 //! is pinned by `disk_budget_evicts_node_link_chat_without_workspace_volume`
@@ -338,6 +340,29 @@ impl Spine {
         .unwrap_or_else(|_| panic!("no reply for turn {turn_id}"))
     }
 
+    /// Connects a connector `slug` and lets the chat's persona use it, as
+    /// the person does in Settings.
+    async fn grant_connector(&self, chat_id: Uuid, slug: &str) {
+        let granted = sqlx::query(
+            "WITH c AS ( \
+                 INSERT INTO connectors (workspace_id, user_id, name, slug, url, auth_kind, status) \
+                 VALUES ($1, $2, $3, $3, 'https://mcp.example.com/mcp', 'none', 'connected') \
+                 RETURNING id) \
+             INSERT INTO connector_personas (connector_id, persona_id) \
+             SELECT c.id, COALESCE(s.speaker_persona_id, s.persona_id) \
+             FROM c, chat_sessions s \
+             WHERE s.id = $4 AND COALESCE(s.speaker_persona_id, s.persona_id) IS NOT NULL",
+        )
+        .bind(self.workspace_id)
+        .bind(self.user_id)
+        .bind(slug)
+        .bind(chat_id)
+        .execute(&self.pool)
+        .await
+        .expect("grant connector");
+        assert_eq!(granted.rows_affected(), 1, "the chat has no persona");
+    }
+
     fn workspace(&self, run_id: Uuid) -> PathBuf {
         self.data_dir.join("workspaces").join(run_id.to_string())
     }
@@ -360,13 +385,16 @@ async fn golden_spine_loopback_node_link_turns() {
     };
     let began = Instant::now();
     let chat = spine.new_chat("Golden Spine").await;
+    spine.grant_connector(chat, "spine-gamedev").await;
 
     // Turn 1: the agent makes its workspace a git repository, as a chat with
-    // a checkout has, so the worktree checks below are real.
+    // a checkout has, so the worktree checks below are real. It also prints
+    // the connector entry of its harness MCP config: the persona's connector
+    // must survive the turn compiler and the node's executor.
     spine
         .post(
             chat,
-            "sh: git init -q && git -c user.email=spine@example.com -c user.name=Spine commit -q --allow-empty -m init && echo repo-ready",
+            "sh: git init -q && git -c user.email=spine@example.com -c user.name=Spine commit -q --allow-empty -m init && echo repo-ready && grep -o 'connectors/[a-z-]*' .vesper-run/mcp.json",
         )
         .await;
     let run_id = spine.run_id(chat).await;
@@ -374,6 +402,10 @@ async fn golden_spine_loopback_node_link_turns() {
     assert_eq!(t1.exit_code, Some(0), "turn 1: {t1:?}");
     let r1 = spine.reply(t1.id).await;
     assert!(r1.contains("repo-ready"), "turn 1 reply: {r1}");
+    assert!(
+        r1.contains("connectors/spine-gamedev"),
+        "the persona's connector never reached the harness MCP config: {r1}"
+    );
 
     // Turn 2, sent the moment turn 1 settled: claimed at once (the finished
     // turn's lease must not hold it back), and the turn's own env is set.
