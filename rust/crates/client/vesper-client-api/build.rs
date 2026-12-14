@@ -1250,6 +1250,8 @@ struct DomainSchemaDoc {
 struct DomainEnumSpec {
     name: String,
     #[serde(default)]
+    rust_owned: bool,
+    #[serde(default)]
     cases: Vec<DomainEnumCase>,
 }
 
@@ -1264,6 +1266,10 @@ struct DomainEnumCase {
 struct DomainStructSpec {
     name: String,
     #[serde(default)]
+    rust_owned: bool,
+    #[serde(default)]
+    has_public_init: bool,
+    #[serde(default)]
     fields: Vec<DomainFieldSpec>,
 }
 
@@ -1274,6 +1280,8 @@ struct DomainFieldSpec {
     ty: String,
     #[serde(default)]
     json_key: Option<String>,
+    #[serde(default)]
+    init_default: Option<String>,
 }
 
 fn generate_domain_schemas(raw_yaml: &str) -> String {
@@ -1299,10 +1307,15 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
         doc.structs.len()
     );
 
+    out.push_str(DOMAIN_INT_DECL);
+
     for e in &doc.enums {
-        out.push_str(
-            "#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]\n",
-        );
+        out.push_str("#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize");
+        out.push_str(if e.rust_owned {
+            ", uniffi::Enum)]\n"
+        } else {
+            ")]\n"
+        });
         let _ = writeln!(out, "pub enum {} {{", e.name);
         let mut used_variants = HashSet::new();
         for (idx, c) in e.cases.iter().enumerate() {
@@ -1318,7 +1331,12 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
     }
 
     for s in &doc.structs {
-        out.push_str("#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]\n");
+        out.push_str("#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize");
+        out.push_str(if s.rust_owned {
+            ", uniffi::Record)]\n"
+        } else {
+            ")]\n"
+        });
         out.push_str("#[serde(default)]\n");
         let _ = writeln!(out, "pub struct {} {{", s.name);
         let mut used_fields = HashSet::new();
@@ -1327,13 +1345,106 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
             let ident = alloc_unique_field_ident(&escape_field_ident(&snake), &mut used_fields);
             let wire = f.json_key.as_deref().unwrap_or(&f.name);
             let _ = writeln!(out, "    #[serde(rename = \"{}\")]", escape_rust_str(wire));
-            let rust_ty = swift_type_to_rust(&f.ty, &s.name, &defined_all);
+            let rust_ty = if s.rust_owned {
+                swift_type_to_uniffi(&f.ty, &s.name, &defined_all)
+            } else {
+                swift_type_to_rust(&f.ty, &s.name, &defined_all)
+            };
+            if s.rust_owned {
+                // Swift's generated init defaulted optionals to nil unless the type declared
+                // its own init; keep that so existing call sites still compile.
+                let implicit_nil =
+                    (!s.has_public_init && f.ty.trim().ends_with('?')).then_some("nil");
+                if let Some(default) = f
+                    .init_default
+                    .as_deref()
+                    .or(implicit_nil)
+                    .and_then(|d| uniffi_default(d, &f.ty))
+                {
+                    let _ = writeln!(out, "    #[uniffi({default})]");
+                }
+            }
             let _ = writeln!(out, "    pub {ident}: {rust_ty},");
         }
         out.push_str("}\n\n");
     }
 
     out
+}
+
+/// Swift's `Int` is 64-bit on every Apple target Vesper ships, so rust-owned records carry it
+/// as `i64` behind a custom type that `uniffi.toml` lifts to Swift `Int`. Without it every
+/// flipped field would surface as `Int64` and break the Swift call sites.
+const DOMAIN_INT_DECL: &str = r#"/// A Swift `Int` field of a rust-owned domain record (`Int` in Swift, `i64` on the wire).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DomainInt(pub i64);
+
+uniffi::custom_type!(DomainInt, i64, {
+    lower: |v| v.0,
+    try_lift: |v| Ok(DomainInt(v)),
+});
+
+"#;
+
+/// Maps a Swift type of a rust-owned record to a type UniFFI can carry. Panics on shapes it
+/// can't, so a bad `rust_owned` flag fails the build instead of producing a lossy record.
+fn swift_type_to_uniffi(ty: &str, self_struct: &str, defined: &HashSet<String>) -> String {
+    let t = ty.trim();
+    if let Some(inner) = t.strip_suffix('?') {
+        return format!(
+            "Option<{}>",
+            swift_type_to_uniffi(inner, self_struct, defined)
+        );
+    }
+    if let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Some((k, v)) = split_swift_dict(inner) {
+            assert_eq!(
+                k, "String",
+                "{self_struct}: rust_owned maps need String keys, got {t}"
+            );
+            let rv = swift_type_to_uniffi(v, self_struct, defined);
+            return format!("std::collections::HashMap<String, {rv}>");
+        }
+        return format!("Vec<{}>", swift_type_to_uniffi(inner, self_struct, defined));
+    }
+    match t {
+        "String" => "String".to_string(),
+        "Int" => "DomainInt".to_string(),
+        "Int64" => "i64".to_string(),
+        "Double" => "f64".to_string(),
+        "Bool" => "bool".to_string(),
+        other if defined.contains(other) && other != self_struct => other.to_string(),
+        other => panic!("{self_struct}: type {other} can't be rust_owned"),
+    }
+}
+
+/// Translates a Swift `init_default` into a `#[uniffi(...)]` default argument, or `None` when
+/// UniFFI's Swift backend can't express it (enum cases, nested records, expressions).
+fn uniffi_default(swift: &str, ty: &str) -> Option<String> {
+    let d = swift.trim();
+    let base = ty.trim();
+    if d == "nil" && base.ends_with('?') {
+        return Some("default = None".to_string());
+    }
+    if base.ends_with('?') {
+        return None;
+    }
+    match base {
+        "String" if d.starts_with('"') && d.ends_with('"') && !d.contains('\\') => {
+            Some(format!("default = {d}"))
+        }
+        "Bool" if d == "true" || d == "false" => Some(format!("default = {d}")),
+        // `uniffi-bindgen generate` fixes the `Int64(N)` UniFFI writes for DomainInt.
+        "Int" | "Int64" if d.parse::<u64>().is_ok() => Some(format!("default = {d}")),
+        "Double" if !d.starts_with('-') && d.parse::<f64>().is_ok() => Some(if d.contains('.') {
+            format!("default = {d}")
+        } else {
+            format!("default = {d}.0")
+        }),
+        _ if base.starts_with('[') && (d == "[]" || d == "[:]") => Some("default".to_string()),
+        _ => None,
+    }
 }
 
 fn swift_type_to_rust(ty: &str, self_struct: &str, defined: &HashSet<String>) -> String {

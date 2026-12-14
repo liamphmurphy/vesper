@@ -18,24 +18,15 @@ public final class QueryEntry<Value: Sendable> {
 
     @ObservationIgnored let method: String
     @ObservationIgnored let fetch: @Sendable (APIClient) async throws -> (Value, Data)
-    @ObservationIgnored var observers = 0
-    /// Observers held by mounted-but-hidden tab scopes; they keep entries alive across GC and
-    /// session switches without triggering background refetches until the tab is visible again.
-    @ObservationIgnored var inactiveObservers = 0
-    /// True when a caller asked to fetch this entry while `QueryStore.client` was nil.
-    @ObservationIgnored var pendingLoad = false
-    @ObservationIgnored var lastUsed: Date
     @ObservationIgnored var task: Task<Void, Never>?
 
     init(
         key: QueryKey,
         method: String = "GET",
-        now: Date,
         fetch: @escaping @Sendable (APIClient) async throws -> (Value, Data)
     ) {
         self.key = key
         self.method = method
-        self.lastUsed = now
         self.fetch = fetch
     }
 
@@ -47,17 +38,13 @@ public final class QueryEntry<Value: Sendable> {
 @MainActor
 protocol StoredQuery: AnyObject {
     var key: QueryKey { get }
-    var observers: Int { get set }
-    var inactiveObservers: Int { get set }
-    var pendingLoad: Bool { get set }
-    var lastUsed: Date { get set }
     var isFetching: Bool { get }
     var isInvalidated: Bool { get }
     func markInvalidated()
     func cancel()
     func refetch(in store: QueryStore)
     func revalidateIfNeeded(in store: QueryStore)
-    func makeReplacement(now: Date) -> any StoredQuery
+    func makeReplacement() -> any StoredQuery
 }
 
 extension QueryEntry: StoredQuery {
@@ -65,12 +52,8 @@ extension QueryEntry: StoredQuery {
     func cancel() { task?.cancel() }
     func refetch(in store: QueryStore) { store.refetchNow(self) }
     func revalidateIfNeeded(in store: QueryStore) { store.revalidateIfNeeded(self) }
-    func makeReplacement(now: Date) -> any StoredQuery {
-        let fresh = QueryEntry<Value>(key: key, method: method, now: now, fetch: fetch)
-        fresh.observers = observers
-        fresh.inactiveObservers = inactiveObservers
-        fresh.pendingLoad = pendingLoad
-        return fresh
+    func makeReplacement() -> any StoredQuery {
+        QueryEntry<Value>(key: key, method: method, fetch: fetch)
     }
 }
 
@@ -216,17 +199,6 @@ public final class QueryStore {
         for (key, count) in scopeObserved where count > 0 {
             keys.append(key.description)
             counts.append(UInt32(count))
-            guard let entry = backing.entries[key] else { continue }
-            if active {
-                entry.inactiveObservers = max(0, entry.inactiveObservers - count)
-                entry.observers += count
-            } else {
-                entry.observers = max(0, entry.observers - count)
-                entry.inactiveObservers += count
-                if entry.observers == 0 {
-                    entry.pendingLoad = false
-                }
-            }
         }
         if active {
             let toRevalidate = backing.coordinator.activateScopeKeys(
@@ -250,15 +222,6 @@ public final class QueryStore {
         for (key, count) in held where count > 0 {
             for _ in 0..<count {
                 backing.coordinator.removeObserver(key: key.description, active: scopeActive)
-            }
-            guard let entry = backing.entries[key] else { continue }
-            if scopeActive {
-                entry.observers = max(0, entry.observers - count)
-                if entry.observers == 0 {
-                    entry.pendingLoad = false
-                }
-            } else {
-                entry.inactiveObservers = max(0, entry.inactiveObservers - count)
             }
         }
     }
@@ -311,7 +274,7 @@ public final class QueryStore {
         let refetchSet = Set(reset.refetchKeys)
 
         for old in previous where retainedSet.contains(old.key.description) {
-            let fresh = old.makeReplacement(now: timestamp)
+            let fresh = old.makeReplacement()
             if inactiveInvalidatedSet.contains(fresh.key.description) {
                 fresh.markInvalidated()
             }
@@ -333,7 +296,7 @@ public final class QueryStore {
         _ = backing.sessionGeneration
         if let entry = existingEntry(request) { return entry }
         let now = backing.now()
-        let entry = QueryEntry<V>(key: request.key, method: request.method, now: now) { client in
+        let entry = QueryEntry<V>(key: request.key, method: request.method) { client in
             try await client.sendWithRawData(request)
         }
         var hydrated = false
@@ -364,11 +327,9 @@ public final class QueryStore {
     @discardableResult
     public func load<V: Sendable>(_ request: APIRequest<V>) -> QueryEntry<V> {
         let entry = entry(request)
-        let now = backing.now()
-        entry.lastUsed = now
         backing.coordinator.touchEntry(
             key: entry.key.description,
-            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            nowMs: backing.nowMs()
         )
         // A hidden scope defers fetches until it becomes active, unless it has never loaded data.
         if isScoped && !scopeActive && entry.hasData {
@@ -382,11 +343,9 @@ public final class QueryStore {
     @discardableResult
     public func refetch<V: Sendable>(_ request: APIRequest<V>) async -> QueryEntry<V> {
         let entry = entry(request)
-        let now = backing.now()
-        entry.lastUsed = now
         backing.coordinator.touchEntry(
             key: entry.key.description,
-            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            nowMs: backing.nowMs()
         )
         if backing.coordinator.requestRefetch(key: entry.key.description) {
             startFetch(entry)
@@ -400,18 +359,11 @@ public final class QueryStore {
 
     /// While observed, an entry refetches as soon as it's invalidated. Pair every call with `stopObserving`.
     public func observe<V: Sendable>(_ request: APIRequest<V>) {
-        let e = entry(request)
+        _ = entry(request)
         let active = !isScoped || scopeActive
         backing.coordinator.addObserver(key: request.key.description, active: active)
         if isScoped {
             scopeObserved[request.key, default: 0] += 1
-            if scopeActive {
-                e.observers += 1
-            } else {
-                e.inactiveObservers += 1
-            }
-        } else {
-            e.observers += 1
         }
     }
 
@@ -425,25 +377,9 @@ public final class QueryStore {
                 scopeObserved[key] = prev - 1
             }
             backing.coordinator.removeObserver(key: key.description, active: scopeActive)
-            guard let entry = backing.entries[key] else { return }
-            if scopeActive {
-                let wasObserved = entry.observers > 0
-                entry.observers = max(0, entry.observers - 1)
-                if wasObserved && entry.observers == 0 {
-                    entry.pendingLoad = false
-                }
-            } else {
-                entry.inactiveObservers = max(0, entry.inactiveObservers - 1)
-            }
             return
         }
         backing.coordinator.removeObserver(key: key.description, active: true)
-        guard let entry = backing.entries[key] else { return }
-        let wasObserved = entry.observers > 0
-        entry.observers = max(0, entry.observers - 1)
-        if wasObserved && entry.observers == 0 {
-            entry.pendingLoad = false
-        }
     }
 
     func existingEntry<V: Sendable>(_ request: APIRequest<V>) -> QueryEntry<V>? {
@@ -455,11 +391,9 @@ public final class QueryStore {
     }
 
     func revalidateIfNeeded<V: Sendable>(_ entry: QueryEntry<V>) {
-        let now = backing.now()
-        entry.lastUsed = now
         backing.coordinator.touchEntry(
             key: entry.key.description,
-            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            nowMs: backing.nowMs()
         )
         if needsFetch(entry) {
             startFetch(entry)
@@ -468,11 +402,9 @@ public final class QueryStore {
 
     private func startFetch<V: Sendable>(_ entry: QueryEntry<V>) {
         guard let client = backing.client else {
-            entry.pendingLoad = true
             backing.coordinator.markPendingLoad(key: entry.key.description)
             return
         }
-        entry.pendingLoad = false
         entry.isFetching = true
         let generation = backing.coordinator.beginFetch(
             key: entry.key.description,

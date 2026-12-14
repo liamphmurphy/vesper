@@ -1409,6 +1409,8 @@ struct DomainSchemaDoc {
 struct DomainEnumSpec {
     name: String,
     #[serde(default)]
+    rust_owned: bool,
+    #[serde(default)]
     conformances: Vec<String>,
     #[serde(default)]
     cases: Vec<DomainEnumCase>,
@@ -1424,6 +1426,8 @@ struct DomainEnumCase {
 #[derive(serde::Deserialize)]
 struct DomainStructSpec {
     name: String,
+    #[serde(default)]
+    rust_owned: bool,
     #[serde(default)]
     conformances: Vec<String>,
     #[serde(default)]
@@ -1478,6 +1482,224 @@ fn swift_escape_string_literal(s: &str) -> String {
     out
 }
 
+/// A `rust_owned` enum is declared once, by UniFFI in `VesperClient`. VesperAPI only adds what
+/// UniFFI can't express: the wire raw values and the Swift protocols the YAML asks for.
+fn write_rust_owned_enum(out: &mut String, e: &DomainEnumSpec) {
+    let mut protos = vec!["RawRepresentable"];
+    for p in ["CaseIterable", "Codable"] {
+        if e.conformances.iter().any(|c| c == p) {
+            protos.push(p);
+        }
+    }
+    let _ = writeln!(out, "extension {}: {} {{", e.name, protos.join(", "));
+    out.push_str("    public init?(rawValue: String) {\n        switch rawValue {\n");
+    for c in &e.cases {
+        let raw = c.raw.as_deref().unwrap_or(&c.name);
+        let _ = writeln!(
+            out,
+            "        case \"{}\": self = .{}",
+            swift_escape_string_literal(raw),
+            swift_escape_ident(&c.name)
+        );
+    }
+    out.push_str("        default: return nil\n        }\n    }\n\n");
+    out.push_str("    public var rawValue: String {\n        switch self {\n");
+    for c in &e.cases {
+        let raw = c.raw.as_deref().unwrap_or(&c.name);
+        let _ = writeln!(
+            out,
+            "        case .{}: \"{}\"",
+            swift_escape_ident(&c.name),
+            swift_escape_string_literal(raw)
+        );
+    }
+    out.push_str("        }\n    }\n");
+    if e.conformances.iter().any(|c| c == "CaseIterable") {
+        let cases: Vec<String> = e
+            .cases
+            .iter()
+            .map(|c| format!(".{}", swift_escape_ident(&c.name)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "\n    public static var allCases: [{}] {{ [{}] }}",
+            e.name,
+            cases.join(", ")
+        );
+    }
+    out.push_str("}\n\n");
+}
+
+/// The Swift default for a field of the old generated init, if it had one.
+fn swift_field_default(s: &DomainStructSpec, f: &DomainFieldSpec) -> Option<String> {
+    f.init_default
+        .clone()
+        .or_else(|| f.inline_default.clone())
+        .or_else(|| (!s.has_public_init && f.ty.ends_with('?')).then(|| "nil".to_string()))
+}
+
+/// Mirrors `uniffi_default` in `vesper-client-api/build.rs`: whether UniFFI's Swift init carries
+/// this default itself. It can't for enum cases, nested records or Swift expressions.
+fn uniffi_carries_default(default: &str, ty: &str) -> bool {
+    let d = default.trim();
+    let ty = ty.trim();
+    if ty.ends_with('?') {
+        return d == "nil";
+    }
+    match ty {
+        "String" => d.starts_with('"') && d.ends_with('"') && !d.contains('\\'),
+        "Bool" => d == "true" || d == "false",
+        "Double" => !d.starts_with('-') && d.parse::<f64>().is_ok(),
+        "Int" | "Int64" => d.parse::<u64>().is_ok(),
+        _ => ty.starts_with('[') && (d == "[]" || d == "[:]"),
+    }
+}
+
+/// Swift callers write `Thing()` for structs whose old init defaulted every field. When UniFFI
+/// can't default all of them, add that zero-argument init back with the old Swift defaults.
+fn write_rust_owned_empty_init(out: &mut String, s: &DomainStructSpec) {
+    if s.fields.is_empty() {
+        return;
+    }
+    let defaults: Option<Vec<String>> =
+        s.fields.iter().map(|f| swift_field_default(s, f)).collect();
+    let Some(defaults) = defaults else {
+        return;
+    };
+    if s.fields
+        .iter()
+        .zip(&defaults)
+        .all(|(f, d)| uniffi_carries_default(d, &f.ty))
+    {
+        return;
+    }
+    let args: Vec<String> = s
+        .fields
+        .iter()
+        .zip(&defaults)
+        .map(|(f, d)| format!("{}: {}", f.name, d))
+        .collect();
+    let _ = writeln!(
+        out,
+        "extension {} {{\n    public init() {{\n        self.init({})\n    }}\n}}\n",
+        s.name,
+        args.join(", ")
+    );
+}
+
+/// A `rust_owned` struct is a UniFFI record in `VesperClient`. Its JSON coding stays here, with
+/// the same keys and fallbacks the Swift declaration had. The extension is in another module, so
+/// the decoder reads into locals and delegates to the record's memberwise init.
+fn write_rust_owned_struct(out: &mut String, s: &DomainStructSpec) {
+    if s.conformances.iter().any(|c| c == "Identifiable") {
+        let _ = writeln!(out, "extension {}: Identifiable {{}}\n", s.name);
+    }
+    write_rust_owned_empty_init(out, s);
+    if !s.conformances.iter().any(|c| c == "Codable") {
+        return;
+    }
+    let _ = writeln!(out, "extension {}: Codable {{", s.name);
+    if s.fields.is_empty() {
+        out.push_str(
+            "    public init(from decoder: any Decoder) throws {\n        self.init()\n    }\n\n",
+        );
+        out.push_str("    public func encode(to encoder: any Encoder) throws {}\n}\n\n");
+        return;
+    }
+    out.push_str("    enum CodingKeys: String, CodingKey {\n");
+    for f in &s.fields {
+        let ident = swift_escape_ident(&f.name);
+        match &f.json_key {
+            Some(key) => {
+                let _ = writeln!(
+                    out,
+                    "        case {} = \"{}\"",
+                    ident,
+                    swift_escape_string_literal(key)
+                );
+            }
+            None => {
+                let _ = writeln!(out, "        case {}", ident);
+            }
+        }
+    }
+    out.push_str("    }\n\n");
+
+    out.push_str("    public init(from decoder: any Decoder) throws {\n");
+    out.push_str("        let c = try decoder.container(keyedBy: CodingKeys.self)\n");
+    for f in &s.fields {
+        let ident = swift_escape_ident(&f.name);
+        let optional = f.ty.ends_with('?');
+        let base_ty = f.ty.strip_suffix('?').unwrap_or(&f.ty);
+        let expr = if s.has_custom_decoder {
+            if f.decode_required {
+                format!("try c.decode({base_ty}.self, forKey: .{ident})")
+            } else if let Some(fb) = &f.decode_fallback {
+                format!("try c.decodeIfPresent({base_ty}.self, forKey: .{ident}) ?? {fb}")
+            } else {
+                format!("try c.decodeIfPresent({base_ty}.self, forKey: .{ident})")
+            }
+        } else if optional {
+            format!("try c.decodeIfPresent({base_ty}.self, forKey: .{ident})")
+        } else {
+            format!("try c.decode({base_ty}.self, forKey: .{ident})")
+        };
+        let _ = writeln!(out, "        let {ident}: {} = {expr}", f.ty);
+    }
+    let args: Vec<String> = s
+        .fields
+        .iter()
+        .map(|f| format!("{}: {}", f.name, swift_escape_ident(&f.name)))
+        .collect();
+    let _ = writeln!(out, "        self.init({})\n    }}\n", args.join(", "));
+
+    out.push_str("    public func encode(to encoder: any Encoder) throws {\n");
+    out.push_str("        var c = encoder.container(keyedBy: CodingKeys.self)\n");
+    for f in &s.fields {
+        let ident = swift_escape_ident(&f.name);
+        let method = if f.ty.ends_with('?') {
+            "encodeIfPresent"
+        } else {
+            "encode"
+        };
+        let _ = writeln!(
+            out,
+            "        try c.{method}(self.{ident}, forKey: .{ident})"
+        );
+    }
+    out.push_str("    }\n}\n\n");
+}
+
+/// UniFFI's Swift backend writes an integer default as `Int64(N)` even for the `DomainInt`
+/// custom type, which Swift sees as `Int`, so `size: DomainInt = Int64(0)` doesn't compile.
+/// Rewriting it to `Int(N)` keeps the `Int` defaults the hand-written Swift structs had.
+pub fn fix_domain_int_defaults(swift: &str) -> String {
+    const NEEDLE: &str = ": DomainInt = Int64(";
+    if !swift.contains(NEEDLE) {
+        return swift.to_string();
+    }
+    swift.replace(NEEDLE, ": DomainInt = Int(")
+}
+
+/// Applies [`fix_domain_int_defaults`] to every generated `.swift` file in `dir`.
+pub fn fix_domain_int_defaults_in_dir(dir: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("read {}: {e}", dir.display()))?
+            .path();
+        if path.extension().and_then(|e| e.to_str()) != Some("swift") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let fixed = fix_domain_int_defaults(&raw);
+        if fixed != raw {
+            fs::write(&path, fixed).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn generate_domain_schemas_from_file(path: &Path) -> Result<String, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     generate_domain_schemas_from_str(&raw)
@@ -1497,6 +1719,10 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
     );
 
     for e in &doc.enums {
+        if e.rust_owned {
+            write_rust_owned_enum(&mut out, e);
+            continue;
+        }
         let protos = e.conformances.join(", ");
         let _ = writeln!(out, "public enum {}: {} {{", e.name, protos);
         for c in &e.cases {
@@ -1516,6 +1742,10 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
     }
 
     for s in &doc.structs {
+        if s.rust_owned {
+            write_rust_owned_struct(&mut out, s);
+            continue;
+        }
         let protos = s.conformances.join(", ");
         let _ = writeln!(out, "public struct {}: {} {{", s.name, protos);
         for f in &s.fields {
@@ -1766,14 +1996,93 @@ components:
     }
 
     #[test]
+    fn test_rust_owned_domain_types_get_coding_extensions_only() {
+        let yaml = r#"
+enums:
+  - name: "Mode"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable"]
+    cases:
+      - name: "fast"
+      - name: "default"
+        raw: "normal"
+structs:
+  - name: "Thing"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "startedAt"
+        type: "Int"
+        json_key: "started_at"
+        decode_fallback: "0"
+      - name: "label"
+        type: "String"
+        decode_fallback: "id"
+      - name: "mode"
+        type: "Mode?"
+  - name: "Counts"
+    rust_owned: true
+    conformances: ["Codable", "Sendable"]
+    fields:
+      - name: "total"
+        type: "Int"
+        init_default: "0"
+      - name: "mode"
+        type: "Mode"
+        init_default: ".fast"
+  - name: "Empty"
+    rust_owned: true
+    conformances: ["Codable", "Sendable"]
+"#;
+        let swift = generate_domain_schemas_from_str(yaml).expect("generate");
+        // UniFFI declares the types; VesperAPI must not redeclare them.
+        assert!(!swift.contains("public enum Mode"), "{swift}");
+        assert!(!swift.contains("public struct Thing"), "{swift}");
+        for want in [
+            "extension Mode: RawRepresentable, CaseIterable, Codable {",
+            "        case \"normal\": self = .`default`",
+            "        case .`default`: \"normal\"",
+            "    public static var allCases: [Mode] { [.fast, .`default`] }",
+            "extension Thing: Identifiable {}",
+            "extension Thing: Codable {",
+            "        case startedAt = \"started_at\"",
+            "        let id: String = try c.decode(String.self, forKey: .id)",
+            "        let label: String = try c.decodeIfPresent(String.self, forKey: .label) ?? id",
+            "        let mode: Mode? = try c.decodeIfPresent(Mode.self, forKey: .mode)",
+            "        self.init(id: id, startedAt: startedAt, label: label, mode: mode)",
+            "        try c.encodeIfPresent(self.mode, forKey: .mode)",
+            "extension Empty: Codable {",
+            // UniFFI can't default an enum case, so `Counts()` comes back from VesperAPI.
+            "extension Counts {\n    public init() {\n        self.init(total: 0, mode: .fast)\n    }\n}",
+        ] {
+            assert!(swift.contains(want), "missing {want:?} in\n{swift}");
+        }
+    }
+
+    #[test]
+    fn test_fix_domain_int_defaults_rewrites_only_domain_int() {
+        let generated = "public init(size: DomainInt = Int64(0), raw: Int64 = Int64(7)) {";
+        assert_eq!(
+            fix_domain_int_defaults(generated),
+            "public init(size: DomainInt = Int(0), raw: Int64 = Int64(7)) {"
+        );
+    }
+
+    #[test]
     fn test_generate_domain_schemas() {
         let domain_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("domain-api-schemas.yaml");
         let swift = generate_domain_schemas_from_file(&domain_path)
             .expect("generate from domain-api-schemas.yaml");
         assert!(swift.contains("import VesperAPIRuntime"));
         assert!(swift.contains("import VesperClient"));
-        assert!(swift.contains("public struct CalendarReminder:"));
-        assert!(swift.contains("public struct CalendarEvent:"));
+        // Both are rust_owned: UniFFI declares them, VesperAPI adds their JSON coding.
+        assert!(swift.contains("extension CalendarReminder: Codable {"));
+        assert!(swift.contains("extension CalendarEvent: Codable {"));
+        assert!(!swift.contains("public struct CalendarEvent:"));
         assert!(swift.len() > 100_000);
     }
 }

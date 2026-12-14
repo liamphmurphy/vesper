@@ -103,13 +103,13 @@ struct ChatPRGatesLivePipelineCardView: View {
                 pipeline: pipeline,
                 checks: state.checks,
                 isRunning: state.isRunning,
-                passedCount: state.passedCount,
+                passedCount: Int(state.passedCount),
                 codeFailedCount: pipeline.codeFailedCount,
                 errorCount: pipeline.errorCount,
-                skippedCount: state.skippedCount,
-                runningCount: max(state.runningCount, state.runningChecks.count),
-                totalCount: max(state.totalCount, state.checks.count),
-                durationMs: state.durationMs,
+                skippedCount: Int(state.skippedCount),
+                runningCount: max(Int(state.runningCount), state.runningChecks.count),
+                totalCount: max(Int(state.totalCount), state.checks.count),
+                durationMs: state.durationMs.map(Int.init),
                 preset: state.preset,
                 configSource: state.configSource,
                 configModified: state.configModified,
@@ -149,14 +149,14 @@ struct ChatPRGatesLivePipelineCardView: View {
 
     private var liveElapsedMs: Int? {
         if let activeMax = state.runningChecks.compactMap({ $0.liveDurationMs(now: effectiveNow) }).max(), activeMax > 0 {
-            return max(state.durationMs ?? 0, activeMax)
+            return max(state.durationMs.map(Int.init) ?? 0, activeMax)
         }
         let earliestStart = state.checks.compactMap(\.startedAt).filter { $0 > 0 }.min()
         if let earliestStart {
             let elapsed = max(0, Int(((effectiveNow.timeIntervalSince1970 - earliestStart) * 1000).rounded()))
-            return max(state.durationMs ?? 0, elapsed)
+            return max(state.durationMs.map(Int.init) ?? 0, elapsed)
         }
-        return state.durationMs
+        return state.durationMs.map(Int.init)
     }
 
     private func headerGlyph(pipeline: PRGatePipeline) -> String {
@@ -203,7 +203,7 @@ struct ChatPRGatesLivePipelineCardView: View {
 
     private func statusPill(pipeline: PRGatePipeline) -> (label: String, tone: String) {
         if state.isRunning {
-            let total = max(state.totalCount, state.checks.filter { !$0.isDeferredToCI }.count)
+            let total = max(Int(state.totalCount), state.checks.filter { !$0.isDeferredToCI }.count)
             return ("\(state.completedCount) / \(max(1, total)) checks", "info")
         }
         if pipeline.isInconclusive { return ("Env Inconclusive", "human") }
@@ -973,7 +973,7 @@ private struct PRGateEnvironmentErrorCardView: View {
                 Spacer(minLength: 4)
 
                 if let ms = check.durationMs, ms > 0 {
-                    Text(formatGateDuration(ms))
+                    Text(formatGateDuration(Int(ms)))
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(p.tertiaryText)
@@ -1860,7 +1860,7 @@ private struct PRGateActiveCheckCardView: View {
                 PRGateLiveTailWellView(
                     gateName: check.name,
                     lines: check.tailLines,
-                    totalLines: max(check.tailTotalLines, check.tailLines.count),
+                    totalLines: max(Int(check.tailTotalLines), check.tailLines.count),
                     showFullTail: $showFullTail
                 )
             }
@@ -1930,7 +1930,7 @@ private struct PRGateSubcommandPillsRow: View {
                             .foregroundStyle(isRunning ? p.text : p.secondaryText)
                             .lineLimit(1)
                         if let ms = sub.durationMs, ms >= 1000 {
-                            Text("· \(formatGateDuration(ms))")
+                            Text("· \(formatGateDuration(Int(ms)))")
                                 .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(p.tertiaryText)
@@ -2135,7 +2135,7 @@ private struct PRGateCheckRowView: View {
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .foregroundStyle(p.tertiaryText)
                 } else if let ms = check.durationMs, ms > 0 {
-                    Text(formatGateDuration(ms))
+                    Text(formatGateDuration(Int(ms)))
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(p.tertiaryText)

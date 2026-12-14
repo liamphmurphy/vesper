@@ -147,49 +147,30 @@ final class VesperStoreTests: XCTestCase {
 
         let store = VesperStore(inMemoryNamespace: "offline-replay-test")
         store.offlineQueue.enqueueQuickCapture(text: "Quick title\nLine 2")
-        store.offlineQueue.enqueueCreateCalendarEvent(
-            CreateCalendarEventBody(
-                title: "Standup",
-                startAt: "2026-12-12T09:00:00Z",
-                endAt: "2026-12-12T09:30:00Z"
-            ),
-            localId: "local-ev-1"
-        )
-        store.offlineQueue.enqueueUpsertSavedPlace(
-            UpsertSavedPlaceBody(
-                id: "local-place-1",
-                label: "Lizzie's Bar",
-                kind: "favorite",
-                lat: 37.77,
-                lng: -122.41
-            ),
-            localId: "local-place-1"
-        )
-        XCTAssertEqual(store.offlineQueue.pendingCount, 3)
+        store.offlineQueue.enqueueChatDraft(chatId: "chat-99", body: "Ping when online")
+        XCTAssertEqual(store.offlineQueue.pendingCount, 2)
 
         let flushed = await store.offlineQueue.flush(using: client)
-        XCTAssertEqual(flushed, 3)
+        XCTAssertEqual(flushed, 2)
         XCTAssertEqual(store.offlineQueue.pendingCount, 0)
 
         let calls = recorded.snapshot()
-        XCTAssertEqual(calls.map(\.method), ["POST", "POST", "POST"])
+        XCTAssertEqual(calls.map(\.method), ["POST", "POST"])
         XCTAssertEqual(
             calls.map(\.path),
             [
                 "/api/v1/knowledge/capture",
-                "/api/v1/calendar/events",
-                "/api/v1/calendar/places",
+                "/api/v1/chats/chat-99/messages",
             ]
         )
-        // Verify QuickCapture used {title, body_md} and UpsertSavedPlace stripped local-* id.
+        // Verify QuickCapture used {title, body_md} and ChatDraft posted to /messages.
         let captureBody = try XCTUnwrap(calls[0].body?.data(using: .utf8))
         let captureJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: captureBody) as? [String: Any])
         XCTAssertEqual(captureJSON["title"] as? String, "Quick title")
         XCTAssertEqual(captureJSON["body_md"] as? String, "Line 2")
 
-        let placeBody = try XCTUnwrap(calls[2].body?.data(using: .utf8))
-        let placeJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: placeBody) as? [String: Any])
-        XCTAssertNil(placeJSON["id"])
-        XCTAssertEqual(placeJSON["label"] as? String, "Lizzie's Bar")
+        let draftBody = try XCTUnwrap(calls[1].body?.data(using: .utf8))
+        let draftJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: draftBody) as? [String: Any])
+        XCTAssertEqual(draftJSON["body"] as? String, "Ping when online")
     }
 }

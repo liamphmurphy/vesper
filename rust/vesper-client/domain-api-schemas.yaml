@@ -5,18 +5,21 @@
 
 enums:
   - name: "AppearanceChatAvatarSize"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Equatable"]
     cases:
       - name: "small"
       - name: "medium"
       - name: "large"
   - name: "AppearanceMode"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Equatable"]
     cases:
       - name: "system"
       - name: "dark"
       - name: "light"
   - name: "AppearanceTextSize"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Equatable"]
     cases:
       - name: "xsmall"
@@ -28,6 +31,7 @@ enums:
       - name: "xxlarge"
       - name: "xxxlarge"
   - name: "ApprovalScope"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "runApprovals"
@@ -41,6 +45,7 @@ enums:
       - name: "vmCapabilities"
         raw: "vm_capabilities"
   - name: "AreaId"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "home"
@@ -50,6 +55,7 @@ enums:
       - name: "library"
       - name: "apps"
   - name: "CharacterMotion"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "none"
@@ -73,6 +79,7 @@ enums:
       - name: "pulse"
       - name: "shadow"
   - name: "CharacterShowToken"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "idle"
@@ -84,12 +91,14 @@ enums:
       - name: "needsYou"
         raw: "needs-you"
   - name: "CharacterSpeed"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "slow"
       - name: "normal"
       - name: "fast"
   - name: "ChatMediaStageState"
+    rust_owned: true
     conformances: ["String", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "done"
@@ -97,16 +106,19 @@ enums:
       - name: "failed"
       - name: "pending"
   - name: "ChatPaletteMode"
+    rust_owned: true
     conformances: ["String", "Sendable", "Equatable", "Hashable", "CaseIterable"]
     cases:
       - name: "light"
       - name: "dark"
   - name: "ColorMode"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "dark"
       - name: "light"
   - name: "CommandPaletteScope"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "all"
@@ -114,6 +126,7 @@ enums:
       - name: "knowledge"
       - name: "type"
   - name: "CommandPaletteType"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "page"
@@ -129,17 +142,20 @@ enums:
       - name: "artifact"
       - name: "app"
   - name: "DesignInspectTarget"
+    rust_owned: true
     conformances: ["String", "Sendable", "CaseIterable"]
     cases:
       - name: "css"
       - name: "tailwind"
       - name: "react"
   - name: "DesignMode"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "dark"
       - name: "light"
   - name: "DesignNodeType"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "frame"
@@ -154,24 +170,28 @@ enums:
       - name: "sticky"
       - name: "connector"
   - name: "HomeLens"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Equatable", "Hashable"]
     cases:
       - name: "all"
       - name: "personal"
       - name: "engineering"
   - name: "HttpImportFormat"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "bru"
       - name: "curl"
       - name: "openapi"
   - name: "KnowledgeBaseViewType"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "table"
       - name: "board"
       - name: "gallery"
   - name: "KnowledgeImportPolicy"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "skip"
@@ -179,6 +199,7 @@ enums:
       - name: "keepBoth"
         raw: "keep_both"
   - name: "LocalModelProviderKind"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "ollama"
@@ -188,6 +209,7 @@ enums:
       - name: "appleFoundation"
         raw: "apple_foundation"
   - name: "MailDraftStatus"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "pendingApproval"
@@ -197,6 +219,7 @@ enums:
       - name: "sent"
       - name: "rejected"
   - name: "NativeScreen"
+    rust_owned: true
     conformances: ["String", "Sendable", "CaseIterable"]
     cases:
       - name: "home"
@@ -245,6 +268,7 @@ enums:
       - name: "desktops"
       - name: "desktopDetail"
   - name: "OwnerAuthField"
+    rust_owned: true
     conformances: ["String", "Sendable", "Equatable"]
     cases:
       - name: "login"
@@ -259,6 +283,7 @@ enums:
       - name: "failingCI"
         raw: "failing_ci"
   - name: "PersonaDockState"
+    rust_owned: true
     conformances: ["String", "Sendable", "Equatable"]
     cases:
       - name: "working"
@@ -266,11 +291,13 @@ enums:
       - name: "needsYou"
         raw: "needs_you"
   - name: "RailItemKind"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "button"
       - name: "needsYou"
   - name: "ReaderHighlightColor"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "yellow"
@@ -279,6 +306,7 @@ enums:
       - name: "pink"
       - name: "purple"
   - name: "RecordingSourceKind"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "meeting"
@@ -286,6 +314,7 @@ enums:
         raw: "voice_memo"
       - name: "session"
   - name: "RecordingStatus"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "recording"
@@ -293,6 +322,7 @@ enums:
       - name: "ready"
       - name: "failed"
   - name: "SettingsPane"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Sendable", "Hashable", "Codable"]
     cases:
       - name: "you"
@@ -326,11 +356,13 @@ enums:
       - name: "companion"
       - name: "updates"
   - name: "SettingsSecretsTab"
+    rust_owned: true
     conformances: ["String", "CaseIterable", "Sendable", "Equatable", "Hashable"]
     cases:
       - name: "provider"
       - name: "api"
   - name: "ShellCommandName"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable", "CaseIterable"]
     cases:
       - name: "openCommandMenu"
@@ -340,29 +372,34 @@ enums:
       - name: "find"
       - name: "focusContent"
   - name: "TabActivityStatus"
+    rust_owned: true
     conformances: ["String", "Equatable", "Hashable", "Sendable"]
     cases:
       - name: "running"
       - name: "needsAttention"
       - name: "unread"
   - name: "ToastEventKind"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "action"
       - name: "dismissed"
       - name: "timeout"
   - name: "ToolbarItemKind"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "button"
       - name: "menu"
       - name: "toggle"
   - name: "ToolbarPlacement"
+    rust_owned: true
     conformances: ["String", "Codable", "Sendable", "Hashable"]
     cases:
       - name: "leading"
       - name: "trailing"
   - name: "TouchIdScope"
+    rust_owned: true
     conformances: ["String", "Sendable", "Codable", "CaseIterable"]
     cases:
       - name: "runApprovals"
@@ -376,8 +413,129 @@ enums:
       - name: "vmCapabilities"
         raw: "vm_capabilities"
 
+  - name: "InspectorItemKind"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "fact"
+      - name: "picker"
+      - name: "segmented"
+      - name: "toggle"
+      - name: "text"
+      - name: "checklist"
+      - name: "progress"
+      - name: "chips"
+      - name: "list"
+      - name: "actions"
+      - name: "note"
+      - name: "chart"
+  - name: "InspectorStepState"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "done"
+      - name: "current"
+      - name: "pending"
+      - name: "failed"
+      - name: "needsHuman"
+        raw: "needs_human"
+  - name: "InspectorTabKind"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "native"
+      - name: "companion"
+      - name: "panel"
+      - name: "web"
+  - name: "InspectorWidth"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "regular"
+      - name: "wide"
+      - name: "max"
+  - name: "ToastTone"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "neutral"
+      - name: "success"
+      - name: "error"
+  - name: "Tone"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "neutral"
+      - name: "accent"
+      - name: "done"
+      - name: "human"
+      - name: "blocked"
+      - name: "warning"
+      - name: "danger"
+  - name: "UsageTone"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "Hashable"]
+    cases:
+      - name: "normal"
+      - name: "warn"
+      - name: "limited"
+
+  - name: "HttpAPIKeyPlacement"
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    cases:
+      - name: "header"
+      - name: "query"
+  - name: "HttpAuthType"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    cases:
+      - name: "inherit"
+      - name: "none"
+      - name: "bearer"
+      - name: "basic"
+      - name: "apikey"
+      - name: "oauth2"
+  - name: "HttpBodyMode"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    cases:
+      - name: "none"
+      - name: "json"
+      - name: "raw"
+      - name: "formUrlencoded"
+        raw: "form_urlencoded"
+      - name: "multipart"
+  - name: "HttpEnvColor"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    cases:
+      - name: "green"
+      - name: "amber"
+      - name: "red"
+      - name: "blue"
+      - name: "purple"
+      - name: "gray"
+
+  - name: "KnowledgeAudience"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    cases:
+      - name: "private"
+        raw: "private"
+      - name: "shared"
+      - name: "agent"
+  - name: "KnowledgePageKind"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    cases:
+      - name: "document"
+      - name: "sheet"
+      - name: "deck"
+      - name: "design"
+
 structs:
   - name: "AcceptedFile"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     fields:
       - name: "path"
@@ -389,6 +547,7 @@ structs:
       - name: "mime"
         type: "String"
   - name: "ActiveSkill"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -431,6 +590,7 @@ structs:
         let_binding: true
         json_key: "updated_at"
   - name: "ActiveSkillDisableResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "disabled"
@@ -440,6 +600,7 @@ structs:
         type: "String"
         let_binding: true
   - name: "ActiveSkillListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "skills"
@@ -456,6 +617,7 @@ structs:
         type: "[API.ChatSuggestedPrompt]"
         let_binding: true
   - name: "AppendRecordingSegmentsBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -465,6 +627,7 @@ structs:
         type: "Bool"
         init_default: "false"
   - name: "AppsMenuSection"
+    rust_owned: true
     conformances: ["Equatable", "Sendable"]
     has_public_init: true
     fields:
@@ -475,6 +638,7 @@ structs:
         type: "[ShellApp]"
         let_binding: true
   - name: "AutomationEvent"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_custom_decoder: true
     has_coding_keys: true
@@ -520,6 +684,7 @@ structs:
         json_key: "created_at"
         decode_fallback: "\"\""
   - name: "AutomationEventsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -530,6 +695,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "Avatar"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     fields:
       - name: "initials"
@@ -580,6 +746,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "BlastImpactFile"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -612,6 +779,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "BlastImpactSymbol"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -645,6 +813,7 @@ structs:
         init_default: "\"call\""
         decode_fallback: "\"call\""
   - name: "BlastRadiusInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -671,6 +840,7 @@ structs:
         json_key: "max_depth"
         init_default: "nil"
   - name: "BlastRadiusResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -726,6 +896,7 @@ structs:
         init_default: "\"low\""
         decode_fallback: "\"low\""
   - name: "CalendarAttendee"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -743,12 +914,14 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "CalendarBatchApproveProposalsBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
       - name: "ids"
         type: "[String]"
   - name: "CalendarBatchProposalError"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -757,6 +930,7 @@ structs:
       - name: "error"
         type: "String"
   - name: "CalendarDailyBriefing"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -790,6 +964,7 @@ structs:
         init_default: "CalendarFocusState()"
         decode_fallback: "CalendarFocusState()"
   - name: "CalendarEvent"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -928,6 +1103,7 @@ structs:
       - name: "timezone"
         type: "String"
   - name: "CalendarEventListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -938,6 +1114,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "CalendarFocusState"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -972,6 +1149,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "CalendarFreeSlot"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -991,6 +1169,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "CalendarFreeSlotListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1001,6 +1180,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "CalendarProposalDetails"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1027,6 +1207,7 @@ structs:
         type: "Bool"
         init_default: "false"
   - name: "CalendarReminder"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1094,6 +1275,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "CalendarReminderListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1104,6 +1286,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "CalendarSource"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1172,6 +1355,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "CalendarSourceListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1182,6 +1366,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "CalendarSyncResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1208,6 +1393,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "CalendarWriteback"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1239,6 +1425,7 @@ structs:
         type: "CalendarReminder?"
         init_default: "nil"
   - name: "CalendarWritebackAck"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -1262,12 +1449,14 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "CalendarWritebackAckBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
       - name: "results"
         type: "[CalendarWritebackAck]"
   - name: "CalendarWritebackAckResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "applied"
@@ -1275,6 +1464,7 @@ structs:
       - name: "failed"
         type: "Int"
   - name: "CapabilityProfile"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -1299,6 +1489,7 @@ structs:
         type: "Bool"
         json_key: "allow_external_writes"
   - name: "CapabilityProfileAssignment"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -1314,6 +1505,7 @@ structs:
       - name: "profile"
         type: "String"
   - name: "CapabilityProfilesResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "profiles"
@@ -1321,6 +1513,7 @@ structs:
       - name: "assignments"
         type: "[CapabilityProfileAssignment]"
   - name: "CaptureEvalChatBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -1339,6 +1532,7 @@ structs:
         type: "[EvalAssertion]"
         init_default: "[]"
   - name: "CatalogLocalModel"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -1379,6 +1573,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "ChatChartTable"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -1387,12 +1582,14 @@ structs:
       - name: "rows"
         type: "[[String]]"
   - name: "ChatChecklistBlock"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
       - name: "items"
         type: "[ChatChecklistItem]"
   - name: "ChatChecklistItem"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1406,6 +1603,7 @@ structs:
       - name: "text"
         type: "String"
   - name: "ChatCompareCriterion"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -1429,6 +1627,7 @@ structs:
         type: "[String: Double]"
         init_default: "[:]"
   - name: "ChatComposerPrefill"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -1439,6 +1638,7 @@ structs:
         type: "String"
         let_binding: true
   - name: "ChatEstimateColumns"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     fields:
       - name: "agentTime"
@@ -1452,6 +1652,7 @@ structs:
       - name: "review"
         type: "Bool"
   - name: "ChatGraphPosition"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -1460,6 +1661,7 @@ structs:
       - name: "y"
         type: "Double"
   - name: "ChatHistogramBin"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1503,6 +1705,7 @@ structs:
       - name: "items"
         type: "[ChatKVItem]"
   - name: "ChatListedSource"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1517,6 +1720,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "ChatMapBounds"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     fields:
       - name: "centerLat"
@@ -1532,6 +1736,7 @@ structs:
         type: "Double"
         let_binding: true
   - name: "ChatMarkdownTab"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -1542,6 +1747,7 @@ structs:
       - name: "body"
         type: "String"
   - name: "ChatMediaStage"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     fields:
       - name: "id"
@@ -1553,6 +1759,7 @@ structs:
       - name: "retry"
         type: "String"
   - name: "ChatMentionTrigger"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1602,6 +1809,7 @@ structs:
         type: "Bool"
         let_binding: true
   - name: "ChatPalettePair"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1610,6 +1818,7 @@ structs:
       - name: "background"
         type: "Int"
   - name: "ChatRolloverPreset"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     fields:
@@ -1635,6 +1844,7 @@ structs:
         type: "[String: JSONValue]"
         init_default: "[:]"
   - name: "ChatScriptCall"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Identifiable"]
     fields:
       - name: "id"
@@ -1660,6 +1870,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "ChatStatTile"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -1682,6 +1893,7 @@ structs:
         type: "[Double]"
         init_default: "[]"
   - name: "ChatStatsSpec"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1694,6 +1906,7 @@ structs:
       - name: "items"
         type: "[ChatStatTile]"
   - name: "ChatTabsSpec"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1703,6 +1916,7 @@ structs:
       - name: "tabs"
         type: "[ChatMarkdownTab]"
   - name: "ChatTimelineItem"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -1724,6 +1938,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "ChatTimelineTick"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -1789,6 +2004,7 @@ structs:
         type: "String"
         let_binding: true
   - name: "CodePalette"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -1799,6 +2015,7 @@ structs:
       - name: "series"
         type: "[String]"
   - name: "CommandPaletteFilters"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -1815,6 +2032,7 @@ structs:
         type: "[String]"
         init_default: "[]"
   - name: "CommandPaletteRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     fields:
       - name: "path"
@@ -1832,6 +2050,7 @@ structs:
       - name: "query"
         type: "String?"
   - name: "CommitWarRoomDecisionRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -1872,6 +2091,7 @@ structs:
         json_key: "review_interval_days"
         init_default: "90"
   - name: "CompanionContext"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     has_public_init: true
     fields:
@@ -1879,6 +2099,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "CompanionDeviceInfo"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -1895,6 +2116,7 @@ structs:
         type: "String"
         json_key: "last_used_at"
   - name: "CompanionPairResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -2014,6 +2236,7 @@ structs:
       - name: "devices"
         type: "[CompanionDeviceInfo]"
   - name: "ContextPreference"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2053,6 +2276,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "ContextPreferenceMutationResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -2069,6 +2293,7 @@ structs:
       - name: "mode"
         type: "String"
   - name: "ContextPreferencesResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2079,6 +2304,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "CreateCalendarEventBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -2146,6 +2372,7 @@ structs:
         json_key: "recurrence_rule"
         init_default: "nil"
   - name: "CreateCalendarReminderBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -2178,6 +2405,7 @@ structs:
         type: "Bool"
         init_default: "false"
   - name: "CreateCardFromAnnotationBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -2191,6 +2419,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "CreateEvalSuiteBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -2286,6 +2515,7 @@ structs:
       - name: "locator"
         type: "[String: JSONValue]"
   - name: "CreateRecordingBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -2324,6 +2554,7 @@ structs:
         json_key: "diarization_status"
         init_default: "nil"
   - name: "CreateRetentionCardBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -2396,6 +2627,7 @@ structs:
         json_key: "max_runs_per_hour"
         init_default: "20"
   - name: "CreateWarRoomSessionRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -2441,6 +2673,7 @@ structs:
         json_key: "auto_run"
         init_default: "true"
   - name: "CustomPaletteOverrides"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -2454,6 +2687,7 @@ structs:
         type: "[String: String]"
         init_default: "[:]"
   - name: "DesignAsset"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2470,6 +2704,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "DesignAutoLayout"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2488,6 +2723,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "DesignConstraints"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2498,6 +2734,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "DesignEndpoint"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2507,6 +2744,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "DesignLink"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -2541,6 +2779,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "DesignPrototypePlayer"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     fields:
       - name: "at"
@@ -2550,6 +2789,7 @@ structs:
       - name: "start"
         type: "String"
   - name: "DesignSizing"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2560,6 +2800,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "DesignToken"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2568,6 +2809,7 @@ structs:
       - name: "value"
         type: "String"
   - name: "DesignTokenModes"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2578,6 +2820,7 @@ structs:
         type: "[String: DesignToken]?"
         init_default: "nil"
   - name: "DesignTokenSet"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -2589,6 +2832,7 @@ structs:
       - name: "modes"
         type: "DesignTokenModes"
   - name: "DesignTokensRef"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_coding_keys: true
     fields:
@@ -2602,6 +2846,7 @@ structs:
         type: "String"
         json_key: "synced_at"
   - name: "DiscoveredLocalModel"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2621,6 +2866,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "DocHeadingItem"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Codable"]
     has_public_init: true
     fields:
@@ -2634,6 +2880,7 @@ structs:
         type: "String"
         let_binding: true
   - name: "DocQuoteRange"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Codable"]
     has_public_init: true
     fields:
@@ -2644,6 +2891,7 @@ structs:
         type: "Int"
         let_binding: true
   - name: "DoctorCheck"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2716,6 +2964,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "DroppedFile"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -2727,6 +2976,7 @@ structs:
         type: "Bool"
         init_default: "true"
   - name: "EvalAssertion"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2756,6 +3006,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "EvalAssertionResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2786,6 +3037,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "EvalCaptureChatResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -2796,6 +3048,7 @@ structs:
         type: "EvalCase"
         json_key: "case"
   - name: "EvalCase"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2837,6 +3090,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "EvalCaseComparison"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2894,6 +3148,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "EvalCaseResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -2971,6 +3226,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "EvalRun"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3045,6 +3301,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "EvalRunComparison"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3128,6 +3385,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "EvalRunDetail"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3142,6 +3400,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "EvalRunSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3213,6 +3472,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "EvalRunsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3223,6 +3483,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "EvalSuite"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3264,6 +3525,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "EvalSuitesResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3274,6 +3536,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "EventKitSyncEventPayload"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -3340,6 +3603,7 @@ structs:
         json_key: "last_modified_at"
         init_default: "nil"
   - name: "EventKitSyncReminderPayload"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -3375,6 +3639,7 @@ structs:
         json_key: "last_modified_at"
         init_default: "nil"
   - name: "EventKitSyncRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -3402,6 +3667,7 @@ structs:
         json_key: "prune_missing_reminders"
         init_default: "true"
   - name: "EventKitSyncResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3447,6 +3713,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "ExecuteEvalRunBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3472,6 +3739,7 @@ structs:
         json_key: "code_mode"
         init_default: "nil"
   - name: "ExportRecordingKnowledgeBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -3479,6 +3747,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "ExtractCommitmentsBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3488,6 +3757,7 @@ structs:
         json_key: "create_reminders"
         init_default: "true"
   - name: "ExtractCommitmentsResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3511,6 +3781,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "FetchCopilotContextBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3526,6 +3797,7 @@ structs:
         type: "Int?"
         init_default: "nil"
   - name: "FolderSyncConflict"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -3558,6 +3830,7 @@ structs:
         type: "String?"
         json_key: "resolved_at"
   - name: "FolderSyncConflictsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3568,6 +3841,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "FolderSyncMutationResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "sync"
@@ -3575,6 +3849,7 @@ structs:
       - name: "report"
         type: "FolderSyncReport?"
   - name: "FolderSyncReport"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_custom_decoder: true
     has_coding_keys: true
@@ -3605,6 +3880,7 @@ structs:
         type: "[String]"
         decode_fallback: "[]"
   - name: "FuseExportBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3621,6 +3897,7 @@ structs:
         json_key: "sync_reminders"
         init_default: "true"
   - name: "FuseExportResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -3687,6 +3964,7 @@ structs:
         type: "String"
         json_key: "quiet_hours_end"
   - name: "HeartbeatDigest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -3707,11 +3985,13 @@ structs:
         type: "String"
         json_key: "created_at"
   - name: "HeartbeatDigestsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "digests"
         type: "[HeartbeatDigest]"
   - name: "HeartbeatSignal"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -3729,6 +4009,7 @@ structs:
         type: "String?"
         json_key: "action_url"
   - name: "HomeActiveRun"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3760,6 +4041,7 @@ structs:
         json_key: "updated_at"
         init_default: "\"\""
   - name: "HomeAppSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -3776,6 +4058,7 @@ structs:
       - name: "href"
         type: "String"
   - name: "HomeCard"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -3848,6 +4131,7 @@ structs:
         json_key: "updated_at"
         init_default: "nil"
   - name: "HomeCardAction"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -3860,6 +4144,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "HomeCardItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -3878,6 +4163,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "HomeCounts"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3918,6 +4204,7 @@ structs:
         json_key: "total_waiting"
         init_default: "0"
   - name: "HomeDismissResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "dismissed"
@@ -3925,6 +4212,7 @@ structs:
       - name: "id"
         type: "String"
   - name: "HomeEventSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -3959,6 +4247,7 @@ structs:
         json_key: "is_next"
         init_default: "false"
   - name: "HomeFocusSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -3969,6 +4258,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "HomeGreeting"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -3988,6 +4278,7 @@ structs:
         json_key: "tail_tone"
         init_default: "\"neutral\""
   - name: "HomePendingPush"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -4020,6 +4311,7 @@ structs:
         json_key: "created_at"
         init_default: "\"\""
   - name: "HomeRecentChat"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -4042,6 +4334,7 @@ structs:
         json_key: "updated_at"
         init_default: "\"\""
   - name: "HomeReminderSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -4065,6 +4358,7 @@ structs:
         type: "Int"
         init_default: "0"
   - name: "HomeSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -4121,6 +4415,7 @@ structs:
         json_key: "home_apps"
         init_default: "[]"
   - name: "HomeWaitingItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -4156,6 +4451,7 @@ structs:
         json_key: "target_id"
         init_default: "nil"
   - name: "HttpImportFile"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -4164,6 +4460,7 @@ structs:
       - name: "content"
         type: "String"
   - name: "HttpImportInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -4185,6 +4482,7 @@ structs:
         json_key: "folder_id"
         init_default: "nil"
   - name: "HttpImportResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4210,6 +4508,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "HttpKeyValue"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4259,6 +4558,7 @@ structs:
       - name: "menu"
         type: "[MenuItem]?"
   - name: "InspectorBarPoint"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     fields:
       - name: "label"
@@ -4268,6 +4568,7 @@ structs:
       - name: "secondary"
         type: "Double?"
   - name: "InspectorPanelSpec"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     fields:
       - name: "kind"
@@ -4293,6 +4594,7 @@ structs:
       - name: "trigger"
         type: "WorkflowTrigger"
   - name: "KnowledgeAssetSuggestion"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -4306,16 +4608,19 @@ structs:
         type: "String"
         json_key: "content_type"
   - name: "KnowledgeAssetsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "images"
         type: "[KnowledgeAssetSuggestion]"
   - name: "KnowledgeAttachmentDeleteResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "deleted"
         type: "String"
   - name: "KnowledgeAttachmentUsage"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -4327,6 +4632,7 @@ structs:
         type: "String"
         init_default: "\"\""
   - name: "KnowledgeBaseColumn"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4352,6 +4658,7 @@ structs:
         type: "Bool?"
         init_default: "nil"
   - name: "KnowledgeBaseDeleteResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -4359,6 +4666,7 @@ structs:
         type: "Bool"
         init_default: "true"
   - name: "KnowledgeBaseSort"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4372,6 +4680,7 @@ structs:
         init_default: "\"asc\""
         decode_fallback: "\"asc\""
   - name: "KnowledgeDeleteResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "deleted"
@@ -4409,6 +4718,7 @@ structs:
         type: "[String: JSONValue]?"
         init_default: "nil"
   - name: "KnowledgeFolderSync"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4469,6 +4779,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "KnowledgeFolderSyncsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4479,6 +4790,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "KnowledgeImportJob"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4523,6 +4835,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "KnowledgeImportReportSummary"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -4537,6 +4850,7 @@ structs:
       - name: "failures"
         type: "[KnowledgeImportResult]"
   - name: "KnowledgeImportResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4553,11 +4867,13 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "KnowledgeImportsListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "imports"
         type: "[KnowledgeImportJob]"
   - name: "KnowledgeLegacyResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "id"
@@ -4565,11 +4881,13 @@ structs:
       - name: "url"
         type: "String"
   - name: "KnowledgeMoveFolderResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "moved"
         type: "[String]"
   - name: "KnowledgeNetworkLink"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -4582,6 +4900,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "KnowledgeOutlineHeading"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Codable"]
     has_public_init: true
     fields:
@@ -4629,6 +4948,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "KnowledgeReviewDecision"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -4640,11 +4960,13 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "KnowledgeTemplatesResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "templates"
         type: "[String: String]"
   - name: "KnowledgeUploadedAsset"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -4670,6 +4992,7 @@ structs:
         json_key: "size_bytes"
         init_default: "nil"
   - name: "KnowledgeVaultEntry"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -4713,6 +5036,7 @@ structs:
         type: "Bool?"
         init_default: "nil"
   - name: "KnowledgeVaultPlan"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4747,6 +5071,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "KnowledgeVersion"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4815,6 +5140,7 @@ structs:
         let_binding: true
         init_default: "false"
   - name: "LiveCopilotResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4980,6 +5306,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "LocalOnlyToggleResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -4993,6 +5320,7 @@ structs:
         json_key: "local_only"
         decode_fallback: "false"
   - name: "LocalPrivacyLockItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5011,6 +5339,7 @@ structs:
         init_default: "true"
         decode_fallback: "false"
   - name: "LocalPrivacyLocksResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5025,6 +5354,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailAccountSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5162,6 +5492,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailAccountsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5172,6 +5503,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailAttachmentPart"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5196,6 +5528,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "MailCreateAccountInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -5275,6 +5608,7 @@ structs:
         json_key: "oauth_token_expires_at"
         init_default: "nil"
   - name: "MailCreateFollowupInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -5318,6 +5652,7 @@ structs:
         type: "String"
         init_default: "\"\""
   - name: "MailDraft"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5412,6 +5747,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailDraftInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -5460,6 +5796,7 @@ structs:
         type: "String"
         init_default: "\"\""
   - name: "MailDraftsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5470,6 +5807,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailFolderSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5510,6 +5848,7 @@ structs:
         json_key: "synced_at"
         init_default: "nil"
   - name: "MailFoldersResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5520,6 +5859,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailFollowup"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5611,6 +5951,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailFollowupsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5621,6 +5962,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailMessageItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5757,6 +6099,7 @@ structs:
         json_key: "active_followup"
         init_default: "nil"
   - name: "MailMessageStatePatch"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -5775,6 +6118,7 @@ structs:
         json_key: "move_to_folder"
         init_default: "nil"
   - name: "MailMessagesResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5785,6 +6129,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailNewsletterDigest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5805,6 +6150,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailNewsletterGroup"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5863,6 +6209,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailProviderPreset"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5909,6 +6256,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailProvidersResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5945,6 +6293,7 @@ structs:
         init_default: "587"
         decode_fallback: "587"
   - name: "MailSenderDecision"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5972,6 +6321,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailSenderDecisionsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -5982,6 +6332,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailSyncResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6013,6 +6364,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailThreadMessage"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6075,6 +6427,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailThreadView"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6098,6 +6451,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "MailUnsubscribeResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6139,6 +6493,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MailUpdateAccountInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -6220,6 +6575,7 @@ structs:
         json_key: "oauth_token_expires_at"
         init_default: "nil"
   - name: "MailUpdateFollowupInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -6235,6 +6591,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "MatchSpeakersBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -6249,6 +6606,7 @@ structs:
         type: "Double?"
         init_default: "nil"
   - name: "MatchSpeakersResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6286,6 +6644,7 @@ structs:
         type: "String?"
         let_binding: true
   - name: "MeetingRecording"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6423,6 +6782,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "MemoryFreshness"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -6460,6 +6820,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "MemoryInsight"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_custom_decoder: true
     has_coding_keys: true
@@ -6504,6 +6865,7 @@ structs:
         type: "String?"
         json_key: "resolved_at"
   - name: "MemoryInsightCounts"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -6520,6 +6882,7 @@ structs:
         type: "Int"
         init_default: "0"
   - name: "MemoryInsightRef"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     fields:
@@ -6542,6 +6905,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "MemoryInsightsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6581,6 +6945,7 @@ structs:
       - name: "children"
         type: "[MenuItem]?"
   - name: "MessagingBridgeConfig"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -6628,6 +6993,7 @@ structs:
         json_key: "updated_at"
         init_default: "nil"
   - name: "MessagingBridgeConfigResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "config"
@@ -6637,6 +7003,7 @@ structs:
         type: "[MessagingBridgeTransportHealth]"
         let_binding: true
   - name: "MessagingBridgeTestResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -6648,6 +7015,7 @@ structs:
         let_binding: true
         json_key: "external_id"
   - name: "MessagingBridgeTransportHealth"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "name"
@@ -6663,6 +7031,7 @@ structs:
         type: "String?"
         let_binding: true
   - name: "MessagingBridgeTriageItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -6700,12 +7069,14 @@ structs:
         let_binding: true
         json_key: "created_at"
   - name: "MessagingBridgeTriageListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "items"
         type: "[MessagingBridgeTriageItem]"
         let_binding: true
   - name: "MissionClearRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -6730,6 +7101,7 @@ structs:
         json_key: "mail_triage_ids"
         init_default: "nil"
   - name: "MissionClearResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -6853,6 +7225,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "NativeRouteMatch"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -6884,6 +7257,7 @@ structs:
       - name: "showsLabel"
         type: "Bool?"
   - name: "NavFilterMenu"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
     fields:
       - name: "id"
@@ -6897,6 +7271,7 @@ structs:
       - name: "multiple"
         type: "Bool?"
   - name: "NavFilterOption"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     has_public_init: true
     fields:
@@ -6907,6 +7282,7 @@ structs:
       - name: "checked"
         type: "Bool"
   - name: "NavPicker"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     has_public_init: true
     fields:
@@ -6917,6 +7293,7 @@ structs:
       - name: "options"
         type: "[NavPickerOption]"
   - name: "NavPickerOption"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     has_public_init: true
     fields:
@@ -6928,6 +7305,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "NavSearch"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     has_public_init: true
     fields:
@@ -6938,6 +7316,7 @@ structs:
       - name: "value"
         type: "String"
   - name: "NotificationPolicy"
+    rust_owned: true
     conformances: ["Sendable", "Codable", "Equatable"]
     fields:
       - name: "enabled"
@@ -6955,6 +7334,7 @@ structs:
       - name: "quietHours"
         type: "QuietHours"
   - name: "OwnerAuthStatus"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -8168,6 +8548,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "ParsedVersion"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     fields:
       - name: "major"
@@ -8260,6 +8641,7 @@ structs:
         type: "API.SignInProvider?"
         let_binding: true
   - name: "QuickLookItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     fields:
       - name: "url"
@@ -8271,6 +8653,7 @@ structs:
       - name: "contentType"
         type: "String?"
   - name: "QuietHours"
+    rust_owned: true
     conformances: ["Sendable", "Codable", "Equatable"]
     has_public_init: true
     fields:
@@ -8284,6 +8667,7 @@ structs:
         type: "String"
         init_default: "\"08:00\""
   - name: "RailCharacter"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable"]
     has_public_init: true
     fields:
@@ -8295,6 +8679,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "ReaderArticleView"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8367,6 +8752,7 @@ structs:
         json_key: "updated_at"
         init_default: "nil"
   - name: "RecordWarRoomOutcomeRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -8382,6 +8768,7 @@ structs:
         json_key: "prescient_persona_ids"
         init_default: "nil"
   - name: "RecordingActionItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8404,6 +8791,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "RecordingAttendee"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8422,6 +8810,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "RecordingCopilotHint"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8471,6 +8860,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "RecordingExportKnowledgeResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8493,6 +8883,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "RecordingListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8503,6 +8894,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "RecordingSearchHit"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8529,6 +8921,7 @@ structs:
         type: "RecordingTranscriptSegment?"
         init_default: "nil"
   - name: "RecordingSearchResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8539,6 +8932,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "RecordingTranscriptSegment"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8595,6 +8989,7 @@ structs:
       - name: "action"
         type: "String"
   - name: "ResolvedCharacterNodeStyle"
+    rust_owned: true
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -8614,6 +9009,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "RetentionCard"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8723,6 +9119,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "RetentionCardListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8733,6 +9130,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "RetentionDeckSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8760,6 +9158,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "RetentionIntervalPreviews"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8782,6 +9181,7 @@ structs:
         init_default: "\"4d\""
         decode_fallback: "\"\""
   - name: "RetentionQueueItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8799,6 +9199,7 @@ structs:
         init_default: "RetentionIntervalPreviews()"
         decode_fallback: "RetentionIntervalPreviews()"
   - name: "RetentionQueueResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8813,6 +9214,7 @@ structs:
         init_default: "RetentionStats()"
         decode_fallback: "RetentionStats()"
   - name: "RetentionReviewResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8831,6 +9233,7 @@ structs:
         init_default: "RetentionIntervalPreviews()"
         decode_fallback: "RetentionIntervalPreviews()"
   - name: "RetentionSeedCourseResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8853,6 +9256,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "RetentionStats"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -8903,6 +9307,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "ReviewRetentionCardBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -8912,6 +9317,7 @@ structs:
         type: "Int"
         json_key: "duration_ms"
   - name: "RollbackExecuteResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -8924,6 +9330,7 @@ structs:
         let_binding: true
         json_key: "checkpoint_id"
   - name: "RollbackFileChange"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -8941,6 +9348,7 @@ structs:
         let_binding: true
         json_key: "default_selected"
   - name: "RollbackPreview"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "checkpoint"
@@ -8953,6 +9361,7 @@ structs:
         type: "String?"
         let_binding: true
   - name: "RunWarRoomDeliberationRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -8987,6 +9396,7 @@ structs:
       - name: "skipped"
         type: "Int"
   - name: "SavedPlace"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9050,6 +9460,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SavedPlaceListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9065,11 +9476,13 @@ structs:
       - name: "throttled"
         type: "Bool"
   - name: "SemanticPowerStateResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "throttled"
         type: "Bool"
   - name: "SemanticReindexResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -9083,6 +9496,7 @@ structs:
         type: "SemanticSearchStatus?"
         init_default: "nil"
   - name: "SemanticRelatedItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9118,6 +9532,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SemanticRelatedResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9136,6 +9551,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "SemanticSearchStatus"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9162,6 +9578,7 @@ structs:
         init_default: "[:]"
         decode_fallback: "[:]"
   - name: "SemanticSourceSetting"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9206,6 +9623,7 @@ structs:
         json_key: "updated_at"
         init_default: "nil"
   - name: "SemanticSourceSettingsResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9216,6 +9634,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "SemanticWorkspaceSearchResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9230,6 +9649,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SendFilesInput"
+    rust_owned: true
     conformances: ["Sendable"]
     has_public_init: true
     fields:
@@ -9244,6 +9664,7 @@ structs:
       - name: "attachmentIds"
         type: "[String]"
   - name: "SetCalendarFocusBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -9271,6 +9692,7 @@ structs:
       - name: "mode"
         type: "String"
   - name: "SetLocalOnlyBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -9300,6 +9722,7 @@ structs:
         json_key: "as_persona"
         init_default: "nil"
   - name: "SheetBasePushEditOutcome"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9324,6 +9747,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "SheetBasePushResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9360,6 +9784,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "SheetCategoryRule"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9382,6 +9807,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "SheetCellDiff"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9420,6 +9846,7 @@ structs:
         init_default: "\"modified\""
         decode_fallback: "\"modified\""
   - name: "SheetChartSeries"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9439,6 +9866,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SheetDataFeed"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9535,6 +9963,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SheetDataFeedListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9545,6 +9974,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "SheetEmbedSpec"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -9566,6 +9996,7 @@ structs:
         type: "Double?"
         init_default: "nil"
   - name: "SheetPieSlice"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9589,6 +10020,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SheetPivotFilter"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     fields:
@@ -9600,6 +10032,7 @@ structs:
       - name: "value"
         type: "String"
   - name: "SheetPivotQuery"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_coding_keys: true
@@ -9634,6 +10067,7 @@ structs:
         json_key: "sort_dir"
         init_default: "nil"
   - name: "SheetPivotResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9687,6 +10121,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "SheetPivotRow"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9709,6 +10144,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "SheetWaterfallStep"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9736,6 +10172,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "SheetWorkbookListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9746,6 +10183,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "SheetWorkbookSummary"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9802,6 +10240,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "ShellApp"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
     fields:
       - name: "id"
@@ -9813,6 +10252,7 @@ structs:
       - name: "href"
         type: "String"
   - name: "SkillCuratorSkillInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -9826,6 +10266,7 @@ structs:
         type: "String"
         let_binding: true
   - name: "SkillMiningPayload"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -9862,6 +10303,7 @@ structs:
         let_binding: true
         json_key: "persona_name"
   - name: "SleepPassResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "stats"
@@ -9873,6 +10315,7 @@ structs:
       - name: "freshness"
         type: "[String: MemoryFreshness]"
   - name: "SleepPassStats"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "contradictions"
@@ -9884,6 +10327,7 @@ structs:
       - name: "upserted"
         type: "Int"
   - name: "SpeakerClusterInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9910,6 +10354,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "SpeakerMatchEntry"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9942,6 +10387,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "SpeakerVoiceprint"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -9990,6 +10436,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "SpeakerVoiceprintListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10012,6 +10459,7 @@ structs:
       - name: "duration"
         type: "TimeInterval"
   - name: "SuggestWarRoomPanelRequest"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10034,6 +10482,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "SuggestWarRoomPanelResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10058,6 +10507,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "TabDieRoll"
+    rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Codable"]
     has_public_init: true
     fields:
@@ -10084,6 +10534,7 @@ structs:
         json_key: "dry_run"
         init_default: "true"
   - name: "TestTriggerResult"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_custom_decoder: true
     has_coding_keys: true
@@ -10137,6 +10588,7 @@ structs:
       - name: "placement"
         type: "ToolbarPlacement?"
   - name: "TriggerMutationResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
     fields:
@@ -10146,6 +10598,7 @@ structs:
         type: "String?"
         json_key: "webhook_secret"
   - name: "TurnCheckpoint"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_coding_keys: true
     fields:
@@ -10204,12 +10657,14 @@ structs:
         let_binding: true
         json_key: "rolled_back_at"
   - name: "TurnCheckpointListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
       - name: "checkpoints"
         type: "[TurnCheckpoint]"
         let_binding: true
   - name: "UpdateCalendarEventBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10276,6 +10731,7 @@ structs:
         json_key: "recurrence_rule"
         init_default: "nil"
   - name: "UpdateCalendarReminderBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10305,6 +10761,7 @@ structs:
         type: "Bool?"
         init_default: "nil"
   - name: "UpdateEvalSuiteBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -10353,6 +10810,7 @@ structs:
         type: "[String: JSONValue]?"
         init_default: "nil"
   - name: "UpdateRecordingBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10380,6 +10838,7 @@ structs:
         json_key: "speaker_map"
         init_default: "nil"
   - name: "UpdateRetentionCardBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     fields:
@@ -10448,6 +10907,7 @@ structs:
         json_key: "max_runs_per_hour"
         init_default: "nil"
   - name: "UpsertCalendarSourceBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10492,6 +10952,7 @@ structs:
       - name: "percent"
         type: "Double"
   - name: "UpsertRecordingNotesBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10503,6 +10964,7 @@ structs:
         type: "Bool"
         init_default: "false"
   - name: "UpsertSavedPlaceBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10538,6 +11000,7 @@ structs:
         type: "String?"
         init_default: "nil"
   - name: "UpsertVoiceprintBody"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_coding_keys: true
@@ -10551,6 +11014,7 @@ structs:
       - name: "embedding"
         type: "[Double]"
   - name: "WarRoomCalibrationBucket"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10582,6 +11046,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "WarRoomCalibrationStats"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10636,6 +11101,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "WarRoomDecisionAlternative"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10649,6 +11115,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WarRoomDecisionEntry"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10767,6 +11234,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WarRoomDecisionListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10777,6 +11245,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "WarRoomDissentItem"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10814,6 +11283,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WarRoomEntry"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10905,6 +11375,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WarRoomEphemeralPersonaInput"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_coding_keys: true
@@ -10927,6 +11398,7 @@ structs:
         type: "String"
         init_default: "\"\""
   - name: "WarRoomPersonaPrescienceStat"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10961,6 +11433,7 @@ structs:
         init_default: "0"
         decode_fallback: "0"
   - name: "WarRoomPersonaProfile"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -10993,6 +11466,7 @@ structs:
         init_default: "false"
         decode_fallback: "false"
   - name: "WarRoomSession"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11079,6 +11553,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WarRoomSessionDetail"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11107,6 +11582,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "WarRoomSessionListResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11117,6 +11593,7 @@ structs:
         init_default: "[]"
         decode_fallback: "[]"
   - name: "WarRoomSynthesis"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11158,6 +11635,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WarRoomTradeoffRow"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11362,6 +11840,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WorkflowTrigger"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11447,6 +11926,7 @@ structs:
         init_default: "\"\""
         decode_fallback: "\"\""
   - name: "WorkflowTriggersResponse"
+    rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
     has_custom_decoder: true
@@ -11605,3 +12085,1779 @@ structs:
         type: "[DesktopVmDTO]"
         init_default: "[]"
         decode_fallback: "[]"
+  - name: "AgentRef"
+    rust_owned: true
+    conformances: ["Sendable", "Codable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "name"
+        type: "String?"
+        init_default: "nil"
+      - name: "handle"
+        type: "String?"
+        init_default: "nil"
+  - name: "AutomationTemplate"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "slug"
+        type: "String"
+        decode_required: true
+      - name: "name"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "tagline"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "description"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "triggerKind"
+        type: "String"
+        json_key: "trigger_kind"
+        decode_fallback: "\"\""
+      - name: "triggerFilter"
+        type: "[String: String]"
+        json_key: "trigger_filter"
+        decode_fallback: "[:]"
+      - name: "category"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "graph"
+        type: "API.WorkflowGraph"
+        decode_fallback: "API.WorkflowGraph(edges: [], nodes: [])"
+  - name: "AutomationTemplatesResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "templates"
+        type: "[AutomationTemplate]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "BackupEncryptionStatus"
+    rust_owned: true
+    conformances: ["Sendable", "Codable", "Equatable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "enabled"
+        type: "Bool"
+      - name: "keyConfigured"
+        type: "Bool"
+        json_key: "key_configured"
+      - name: "updatedAt"
+        type: "String?"
+        json_key: "updated_at"
+        init_default: "nil"
+  - name: "CalendarApproveProposalResponse"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "proposal"
+        type: "CalendarProposal"
+      - name: "event"
+        type: "CalendarEvent?"
+        init_default: "nil"
+      - name: "reminder"
+        type: "CalendarReminder?"
+        init_default: "nil"
+  - name: "CalendarBatchApproveProposalsResponse"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "approved"
+        type: "[CalendarApproveProposalResponse]"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "failed"
+        type: "[CalendarBatchProposalError]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "CalendarProposal"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "workspaceId"
+        type: "String"
+        json_key: "workspace_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "userId"
+        type: "String"
+        json_key: "user_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "sessionId"
+        type: "String?"
+        json_key: "session_id"
+        init_default: "nil"
+      - name: "personaId"
+        type: "String?"
+        json_key: "persona_id"
+        init_default: "nil"
+      - name: "kind"
+        type: "String"
+        init_default: "\"create_event\""
+        decode_fallback: "\"create_event\""
+      - name: "payload"
+        type: "[String: JSONValue]"
+        init_default: "[:]"
+        decode_fallback: "[:]"
+      - name: "reason"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "status"
+        type: "String"
+        init_default: "\"pending\""
+        decode_fallback: "\"pending\""
+      - name: "appliedEventId"
+        type: "String?"
+        json_key: "applied_event_id"
+        init_default: "nil"
+      - name: "appliedReminderId"
+        type: "String?"
+        json_key: "applied_reminder_id"
+        init_default: "nil"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "decidedAt"
+        type: "String?"
+        json_key: "decided_at"
+        init_default: "nil"
+  - name: "CalendarProposalListResponse"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "proposals"
+        type: "[CalendarProposal]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "InboxItem"
+    rust_owned: true
+    conformances: ["Sendable", "Codable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "kind"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "title"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "summary"
+        type: "String?"
+        init_default: "nil"
+      - name: "href"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "resolved"
+        type: "Bool"
+        init_default: "false"
+        decode_fallback: "false"
+      - name: "read"
+        type: "Bool"
+        init_default: "false"
+        decode_fallback: "false"
+      - name: "needsYou"
+        type: "Bool"
+        json_key: "needs_you"
+        init_default: "false"
+        decode_fallback: "false"
+      - name: "agent"
+        type: "AgentRef?"
+        init_default: "nil"
+      - name: "runId"
+        type: "String?"
+        json_key: "run_id"
+        init_default: "nil"
+      - name: "spaceId"
+        type: "String?"
+        json_key: "space_id"
+        init_default: "nil"
+  - name: "ReaderAnnotation"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "workspaceId"
+        type: "String"
+        json_key: "workspace_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "userId"
+        type: "String"
+        json_key: "user_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "sourceKind"
+        type: "String"
+        json_key: "source_kind"
+        init_default: "\"pdf\""
+        decode_fallback: "\"pdf\""
+      - name: "sourceId"
+        type: "String"
+        json_key: "source_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "sourceTitle"
+        type: "String"
+        json_key: "source_title"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "sourceUrl"
+        type: "String"
+        json_key: "source_url"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "quote"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "note"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "color"
+        type: "String"
+        init_default: "ReaderHighlightColor.yellow.rawValue"
+        decode_fallback: "ReaderHighlightColor.yellow.rawValue"
+      - name: "locator"
+        type: "[String: JSONValue]"
+        init_default: "[:]"
+        decode_fallback: "[:]"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+  - name: "ReaderAnnotationListResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "annotations"
+        type: "[ReaderAnnotation]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "ReaderTranscriptLine"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "start"
+        type: "Double"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "dur"
+        type: "Double"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "text"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "timestamp"
+        type: "String"
+        init_default: "\"0:00\""
+        decode_fallback: "klReaderFormatTimestamp(seconds: start)"
+  - name: "ReaderTranscriptView"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "itemId"
+        type: "String?"
+        json_key: "item_id"
+        init_default: "nil"
+      - name: "videoId"
+        type: "String"
+        json_key: "video_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "url"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "title"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "channel"
+        type: "String?"
+        init_default: "nil"
+      - name: "lengthSeconds"
+        type: "Int"
+        json_key: "length_seconds"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "language"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "autoGenerated"
+        type: "Bool"
+        json_key: "auto_generated"
+        init_default: "false"
+        decode_fallback: "false"
+      - name: "languages"
+        type: "[String]"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "lines"
+        type: "[ReaderTranscriptLine]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "RunSummary"
+    rust_owned: true
+    conformances: ["Sendable", "Codable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "state"
+        type: "String"
+        init_default: "\"running\""
+        decode_fallback: "\"\""
+      - name: "purpose"
+        type: "String"
+        init_default: "\"chat\""
+        decode_fallback: "\"\""
+      - name: "workTitle"
+        type: "String?"
+        json_key: "work_title"
+        init_default: "nil"
+      - name: "waitReason"
+        type: "String?"
+        json_key: "wait_reason"
+        init_default: "nil"
+      - name: "outcome"
+        type: "String?"
+        init_default: "nil"
+      - name: "agent"
+        type: "AgentRef?"
+        init_default: "nil"
+  - name: "AreaBadge"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "text"
+        type: "String?"
+        init_default: "nil"
+      - name: "tone"
+        type: "Tone?"
+        init_default: "nil"
+  - name: "CustomAppOSResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "v"
+        type: "Int"
+        init_default: "1"
+      - name: "requestId"
+        type: "String"
+      - name: "ok"
+        type: "Bool"
+      - name: "data"
+        type: "JSONValue?"
+        init_default: "nil"
+      - name: "error"
+        type: "String?"
+        init_default: "nil"
+      - name: "approvalRequired"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "capability"
+        type: "String?"
+        init_default: "nil"
+      - name: "summary"
+        type: "String?"
+        init_default: "nil"
+  - name: "InspectorChip"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "text"
+        type: "String"
+      - name: "color"
+        type: "String?"
+        init_default: "nil"
+      - name: "tone"
+        type: "Tone?"
+        init_default: "nil"
+      - name: "icon"
+        type: "String?"
+        init_default: "nil"
+      - name: "href"
+        type: "String?"
+        init_default: "nil"
+      - name: "removable"
+        type: "Bool?"
+        init_default: "nil"
+  - name: "InspectorItem"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "kind"
+        type: "InspectorItemKind"
+      - name: "label"
+        type: "String?"
+        init_default: "nil"
+      - name: "value"
+        type: "String?"
+        init_default: "nil"
+      - name: "detail"
+        type: "String?"
+        init_default: "nil"
+      - name: "placeholder"
+        type: "String?"
+        init_default: "nil"
+      - name: "icon"
+        type: "String?"
+        init_default: "nil"
+      - name: "tone"
+        type: "Tone?"
+        init_default: "nil"
+      - name: "mono"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "multiline"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "inputType"
+        type: "String?"
+        init_default: "nil"
+      - name: "checked"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "disabled"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "fraction"
+        type: "Double?"
+        init_default: "nil"
+      - name: "href"
+        type: "String?"
+        init_default: "nil"
+      - name: "url"
+        type: "String?"
+        init_default: "nil"
+      - name: "actionId"
+        type: "String?"
+        init_default: "nil"
+      - name: "badge"
+        type: "NavBadge?"
+        init_default: "nil"
+      - name: "options"
+        type: "[InspectorOption]?"
+        init_default: "nil"
+      - name: "steps"
+        type: "[InspectorStep]?"
+        init_default: "nil"
+      - name: "chips"
+        type: "[InspectorChip]?"
+        init_default: "nil"
+      - name: "rows"
+        type: "[NavItem]?"
+        init_default: "nil"
+      - name: "actions"
+        type: "[InspectorAction]?"
+        init_default: "nil"
+      - name: "menu"
+        type: "[MenuItem]?"
+        init_default: "nil"
+      - name: "points"
+        type: "[InspectorBarPoint]?"
+        init_default: "nil"
+  - name: "InspectorModel"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "open"
+        type: "Bool"
+      - name: "activeTabId"
+        type: "String"
+      - name: "tabs"
+        type: "[InspectorTab]"
+      - name: "companion"
+        type: "CompanionContext?"
+        init_default: "nil"
+  - name: "InspectorOption"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "value"
+        type: "String"
+      - name: "label"
+        type: "String"
+      - name: "icon"
+        type: "String?"
+        init_default: "nil"
+      - name: "tone"
+        type: "Tone?"
+        init_default: "nil"
+  - name: "InspectorSection"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String?"
+        init_default: "nil"
+      - name: "aside"
+        type: "String?"
+        init_default: "nil"
+      - name: "collapsible"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "collapsed"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "badge"
+        type: "NavBadge?"
+        init_default: "nil"
+      - name: "emptyText"
+        type: "String?"
+        init_default: "nil"
+      - name: "items"
+        type: "[InspectorItem]"
+  - name: "InspectorStep"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "text"
+        type: "String"
+      - name: "state"
+        type: "InspectorStepState"
+      - name: "interactive"
+        type: "Bool?"
+        init_default: "nil"
+  - name: "InspectorTab"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "label"
+        type: "String"
+      - name: "icon"
+        type: "String"
+      - name: "kind"
+        type: "InspectorTabKind"
+      - name: "width"
+        type: "InspectorWidth?"
+        init_default: "nil"
+      - name: "busy"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "unread"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "badge"
+        type: "NavBadge?"
+        init_default: "nil"
+      - name: "headerActions"
+        type: "[InspectorAction]?"
+        init_default: "nil"
+      - name: "sections"
+        type: "[InspectorSection]?"
+        init_default: "nil"
+      - name: "emptyText"
+        type: "String?"
+        init_default: "nil"
+      - name: "panel"
+        type: "InspectorPanelSpec?"
+        init_default: "nil"
+  - name: "NavBadge"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "text"
+        type: "String"
+      - name: "tone"
+        type: "Tone?"
+        init_default: "nil"
+  - name: "NavItem"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String"
+      - name: "subtitle"
+        type: "String?"
+        init_default: "nil"
+      - name: "icon"
+        type: "String?"
+        init_default: "nil"
+      - name: "avatar"
+        type: "Avatar?"
+        init_default: "nil"
+      - name: "badge"
+        type: "NavBadge?"
+        init_default: "nil"
+      - name: "status"
+        type: "Tone?"
+        init_default: "nil"
+      - name: "trailing"
+        type: "String?"
+        init_default: "nil"
+      - name: "href"
+        type: "String?"
+        init_default: "nil"
+      - name: "children"
+        type: "[NavItem]?"
+        init_default: "nil"
+      - name: "expanded"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "disabled"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "contextMenu"
+        type: "[MenuItem]?"
+        init_default: "nil"
+      - name: "hostExecution"
+        type: "Bool?"
+        init_default: "nil"
+  - name: "NavModel"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String?"
+        init_default: "nil"
+      - name: "actions"
+        type: "[NavAction]?"
+        init_default: "nil"
+      - name: "picker"
+        type: "NavPicker?"
+        init_default: "nil"
+      - name: "filters"
+        type: "[NavFilterMenu]?"
+        init_default: "nil"
+      - name: "search"
+        type: "NavSearch?"
+        init_default: "nil"
+      - name: "sections"
+        type: "[NavSection]"
+      - name: "selectedId"
+        type: "String?"
+        init_default: "nil"
+  - name: "NavSection"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String?"
+        init_default: "nil"
+      - name: "items"
+        type: "[NavItem]"
+      - name: "actions"
+        type: "[NavAction]?"
+        init_default: "nil"
+      - name: "collapsible"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "collapsed"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "badge"
+        type: "NavBadge?"
+        init_default: "nil"
+      - name: "emptyText"
+        type: "String?"
+        init_default: "nil"
+  - name: "RailItem"
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "label"
+        type: "String"
+      - name: "icon"
+        type: "String?"
+        init_default: "nil"
+      - name: "avatar"
+        type: "Avatar?"
+        init_default: "nil"
+      - name: "badge"
+        type: "AreaBadge?"
+        init_default: "nil"
+      - name: "status"
+        type: "Tone?"
+        init_default: "nil"
+      - name: "active"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "kind"
+        type: "RailItemKind?"
+        init_default: "nil"
+      - name: "menu"
+        type: "[MenuItem]?"
+        init_default: "nil"
+      - name: "disabled"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "character"
+        type: "RailCharacter?"
+        init_default: "nil"
+      - name: "usage"
+        type: "[RailUsage]?"
+        init_default: "nil"
+  - name: "RailModel"
+    conformances: ["Codable", "Sendable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "top"
+        type: "[RailItem]"
+        init_default: "[]"
+      - name: "middle"
+        type: "[RailItem]"
+        init_default: "[]"
+      - name: "foot"
+        type: "[RailItem]"
+        init_default: "[]"
+  - name: "RailUsage"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String"
+      - name: "value"
+        type: "String?"
+        init_default: "nil"
+      - name: "fraction"
+        type: "Double?"
+        init_default: "nil"
+      - name: "tone"
+        type: "UsageTone?"
+        init_default: "nil"
+      - name: "unavailable"
+        type: "Bool?"
+        init_default: "nil"
+      - name: "meta"
+        type: "[String]?"
+        init_default: "nil"
+      - name: "sub"
+        type: "String?"
+        init_default: "nil"
+      - name: "footnote"
+        type: "String?"
+        init_default: "nil"
+  - name: "ShellArea"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    has_public_init: true
+    fields:
+      - name: "id"
+        type: "AreaId"
+      - name: "label"
+        type: "String"
+      - name: "icon"
+        type: "String"
+      - name: "href"
+        type: "String"
+      - name: "badge"
+        type: "AreaBadge?"
+        init_default: "nil"
+  - name: "HttpAuthConfig"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "type"
+        type: "HttpAuthType"
+        init_default: ".none"
+        decode_fallback: ".none"
+      - name: "token"
+        type: "String?"
+        init_default: "nil"
+      - name: "username"
+        type: "String?"
+        init_default: "nil"
+      - name: "password"
+        type: "String?"
+        init_default: "nil"
+      - name: "apiKeyName"
+        type: "String?"
+        json_key: "api_key_name"
+        init_default: "nil"
+      - name: "apiKeyValue"
+        type: "String?"
+        json_key: "api_key_value"
+        init_default: "nil"
+      - name: "apiKeyIn"
+        type: "HttpAPIKeyPlacement?"
+        json_key: "api_key_in"
+        init_default: "nil"
+      - name: "oauth2"
+        type: "HttpOAuth2Config?"
+        init_default: "nil"
+  - name: "HttpEnvVar"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "key"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "value"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "secretHandle"
+        type: "String"
+        json_key: "secret_handle"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "enabled"
+        type: "Bool"
+        init_default: "true"
+        decode_fallback: "true"
+  - name: "HttpEnvironment"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "httpWorkspaceId"
+        type: "String"
+        json_key: "http_workspace_id"
+      - name: "name"
+        type: "String"
+      - name: "color"
+        type: "HttpEnvColor"
+        init_default: ".green"
+      - name: "variables"
+        type: "[HttpEnvVar]"
+        init_default: "[]"
+      - name: "sortOrder"
+        type: "Int"
+        json_key: "sort_order"
+        init_default: "0"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: "\"\""
+  - name: "HttpEnvironmentInput"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "name"
+        type: "String"
+      - name: "color"
+        type: "HttpEnvColor"
+        init_default: ".green"
+      - name: "variables"
+        type: "[HttpEnvVar]"
+        init_default: "[]"
+      - name: "sortOrder"
+        type: "Int"
+        json_key: "sort_order"
+        init_default: "0"
+  - name: "HttpExecution"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "httpWorkspaceId"
+        type: "String"
+        json_key: "http_workspace_id"
+      - name: "requestId"
+        type: "String?"
+        json_key: "request_id"
+        init_default: "nil"
+      - name: "environmentId"
+        type: "String?"
+        json_key: "environment_id"
+        init_default: "nil"
+      - name: "environmentName"
+        type: "String"
+        json_key: "environment_name"
+        init_default: "\"\""
+      - name: "method"
+        type: "String"
+        init_default: "\"GET\""
+      - name: "resolvedUrl"
+        type: "String"
+        json_key: "resolved_url"
+        init_default: "\"\""
+      - name: "requestHeaders"
+        type: "[String: String]"
+        json_key: "request_headers"
+        init_default: "[:]"
+      - name: "requestBody"
+        type: "String"
+        json_key: "request_body"
+        init_default: "\"\""
+      - name: "statusCode"
+        type: "Int"
+        json_key: "status_code"
+        init_default: "0"
+      - name: "statusText"
+        type: "String"
+        json_key: "status_text"
+        init_default: "\"\""
+      - name: "durationMs"
+        type: "Int"
+        json_key: "duration_ms"
+        init_default: "0"
+      - name: "sizeBytes"
+        type: "Int"
+        json_key: "size_bytes"
+        init_default: "0"
+      - name: "responseHeaders"
+        type: "[String: [String]]"
+        json_key: "response_headers"
+        init_default: "[:]"
+      - name: "responseBody"
+        type: "String"
+        json_key: "response_body"
+        init_default: "\"\""
+      - name: "responseTruncated"
+        type: "Bool"
+        json_key: "response_truncated"
+        init_default: "false"
+      - name: "error"
+        type: "String?"
+        init_default: "nil"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+  - name: "HttpExecutionList"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "executions"
+        type: "[HttpExecution]"
+        init_default: "[]"
+  - name: "HttpFolder"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "httpWorkspaceId"
+        type: "String"
+        json_key: "http_workspace_id"
+      - name: "parentFolderId"
+        type: "String?"
+        json_key: "parent_folder_id"
+        init_default: "nil"
+      - name: "name"
+        type: "String"
+      - name: "defaultAuth"
+        type: "HttpAuthConfig"
+        json_key: "default_auth"
+        init_default: "HttpAuthConfig(type: .inherit)"
+      - name: "defaultHeaders"
+        type: "[HttpKeyValue]"
+        json_key: "default_headers"
+        init_default: "[]"
+      - name: "sortOrder"
+        type: "Int"
+        json_key: "sort_order"
+        init_default: "0"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: "\"\""
+  - name: "HttpFolderInput"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "parentFolderId"
+        type: "String?"
+        json_key: "parent_folder_id"
+        init_default: "nil"
+      - name: "name"
+        type: "String"
+      - name: "defaultAuth"
+        type: "HttpAuthConfig"
+        json_key: "default_auth"
+        init_default: "HttpAuthConfig(type: .inherit)"
+      - name: "defaultHeaders"
+        type: "[HttpKeyValue]"
+        json_key: "default_headers"
+        init_default: "[]"
+      - name: "sortOrder"
+        type: "Int"
+        json_key: "sort_order"
+        init_default: "0"
+  - name: "HttpOAuth2Config"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "grantType"
+        type: "String"
+        json_key: "grant_type"
+        init_default: "\"client_credentials\""
+        decode_fallback: "\"client_credentials\""
+      - name: "tokenUrl"
+        type: "String"
+        json_key: "token_url"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "clientId"
+        type: "String"
+        json_key: "client_id"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "clientSecret"
+        type: "String"
+        json_key: "client_secret"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "scope"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "audience"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+  - name: "HttpRequest"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "httpWorkspaceId"
+        type: "String"
+        json_key: "http_workspace_id"
+      - name: "folderId"
+        type: "String?"
+        json_key: "folder_id"
+        init_default: "nil"
+      - name: "name"
+        type: "String"
+      - name: "method"
+        type: "String"
+        init_default: "\"GET\""
+      - name: "url"
+        type: "String"
+        init_default: "\"\""
+      - name: "params"
+        type: "[HttpKeyValue]"
+        init_default: "[]"
+      - name: "headers"
+        type: "[HttpKeyValue]"
+        init_default: "[]"
+      - name: "auth"
+        type: "HttpAuthConfig"
+        init_default: "HttpAuthConfig(type: .inherit)"
+      - name: "bodyMode"
+        type: "HttpBodyMode"
+        json_key: "body_mode"
+        init_default: ".none"
+      - name: "body"
+        type: "String"
+        init_default: "\"\""
+      - name: "bodyForm"
+        type: "[HttpKeyValue]"
+        json_key: "body_form"
+        init_default: "[]"
+      - name: "timeoutMs"
+        type: "Int"
+        json_key: "timeout_ms"
+        init_default: "30000"
+      - name: "followRedirects"
+        type: "Bool"
+        json_key: "follow_redirects"
+        init_default: "true"
+      - name: "sortOrder"
+        type: "Int"
+        json_key: "sort_order"
+        init_default: "0"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: "\"\""
+  - name: "HttpRequestDraftInput"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "folderId"
+        type: "String?"
+        json_key: "folder_id"
+        init_default: "nil"
+      - name: "name"
+        type: "String"
+      - name: "method"
+        type: "String"
+        init_default: "\"GET\""
+      - name: "url"
+        type: "String"
+        init_default: "\"\""
+      - name: "params"
+        type: "[HttpKeyValue]"
+        init_default: "[]"
+      - name: "headers"
+        type: "[HttpKeyValue]"
+        init_default: "[]"
+      - name: "auth"
+        type: "HttpAuthConfig"
+        init_default: "HttpAuthConfig(type: .inherit)"
+      - name: "bodyMode"
+        type: "HttpBodyMode"
+        json_key: "body_mode"
+        init_default: ".none"
+      - name: "body"
+        type: "String"
+        init_default: "\"\""
+      - name: "bodyForm"
+        type: "[HttpKeyValue]"
+        json_key: "body_form"
+        init_default: "[]"
+      - name: "timeoutMs"
+        type: "Int"
+        json_key: "timeout_ms"
+        init_default: "30000"
+      - name: "followRedirects"
+        type: "Bool"
+        json_key: "follow_redirects"
+        init_default: "true"
+      - name: "sortOrder"
+        type: "Int"
+        json_key: "sort_order"
+        init_default: "0"
+  - name: "HttpRunRequestOptions"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "environmentId"
+        type: "String?"
+        json_key: "environment_id"
+        init_default: "nil"
+      - name: "override"
+        type: "HttpRequestDraftInput?"
+        init_default: "nil"
+  - name: "HttpWorkspace"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "name"
+        type: "String"
+      - name: "description"
+        type: "String"
+        init_default: "\"\""
+      - name: "activeEnvironmentId"
+        type: "String?"
+        json_key: "active_environment_id"
+        init_default: "nil"
+      - name: "defaultAuth"
+        type: "HttpAuthConfig"
+        json_key: "default_auth"
+        init_default: "HttpAuthConfig(type: .none)"
+      - name: "defaultHeaders"
+        type: "[HttpKeyValue]"
+        json_key: "default_headers"
+        init_default: "[]"
+      - name: "defaultVars"
+        type: "[HttpEnvVar]"
+        json_key: "default_vars"
+        init_default: "[]"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: "\"\""
+  - name: "HttpWorkspaceBundle"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "workspace"
+        type: "HttpWorkspace"
+      - name: "environments"
+        type: "[HttpEnvironment]"
+        init_default: "[]"
+      - name: "folders"
+        type: "[HttpFolder]"
+        init_default: "[]"
+      - name: "requests"
+        type: "[HttpRequest]"
+        init_default: "[]"
+  - name: "HttpWorkspaceInput"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "name"
+        type: "String"
+      - name: "description"
+        type: "String"
+        init_default: "\"\""
+      - name: "activeEnvironmentId"
+        type: "String?"
+        json_key: "active_environment_id"
+        init_default: "nil"
+      - name: "defaultAuth"
+        type: "HttpAuthConfig"
+        json_key: "default_auth"
+        init_default: "HttpAuthConfig(type: .none)"
+      - name: "defaultHeaders"
+        type: "[HttpKeyValue]"
+        json_key: "default_headers"
+        init_default: "[]"
+      - name: "defaultVars"
+        type: "[HttpEnvVar]"
+        json_key: "default_vars"
+        init_default: "[]"
+      - name: "seedEnvironments"
+        type: "Bool?"
+        json_key: "seed_environments"
+        init_default: "nil"
+  - name: "HttpWorkspaceList"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "workspaces"
+        type: "[HttpWorkspace]"
+        init_default: "[]"
+  - name: "KnowledgeAttachment"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "filename"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "title"
+        type: "String"
+        decode_fallback: "filename"
+      - name: "path"
+        type: "String"
+        decode_fallback: '"attachments/\(filename)"'
+      - name: "ref"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "url"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "contentType"
+        type: "String"
+        json_key: "content_type"
+        decode_fallback: "\"application/octet-stream\""
+      - name: "sizeBytes"
+        type: "Int64"
+        json_key: "size_bytes"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "usageCount"
+        type: "Int"
+        json_key: "usage_count"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "usedIn"
+        type: "[KnowledgeAttachmentUsage]"
+        json_key: "used_in"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "isOwner"
+        type: "Bool"
+        json_key: "is_owner"
+        init_default: "true"
+        decode_fallback: "true"
+  - name: "KnowledgeAttachmentsResponse"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "folder"
+        type: "String"
+        init_default: "\"attachments\""
+        decode_fallback: "\"attachments\""
+      - name: "attachments"
+        type: "[KnowledgeAttachment]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "KnowledgeBase"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "name"
+        type: "String"
+      - name: "description"
+        type: "String"
+      - name: "folder"
+        type: "String"
+      - name: "viewType"
+        type: "KnowledgeBaseViewType"
+        json_key: "view_type"
+      - name: "spec"
+        type: "KnowledgeBaseSpec"
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+  - name: "KnowledgeBaseBoardGroup"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "key"
+        type: "String"
+      - name: "label"
+        type: "String"
+      - name: "count"
+        type: "Int"
+        init_default: "0"
+      - name: "rows"
+        type: "[KnowledgeBaseRow]"
+        init_default: "[]"
+  - name: "KnowledgeBaseCellUpdate"
+    conformances: ["Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "pageId"
+        type: "String"
+      - name: "set"
+        type: "[String: JSONValue]?"
+        init_default: "nil"
+      - name: "unset"
+        type: "[String]?"
+        init_default: "nil"
+  - name: "KnowledgeBaseFilter"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    fields:
+      - name: "field"
+        type: "String"
+      - name: "op"
+        type: "String"
+      - name: "value"
+        type: "JSONValue?"
+        init_default: "nil"
+  - name: "KnowledgeBaseInput"
+    conformances: ["Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "name"
+        type: "String"
+      - name: "description"
+        type: "String?"
+        init_default: "nil"
+      - name: "folder"
+        type: "String?"
+        init_default: "nil"
+      - name: "viewType"
+        type: "KnowledgeBaseViewType?"
+        init_default: "nil"
+      - name: "spec"
+        type: "KnowledgeBaseSpec"
+        init_default: "KnowledgeBaseSpec()"
+  - name: "KnowledgeBaseListResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "bases"
+        type: "[KnowledgeBase]"
+        init_default: "[]"
+  - name: "KnowledgeBasePatchCellsResponse"
+    conformances: ["Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "updated"
+        type: "[KnowledgeBaseRow]"
+        init_default: "[]"
+  - name: "KnowledgeBaseQueryResult"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_coding_keys: true
+    fields:
+      - name: "baseId"
+        type: "String?"
+        json_key: "base_id"
+      - name: "name"
+        type: "String?"
+      - name: "viewType"
+        type: "KnowledgeBaseViewType"
+        json_key: "view_type"
+      - name: "spec"
+        type: "KnowledgeBaseSpec"
+      - name: "columns"
+        type: "[KnowledgeBaseColumn]"
+      - name: "discoveredProperties"
+        type: "[String]"
+        json_key: "discovered_properties"
+      - name: "rows"
+        type: "[KnowledgeBaseRow]"
+      - name: "groups"
+        type: "[KnowledgeBaseBoardGroup]"
+      - name: "total"
+        type: "Int"
+      - name: "hasMore"
+        type: "Bool"
+        json_key: "has_more"
+  - name: "KnowledgeBaseRow"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "title"
+        type: "String"
+      - name: "path"
+        type: "String"
+      - name: "folder"
+        type: "String"
+      - name: "audience"
+        type: "String"
+      - name: "summary"
+        type: "String"
+      - name: "kind"
+        type: "String"
+      - name: "properties"
+        type: "[String: JSONValue]"
+      - name: "computed"
+        type: "[String: JSONValue]"
+      - name: "tags"
+        type: "[String]"
+      - name: "wordCount"
+        type: "Int"
+        json_key: "word_count"
+      - name: "pending"
+        type: "Int"
+      - name: "unresolved"
+        type: "Int"
+      - name: "coverUrl"
+        type: "String?"
+        json_key: "cover_url"
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+      - name: "versionId"
+        type: "String?"
+        json_key: "version_id"
+  - name: "KnowledgeBaseSpec"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_coding_keys: true
+    fields:
+      - name: "folder"
+        type: "String?"
+        init_default: "nil"
+      - name: "tag"
+        type: "String?"
+        init_default: "nil"
+      - name: "audience"
+        type: "String?"
+        init_default: "nil"
+      - name: "text"
+        type: "String?"
+        init_default: "nil"
+      - name: "kind"
+        type: "String?"
+        init_default: "nil"
+      - name: "includeAgent"
+        type: "Bool?"
+        json_key: "include_agent"
+        init_default: "nil"
+      - name: "view"
+        type: "KnowledgeBaseViewType?"
+        init_default: "nil"
+      - name: "filters"
+        type: "[KnowledgeBaseFilter]?"
+        init_default: "nil"
+      - name: "sort"
+        type: "[KnowledgeBaseSort]?"
+        init_default: "nil"
+      - name: "columns"
+        type: "[KnowledgeBaseColumn]?"
+        init_default: "nil"
+      - name: "groupBy"
+        type: "String?"
+        json_key: "group_by"
+        init_default: "nil"
+      - name: "boardColumns"
+        type: "[String]?"
+        json_key: "board_columns"
+        init_default: "nil"
+      - name: "coverProperty"
+        type: "String?"
+        json_key: "cover_property"
+        init_default: "nil"
+      - name: "limit"
+        type: "Int?"
+        init_default: "nil"
+  - name: "KnowledgeHeadingRow"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "pageId"
+        type: "String"
+        json_key: "page_id"
+        decode_required: true
+      - name: "pageTitle"
+        type: "String"
+        json_key: "page_title"
+        decode_fallback: "\"\""
+      - name: "pagePath"
+        type: "String"
+        json_key: "page_path"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: ".private"
+        decode_fallback: ".private"
+      - name: "level"
+        type: "Int"
+        init_default: "1"
+        decode_fallback: "1"
+      - name: "anchor"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "heading"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "position"
+        type: "Int"
+        init_default: "0"
+        decode_fallback: "0"
+  - name: "KnowledgeHeadingsResponse"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "headings"
+        type: "[KnowledgeHeadingRow]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "KnowledgeNetwork"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "nodes"
+        type: "[KnowledgeNetworkNode]"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "links"
+        type: "[KnowledgeNetworkLink]"
+        init_default: "[]"
+        decode_fallback: "[]"
+  - name: "KnowledgeNetworkNode"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "title"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "path"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: ".private"
+        decode_fallback: ".private"
+  - name: "KnowledgePageRow"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "title"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "path"
+        type: "String"
+        decode_fallback: "\"\""
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: ".private"
+        decode_fallback: ".private"
+      - name: "summary"
+        type: "String"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "properties"
+        type: "[String: JSONValue]"
+        init_default: "[:]"
+        decode_fallback: "[:]"
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: "\"\""
+        decode_fallback: "\"\""
+      - name: "versionId"
+        type: "String?"
+        json_key: "version_id"
+        init_default: "nil"
+      - name: "pending"
+        type: "Int"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "unresolved"
+        type: "Int"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "wordCount"
+        type: "Int"
+        json_key: "word_count"
+        init_default: "0"
+        decode_fallback: "0"
+      - name: "kind"
+        type: "KnowledgePageKind"
+        init_default: ".document"
+        decode_fallback: ".document"
+      - name: "canvasId"
+        type: "String?"
+        json_key: "canvas_id"
+        init_default: "nil"
+      - name: "sheetWorkbookId"
+        type: "String?"
+        json_key: "sheet_workbook_id"
+        init_default: "nil"
+  - name: "KnowledgePageTable"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    has_coding_keys: true
+    fields:
+      - name: "columns"
+        type: "[String]"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "rows"
+        type: "[KnowledgePageRow]"
+        init_default: "[]"
+        decode_fallback: "[]"
+      - name: "hasMore"
+        type: "Bool"
+        json_key: "has_more"
+        init_default: "false"
+        decode_fallback: "false"

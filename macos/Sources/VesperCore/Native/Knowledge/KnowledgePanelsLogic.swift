@@ -13,32 +13,8 @@ extension KlBacklinkItem: Identifiable {
 
 public typealias KnowledgeUnlinkedMention = KlUnlinkedMention
 
-extension KlUnlinkedMention: Identifiable, Codable {
+extension KlUnlinkedMention: Identifiable {
     public var id: String { "\(pageId)::\(matchedTerm.lowercased())" }
-
-    private enum CodingKeys: String, CodingKey {
-        case pageId, pageTitle, pagePath, matchedTerm, snippet
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            pageId: try c.decode(String.self, forKey: .pageId),
-            pageTitle: try c.decode(String.self, forKey: .pageTitle),
-            pagePath: try c.decode(String.self, forKey: .pagePath),
-            matchedTerm: try c.decode(String.self, forKey: .matchedTerm),
-            snippet: try c.decode(String.self, forKey: .snippet)
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(pageId, forKey: .pageId)
-        try c.encode(pageTitle, forKey: .pageTitle)
-        try c.encode(pagePath, forKey: .pagePath)
-        try c.encode(matchedTerm, forKey: .matchedTerm)
-        try c.encode(snippet, forKey: .snippet)
-    }
 }
 
 // MARK: - Typed Properties Model
@@ -141,24 +117,6 @@ extension KlDiffLineKind: RawRepresentable {
 }
 
 public typealias KnowledgeDiffSegment = KlDiffSegment
-
-extension KlDiffSegment: Codable {
-    private enum CodingKeys: String, CodingKey { case text, isChanged }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            text: try c.decode(String.self, forKey: .text),
-            isChanged: try c.decode(Bool.self, forKey: .isChanged)
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(text, forKey: .text)
-        try c.encode(isChanged, forKey: .isChanged)
-    }
-}
 
 public typealias KnowledgeDiffLine = KlDiffLine
 

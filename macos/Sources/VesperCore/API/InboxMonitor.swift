@@ -98,8 +98,7 @@ public final class InboxMonitor {
             state = result.state
             onBadgeChange?(result.badgeText, Int(result.badgeCount))
             onItems?(items)
-            for rawAlert in result.alerts {
-                let alert = rawAlert.desktopAlert
+            for alert in result.alerts {
                 if shouldNotify?(alert.href) ?? true { onAlert?(alert) }
             }
         } catch APIError.unauthorized {

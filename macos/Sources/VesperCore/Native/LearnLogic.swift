@@ -303,24 +303,6 @@ extension KlLearnBuildState: RawRepresentable, CaseIterable {
     }
 }
 
-extension KlLearnOutlineUnitOrder: Codable {
-    private enum CodingKeys: String, CodingKey { case title, lessons }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            title: try c.decode(String.self, forKey: .title),
-            lessons: try c.decode([String].self, forKey: .lessons)
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(title, forKey: .title)
-        try c.encode(lessons, forKey: .lessons)
-    }
-}
-
 extension KlLearnChartType: RawRepresentable {
     public var rawValue: String {
         switch self {

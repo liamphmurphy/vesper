@@ -5,7 +5,7 @@ import VesperClient
 
 public typealias KnowledgeViewMode = KnViewMode
 
-extension KnViewMode: CaseIterable, RawRepresentable, Codable {
+extension KnViewMode: CaseIterable, RawRepresentable {
     public static var allCases: [KnViewMode] { [.yours, .agent] }
 
     public var rawValue: String {
@@ -119,7 +119,7 @@ extension KnExplorerDecor {
 
 public typealias KnowledgeDragItem = KnDragItem
 
-extension KnDragItemKind: RawRepresentable, Codable {
+extension KnDragItemKind: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .page: "page"
@@ -138,36 +138,8 @@ extension KnDragItemKind: RawRepresentable, Codable {
     }
 }
 
-extension KnDragItem: Codable {
+extension KnDragItem {
     public typealias ItemKind = KnDragItemKind
-
-    private enum CodingKeys: String, CodingKey {
-        case kind, id, path, title, ref, contentType, url
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            kind: try c.decode(KnDragItemKind.self, forKey: .kind),
-            id: try c.decode(String.self, forKey: .id),
-            path: try c.decode(String.self, forKey: .path),
-            title: try c.decode(String.self, forKey: .title),
-            ref: try c.decodeIfPresent(String.self, forKey: .ref),
-            contentType: try c.decodeIfPresent(String.self, forKey: .contentType),
-            url: try c.decodeIfPresent(String.self, forKey: .url)
-        )
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(kind, forKey: .kind)
-        try c.encode(id, forKey: .id)
-        try c.encode(path, forKey: .path)
-        try c.encode(title, forKey: .title)
-        try c.encodeIfPresent(ref, forKey: .ref)
-        try c.encodeIfPresent(contentType, forKey: .contentType)
-        try c.encodeIfPresent(url, forKey: .url)
-    }
 
     public static func page(_ row: KnowledgePageRow) -> KnowledgeDragItem {
         KnowledgeDragItem(kind: .page, id: row.id, path: row.path, title: row.title)

@@ -493,17 +493,3 @@ public enum ScheduledLogic {
         }
     }
 }
-
-extension ShWsScheduledCounts {
-    public init(all: Int = 0, active: Int = 0, paused: Int = 0) {
-        self.init(all: Int64(all), active: Int64(active), paused: Int64(paused))
-    }
-
-    public subscript(_ filter: ScheduledLogic.Filter) -> Int {
-        switch filter {
-        case .all: Int(all)
-        case .active: Int(active)
-        case .paused: Int(paused)
-        }
-    }
-}

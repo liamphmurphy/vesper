@@ -16,6 +16,12 @@ ffi_module_filename = "vesper_client_foundationFFI"
 [crates.vesper_client_api.bindings.swift]
 ffi_module_filename = "vesper_client_apiFFI"
 
+# Rust-owned domain records carry Swift `Int` fields as `DomainInt(i64)`; Swift keeps seeing `Int`.
+[crates.vesper_client_api.bindings.swift.custom_types.DomainInt]
+type_name = "Int"
+lift = "Int({})"
+lower = "Int64({})"
+
 [crates.vesper_client_markdown.bindings.swift]
 ffi_module_filename = "vesper_client_markdownFFI"
 

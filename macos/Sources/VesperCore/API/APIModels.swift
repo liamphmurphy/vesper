@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A JSON value for the request bodies the policy builders produce (desktop `ApiRequest.body`).
 public enum APIValue: Sendable, Equatable, Codable {
@@ -56,140 +57,18 @@ public struct APICall: Sendable, Equatable {
     }
 }
 
-public struct AgentRef: Sendable, Codable, Equatable {
-    public var name: String?
-    public var handle: String?
-    public init(name: String? = nil, handle: String? = nil) {
-        self.name = name
-        self.handle = handle
-    }
-}
-
-/// The fields of GET /api/v1/inbox items the app uses.
-public struct InboxItem: Sendable, Codable, Equatable {
-    public var id: String
-    public var kind: String
-    public var title: String
-    public var summary: String?
-    public var href: String
-    public var createdAt: String
-    public var resolved: Bool
-    public var read: Bool
-    public var needsYou: Bool
-    public var agent: AgentRef?
-    public var runId: String?
-    public var spaceId: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, kind, title, summary, href, resolved, read, agent
-        case createdAt = "created_at"
-        case needsYou = "needs_you"
-        case runId = "run_id"
-        case spaceId = "space_id"
-    }
-
-    public init(
-        id: String, kind: String, title: String, summary: String? = nil, href: String = "",
-        createdAt: String = "", resolved: Bool = false, read: Bool = false, needsYou: Bool = false,
-        agent: AgentRef? = nil, runId: String? = nil, spaceId: String? = nil
-    ) {
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.summary = summary
-        self.href = href
-        self.createdAt = createdAt
-        self.resolved = resolved
-        self.read = read
-        self.needsYou = needsYou
-        self.agent = agent
-        self.runId = runId
-        self.spaceId = spaceId
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        summary = try c.decodeIfPresent(String.self, forKey: .summary)
-        href = try c.decodeIfPresent(String.self, forKey: .href) ?? ""
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        resolved = try c.decodeIfPresent(Bool.self, forKey: .resolved) ?? false
-        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
-        needsYou = try c.decodeIfPresent(Bool.self, forKey: .needsYou) ?? false
-        agent = try c.decodeIfPresent(AgentRef.self, forKey: .agent)
-        runId = try c.decodeIfPresent(String.self, forKey: .runId)
-        spaceId = try c.decodeIfPresent(String.self, forKey: .spaceId)
-    }
-}
-
-/// The fields of an API Run the app uses.
-public struct RunSummary: Sendable, Codable, Equatable {
-    public var id: String
-    public var state: String
-    public var purpose: String
-    public var workTitle: String?
-    public var waitReason: String?
-    public var outcome: String?
-    public var agent: AgentRef?
-
-    enum CodingKeys: String, CodingKey {
-        case id, state, purpose, outcome, agent
-        case workTitle = "work_title"
-        case waitReason = "wait_reason"
-    }
-
-    public init(
-        id: String, state: String = "running", purpose: String = "chat",
-        workTitle: String? = nil, waitReason: String? = nil, outcome: String? = nil, agent: AgentRef? = nil
-    ) {
-        self.id = id
-        self.state = state
-        self.purpose = purpose
-        self.workTitle = workTitle
-        self.waitReason = waitReason
-        self.outcome = outcome
-        self.agent = agent
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
-        purpose = try c.decodeIfPresent(String.self, forKey: .purpose) ?? ""
-        workTitle = try c.decodeIfPresent(String.self, forKey: .workTitle)
-        waitReason = try c.decodeIfPresent(String.self, forKey: .waitReason)
-        outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
-        agent = try c.decodeIfPresent(AgentRef.self, forKey: .agent)
-    }
-}
-
 /// An alert the shell may show as a notification.
-public struct DesktopAlert: Sendable, Equatable {
-    public var title: String
-    public var body: String
-    public var href: String
-    public var signature: String
-    /// Inbox kind, or "run_finished" for run-finished alerts.
-    public var kind: String
-    /// Inbox item id (e.g. "approval:<uuid>"); empty for run-finished alerts.
-    public var itemId: String
-    public var runId: String?
-    public var agentHandle: String?
+public typealias DesktopAlert = SeDesktopAlert
 
+extension SeDesktopAlert {
     public init(
         title: String, body: String, href: String, signature: String, kind: String, itemId: String,
-        runId: String? = nil, agentHandle: String? = nil
+        runId: String? = nil
     ) {
-        self.title = title
-        self.body = body
-        self.href = href
-        self.signature = signature
-        self.kind = kind
-        self.itemId = itemId
-        self.runId = runId
-        self.agentHandle = agentHandle
+        self.init(
+            title: title, body: body, href: href, signature: signature,
+            kind: kind, itemId: itemId, runId: runId, agentHandle: nil
+        )
     }
 }
 
@@ -237,25 +116,6 @@ public struct RunnerStatus: Sendable, Codable, Equatable {
         self.online = online
         self.runners = runners
         self.starting = starting
-    }
-}
-
-/// GET /api/v1/instance/backup-encryption.
-public struct BackupEncryptionStatus: Sendable, Codable, Equatable {
-    public var enabled: Bool
-    public var keyConfigured: Bool
-    public var updatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case enabled
-        case keyConfigured = "key_configured"
-        case updatedAt = "updated_at"
-    }
-
-    public init(enabled: Bool, keyConfigured: Bool, updatedAt: String? = nil) {
-        self.enabled = enabled
-        self.keyConfigured = keyConfigured
-        self.updatedAt = updatedAt
     }
 }
 

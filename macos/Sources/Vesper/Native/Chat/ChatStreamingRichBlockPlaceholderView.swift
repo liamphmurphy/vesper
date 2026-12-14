@@ -505,7 +505,7 @@ struct ChatStreamingRichBlockPlaceholderView: View {
         }
     }
 
-    private static func formattedBytes(_ bytes: Int) -> String {
+    private static func formattedBytes(_ bytes: Int64) -> String {
         if bytes < 1024 {
             return "\(bytes) B"
         }

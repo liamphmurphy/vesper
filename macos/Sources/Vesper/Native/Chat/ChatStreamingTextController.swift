@@ -156,9 +156,8 @@ final class ChatStreamingTextController {
         }
         bufferedSegmentGeneration = syncedSegmentGeneration
         bufferedRevealedUTF8Count = revealedUTF8.count
-        let next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
-        if display != next {
-            display = next
+        if display != prepared {
+            display = prepared
         }
     }
 }

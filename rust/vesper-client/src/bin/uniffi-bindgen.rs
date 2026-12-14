@@ -9,5 +9,18 @@ fn main() {
         }
         return;
     }
-    uniffi::uniffi_bindgen_main()
+    uniffi::uniffi_bindgen_main();
+    if args.get(1).map(String::as_str) == Some("generate")
+        && let Some(out_dir) = arg_value(&args, "--out-dir")
+        && let Err(err) =
+            swift_api_gen::fix_domain_int_defaults_in_dir(std::path::Path::new(out_dir))
+    {
+        eprintln!("generate: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let idx = args.iter().position(|a| a == flag)?;
+    args.get(idx + 1).map(String::as_str)
 }

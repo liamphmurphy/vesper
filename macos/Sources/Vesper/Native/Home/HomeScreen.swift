@@ -57,7 +57,11 @@ struct HomeScreen: View {
         let p = theme.palette
         let store = context.store
         let summaryEntry = store.entry(summaryRequest)
-        let summary = summaryEntry.data ?? HomeSummary(lens: lens.rawValue)
+        let summary = summaryEntry.data ?? {
+            var empty = HomeSummary()
+            empty.lens = lens.rawValue
+            return empty
+        }()
         let personas = store.entry(Self.personasRequest).data?.personas ?? []
         let spaces = store.entry(Self.spacesRequest).data?.spaces ?? []
         let repositories = store.entry(Self.repositoriesRequest).data ?? []
