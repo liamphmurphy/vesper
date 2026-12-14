@@ -420,6 +420,8 @@ final class ContributedRunnerSupervisor {
             env["RUNNER_ENROLL_TOKEN"] = enrollmentToken
         }
         env["RUNNER_POWER_STATE"] = onBattery ? "battery" : "ac"
+        // Offer this Mac's Ollama/MLX models to the workspace mesh (`inference:*`).
+        env["VESPER_RUNNER_ADVERTISE_INFERENCE"] = "1"
 
         if let resources {
             if let kernel = resources.kernelPath {

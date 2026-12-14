@@ -108,6 +108,20 @@ pub struct RunnerConnectArgs {
     pub slots: Option<u32>,
     #[arg(long = "ac-only", env = "RUNNER_AC_ONLY", default_value_t = false)]
     pub ac_only: bool,
+    /// Advertise this machine's Ollama/MLX models as mesh `inference:*`
+    /// capabilities (probed at connect and every few minutes).
+    #[arg(
+        long = "advertise-inference",
+        env = "VESPER_RUNNER_ADVERTISE_INFERENCE",
+        default_value_t = false
+    )]
+    pub advertise_inference: bool,
+    /// Ollama base URL to probe (default `http://127.0.0.1:11434`).
+    #[arg(long = "ollama-url", env = "VESPER_RUNNER_OLLAMA_URL")]
+    pub ollama_url: Option<String>,
+    /// OpenAI-compatible MLX server base URL to probe (default `http://127.0.0.1:8080`).
+    #[arg(long = "mlx-url", env = "VESPER_RUNNER_MLX_URL")]
+    pub mlx_url: Option<String>,
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -356,6 +370,10 @@ pub async fn run_runner_cli(args: RunnerCliArgs, shutdown: Shutdown) -> anyhow::
                 ac_only: non_empty_env("RUNNER_AC_ONLY")
                     .and_then(|v| v.parse::<bool>().ok())
                     .unwrap_or(false),
+                advertise_inference: non_empty_env("VESPER_RUNNER_ADVERTISE_INFERENCE")
+                    .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes")),
+                ollama_url: non_empty_env("VESPER_RUNNER_OLLAMA_URL"),
+                mlx_url: non_empty_env("VESPER_RUNNER_MLX_URL"),
             };
             run_connect(default_connect, shutdown).await
         }
@@ -513,7 +531,16 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.capabilities.extend(capabilities);
     link_cfg.isolation = mode.isolation.to_string();
 
-    let client = NodeLinkClient::new(link_cfg, executor).context("build NodeLinkClient")?;
+    let mut client = NodeLinkClient::new(link_cfg, executor).context("build NodeLinkClient")?;
+    if args.advertise_inference {
+        client =
+            client.with_inference_advertiser(vesper_node::inference::InferenceAdvertiser::new(
+                vesper_node::inference::InferenceDiscoveryConfig::with_overrides(
+                    args.ollama_url.as_deref(),
+                    args.mlx_url.as_deref(),
+                ),
+            ));
+    }
     tracing::info!(
         node_id = %creds.node_id,
         ws_url = %client.ws_url(),

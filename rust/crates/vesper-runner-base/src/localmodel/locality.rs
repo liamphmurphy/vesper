@@ -512,6 +512,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_node_advertised_discovery_output() {
+        // Exactly what `vesper_node::inference` advertises for Ollama and MLX.
+        for (cap, kind, model) in [
+            ("inference:ollama", "ollama", None),
+            ("inference:ollama:phi4:14b", "ollama", Some("phi4:14b")),
+            ("inference:mlx", "mlx", None),
+            (
+                "inference:mlx:mlx-community/Llama-3.3-70B-4bit",
+                "mlx",
+                Some("mlx-community/Llama-3.3-70B-4bit"),
+            ),
+        ] {
+            assert_eq!(
+                parse_inference_capability(cap),
+                Some((kind.to_owned(), model.map(str::to_owned))),
+                "{cap}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_inference_capabilities_and_discovers_mesh_local_model_offers() {
         assert_eq!(
             parse_inference_capability("inference:mlx"),
