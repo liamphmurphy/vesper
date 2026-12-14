@@ -13,7 +13,7 @@ pub use vesper_db::runner_nodes::NODE_HEARTBEAT_STALE_SECS;
 
 use super::models::RunTurn;
 use crate::execution::{
-    BACKEND_HOST, node_isolation, normalize_isolation, run_host_node, run_isolation,
+    is_host_class, isolation_class, node_isolation, run_host_node, run_isolation,
 };
 
 const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
@@ -61,9 +61,10 @@ pub struct NodeScheduleRequirements {
     /// cold failover to an idle peer instead of waiting for a slot on the warm node.
     #[serde(default)]
     pub failover_when_full: bool,
-    /// Where the turn must run: `"microvm"` or `"host"`. A host-class node
-    /// (one advertising the `host` backend) only takes host turns, and every
-    /// other node only microVM turns. `None` means microVM.
+    /// Where the turn must run: `"microvm"`, `"host"` or `"contained"`. A
+    /// host-class node (one advertising the `host` backend) only takes host
+    /// and contained turns, and every other node only microVM turns. `None`
+    /// means microVM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_isolation: Option<String>,
     /// Pins the turn to one node (a host chat's chosen machine).
@@ -204,7 +205,7 @@ impl NodeScheduleRequirements {
 
     /// Merges explicit requirements with fallback constraints declared in `runs.resolved_spec`.
     /// The run's isolation (missing means microVM) always becomes a
-    /// requirement, and a host run's chosen machine pins it.
+    /// requirement, and a host or contained run's chosen machine pins it.
     #[must_use]
     pub fn merged_with_resolved_spec(&self, resolved_spec: &Value) -> Self {
         let mut merged = self.clone();
@@ -212,8 +213,7 @@ impl NodeScheduleRequirements {
             merged.required_isolation = Some(run_isolation(resolved_spec).to_owned());
         }
         if merged.pinned_node_id.is_none()
-            && normalize_isolation(merged.required_isolation.as_deref().unwrap_or_default())
-                == BACKEND_HOST
+            && is_host_class(merged.required_isolation.as_deref().unwrap_or_default())
             && let Some(node) = run_host_node(resolved_spec)
         {
             merged.pinned_node_id = Some(node.to_owned());
@@ -432,7 +432,8 @@ pub fn node_matches_capability(node: &RunnerNode, required: &str) -> bool {
 /// requirements. A host-class node never takes a microVM turn and vice versa.
 #[must_use]
 pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequirements) -> bool {
-    let want = normalize_isolation(reqs.required_isolation.as_deref().unwrap_or_default());
+    // Host and contained turns both run on host-class nodes.
+    let want = isolation_class(reqs.required_isolation.as_deref().unwrap_or_default());
     if node_isolation(&node.backends) != want {
         return false;
     }
@@ -1890,6 +1891,23 @@ mod tests {
         // No host node online: a host run waits.
         let only_vm = vec![sample_node("vm-1", now)];
         assert!(evaluate_schedule_decision(&only_vm, None, &host, now).is_none());
+
+        // A contained run goes to host-class nodes too (never a microVM
+        // node), keeps its own isolation value and is pinned like host.
+        let contained = base.merged_with_resolved_spec(
+            &json!({"harness_options": {"isolation": "contained", "host_node_id": "mbp"}}),
+        );
+        assert_eq!(contained.required_isolation.as_deref(), Some("contained"));
+        assert_eq!(contained.pinned_node_id.as_deref(), Some("mbp"));
+        assert!(!node_satisfies_requirements(&nodes[0], &contained));
+        assert!(node_satisfies_requirements(&nodes[1], &contained));
+        let d = evaluate_schedule_decision(&nodes, None, &contained, now).unwrap();
+        assert_eq!(d.node.id, "mbp");
+        let unpinned =
+            base.merged_with_resolved_spec(&json!({"harness_options": {"isolation": "contained"}}));
+        let d = evaluate_schedule_decision(&nodes, None, &unpinned, now).unwrap();
+        assert_ne!(d.node.id, "vm-1");
+        assert!(evaluate_schedule_decision(&only_vm, None, &unpinned, now).is_none());
     }
 
     #[tokio::test]

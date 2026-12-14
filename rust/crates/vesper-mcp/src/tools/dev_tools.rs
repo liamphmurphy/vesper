@@ -331,15 +331,15 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
     reg.register(ToolDef::new(
         "propose_execution_backend",
-        "Ask to move this chat between an isolated microVM and the person's own machine (a host runner). Moving to host shows the person an approval card and nothing changes until they approve; moving back to microVM applies at once. Either way the switch takes effect from the next turn, which starts a new session with recent messages carried over. Only ask for host when the work truly needs the person's own machine (their files, apps, Keychain, or macOS-only tools); say why in reason.",
+        "Ask to move this chat between an isolated microVM, the person's own machine (host: a host runner, full access) and a sandbox on that machine (contained: the machine's own toolchains such as Xcode or a local SDK, but no files outside the workspace, no Keychain, Docker or local sockets, and network only through an allowlisted proxy for model APIs, GitHub and package registries). Moving to host or contained shows the person an approval card and nothing changes until they approve; moving back to microVM, or from host down to contained, applies at once. Either way the switch takes effect from the next turn, which starts a new session with recent messages carried over. Prefer contained when the work needs the machine's tools but not the person's files, Keychain or unrestricted network; ask for host only when it truly needs those; say why in reason.",
         json!({
             "type": "object",
             "required": ["backend", "reason"],
             "properties": {
                 "backend": {
                     "type": "string",
-                    "enum": ["host", "microvm"],
-                    "description": "host: the person's own machine; microvm: back to the isolated VM"
+                    "enum": ["host", "contained", "microvm"],
+                    "description": "host: directly on the person's own machine; contained: that machine's toolchains inside a sandbox (workspace files only, allowlisted network); microvm: back to the isolated VM"
                 },
                 "reason": {
                     "type": "string",

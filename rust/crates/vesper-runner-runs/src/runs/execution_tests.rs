@@ -156,6 +156,54 @@ struct Env {
     _db: testdb::TestDb,
 }
 
+#[test]
+fn contained_turns_run_on_the_host_machine_in_their_own_segments() {
+    let mut s = settings(Some("contained"), None, None);
+    s.chat_host_node_id = Some("mbp".into());
+    s.chat_host_approval_mode = Some("yolo".into());
+    let r = resolve_execution_settings(&s);
+    assert_eq!(r.backend, BACKEND_CONTAINED);
+    // Locked: microVM, like host.
+    assert_eq!(
+        resolve_execution_settings(&settings(Some("contained"), Some("microvm"), Some(true)))
+            .backend,
+        BACKEND_MICROVM
+    );
+    assert_eq!(
+        resolve_execution_settings(&settings(None, Some("contained"), Some(false))).backend,
+        BACKEND_CONTAINED
+    );
+
+    let d = desired_execution(&r, true, false);
+    assert_eq!(d.isolation, BACKEND_CONTAINED);
+    assert_eq!(d.host_node_id.as_deref(), Some("mbp"));
+    assert_eq!(d.approval_mode, APPROVAL_YOLO);
+    assert_eq!(
+        desired_execution(&r, false, false).isolation,
+        BACKEND_MICROVM
+    );
+    assert_eq!(desired_execution(&r, true, true).isolation, BACKEND_MICROVM);
+
+    let mut spec = Resolved::default();
+    apply_execution_options(&mut spec, &d);
+    assert_eq!(spec.option(OPTION_ISOLATION), "contained");
+    assert_eq!(spec.option(OPTION_HOST_NODE), "mbp");
+    assert_eq!(spec.option(OPTION_HOST_APPROVALS), "yolo");
+    let raw = serde_json::to_value(&spec).unwrap();
+    assert!(segment_matches(&raw, &d));
+    // Host and contained on the same machine are different segments.
+    let host = DesiredExecution {
+        isolation: BACKEND_HOST,
+        ..d.clone()
+    };
+    assert!(!segment_matches(&raw, &host));
+    let other = DesiredExecution {
+        host_node_id: Some("studio".into()),
+        ..d.clone()
+    };
+    assert!(!segment_matches(&raw, &other));
+}
+
 async fn env() -> Option<Env> {
     let db = match testdb::new().await {
         Ok(db) => db,
@@ -1314,6 +1362,17 @@ fn host_turns_hide_vesper_package_tools() {
         assert!(!host.iter().any(|n| n == t), "{t} on host");
     }
     assert!(host.iter().any(|n| n == "propose_execution_backend"));
+    spec.harness_options.insert(
+        crate::execution::OPTION_ISOLATION.into(),
+        "contained".into(),
+    );
+    let contained = chat_tools_for(&spec);
+    for t in HOST_HIDDEN_CHAT_TOOLS {
+        assert!(!contained.iter().any(|n| n == t), "{t} on contained");
+    }
+    assert!(crate::runs::chat_tools::runs_on_host(
+        &json!({"harness_options": {"isolation": "contained"}})
+    ));
 }
 
 #[test]
@@ -1336,4 +1395,382 @@ fn allowance_views_and_removal() {
         ])
     );
     assert_eq!(remove_host_tool_allows(&allows, &[], true), json!([]));
+}
+
+#[tokio::test]
+async fn contained_toggle_runs_sandboxed_on_the_host_node() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("microvm", false, Some("studio")).await;
+    let chat = e.chat(Some(sp.id), "hi").await;
+    let (run1, _) = e.current_spec(chat.id).await;
+
+    // The person switches to contained: no approval, a marker.
+    let v = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("contained".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.backend, "contained");
+    assert_eq!(v.backend_override.as_deref(), Some("contained"));
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to sandboxed host · studio name"
+    );
+
+    // The person's next message runs contained, pinned to the machine.
+    e.release(chat.id).await;
+    e.post(chat.id, "build it", true).await;
+    let (run2, spec2) = e.current_spec(chat.id).await;
+    assert_ne!(run2, run1);
+    assert_eq!(run_isolation(&spec2), BACKEND_CONTAINED);
+    assert_eq!(run_host_node(&spec2), Some("studio"));
+    assert_eq!(spec2["harness_options"]["host_approval_mode"], "prompt");
+    let v = e
+        .svc
+        .get_chat_execution(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(v.current_backend.as_deref(), Some("contained"));
+    assert_eq!(v.host_run_ids, vec![run2]);
+
+    // Switching to host on the same machine starts a new segment.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("host".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · studio name"
+    );
+    e.release(chat.id).await;
+    e.post(chat.id, "now on host", true).await;
+    let (run3, spec3) = e.current_spec(chat.id).await;
+    assert_ne!(run3, run2);
+    assert_eq!(run_isolation(&spec3), BACKEND_HOST);
+
+    // An automated message still runs in a microVM.
+    e.release(chat.id).await;
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("contained".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    e.post(chat.id, "scheduled check", false).await;
+    assert_eq!(
+        run_isolation(&e.current_spec(chat.id).await.1),
+        BACKEND_MICROVM
+    );
+
+    // A Space can default to contained.
+    let csp = e.space("contained", false, Some("studio")).await;
+    let cc = e.chat(Some(csp.id), "hello").await;
+    let spec = e.current_spec(cc.id).await.1;
+    assert_eq!(run_isolation(&spec), BACKEND_CONTAINED);
+    assert_eq!(run_host_node(&spec), Some("studio"));
+    let m = chat_execution_backends(e.pool(), e.ws, &[cc.id])
+        .await
+        .unwrap();
+    assert_eq!(m[&cc.id], ("contained".to_owned(), None));
+}
+
+#[tokio::test]
+async fn locked_spaces_refuse_contained() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("microvm", false, None).await;
+    let chat = e.chat(Some(sp.id), "hi").await;
+
+    // Locking clears a contained override, like host.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("contained".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    e.svc
+        .update_space(
+            e.ws,
+            e.user,
+            sp.id,
+            SpaceInput {
+                execution: SpaceExecutionPatch {
+                    host_locked: Some(true),
+                    ..SpaceExecutionPatch::default()
+                },
+                ..SpaceInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(e.get(chat.id).await.backend_override, None);
+
+    let err = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("contained".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), format!("{} never allows host", sp.name));
+
+    let err = e
+        .svc
+        .update_space(
+            e.ws,
+            e.user,
+            sp.id,
+            SpaceInput {
+                execution: SpaceExecutionPatch {
+                    default_backend: Some("contained".into()),
+                    ..SpaceExecutionPatch::default()
+                },
+                ..SpaceInput::default()
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "default_backend"),
+        "{err:?}"
+    );
+
+    let run = e.running(chat.id).await;
+    let err = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "need xcodebuild".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "This chat's Space never allows host; keep working in the microVM"
+    );
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Host request refused · Space is locked"
+    );
+}
+
+#[tokio::test]
+async fn contained_proposals_and_the_host_privilege_drop() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("microvm", false, Some("studio")).await;
+    let chat = e.chat(Some(sp.id), "run the iOS tests").await;
+    let run = e.running(chat.id).await;
+
+    // microVM -> contained: a card carrying the backend.
+    let p = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "xcodebuild lives on the Mac".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(p.state, "pending");
+    assert!(
+        p.tell_the_person.contains("in a sandbox on studio name"),
+        "{}",
+        p.tell_the_person
+    );
+    let props = e
+        .svc
+        .list_execution_backend_proposals(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!(props[0].backend, "contained");
+    assert_eq!(e.get(chat.id).await.backend_override, None);
+
+    // Approving switches to contained and starts the next turn there.
+    e.release(chat.id).await;
+    let d = e
+        .svc
+        .decide_execution_backend_proposal(
+            e.ws,
+            e.user,
+            chat.id,
+            p.proposal_id.unwrap(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.state, "approved");
+    assert_eq!(d.backend, "contained");
+    assert_eq!(
+        e.get(chat.id).await.backend_override.as_deref(),
+        Some("contained")
+    );
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to sandboxed host · studio name · approved by you"
+    );
+    let (crun, spec) = e.current_spec(chat.id).await;
+    assert_ne!(crun, run);
+    assert_eq!(run_isolation(&spec), BACKEND_CONTAINED);
+    assert_eq!(run_host_node(&spec), Some("studio"));
+    let prompt: String = sqlx::query_scalar(
+        "SELECT input_message FROM run_turns WHERE run_id = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(crun)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert!(
+        prompt.contains("approved running this chat on studio name (sandboxed)"),
+        "{prompt}"
+    );
+
+    // Asking for what the chat already has changes nothing.
+    let crun = e.running(chat.id).await;
+    let same = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            crun,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "again".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(same.state, "unchanged");
+    assert!(same.proposal_id.is_none());
+
+    // contained -> host: a card.
+    let up = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            crun,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "needs the Keychain to sign".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(up.state, "pending");
+    assert_eq!(
+        e.get(chat.id).await.backend_override.as_deref(),
+        Some("contained")
+    );
+    let d = e
+        .svc
+        .decide_execution_backend_proposal(
+            e.ws,
+            e.user,
+            chat.id,
+            up.proposal_id.unwrap(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.backend, "host");
+    assert_eq!(
+        e.get(chat.id).await.backend_override.as_deref(),
+        Some("host")
+    );
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · studio name · approved by you"
+    );
+
+    // host -> contained: a privilege drop, applied without a card.
+    let pending_before = e
+        .svc
+        .list_execution_backend_proposals(e.ws, e.user, chat.id)
+        .await
+        .unwrap()
+        .len();
+    let drop = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            crun,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                ..ProposeExecutionBackendInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(drop.state, "applied");
+    assert!(drop.proposal_id.is_none());
+    assert_eq!(
+        e.get(chat.id).await.backend_override.as_deref(),
+        Some("contained")
+    );
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to sandboxed host · studio name"
+    );
+    assert_eq!(
+        e.svc
+            .list_execution_backend_proposals(e.ws, e.user, chat.id)
+            .await
+            .unwrap()
+            .len(),
+        pending_before
+    );
 }

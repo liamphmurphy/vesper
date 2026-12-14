@@ -119,7 +119,7 @@ pub async fn set_chat_execution<'e>(
     .rows_affected())
 }
 
-/// Moves every chat in the space that was switched to host back to
+/// Moves every chat in the space that was switched to host or contained back to
 /// following the (now locked, so microVM) space.
 pub async fn clear_space_host_overrides<'e>(
     db: impl PgExecutor<'e>,
@@ -127,7 +127,7 @@ pub async fn clear_space_host_overrides<'e>(
 ) -> sqlx::Result<u64> {
     Ok(sqlx::query(
         "UPDATE chat_sessions SET backend_override = NULL, revision = revision + 1, updated_at = now() \
-         WHERE space_id = $1 AND backend_override = 'host'",
+         WHERE space_id = $1 AND backend_override IN ('host', 'contained')",
     )
     .bind(space_id)
     .execute(db)
@@ -162,7 +162,8 @@ pub async fn set_chat_host_tool_allows<'e>(
     )
 }
 
-/// Distinct runs of the chat's messages that ran on host.
+/// Distinct runs of the chat's messages that ran on the person's machine
+/// (host or contained).
 pub async fn chat_host_run_ids<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,
@@ -170,7 +171,7 @@ pub async fn chat_host_run_ids<'e>(
     sqlx::query_scalar(
         "SELECT DISTINCT r.id FROM chat_messages m JOIN runs r ON r.id = m.run_id \
          WHERE m.session_id = $1 \
-           AND lower(btrim(coalesce(r.resolved_spec->'harness_options'->>'isolation', ''))) = 'host' \
+           AND lower(btrim(coalesce(r.resolved_spec->'harness_options'->>'isolation', ''))) IN ('host', 'contained') \
          ORDER BY r.id",
     )
     .bind(chat_id)
@@ -254,12 +255,14 @@ pub struct CreateExecutionBackendProposalParams {
     pub chat_id: Uuid,
     pub run_id: Option<Uuid>,
     pub proposed_by: Option<Uuid>,
+    /// `host` or `contained`.
+    pub backend: String,
     pub host_node_id: Option<String>,
     pub reason: String,
     pub approval_mode: String,
 }
 
-/// Records a pending proposal to run the chat on host.
+/// Records a pending proposal to run the chat on host or contained.
 pub async fn create_execution_backend_proposal<'e>(
     db: impl PgExecutor<'e>,
     arg: &CreateExecutionBackendProposalParams,
@@ -267,13 +270,14 @@ pub async fn create_execution_backend_proposal<'e>(
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO execution_backend_proposals \
            (workspace_id, user_id, chat_id, run_id, proposed_by, backend, host_node_id, reason, approval_mode) \
-         VALUES ($1, $2, $3, $4, $5, 'host', $6, $7, $8) RETURNING {PROPOSAL_COLUMNS}"
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {PROPOSAL_COLUMNS}"
     )))
     .bind(arg.workspace_id)
     .bind(arg.user_id)
     .bind(arg.chat_id)
     .bind(arg.run_id)
     .bind(arg.proposed_by)
+    .bind(&arg.backend)
     .bind(&arg.host_node_id)
     .bind(&arg.reason)
     .bind(&arg.approval_mode)

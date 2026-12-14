@@ -177,6 +177,12 @@ fn dev_tools_registry_has_all_17_tools_with_expected_read_only_flags() {
         assert!(!def.description.is_empty(), "empty description for {name}");
         assert_eq!(def.input_schema["type"], "object", "schema for {name}");
     }
+    let exec = reg.get("propose_execution_backend").unwrap();
+    assert_eq!(
+        exec.input_schema["properties"]["backend"]["enum"],
+        json!(["host", "contained", "microvm"])
+    );
+    assert!(exec.description.contains("contained"));
 }
 
 #[tokio::test]

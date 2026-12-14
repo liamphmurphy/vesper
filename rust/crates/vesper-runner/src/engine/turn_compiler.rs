@@ -19,8 +19,8 @@ use vesper_harness::instructions::{
 use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
-    AttachmentDigest, ISOLATION_HOST, ISOLATION_MICROVM, PreparedCredentialBundle,
-    PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
+    AttachmentDigest, ISOLATION_CONTAINED, ISOLATION_HOST, ISOLATION_MICROVM,
+    PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };
 
 use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
@@ -31,7 +31,7 @@ use super::runner_lifecycle::short_id;
 use super::vm_deps::load_chat_vm_deps;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
-use crate::execution::{HOST_APPROVAL_HOOK_SECS, run_host_node, run_isolation};
+use crate::execution::{HOST_APPROVAL_HOOK_SECS, is_host_class, run_host_node, run_isolation};
 use crate::localmodel::locality::{
     LocalModelLocality, discover_mesh_local_models, is_private_tailnet_url,
     validate_local_only_privacy_target, validate_local_only_provider,
@@ -443,14 +443,16 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
     }
 }
 
-/// A turn's isolation and approval wait from its run's resolved spec: a
-/// host turn lets its tool hook wait [`HOST_APPROVAL_HOOK_SECS`] for the
+/// A turn's isolation and approval wait from its run's resolved spec. The
+/// isolation is the actual value (`contained` stays `contained`: the node
+/// picks its sandbox from it). A host or contained turn lets its tool hook
+/// wait [`HOST_APPROVAL_HOOK_SECS`] for the
 /// person, in YOLO mode too (a `sudo` command still asks there, and the
 /// mode can change mid-turn); a microVM turn has no wait.
 #[must_use]
 pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
     let iso = run_isolation(resolved_spec);
-    let wait = if iso == ISOLATION_HOST {
+    let wait = if is_host_class(iso) {
         HOST_APPROVAL_HOOK_SECS
     } else {
         0
@@ -460,7 +462,8 @@ pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
 
 /// The "## Where you run" note a chat turn's instructions end with.
 /// `host_names` are the workspace's host machines (the chat's chosen one
-/// first, or only it); `this_host` names the machine a host turn runs on.
+/// first, or only it); `this_host` names the machine a host or contained
+/// turn runs on.
 #[must_use]
 pub fn execution_note(
     isolation: &str,
@@ -468,12 +471,18 @@ pub fn execution_note(
     host_names: &[String],
     this_host: Option<&str>,
 ) -> String {
-    let body = if isolation == ISOLATION_HOST {
-        let name = this_host
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or("the person's machine");
+    let this_name = this_host
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("the person's machine");
+    let body = if isolation == ISOLATION_CONTAINED {
+        let name = this_name;
         format!(
-            "This turn runs directly on {name}, the person's own machine, not in a VM: you can reach their files and apps, so be careful. In prompt mode, tool calls that change things wait for the person's approval.\n\nVesper's package tools (`request_packages`, `list_installed_packages`) don't apply here. If you need a tool that isn't installed, install it with this machine's own package manager (for example `brew install`, `npm i -g`, `pnpm add -g`, `pip install`, `cargo install`, `go install`): in prompt mode the person approves each install, and it stays on their machine after the chat, so install only what the task needs and say why. Commands that need `sudo` or an admin password are the person's to run: Vesper never runs them or types passwords. When you try one, the person gets a card to run it in their own Terminal, and you're told whether they ran or skipped it. Don't work around that.\n\nWhen you no longer need host access, call `propose_execution_backend` with backend `microvm` (it applies without approval)."
+            "This turn runs on {name}, the person's own machine, with that machine's toolchains, but inside a sandbox. Files outside the workspace (their home folder, other projects, tool caches) aren't readable. The network is only reachable through an allowlisted proxy: model APIs, GitHub and package registries work, and any other host gets HTTP 403 from the proxy. There is no Docker, Keychain or local sockets here. In prompt mode, tool calls that change things wait for the person's approval.\n\nVesper's package tools (`request_packages`, `list_installed_packages`) don't apply here. Global installs (`brew install`, `npm i -g`) write outside the workspace and fail; install into the project instead (for example `npm install`, or a Python virtualenv in the workspace). Commands that need `sudo` or an admin password are the person's to run: Vesper never runs them or types passwords.\n\nIf the task truly needs more (the person's files, Keychain, Docker or other network hosts), call `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn: the person approves it on a card. When you no longer need this machine at all, call it with backend `microvm` (it applies without approval)."
+        )
+    } else if isolation == ISOLATION_HOST {
+        let name = this_name;
+        format!(
+            "This turn runs directly on {name}, the person's own machine, not in a VM: you can reach their files and apps, so be careful. In prompt mode, tool calls that change things wait for the person's approval.\n\nVesper's package tools (`request_packages`, `list_installed_packages`) don't apply here. If you need a tool that isn't installed, install it with this machine's own package manager (for example `brew install`, `npm i -g`, `pnpm add -g`, `pip install`, `cargo install`, `go install`): in prompt mode the person approves each install, and it stays on their machine after the chat, so install only what the task needs and say why. Commands that need `sudo` or an admin password are the person's to run: Vesper never runs them or types passwords. When you try one, the person gets a card to run it in their own Terminal, and you're told whether they ran or skipped it. Don't work around that.\n\nWhen you only need this machine's toolchains, not the person's files, Keychain or unrestricted network, call `propose_execution_backend` with backend `contained` (a sandbox on this machine; it applies without approval). When you no longer need host access at all, call it with backend `microvm` (it applies without approval)."
         )
     } else if locked {
         "This chat's Space never allows host access; don't propose switching.".to_owned()
@@ -482,7 +491,7 @@ pub fn execution_note(
     } else {
         let name = host_names.join(" or ");
         format!(
-            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain; there it installs tools with the machine's own package manager, each install approved by the person. If the task truly needs that, call the Vesper MCP tool `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn. Never claim you switched: the person approves it on a card."
+            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain; there it installs tools with the machine's own package manager, each install approved by the person. If the task truly needs that, call the Vesper MCP tool `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn. If it only needs that machine's toolchains (Xcode, a local SDK) and not the person's files, Keychain or unrestricted network, propose backend `contained` instead: the same machine inside a sandbox. Never claim you switched: the person approves it on a card."
         )
     };
     format!("\n\n## Where you run\n\n{body}\n")
@@ -957,7 +966,7 @@ impl TurnCompiler {
             .map_err(db)?;
         let name_of = |id: &str| nodes.iter().find(|n| n.id == id).map(|n| n.name.clone());
         let iso = run_isolation(&run.resolved_spec);
-        if iso == ISOLATION_HOST {
+        if is_host_class(iso) {
             let this = run
                 .assigned_node_id
                 .as_deref()
@@ -1673,6 +1682,12 @@ mod execution_tests {
             ("host".to_owned(), HOST_APPROVAL_HOOK_SECS),
             "YOLO still waits: sudo asks there"
         );
+        // A contained turn keeps its own value (the node picks the sandbox
+        // from it) and waits like host.
+        assert_eq!(
+            turn_execution(&json!({"harness_options": {"isolation": "contained"}})),
+            ("contained".to_owned(), HOST_APPROVAL_HOOK_SECS)
+        );
     }
 
     #[test]
@@ -1695,5 +1710,16 @@ mod execution_tests {
         assert!(host.contains("`pnpm add -g`") && host.contains("`go install`"));
         assert!(host.contains("Vesper never runs them or types passwords"));
         assert!(!host.contains("Nix aren't set up"));
+        assert!(host.contains("backend `contained`"));
+        assert!(vm.contains("backend `contained`"));
+
+        let contained = execution_note("contained", false, &[], Some("Studio"));
+        assert!(contained.contains("runs on Studio, the person's own machine"));
+        assert!(contained.contains("inside a sandbox"));
+        assert!(contained.contains("HTTP 403"));
+        assert!(contained.contains("no Docker, Keychain or local sockets"));
+        assert!(contained.contains("backend `host`"));
+        assert!(contained.contains("backend `microvm` (it applies without approval)"));
+        assert!(!contained.contains("runs directly on"));
     }
 }
