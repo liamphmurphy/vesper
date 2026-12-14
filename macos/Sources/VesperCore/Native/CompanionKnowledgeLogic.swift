@@ -45,7 +45,7 @@ public enum CompanionKnowledgeLogic {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = timeZone
             let parts = calendar.dateComponents([.year, .month, .day], from: now)
-            return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+            return knShellIsoDay(year: Int32(parts.year ?? 0), month: Int32(parts.month ?? 0), day: Int32(parts.day ?? 0))
         }
 
         public typealias Property = CcCompKnowledgeProperty

@@ -8,6 +8,7 @@ pub mod doc_editor;
 pub mod graph;
 pub mod inspector;
 pub mod learn;
+pub mod learn_nav;
 pub mod library;
 pub mod library_selection;
 pub mod panels_logic;

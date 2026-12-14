@@ -15,126 +15,6 @@ public enum LearnNav {
     public static let buildingItem = "building"
     public static let nextErrorItem = "next-error"
 
-    public struct StudyLesson: Sendable, Equatable, Hashable {
-        public var key: String
-        public var title: String
-        public var unit: String
-        /// Started or finished, or already known.
-        public var done: Bool
-        public var status: String
-
-        public init(key: String, title: String, unit: String, done: Bool, status: String) {
-            self.key = key
-            self.title = title
-            self.unit = unit
-            self.done = done
-            self.status = status
-        }
-    }
-
-    public struct StudyNextPart: Sendable, Equatable, Hashable {
-        /// 1-based part in question and the total.
-        public var part: Int
-        public var parts: Int
-        public var title: String?
-        /// The course's state: ready, scoping, outline_ready or a building state.
-        public var state: String
-        public var building: Bool
-        public var error: String?
-        public var buildNote: String?
-        public var planPending: Bool
-        public var stopPending: Bool
-        public var actionError: String?
-        public var courseId: String
-
-        public init(
-            part: Int,
-            parts: Int,
-            title: String? = nil,
-            state: String,
-            building: Bool,
-            error: String? = nil,
-            buildNote: String? = nil,
-            planPending: Bool,
-            stopPending: Bool,
-            actionError: String? = nil,
-            courseId: String
-        ) {
-            self.part = part
-            self.parts = parts
-            self.title = title
-            self.state = state
-            self.building = building
-            self.error = error
-            self.buildNote = buildNote
-            self.planPending = planPending
-            self.stopPending = stopPending
-            self.actionError = actionError
-            self.courseId = courseId
-        }
-    }
-
-    public struct StudyInput: Sendable, Equatable {
-        public var topic: String
-        public var complete: Int
-        public var total: Int
-        public var solid: Int
-        public var nextPart: StudyNextPart?
-        public var lessons: [StudyLesson]
-        public var currentKey: String?
-        public var courseId: String
-
-        public init(
-            topic: String,
-            complete: Int,
-            total: Int,
-            solid: Int,
-            nextPart: StudyNextPart? = nil,
-            lessons: [StudyLesson],
-            currentKey: String? = nil,
-            courseId: String
-        ) {
-            self.topic = topic
-            self.complete = complete
-            self.total = total
-            self.solid = solid
-            self.nextPart = nextPart
-            self.lessons = lessons
-            self.currentKey = currentKey
-            self.courseId = courseId
-        }
-    }
-
-    public static func nextPart(
-        for course: API.Course,
-        planPending: Bool = false,
-        stopPending: Bool = false,
-        actionError: String? = nil
-    ) -> StudyNextPart? {
-        let summary = course.summary
-        guard let rawPart = shNavLearnNextPartZeroBased(
-            state: summary.state.rawValue,
-            part: Int64(summary.part),
-            parts: Int64(summary.parts)
-        ) else { return nil }
-        let partZeroBased = Int(rawPart)
-        let parts = course.outline?.parts ?? []
-        let title = partZeroBased >= 0 && partZeroBased < parts.count ? parts[partZeroBased].title : nil
-        return StudyNextPart(
-            part: partZeroBased + 1,
-            parts: summary.parts,
-            title: title,
-            state: summary.state.rawValue,
-            building: LearnLogic.courseBuilding(summary.state),
-            error: summary.state == .ready && !summary.error.isEmpty ? summary.error : nil,
-            buildNote: summary.buildNote.isEmpty ? nil : summary.buildNote,
-            planPending: planPending,
-            stopPending: stopPending,
-            actionError: actionError,
-            courseId: summary.id
-        )
-    }
-
     public static func buildStudyModel(
         course: API.Course,
         currentKey: String?,
@@ -142,126 +22,75 @@ public enum LearnNav {
         stopPending: Bool = false,
         actionError: String? = nil
     ) -> NavModel {
-        let lessons = course.lessons.map { lesson in
-            StudyLesson(
-                key: lesson.key,
-                title: lesson.title,
-                unit: lesson.unitTitle,
-                done: lesson.progress != .new || lesson.status == .known,
-                status: lesson.status.rawValue
+        let summary = course.summary
+        let nextPart = shNavLearnNextPartZeroBased(
+            state: summary.state.rawValue,
+            part: Int64(summary.part),
+            parts: Int64(summary.parts)
+        ).map { zeroBased -> KlLearnStudyNextPart in
+            let parts = course.outline?.parts ?? []
+            let index = Int(zeroBased)
+            return KlLearnStudyNextPart(
+                part: zeroBased + 1,
+                parts: Int64(summary.parts),
+                title: parts.indices.contains(index) ? parts[index].title : nil,
+                state: summary.state.rawValue,
+                building: klLearnCourseBuilding(state: summary.state.rawValue),
+                error: summary.state == .ready && !summary.error.isEmpty ? summary.error : nil,
+                buildNote: summary.buildNote.isEmpty ? nil : summary.buildNote,
+                planPending: planPending,
+                stopPending: stopPending,
+                actionError: actionError,
+                courseId: summary.id
             )
         }
-        return buildStudyModel(StudyInput(
-            topic: course.summary.topic,
-            complete: course.summary.complete,
-            total: course.summary.lessons,
-            solid: course.summary.solid,
-            nextPart: nextPart(for: course, planPending: planPending, stopPending: stopPending, actionError: actionError),
-            lessons: lessons,
-            currentKey: currentKey,
-            courseId: course.summary.id
+        let built = klLearnBuildStudyNav(input: KlLearnStudyInput(
+            topic: summary.topic,
+            complete: Int64(summary.complete),
+            total: Int64(summary.lessons),
+            solid: Int64(summary.solid),
+            nextPart: nextPart,
+            lessons: course.lessons.map {
+                KlLearnStudyLesson(
+                    key: $0.key,
+                    title: $0.title,
+                    unit: $0.unitTitle,
+                    done: $0.progress != .new || $0.status == .known,
+                    status: $0.status.rawValue
+                )
+            }
         ))
-    }
-
-    public static func buildStudyModel(_ input: StudyInput) -> NavModel {
-        var sections: [NavSection] = [
-            NavSection(
-                id: "progress",
-                items: [NavItem(id: "progress", title: "\(input.complete) of \(input.total) complete · \(input.solid) solid", disabled: true)]
-            )
-        ]
-
-        if let np = input.nextPart {
-            var items: [NavItem] = []
-            if np.state == "ready" {
-                let prefix = np.error.map { "\($0) · " } ?? ""
-                items.append(NavItem(
-                    id: planNextItem,
-                    title: np.planPending ? "Starting…" : "Plan part \(np.part) now",
-                    subtitle: "\(prefix)Its outline starts on its own when you reach the last unit.",
-                    icon: "play",
-                    disabled: np.planPending
-                ))
-            } else if np.state == "scoping" {
-                items.append(NavItem(
-                    id: scopingItem,
-                    title: "Drafting its outline from how you\u{2019}re doing…",
-                    disabled: true
-                ))
-            } else if np.state == "outline_ready" {
-                items.append(NavItem(
-                    id: reviewItem,
-                    title: "Review its outline",
-                    icon: "edit",
-                    href: "/learn/\(np.courseId)?review=1"
-                ))
-            }
-            if np.building && np.state != "scoping" {
-                let note = np.buildNote.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-                items.append(NavItem(
-                    id: buildingItem,
-                    title: "Building\(note). Keep studying meanwhile.",
-                    disabled: true
-                ))
-            }
-            if np.building {
-                items.append(NavItem(
-                    id: stopBuildItem,
-                    title: "Stop building it",
-                    icon: "pause",
-                    disabled: np.stopPending
-                ))
-            }
-            if let actionError = np.actionError, !actionError.isEmpty {
-                items.append(NavItem(
-                    id: nextErrorItem,
-                    title: actionError,
-                    status: .blocked,
-                    disabled: true
-                ))
-            }
-            let partTitle = np.title.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-            sections.append(NavSection(
-                id: "next-part",
-                title: "Part \(np.part) of \(np.parts)\(partTitle)",
-                items: items
-            ))
-        }
-
-        var units: [String] = []
-        var seenUnits = Set<String>()
-        for lesson in input.lessons where seenUnits.insert(lesson.unit).inserted {
-            units.append(lesson.unit)
-        }
-
-        for unit in units {
-            let items = input.lessons
-                .filter { $0.unit == unit }
-                .map { lesson -> NavItem in
-                    var item = NavItem(id: lesson.key, title: lesson.title)
-                    if lesson.done { item.icon = "check" }
-                    if lesson.status == "flagged" {
-                        item.status = .human
-                        item.subtitle = "Flagged: see reviewer note"
-                    }
-                    if lesson.status == "known" {
-                        item.subtitle = "You know this"
-                        item.disabled = true
-                    }
-                    return item
-                }
-            sections.append(NavSection(id: "unit:\(unit)", title: unit, items: items))
-        }
-
         return NavModel(
-            id: id,
-            title: input.topic,
+            id: built.id,
+            title: built.title,
             actions: [
                 NavAction(id: backAction, label: "Back to Learn", icon: "chev"),
                 NavAction(id: deleteAction, label: "Delete course", icon: "trash"),
             ],
-            sections: sections,
-            selectedId: input.currentKey
+            sections: built.sections.map { navSection($0) },
+            selectedId: currentKey
+        )
+    }
+
+    private static func navSection(_ s: KlLearnNavSection) -> NavSection {
+        NavSection(
+            id: s.id,
+            title: s.title,
+            items: s.items.map { i in
+                NavItem(
+                    id: i.id,
+                    title: i.title,
+                    subtitle: i.subtitle,
+                    icon: i.icon,
+                    status: i.status.flatMap(Tone.init(rawValue:)),
+                    trailing: i.trailing,
+                    href: i.href,
+                    disabled: i.disabled ? true : nil,
+                    contextMenu: i.courseMenu ? courseContextMenu : nil
+                )
+            },
+            badge: s.badgeText.map { NavBadge(text: $0) },
+            emptyText: s.emptyText
         )
     }
 
@@ -287,106 +116,42 @@ public enum LearnNav {
         loading: Bool = false,
         error: String? = nil
     ) -> NavModel {
-        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered: [API.CourseSummary] = shNavLearnFilterCourses(
+        let filtered = shNavLearnFilterCourses(
             courses: courses.map {
                 ShNavLearnCourseFilterInput(topic: $0.topic, nextLesson: $0.nextLesson, buildNote: $0.buildNote)
             },
             search: search
-        ).compactMap { idx -> API.CourseSummary? in
-            let i = Int(idx)
-            return i < courses.count ? courses[i] : nil
-        }
+        ).compactMap { courses.indices.contains(Int($0)) ? courses[Int($0)] : nil }
 
-        let sections: [NavSection]
-        if loading && courses.isEmpty {
-            sections = [NavSection(id: "loading", items: [], emptyText: "Loading modules\u{2026}")]
-        } else if let error, !error.isEmpty, courses.isEmpty {
-            sections = [NavSection(id: "error", items: [
-                NavItem(id: retryCoursesItem, title: "Couldn\u{2019}t load modules", subtitle: error, icon: "refresh"),
-            ])]
-        } else {
-            let inProgress = filtered.filter { !$0.studyable }
-            let ready = filtered.filter { $0.studyable }
-            var built: [NavSection] = []
-
-            if !inProgress.isEmpty {
-                built.append(NavSection(
-                    id: "in-progress",
-                    title: "In progress",
-                    items: inProgress.map { course in
-                        let sub: String = {
-                            if course.state == .failed && !course.error.isEmpty { return course.error }
-                            if !course.buildNote.isEmpty { return course.buildNote }
-                            return LearnLogic.stateLabel(course.state)
-                        }()
-                        let tone: Tone? = {
-                            if course.state == .outlineReady { return .human }
-                            if course.state == .failed || course.state == .stopped { return .blocked }
-                            if LearnLogic.courseBuilding(course.state) { return .done }
-                            return .neutral
-                        }()
-                        return NavItem(
-                            id: course.id,
-                            title: course.topic,
-                            subtitle: sub,
-                            status: tone,
-                            href: "/learn/\(course.id)",
-                            contextMenu: courseContextMenu
-                        )
-                    },
-                    badge: NavBadge(text: "\(inProgress.count)")
-                ))
-            }
-
-            if !ready.isEmpty {
-                built.append(NavSection(
-                    id: "modules",
-                    title: "Modules",
-                    items: ready.map { course in
-                        let sub: String? = {
-                            if let next = course.nextLesson, !next.isEmpty { return next }
-                            if course.parts > course.part + 1 || course.state != .ready { return "Built parts done" }
-                            if course.lessons > 0 && course.complete >= course.lessons { return "Finished" }
-                            return nil
-                        }()
-                        let trailing = course.lessons > 0 ? "\(course.complete)/\(course.lessons)" : nil
-                        let tone: Tone? = {
-                            if course.flagged > 0 { return .human }
-                            if course.state != .ready { return .accent }
-                            return nil
-                        }()
-                        return NavItem(
-                            id: course.id,
-                            title: course.topic,
-                            subtitle: sub,
-                            icon: "learn",
-                            status: tone,
-                            trailing: trailing,
-                            href: "/learn/\(course.id)",
-                            contextMenu: courseContextMenu
-                        )
-                    },
-                    badge: NavBadge(text: "\(ready.count)")
-                ))
-            }
-
-            if built.isEmpty {
-                built = [NavSection(
-                    id: "empty",
-                    items: [],
-                    emptyText: trimmed.isEmpty ? "No modules yet." : "No modules match."
-                )]
-            }
-            sections = built
-        }
+        let sections = klLearnBuildCoursesNav(
+            courses: filtered.map {
+                KlLearnCourseInput(
+                    id: $0.id,
+                    topic: $0.topic,
+                    state: $0.state.rawValue,
+                    error: $0.error,
+                    buildNote: $0.buildNote,
+                    nextLesson: $0.nextLesson,
+                    studyable: $0.studyable,
+                    part: Int64($0.part),
+                    parts: Int64($0.parts),
+                    lessons: Int64($0.lessons),
+                    complete: Int64($0.complete),
+                    flagged: Int64($0.flagged)
+                )
+            },
+            allCoursesEmpty: courses.isEmpty,
+            searchEmpty: search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            loading: loading,
+            error: error
+        )
 
         return NavModel(
             id: coursesNavId,
             title: "Learn",
             actions: [NavAction(id: newCourseAction, label: "New Learning Module", icon: "plus", accent: true)],
             search: NavSearch(id: coursesSearchId, placeholder: "Filter modules\u{2026}", value: search),
-            sections: sections,
+            sections: sections.map { navSection($0) },
             selectedId: selectedId
         )
     }
