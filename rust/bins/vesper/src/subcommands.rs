@@ -1204,9 +1204,7 @@ impl MicroVmNodeTurnExecutor {
             };
             use vesper_proto::runner_node::RunnerTurnEvent;
             use vesper_runner::engine::backend::ExecSpec;
-            use vesper_runner::engine::prepare::{
-                SSH_KEY_ENV, chat_repo_setup_script, turn_wrapper,
-            };
+            use vesper_runner::engine::prepare::{SSH_KEY_ENV, chat_repo_setup_script};
 
             if ctx.cancel.is_cancelled() {
                 return Err(vesper_node::NodeError::Cancelled);
@@ -1589,8 +1587,7 @@ impl MicroVmNodeTurnExecutor {
                 );
             }
 
-            let mut argv = turn_wrapper();
-            argv.extend(inv.argv);
+            let argv = microvm_subagent::launch_argv(is_subagent, inv.argv);
             let mut parser = adapter.new_parser(&model_str);
             // Only a main turn's context is the chat's.
             let mut pump = vesper_node::HarnessOutputPump::new(redactor.build(), !is_subagent);
