@@ -1072,6 +1072,47 @@ pub async fn set_run_report<'e>(
     Ok(())
 }
 
+/// Persist the continuation with the reset so a requeued turn keeps its brief
+/// without consuming another rollover or emitting another lifecycle event.
+pub async fn consume_plan_rollover(
+    pool: &sqlx::PgPool,
+    turn: &RunTurn,
+    continuation: &str,
+    context_tokens: i64,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE runs SET rollover_requested = false, harness_session_id = NULL, context_tokens = 0
+         WHERE id = $1 AND rollover_requested RETURNING id",
+    )
+    .bind(turn.run_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE run_turns SET input_message = $1
+         WHERE id = $2 AND run_id = $3 AND status = 'running'
+           AND execution_token IS NOT DISTINCT FROM $4 RETURNING id",
+    )
+    .bind(continuation)
+    .bind(turn.id)
+    .bind(turn.run_id)
+    .bind(turn.execution_token)
+    .fetch_one(&mut *tx)
+    .await?;
+    super::runs::add_run_event(
+        &mut *tx,
+        turn.run_id,
+        "lifecycle",
+        &serde_json::json!({
+            "state": "session_rollover",
+            "reason": "plan_step",
+            "context_tokens": context_tokens,
+        }),
+    )
+    .await?;
+    tx.commit().await
+}
+
 /// SetRunRolloverRequested.
 pub async fn set_run_rollover_requested<'e>(
     db: impl PgExecutor<'e>,

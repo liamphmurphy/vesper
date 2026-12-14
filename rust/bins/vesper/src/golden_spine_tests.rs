@@ -896,3 +896,51 @@ async fn golden_spine_extracts_zip_uploads() {
     spine.stop().await;
     assert!(reply.contains("archive-marker"), "zip reply: {reply}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_honors_session_rollover_once() {
+    let specs = Arc::new(Mutex::new(Vec::new()));
+    let Some(spine) = Spine::start_with_executor(Some(Arc::new(RecordingTurnExecutor {
+        specs: Arc::clone(&specs),
+    })))
+    .await
+    else {
+        return;
+    };
+    let chat = spine.new_chat("Fresh session").await;
+    spine.post(chat, "first").await;
+    let run_id = spine.run_id(chat).await;
+    spine.settled_turn(run_id, 1).await;
+    sqlx::query("UPDATE runs SET rollover_requested=true, harness_session_id='old', context_tokens=321 WHERE id=$1")
+        .bind(run_id).execute(&spine.pool).await.unwrap();
+    spine.post(chat, "continue here").await;
+    spine.settled_turn(run_id, 2).await;
+    let saved: String = sqlx::query_scalar(
+        "SELECT t.input_message FROM run_turns t JOIN runs r ON r.id=t.run_id
+         WHERE t.run_id=$1 AND t.seq=2 AND NOT r.rollover_requested
+         AND r.harness_session_id IS NULL AND r.context_tokens=0",
+    )
+    .bind(run_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("reset session and save retry brief");
+    spine.post(chat, "again").await;
+    spine.settled_turn(run_id, 3).await;
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_events WHERE run_id=$1 AND type='lifecycle'
+         AND payload->>'state'='session_rollover' AND payload->>'context_tokens'='321'",
+    )
+    .bind(run_id)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    spine.stop().await;
+    let turns = specs.lock().unwrap();
+    let intro = vesper_runner::engine::rollover::ROLLOVER_INTRO;
+    assert_eq!(turns[1].resume_session_id, None);
+    assert!(saved.starts_with(intro));
+    assert!(turns[1].prompt.starts_with(&saved));
+    assert!(turns[1].prompt.contains("continue here"));
+    assert!(!turns[2].prompt.contains(intro));
+    assert_eq!(events, 1);
+}

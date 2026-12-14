@@ -1475,7 +1475,8 @@ async fn dispatch_pinned_chat_turns(
         // hydration on subsequent turns so the pinned node's live local edits
         // are not overwritten.
         compile_in.hydrate_from_checkpoint_override = (turn.seq > 1).then_some(false);
-        let (compiled, versions) = match compiler.compile_for_dispatch(compile_in).await {
+        let result = compiler.compile_for_dispatch(compile_in, &run, &turn).await;
+        let (compiled, versions) = match result {
             Ok(spec) => spec,
             Err(AppError::Conflict { message, .. }) => {
                 fail_non_retryable_turn(pool, &run, turn.id, &message).await;
@@ -3729,7 +3730,10 @@ async fn dispatch_turns_via_scheduler(
         let warm_same_node = claimed.decision.warm_affinity && claimed.turn.seq > 1;
         compile_in.hydrate_from_checkpoint_override = warm_same_node.then_some(false);
 
-        let (compiled, versions) = match compiler.compile_for_dispatch(compile_in).await {
+        let (compiled, versions) = match compiler
+            .compile_for_dispatch(compile_in, &run, &claimed.turn)
+            .await
+        {
             Ok(spec) => spec,
             Err(AppError::Conflict { message, .. }) => {
                 fail_non_retryable_turn(pool, &run, claimed.turn.id, &message).await;

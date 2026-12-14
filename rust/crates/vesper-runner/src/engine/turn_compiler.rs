@@ -748,13 +748,36 @@ impl TurnCompiler {
         &self,
         input: impl Into<CompileTurnInput>,
     ) -> Result<PreparedTurnSpec, TurnCompileError> {
-        self.compile_for_dispatch(input.into())
+        self.compile_with_versions(input.into())
             .await
             .map(|(spec, _)| spec)
     }
 
     /// Keep delivered page versions on the control plane until assignment succeeds.
     pub async fn compile_for_dispatch(
+        &self,
+        input: CompileTurnInput,
+        run: &Run,
+        turn: &RunTurn,
+    ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
+        let (mut spec, versions) = self.compile_with_versions(input).await?;
+        if run.rollover_requested {
+            use super::rollover::plan_step_prompt;
+            qr::consume_plan_rollover(
+                &self.pool,
+                turn,
+                &plan_step_prompt(&turn.input_message),
+                run.context_tokens,
+            )
+            .await
+            .map_err(db)?;
+            spec.resume_session_id = None;
+            spec.prompt = plan_step_prompt(&spec.prompt);
+        }
+        Ok((spec, versions))
+    }
+
+    async fn compile_with_versions(
         &self,
         mut input: CompileTurnInput,
     ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
