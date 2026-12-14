@@ -511,6 +511,7 @@ fn is_rust_command(lower: &str, dir: &str) -> bool {
         || lower.contains("test-rust")
         || lower.contains("lint-rust")
         || lower.contains("rust-ffi")
+        || lower.contains("vesper_changed rust ")
     {
         return true;
     }

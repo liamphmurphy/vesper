@@ -99,6 +99,34 @@ fn infer_yaml_round_trips_to_the_suggested_config() {
 }
 
 #[test]
+fn infer_rust_runs_changed_only() {
+    let res = infer(&files(&[
+        ("Cargo.toml", "[workspace]\n"),
+        ("tools/Cargo.toml", "[package]\n"),
+    ]));
+    assert_eq!(res.stacks, ["rust"]);
+    let c = &res.suggested_config.commands;
+    let runs = |v: &[CommandSpec]| v.iter().map(|s| s.run.clone()).collect::<Vec<_>>();
+    assert_eq!(runs(&c.build), ["vesper_changed rust build"; 2]);
+    assert_eq!(
+        runs(&c.lint),
+        ["vesper_changed rust lint -- -D warnings"; 2]
+    );
+    assert_eq!(runs(&c.tests), ["vesper_changed rust test"; 2]);
+    assert_eq!(c.tests[1].name, "Cargo test (tools)");
+    assert_eq!(c.tests[1].when_changed, ["tools/**"]);
+    assert!(
+        c.build
+            .iter()
+            .chain(&c.lint)
+            .chain(&c.tests)
+            .all(|s| !s.hermetic),
+        "changed-only commands must skip the tree cache"
+    );
+    assert!(res.notes.iter().any(|n| n == CHANGED_ONLY_NOTE));
+}
+
+#[test]
 fn infer_java_maven_and_gradle() {
     let res = infer(&files(&[
         ("pom.xml", "<project/>"),

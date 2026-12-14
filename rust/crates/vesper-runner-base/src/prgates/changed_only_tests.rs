@@ -152,7 +152,8 @@ fn helper_parses_as_posix_sh_and_rejects_bad_usage() {
         "vesper_changed",
         "vesper_changed go",
         "vesper_changed go deploy",
-        "vesper_changed rust test",
+        "vesper_changed rust deploy",
+        "vesper_changed cobol test",
     ] {
         let (ok, text) = f.run("", run, "a.go", &[]);
         assert!(!ok, "`{run}` should fail:\n{text}");
@@ -543,4 +544,172 @@ fn gradle_builds_changed_projects_and_dependents() {
             "{changed}"
         );
     }
+}
+
+/// A virtual Cargo workspace under `rs/`. Graph: api depends on core, app on
+/// api, it dev-depends on api, lone stands alone. The `cargo` stub answers
+/// `cargo tree` from that graph in its real output format (registry crates
+/// without a directory, `(*)` and `(proc-macro)` suffixes).
+fn rust_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.stub(
+        "cargo",
+        r#"[ "$1" = tree ] || { echo "cargo $*"; exit 0; }
+R=$(pwd -P)
+pkg() {
+  case $1 in
+    core) echo "core v0.1.0 ($R/crates/core)" ;;
+    api) echo "api v0.1.0 ($R/crates/api) (proc-macro)" ;;
+    app) echo "app v0.1.0 ($R/bins/app)" ;;
+    it) echo "it v0.1.0 ($R/crates/it)" ;;
+    lone) echo "lone v0.1.0 ($R/crates/lone)" ;;
+  esac
+}
+normal() { case $1 in core) echo api ;; api) echo app ;; esac; }
+dev() { case $1 in api) echo it ;; esac; }
+walk() { pkg "$1"; for n in $(normal "$1"); do walk "$n"; done; }
+case " $* " in
+  *" --depth 0 "*) for p in app core api it lone; do pkg "$p"; echo; done; echo "serde v1.0.0"; exit 0 ;;
+esac
+mode=; prev=
+for a in "$@"; do
+  [ "$prev" = -e ] && mode=$a
+  if [ "$prev" = -i ]; then
+    case $mode in
+      dev) pkg "$a"; for n in $(dev "$a"); do pkg "$n"; done ;;
+      *) walk "$a"; echo "serde v1.0.0 (*)" ;;
+    esac
+  fi
+  prev=$a
+done"#,
+    );
+    f.write(
+        "rs/Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\", \"bins/*\"]\n",
+    );
+    f.write("rs/Cargo.lock", "version = 4\n");
+    for (dir, body) in [
+        ("crates/core", ""),
+        ("crates/api", "#![doc = include_str!(\"../README.md\")]\n"),
+        ("bins/app", ""),
+        ("crates/it", ""),
+        ("crates/lone", ""),
+    ] {
+        f.write(&format!("rs/{dir}/Cargo.toml"), "[package]\n");
+        f.write(&format!("rs/{dir}/src/lib.rs"), body);
+        f.write(&format!("rs/{dir}/README.md"), "docs\n");
+    }
+    f.write(
+        "rs/crates/core/tests/t.rs",
+        "const X: &[u8] = include_bytes!(\"../../../fixtures/shared.json\");\n",
+    );
+    f.write("rs/fixtures/shared.json", "{}\n");
+    f.write("rs/scripts/release.sh", "\n");
+    f
+}
+
+#[test]
+fn rust_checks_changed_crates_with_dependents_and_dev_dependents() {
+    let f = rust_fixture();
+    assert_eq!(
+        f.plan(
+            "rs",
+            "vesper_changed rust test",
+            "rs/crates/core/src/lib.rs"
+        ),
+        ["cargo test -p api -p app -p core -p it"]
+    );
+    assert_eq!(
+        f.plan(
+            "rs",
+            "vesper_changed rust lint -- -D warnings",
+            "rs/bins/app/src/lib.rs\nrs/crates/lone/Cargo.toml"
+        ),
+        ["cargo clippy -p app -p lone --all-targets -- -D warnings"]
+    );
+    assert_eq!(
+        f.plan(
+            "rs",
+            "vesper_changed rust build",
+            "rs/crates/api/src/lib.rs"
+        ),
+        ["cargo check -p api -p app -p it --all-targets"]
+    );
+    // Deleted files still belong to their crate.
+    assert_eq!(
+        f.plan(
+            "rs",
+            "vesper_changed rust test",
+            "rs/crates/lone/src/gone.rs"
+        ),
+        ["cargo test -p lone"]
+    );
+}
+
+#[test]
+fn rust_counts_docs_and_loose_files_only_when_embedded() {
+    let f = rust_fixture();
+    // Not embedded anywhere, owned by no crate, or another stack: nothing.
+    assert!(
+        f.plan(
+            "rs",
+            "vesper_changed rust test",
+            "rs/crates/core/README.md\nrs/scripts/release.sh\nrs/.github/ci.yml\nweb/a.ts\nrs/target/debug/x"
+        )
+        .is_empty()
+    );
+    // A README pulled in as crate docs, a fixture embedded by core's tests.
+    assert_eq!(
+        f.plan("rs", "vesper_changed rust test", "rs/crates/api/README.md"),
+        ["cargo test -p api -p app -p it"]
+    );
+    assert_eq!(
+        f.plan("rs", "vesper_changed rust test", "rs/fixtures/shared.json"),
+        ["cargo test -p api -p app -p core -p it"]
+    );
+}
+
+#[test]
+fn rust_falls_back_to_the_workspace_sweep() {
+    let f = rust_fixture();
+    for changed in [
+        "rs/Cargo.toml",
+        "rs/Cargo.lock",
+        "rs/rust-toolchain.toml",
+        "rs/.cargo/config.toml",
+        "rs/clippy.toml",
+    ] {
+        assert_eq!(
+            f.plan("rs", "vesper_changed rust test", changed),
+            ["cargo test --workspace"],
+            "{changed}"
+        );
+    }
+    assert_eq!(
+        f.plan_env(
+            "rs",
+            "vesper_changed rust lint -- -D warnings",
+            "rs/crates/core/src/lib.rs",
+            &[("VESPER_FULL_GATES", "1")]
+        ),
+        ["cargo clippy --workspace --all-targets -- -D warnings"]
+    );
+    // A dependency graph cargo can't resolve: sweep, and let cargo report it.
+    f.stub("cargo", r#"[ "$1" = tree ] && exit 101; exit 0"#);
+    assert_eq!(
+        f.plan(
+            "rs",
+            "vesper_changed rust build",
+            "rs/crates/core/src/lib.rs"
+        ),
+        ["cargo check --workspace --all-targets"]
+    );
+}
+
+#[test]
+fn rust_propagates_cargo_failures() {
+    let f = rust_fixture();
+    f.stub("cargo", "exit 4");
+    let (ok, text) = f.run("rs", "vesper_changed rust test", "rs/Cargo.lock", &[]);
+    assert!(!ok, "{text}");
 }

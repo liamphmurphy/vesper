@@ -176,7 +176,7 @@ struct Inferrer {
 }
 
 /// The note added when inferred commands scope themselves to the change.
-pub const CHANGED_ONLY_NOTE: &str = "Go, Python, JS/TS and Java gates run changed-only through `vesper_changed` (built into Vesper's gate runner): they check the packages, modules and tests the changed files can affect, and fall back to the full sweep when a manifest, lockfile or tool config changes. Set VESPER_FULL_GATES=1 in a command to force the full sweep; CI should keep running the full suites.";
+pub const CHANGED_ONLY_NOTE: &str = "Go, Python, JS/TS, Java and Rust gates run changed-only through `vesper_changed` (built into Vesper's gate runner): they check the packages, modules, crates and tests the changed files can affect, and fall back to the full sweep when a manifest, lockfile or tool config changes. Set VESPER_FULL_GATES=1 in a command to force the full sweep; CI should keep running the full suites.";
 
 fn has_root_gradle(files: &BTreeMap<String, Vec<u8>>) -> bool {
     [
@@ -359,23 +359,24 @@ pub fn infer(files: &BTreeMap<String, Vec<u8>>) -> InferenceResult {
             "Cargo.toml" => {
                 st.add_stack("rust");
                 st.res.evidence.push(p.to_string());
+                st.changed_only = true;
                 let cmds = &mut st.res.suggested_config.commands;
-                cmds.build.push(spec(
+                cmds.build.push(changed_only::command(
                     format!("Cargo check{label_suffix}"),
                     &dir,
-                    "cargo check --all-targets",
+                    "vesper_changed rust build",
                     wc,
                 ));
-                cmds.lint.push(spec(
+                cmds.lint.push(changed_only::command(
                     format!("Cargo clippy{label_suffix}"),
                     &dir,
-                    "cargo clippy --all-targets -- -D warnings",
+                    "vesper_changed rust lint -- -D warnings",
                     wc,
                 ));
-                cmds.tests.push(spec(
+                cmds.tests.push(changed_only::command(
                     format!("Cargo test{label_suffix}"),
                     &dir,
-                    "cargo test",
+                    "vesper_changed rust test",
                     wc,
                 ));
                 merge_into(

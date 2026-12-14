@@ -702,6 +702,11 @@ fn effective_lane_serializes_rust_and_apple_ffi_commands() {
         ),
         ("rust dir command", cmd("rust", "make check", ""), "rust"),
         (
+            "changed-only cargo in a subdirectory",
+            cmd("tools", "vesper_changed rust lint -- -D warnings", ""),
+            "rust",
+        ),
+        (
             "pure macOS build",
             cmd("", "mac make -C macos build", ""),
             "macos",
