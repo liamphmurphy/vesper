@@ -385,6 +385,28 @@ impl ProcessTurnExecutor {
                         }
                     }
                 }
+                // Landlock only grants: nothing inside a granted tree can be
+                // hidden again, so a grant covering a path bwrap would mask
+                // (node secrets, operator credentials, runtime sockets) or
+                // the node data dir is refused outright.
+                let mut masked = Self::extra_masked_files();
+                masked.extend(crate::sandbox::host_sandbox_masks());
+                let data_dir = host_path(&self.cfg.data_dir);
+                for root in ro.iter().chain(&rw) {
+                    if data_dir.starts_with(root) {
+                        return Err(NodeError::InvalidInput(format!(
+                            "contained policy would expose the node data dir via {}",
+                            root.display()
+                        )));
+                    }
+                    if let Some(m) = masked.iter().find(|m| m.starts_with(root)) {
+                        return Err(NodeError::InvalidInput(format!(
+                            "contained policy would expose {} via {}",
+                            m.display(),
+                            root.display()
+                        )));
+                    }
+                }
                 let policy = crate::contained::ContainedPolicy {
                     rw,
                     ro,
