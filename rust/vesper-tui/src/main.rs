@@ -34,7 +34,7 @@ struct Cli {
     #[arg(long)]
     no_auth: bool,
 
-    /// Run turns locally on this machine via vesper-harness over the local-runner WS lease.
+    /// Run turns locally on this machine as a chat-pinned Node Link node.
     #[arg(long)]
     local: bool,
 
