@@ -306,12 +306,14 @@ impl AppWorkers {
         }
 
         let (node_wake_tx, node_wake_rx) = watch::channel::<u64>(0);
-        // Host approval card explanations wake with the node dispatcher
-        // (every `approval.updated`).
+        // Host approval card explanations wake on their own `vesper_work`
+        // payload, sent only when a card is queued. Not on `approval.updated`:
+        // the explainer's own writes send that, so it would wake itself.
+        let (explain_wake_tx, explain_wake_rx) = mpsc::channel::<()>(1);
         {
             let pool = deps.pool.clone();
             let secret_box = deps.secret_box.clone();
-            let wake_rx = node_wake_rx.clone();
+            let wake_rx = explain_wake_rx;
             let cancel = cancel.clone();
             tasks.push((
                 "approval-explainer",
@@ -351,11 +353,12 @@ impl AppWorkers {
                 let orch_tx = orchestrator_wake_tx;
                 let node_tx = node_wake_tx;
                 let image_tx = chat_image_wake_tx;
+                let explain_tx = explain_wake_tx;
                 tasks.push((
                     "control-plane-listener",
                     tokio::spawn(async move {
                         run_control_plane_listener(
-                            pool, sched_tx, orch_tx, node_tx, image_tx, cancel,
+                            pool, sched_tx, orch_tx, node_tx, image_tx, explain_tx, cancel,
                         )
                         .await;
                     }),
@@ -827,12 +830,21 @@ fn should_wake_chat_image_worker(channel: &str, payload: &str) -> bool {
         .is_ok_and(|p| matches!(p.typ.as_str(), "run.updated" | "chat.updated"))
 }
 
+/// Whether a notification means a host approval card was queued for an
+/// explanation. Only this wakes the explainer: its own claims and results
+/// update `approval_requests` too, and waking on `approval.updated` made each
+/// pass wake the next.
+fn should_wake_approval_explainer(channel: &str, payload: &str) -> bool {
+    channel == "vesper_work" && payload == "approval_explanation"
+}
+
 async fn run_control_plane_listener(
     pool: PgPool,
     schedule_wake: mpsc::Sender<()>,
     orchestrator_wake: mpsc::Sender<()>,
     node_wake: watch::Sender<u64>,
     chat_image_wake: mpsc::Sender<()>,
+    explain_wake: mpsc::Sender<()>,
     cancel: CancellationToken,
 ) {
     // Use a dedicated 1-connection pool so `PgListener` never permanently consumes a
@@ -863,6 +875,7 @@ async fn run_control_plane_listener(
                     signal(&schedule_wake);
                     signal(&orchestrator_wake);
                     signal(&chat_image_wake);
+                    signal(&explain_wake);
                     node_wake.send_modify(|v| *v = v.wrapping_add(1));
                     loop {
                         let next = tokio::select! {
@@ -884,6 +897,9 @@ async fn run_control_plane_listener(
                                 }
                                 if should_wake_chat_image_worker(n.channel(), n.payload()) {
                                     signal(&chat_image_wake);
+                                }
+                                if should_wake_approval_explainer(n.channel(), n.payload()) {
+                                    signal(&explain_wake);
                                 }
                             }
                             Ok(None) => break,
@@ -3982,6 +3998,27 @@ mod tests {
         ] {
             assert_eq!(
                 should_wake_chat_image_worker(channel, payload),
+                want,
+                "{channel} {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn approval_explainer_wakes_only_on_queued_explanations() {
+        for (channel, payload, want) in [
+            ("vesper_work", "approval_explanation", true),
+            // Its own claims and results send this; waking on it looped.
+            (
+                "vesper_changes",
+                r#"{"type":"approval.updated","ids":[]}"#,
+                false,
+            ),
+            ("vesper_changes", "approval_explanation", false),
+            ("vesper_work", "turn", false),
+        ] {
+            assert_eq!(
+                should_wake_approval_explainer(channel, payload),
                 want,
                 "{channel} {payload}"
             );
