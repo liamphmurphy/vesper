@@ -13,7 +13,9 @@ use uuid::Uuid;
 use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
-use vesper_harness::agentdef::{HarnessKind, Mode, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill};
+use vesper_harness::agentdef::{
+    HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill,
+};
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
 use vesper_proto::runner_node::RunnerPolicyMode;
@@ -23,14 +25,20 @@ use vesper_proto::runner_node::{
 };
 
 use super::autorag::{AutoRagTurn, TurnRecall, auto_rag_for_turn};
+use super::chat_image_worker::BlobStoreAdapter;
 use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
+use super::chat_references::{
+    codex_chat_reference_prompt, engine_reference_hint, load_chat_references_from,
+    read_attachment_from, reference_ext,
+};
 use super::execution::db;
 use super::prepare::{
-    ChatContextSources, chat_commit_author, chat_instructions, chat_space_files, message_context,
-    populate_harness_credentials_into, write_zip_attachment,
+    ChatContextSources, MAX_CHAT_ATTACHMENT_TURN_BYTES, chat_commit_author, chat_instructions,
+    chat_space_files, message_context, populate_harness_credentials_into, write_zip_attachment,
 };
-use super::runner_lifecycle::short_id;
+use super::runner_lifecycle::{AttachmentStore, PURPOSE_WORKFLOW, short_id};
 use super::vm_deps::load_chat_vm_deps;
+use super::workflow_images::WORKFLOW_IMAGE_DIR;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
 use crate::execution::{HOST_APPROVAL_HOOK_SECS, is_host_class, run_host_node, run_isolation};
@@ -44,9 +52,12 @@ use crate::runs::attachments::{
     CHAT_ATTACHMENT_ZIP_TYPE, MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_disk_name,
     chat_attachment_name,
 };
+use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::chatrefs::ChatRefs;
 use crate::runs::execution::resolve_execution_settings;
+use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
+use crate::runs::workflow_images::workflow_step_input_images;
 use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
 use crate::store::execution as qe;
@@ -56,8 +67,8 @@ use crate::store::{
 };
 use crate::vmdeps;
 
-// Unpacked images are data files, not direct harness image inputs.
-const ZIP_MEMBER_TYPE: &str = "application/octet-stream";
+// Archive members and reference photos are files the model can open on demand.
+const FILE_ONLY_TYPE: &str = "application/octet-stream";
 
 /// Error returned by [`TurnCompiler::compile`].
 pub type TurnCompileError = AppError;
@@ -748,7 +759,9 @@ impl TurnCompiler {
         &self,
         input: impl Into<CompileTurnInput>,
     ) -> Result<PreparedTurnSpec, TurnCompileError> {
-        self.compile_with_versions(input.into())
+        let input = input.into();
+        let turn = qr::get_turn(&self.pool, input.turn_id).await.map_err(db)?;
+        self.compile_with_versions(input, turn.as_ref().map(|t| t.trigger.as_str()))
             .await
             .map(|(spec, _)| spec)
     }
@@ -760,7 +773,9 @@ impl TurnCompiler {
         run: &Run,
         turn: &RunTurn,
     ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
-        let (mut spec, versions) = self.compile_with_versions(input).await?;
+        let (mut spec, versions) = self
+            .compile_with_versions(input, Some(&turn.trigger))
+            .await?;
         if run.rollover_requested {
             use super::rollover::plan_step_prompt;
             qr::consume_plan_rollover(
@@ -780,6 +795,7 @@ impl TurnCompiler {
     async fn compile_with_versions(
         &self,
         mut input: CompileTurnInput,
+        trigger: Option<&str>,
     ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
         let hydrate_override = input.hydrate_from_checkpoint_override;
         let loaded_run = qs::get_run(&self.pool, input.run_id, input.workspace_id)
@@ -1007,6 +1023,21 @@ impl TurnCompiler {
         paths.extend(followup_digests.iter().map(|a| a.disk_path.clone()));
         attachment_digests.extend(followup_digests);
 
+        // These images stay outside the chat instructions' context inventory.
+        let chat = is_chat_purpose(&run_purpose) && chat_session.is_some();
+        let workflow = run_purpose == PURPOSE_WORKFLOW;
+        let automatic = matches!(
+            trigger,
+            Some(TRIGGER_IMAGE_FOLLOWUP | TRIGGER_PR_GATE_REMEDIATION)
+        );
+        // Frozen at chat creation, only for a harness that draws images
+        // itself; every other chat draws through generate_image.
+        let draws_inline = resolved_spec.option(OPTION_IMAGE_GENERATION) == "true";
+        let generate = draws_inline && (workflow || (chat && !automatic));
+        if workflow {
+            attachment_digests.extend(self.workflow_images(input.run_id).await?);
+        }
+
         // 4. Resolve commit author identity for credentials & git env.
         let git_author = self
             .resolve_git_author(
@@ -1029,8 +1060,8 @@ impl TurnCompiler {
             .await?;
         // 5a. Auto-RAG: the person's relevant memories and pages for this
         // message, appended to the prompt like the legacy runner did.
-        if let Some(recall) = &self.recall {
-            self.append_auto_rag(recall.as_ref(), &mut input, &run_purpose)
+        if let (Some(recall), Some(trigger)) = (&self.recall, trigger) {
+            self.append_auto_rag(recall.as_ref(), &mut input, &run_purpose, trigger)
                 .await;
         }
 
@@ -1095,6 +1126,17 @@ impl TurnCompiler {
             policy_mode: input.policy_mode,
             timeout_secs,
         });
+        if generate {
+            spec.rules_files.push(RulesFileSpec {
+                path: ".vesper-run/outbox/.keep".into(),
+                content: String::new(),
+                executable: false,
+            });
+        }
+        if chat {
+            self.add_chat_references(&mut spec, input.run_id, draws_inline, generate, automatic)
+                .await;
+        }
         for file in context_files {
             spec.rules_files.push(RulesFileSpec {
                 path: file.path,
@@ -1146,10 +1188,8 @@ impl TurnCompiler {
         recall: &dyn TurnRecall,
         input: &mut CompileTurnInput,
         purpose: &str,
+        trigger: &str,
     ) {
-        let Ok(Some(turn)) = qr::get_turn(&self.pool, input.turn_id).await else {
-            return;
-        };
         let Some(res) = auto_rag_for_turn(
             &self.pool,
             recall,
@@ -1158,7 +1198,7 @@ impl TurnCompiler {
                 turn_id: input.turn_id,
                 purpose,
                 harness: &input.harness,
-                trigger: &turn.trigger,
+                trigger,
             },
         )
         .await
@@ -1423,7 +1463,7 @@ impl TurnCompiler {
                 note.push_str(&inventory);
                 for (path, data) in files {
                     let hash = store
-                        .put_cas_bytes(&data, ZIP_MEMBER_TYPE)
+                        .put_cas_bytes(&data, FILE_ONLY_TYPE)
                         .await
                         .map_err(AppError::internal)?;
                     let base = self.public_url.trim().trim_end_matches('/');
@@ -1431,7 +1471,7 @@ impl TurnCompiler {
                         attachment_id: att.id.to_string(),
                         filename: path.rsplit('/').next().unwrap_or(&path).to_owned(),
                         disk_path: path,
-                        content_type: ZIP_MEMBER_TYPE.into(),
+                        content_type: FILE_ONLY_TYPE.into(),
                         size_bytes: data.len() as u64,
                         download_url: Some(format!("{base}/api/v1/runner-nodes/blobs/{hash}")),
                         sha256: hash,
@@ -1456,6 +1496,118 @@ impl TurnCompiler {
         }
 
         Ok((digests, note))
+    }
+
+    async fn add_chat_references(
+        &self,
+        spec: &mut PreparedTurnSpec,
+        run_id: Uuid,
+        inline: bool,
+        generate: bool,
+        automatic: bool,
+    ) {
+        let store = self.blobs.clone().map(BlobStoreAdapter);
+        // With no eligible reader the loader still blanks every old role/extension.
+        let reader = store
+            .as_ref()
+            .filter(|_| inline && generate)
+            .map(|s| s as &dyn AttachmentStore);
+        let mut refs =
+            load_chat_references_from(&self.pool, reader, &self.artifact_bucket, run_id, None)
+                .await;
+        for (role, path) in refs.paths.clone() {
+            let Some(body) = refs.files.get(&path) else {
+                continue;
+            };
+            match self.image_digest(&role, &path, FILE_ONLY_TYPE, body).await {
+                Ok(digest) => {
+                    spec.attachment_digests.push(digest);
+                    refs.files.remove(&path);
+                }
+                Err(_) => {
+                    refs.paths.remove(&role);
+                    tracing::warn!(%run_id, "could not cache reference image");
+                }
+            }
+        }
+        for path in std::mem::take(&mut refs.files).into_keys() {
+            spec.rules_files.push(RulesFileSpec {
+                path,
+                content: String::new(),
+                executable: false,
+            });
+        }
+        if inline {
+            spec.prompt.push_str(&codex_chat_reference_prompt(&refs));
+        } else if !automatic && let Some(hint) = engine_reference_hint(&self.pool, run_id).await {
+            spec.prompt.push_str(&hint);
+        }
+    }
+
+    async fn workflow_images(&self, run_id: Uuid) -> Result<Vec<AttachmentDigest>, AppError> {
+        let images = {
+            let mut conn = self.pool.acquire().await.map_err(db)?;
+            workflow_step_input_images(&mut conn, run_id).await?
+        };
+        let mut digests = Vec::with_capacity(images.len());
+        let mut remaining = MAX_CHAT_ATTACHMENT_TURN_BYTES;
+        let store = self.blobs.clone().map(BlobStoreAdapter);
+        for (index, image) in images.iter().enumerate() {
+            let ext = reference_ext(&image.content_type);
+            if ext.is_empty() {
+                return Err(AppError::internal(
+                    "An image from an earlier step has an unsupported type.",
+                ));
+            }
+            let unavailable = || AppError::internal("Couldn't load the images from earlier steps.");
+            let body = read_attachment_from(
+                store.as_ref().ok_or_else(unavailable)?,
+                &self.artifact_bucket,
+                &image.blob_key,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+            if body.is_empty() {
+                return Err(unavailable());
+            }
+            let size = body.len() as i64;
+            if size > MAX_CHAT_ATTACHMENT_BYTES || size > remaining {
+                return Err(AppError::internal(
+                    "The images from earlier steps are too large to attach.",
+                ));
+            }
+            remaining -= size;
+            let path = format!("{WORKFLOW_IMAGE_DIR}{}{ext}", index + 1);
+            digests.push(
+                self.image_digest(&image.id.to_string(), &path, &image.content_type, &body)
+                    .await?,
+            );
+        }
+        Ok(digests)
+    }
+
+    async fn image_digest(
+        &self,
+        id: &str,
+        path: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<AttachmentDigest, AppError> {
+        let store = self.blobs.as_ref().ok_or(AppError::NotFound)?;
+        let sha256 = store
+            .put_cas_bytes(body, content_type)
+            .await
+            .map_err(AppError::internal)?;
+        let base = self.public_url.trim().trim_end_matches('/');
+        Ok(AttachmentDigest {
+            attachment_id: id.into(),
+            filename: path.rsplit('/').next().unwrap_or(path).into(),
+            disk_path: path.into(),
+            content_type: content_type.into(),
+            size_bytes: body.len() as u64,
+            download_url: Some(format!("{base}/api/v1/runner-nodes/blobs/{sha256}")),
+            sha256,
+        })
     }
 
     /// Where a node downloads a stored attachment from: its SHA-256, size,
