@@ -963,9 +963,9 @@ struct ChatLiveActivityCardView: View {
         let isDraftingProse = streamTurn?.isDraftingProse == true
         let hasVisibleText = (streamTurn?.hasAnyText == true)
             || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.sceneKind == .thinking
             ? .writingReply
-            : activity.status.kind
+            : activity.status.sceneKind
         let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaiting)
         let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping && !isSettling ? context.sandboxPrep : nil
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
@@ -1386,7 +1386,7 @@ struct ChatLiveActivityCardView: View {
             }
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
-                ChatTargetTickerView(kind: activity.status.kind, target: target, tint: stageTint)
+                ChatTargetTickerView(kind: activity.status.sceneKind, target: target, tint: stageTint)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
             }
 
@@ -1482,7 +1482,7 @@ struct ChatLiveActivityCardView: View {
         if awaiting || activity.quiet || activity.liveness?.isQuiet == true {
             return theme.swiftUIColor("state-human", fallback: theme.swiftUIColor("state-progress", fallback: .orange))
         }
-        switch activity.status.kind {
+        switch activity.status.sceneKind {
         case .tests, .build:
             return theme.swiftUIColor("state-done", fallback: p.accent)
         default:

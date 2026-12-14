@@ -139,9 +139,9 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
         let effectiveHasVisibleText = hasVisibleText
             || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.sceneKind == .thinking
             ? .writingReply
-            : activity.status.kind
+            : activity.status.sceneKind
         let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaitingApproval, stopping: isStopping)
         let stageTint = stageTint(activity: activity)
         let activeThinkingDetail: String? = {
@@ -492,9 +492,9 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
                 HStack(spacing: 5) {
-                    Image(systemName: activity.status.kind.sfSymbol)
+                    Image(systemName: activity.status.sceneKind.sfSymbol)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(activity.status.kind.tintColor)
+                        .foregroundStyle(activity.status.sceneKind.tintColor)
                     Text(target)
                         .font(.caption2.monospaced().weight(.medium))
                         .foregroundStyle(.secondary)
@@ -558,7 +558,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
         if isStopping { return .secondary }
         if isSettling { return .green }
         if awaitingApproval || activity.quiet { return .orange }
-        switch activity.status.kind {
+        switch activity.status.sceneKind {
         case .tests, .build: return .green
         default: break
         }

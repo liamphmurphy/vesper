@@ -88,10 +88,7 @@ extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
     /// The live status line while a persona writes the block.
     public var status: ChatStatusInfo {
         let meta = ccChatRichBlockMeta(kind: self)
-        return ChatStatusInfo(
-            kind: ActivitySceneKind(rawValue: meta.statusSceneRaw) ?? .thinking,
-            phrase: meta.statusPhrase
-        )
+        return ChatStatusInfo(kind: meta.statusSceneRaw, phrase: meta.statusPhrase)
     }
 }
 

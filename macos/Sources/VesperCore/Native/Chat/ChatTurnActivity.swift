@@ -45,7 +45,7 @@ extension TaSubagentLane: Identifiable {
             tier: tier,
             model: model,
             state: state,
-            currentStatus: currentStatus.map { TaStatusInfo(kind: $0.kind.rawValue, phrase: $0.phrase) },
+            currentStatus: currentStatus,
             currentTarget: currentTarget,
             toolCallCount: Int64(toolCallCount),
             startedAt: startedAt,
@@ -88,18 +88,10 @@ extension TaDecisionNarration {
     }
 }
 
-public struct ChatStatusInfo: Sendable, Equatable, Hashable {
-    public var kind: ActivitySceneKind
-    public var phrase: String
+public typealias ChatStatusInfo = TaStatusInfo
 
-    public init(kind: ActivitySceneKind, phrase: String) {
-        self.kind = kind; self.phrase = phrase
-    }
-
-    init(_ status: TaStatusInfo) {
-        self.kind = ActivitySceneKind(rawValue: status.kind) ?? .thinking
-        self.phrase = status.phrase
-    }
+extension TaStatusInfo {
+    public var sceneKind: ActivitySceneKind { ActivitySceneKind(rawValue: kind) ?? .thinking }
 }
 
 public typealias ChatTurnStep = TaTurnStep
@@ -754,7 +746,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     }
 
     public static func statusOf(tool rawTool: String, input: JSONValue) -> ChatStatusInfo {
-        ChatStatusInfo(taStatusOfTool(rawTool: rawTool, inputJson: encodeJSON(input)))
+        taStatusOfTool(rawTool: rawTool, inputJson: encodeJSON(input))
     }
 
     /// Extracts a concise, human-scannable concrete target (filename, search pattern, command, URL,
@@ -992,7 +984,7 @@ private extension API.ChatMessage {
 private extension ChatTurnActivity {
     init(_ a: TaTurnActivity) {
         self.init(
-            status: ChatStatusInfo(a.status),
+            status: a.status,
             activeTarget: a.activeTarget,
             openingLine: a.openingLine,
             latestNarration: a.latestNarration,
