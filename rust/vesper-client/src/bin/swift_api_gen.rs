@@ -1412,6 +1412,12 @@ struct DomainEnumSpec {
     conformances: Vec<String>,
     #[serde(default)]
     cases: Vec<DomainEnumCase>,
+    /// Case a value that doesn't decode falls back to, instead of throwing.
+    #[serde(default)]
+    decode_fallback: Option<String>,
+    /// VesperClient function (`(raw: String) -> String`) that normalizes the raw value first.
+    #[serde(default)]
+    decode_normalize: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1511,6 +1517,21 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
             } else {
                 let _ = writeln!(out, "    case {}", ident);
             }
+        }
+        if let Some(fallback) = &e.decode_fallback {
+            let normalized = match &e.decode_normalize {
+                Some(f) => format!("{f}(raw: raw)"),
+                None => "raw".to_string(),
+            };
+            let _ = write!(
+                out,
+                "\n    public init(from decoder: any Decoder) throws {{\n        \
+                 let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? \"\"\n        \
+                 self = {}(rawValue: {}) ?? .{}\n    }}\n",
+                e.name,
+                normalized,
+                swift_escape_ident(fallback)
+            );
         }
         out.push_str("}\n\n");
     }
@@ -1763,6 +1784,30 @@ components:
             "expected substantial operations output, got {} bytes",
             generated.operations.len()
         );
+    }
+
+    #[test]
+    fn test_domain_enum_decode_fallback() {
+        let swift = generate_domain_schemas_from_str(
+            r#"enums:
+  - name: "Audience"
+    conformances: ["String", "Codable"]
+    decode_fallback: "private"
+    decode_normalize: "normalizeAudience"
+    cases:
+      - name: "private"
+      - name: "shared"
+  - name: "Plain"
+    conformances: ["String", "Codable"]
+    cases:
+      - name: "one"
+"#,
+        )
+        .expect("generate");
+        assert!(
+            swift.contains("self = Audience(rawValue: normalizeAudience(raw: raw)) ?? .`private`")
+        );
+        assert_eq!(swift.matches("init(from decoder").count(), 1);
     }
 
     #[test]

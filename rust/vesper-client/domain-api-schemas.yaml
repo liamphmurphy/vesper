@@ -165,6 +165,14 @@ enums:
       - name: "bru"
       - name: "curl"
       - name: "openapi"
+  - name: "KnowledgeAudience"
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    decode_fallback: "private"
+    decode_normalize: "knApiNormalizeAudience"
+    cases:
+      - name: "private"
+      - name: "shared"
+      - name: "agent"
   - name: "KnowledgeBaseViewType"
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
@@ -178,6 +186,15 @@ enums:
       - name: "replace"
       - name: "keepBoth"
         raw: "keep_both"
+  - name: "KnowledgePageKind"
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
+    decode_fallback: "document"
+    decode_normalize: "knApiNormalizePageKind"
+    cases:
+      - name: "document"
+      - name: "sheet"
+      - name: "deck"
+      - name: "design"
   - name: "LocalModelProviderKind"
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Equatable", "Hashable"]
     cases:
@@ -4310,6 +4327,63 @@ structs:
     fields:
       - name: "images"
         type: "[KnowledgeAssetSuggestion]"
+  - name: "KnowledgeAttachment"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "filename"
+        type: "String"
+        decode_fallback: '""'
+      - name: "title"
+        type: "String"
+        decode_fallback: 'filename'
+      - name: "path"
+        type: "String"
+        decode_fallback: '"attachments/\(filename)"'
+      - name: "ref"
+        type: "String"
+        decode_fallback: '""'
+      - name: "url"
+        type: "String"
+        decode_fallback: '""'
+      - name: "contentType"
+        type: "String"
+        json_key: "content_type"
+        decode_fallback: '"application/octet-stream"'
+      - name: "sizeBytes"
+        type: "Int64"
+        json_key: "size_bytes"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "usedIn"
+        type: "[KnowledgeAttachmentUsage]"
+        json_key: "used_in"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "usageCount"
+        type: "Int"
+        json_key: "usage_count"
+        decode_fallback: 'usedIn.count'
+      - name: "isOwner"
+        type: "Bool"
+        json_key: "is_owner"
+        init_default: 'true'
+        decode_fallback: 'true'
+  - name: "KnowledgeAttachmentRenameBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "filename"
+        type: "String"
   - name: "KnowledgeAttachmentDeleteResponse"
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
@@ -4326,6 +4400,19 @@ structs:
       - name: "path"
         type: "String"
         init_default: "\"\""
+  - name: "KnowledgeAttachmentsResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "folder"
+        type: "String"
+        init_default: '"attachments"'
+        decode_fallback: '"attachments"'
+      - name: "attachments"
+        type: "[KnowledgeAttachment]"
+        init_default: '[]'
+        decode_fallback: '[]'
   - name: "KnowledgeBaseColumn"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
@@ -4371,6 +4458,40 @@ structs:
         type: "String"
         init_default: "\"asc\""
         decode_fallback: "\"asc\""
+  - name: "KnowledgeChatBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "chatId"
+        type: "String"
+        json_key: "chat_id"
+  - name: "KnowledgeConfirmImportBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "policy"
+        type: "KnowledgeImportPolicy"
+  - name: "KnowledgeControlsBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "direct"
+        type: "Bool"
+      - name: "paused"
+        type: "Bool"
+  - name: "KnowledgeDailyBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "date"
+        type: "String?"
+        init_default: 'nil'
+      - name: "folder"
+        type: "String?"
+        init_default: 'nil'
+      - name: "template"
+        type: "String?"
+        init_default: 'nil'
   - name: "KnowledgeDeleteResponse"
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
@@ -4408,6 +4529,34 @@ structs:
       - name: "data"
         type: "[String: JSONValue]?"
         init_default: "nil"
+  - name: "KnowledgeFileCaptureBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "folder"
+        type: "String?"
+        init_default: 'nil'
+      - name: "merge"
+        type: "String?"
+        init_default: 'nil'
+  - name: "KnowledgeFolderDeleteBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "folder"
+        type: "String"
+      - name: "agent"
+        type: "Bool"
+  - name: "KnowledgeFolderMoveBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "from"
+        type: "String"
+      - name: "to"
+        type: "String"
+      - name: "agent"
+        type: "Bool"
   - name: "KnowledgeFolderSync"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
@@ -4478,6 +4627,65 @@ structs:
         type: "[KnowledgeFolderSync]"
         init_default: "[]"
         decode_fallback: "[]"
+  - name: "KnowledgeFromCanvasBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "chatId"
+        type: "String"
+        json_key: "chat_id"
+      - name: "canvasId"
+        type: "String"
+        json_key: "canvas_id"
+      - name: "folder"
+        type: "String?"
+        init_default: 'nil'
+  - name: "KnowledgeHeadingRow"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "pageId"
+        type: "String"
+        json_key: "page_id"
+        decode_required: true
+      - name: "pageTitle"
+        type: "String"
+        json_key: "page_title"
+        decode_fallback: '""'
+      - name: "pagePath"
+        type: "String"
+        json_key: "page_path"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: '.private'
+        decode_fallback: '.private'
+      - name: "level"
+        type: "Int"
+        init_default: '1'
+        decode_fallback: '1'
+      - name: "anchor"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "heading"
+        type: "String"
+        decode_fallback: '""'
+      - name: "position"
+        type: "Int"
+        init_default: '0'
+        decode_fallback: '0'
+  - name: "KnowledgeHeadingsResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "headings"
+        type: "[KnowledgeHeadingRow]"
+        init_default: '[]'
+        decode_fallback: '[]'
   - name: "KnowledgeImportJob"
     conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
     has_public_init: true
@@ -4569,6 +4777,19 @@ structs:
     fields:
       - name: "moved"
         type: "[String]"
+  - name: "KnowledgeNetwork"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "nodes"
+        type: "[KnowledgeNetworkNode]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "links"
+        type: "[KnowledgeNetworkLink]"
+        init_default: '[]'
+        decode_fallback: '[]'
   - name: "KnowledgeNetworkLink"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true
@@ -4581,6 +4802,24 @@ structs:
       - name: "unresolved"
         type: "String?"
         init_default: "nil"
+  - name: "KnowledgeNetworkNode"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "title"
+        type: "String"
+        decode_fallback: '""'
+      - name: "path"
+        type: "String"
+        decode_fallback: '""'
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: '.private'
+        decode_fallback: '.private'
   - name: "KnowledgeOutlineHeading"
     conformances: ["Sendable", "Equatable", "Hashable", "Codable"]
     has_public_init: true
@@ -4597,6 +4836,111 @@ structs:
         type: "Int"
       - name: "utf16Length"
         type: "Int"
+  - name: "KnowledgePage"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "title"
+        type: "String"
+        decode_fallback: '""'
+      - name: "path"
+        type: "String?"
+        init_default: 'nil'
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: '.private'
+        decode_fallback: '.private'
+      - name: "kind"
+        type: "KnowledgePageKind"
+        init_default: '.document'
+        decode_fallback: '.document'
+      - name: "canvasId"
+        type: "String?"
+        json_key: "canvas_id"
+        init_default: 'nil'
+      - name: "sheetWorkbookId"
+        type: "String?"
+        json_key: "sheet_workbook_id"
+        init_default: 'nil'
+      - name: "bodyMd"
+        type: "String?"
+        json_key: "body_md"
+        init_default: 'nil'
+      - name: "wordCount"
+        type: "Int"
+        json_key: "word_count"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "versionId"
+        type: "String"
+        json_key: "version_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "seq"
+        type: "Int"
+        init_default: '1'
+        decode_fallback: '0'
+      - name: "properties"
+        type: "[String: JSONValue]"
+        init_default: '[:]'
+        decode_fallback: '[:]'
+      - name: "direct"
+        type: "Bool"
+        init_default: 'false'
+        decode_fallback: 'false'
+      - name: "paused"
+        type: "Bool"
+        init_default: 'false'
+        decode_fallback: 'false'
+      - name: "chatId"
+        type: "String?"
+        json_key: "chat_id"
+        init_default: 'nil'
+      - name: "url"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "embeds"
+        type: "[KnowledgeEmbed]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "reviews"
+        type: "[KnowledgeReview]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "versions"
+        type: "[KnowledgeVersion]"
+        init_default: '[]'
+        decode_fallback: '[]'
+  - name: "KnowledgePageChange"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "kind"
+        type: "String?"
+        init_default: 'nil'
+      - name: "before"
+        type: "String?"
+        init_default: 'nil'
+      - name: "after"
+        type: "String?"
+        init_default: 'nil'
+      - name: "why"
+        type: "String?"
+        init_default: 'nil'
+      - name: "state"
+        type: "String?"
+        init_default: 'nil'
+      - name: "key"
+        type: "String?"
+        init_default: 'nil'
+      - name: "index"
+        type: "Int?"
+        init_default: 'nil'
   - name: "KnowledgePageInput"
     conformances: ["Encodable", "Sendable", "Equatable"]
     has_public_init: true
@@ -4628,6 +4972,113 @@ structs:
       - name: "template"
         type: "String?"
         init_default: "nil"
+  - name: "KnowledgePageRow"
+    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "title"
+        type: "String"
+        decode_fallback: '""'
+      - name: "path"
+        type: "String"
+        decode_fallback: '""'
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: '.private'
+        decode_fallback: '.private'
+      - name: "summary"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "properties"
+        type: "[String: JSONValue]"
+        init_default: '[:]'
+        decode_fallback: '[:]'
+      - name: "updatedAt"
+        type: "String"
+        json_key: "updated_at"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "versionId"
+        type: "String?"
+        json_key: "version_id"
+        init_default: 'nil'
+      - name: "pending"
+        type: "Int"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "unresolved"
+        type: "Int"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "wordCount"
+        type: "Int"
+        json_key: "word_count"
+        init_default: '0'
+        decode_fallback: '0'
+      - name: "kind"
+        type: "KnowledgePageKind"
+        init_default: '.document'
+        decode_fallback: '.document'
+      - name: "canvasId"
+        type: "String?"
+        json_key: "canvas_id"
+        init_default: 'nil'
+      - name: "sheetWorkbookId"
+        type: "String?"
+        json_key: "sheet_workbook_id"
+        init_default: 'nil'
+  - name: "KnowledgePageTable"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "columns"
+        type: "[String]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "rows"
+        type: "[KnowledgePageRow]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "hasMore"
+        type: "Bool"
+        json_key: "has_more"
+        init_default: 'false'
+        decode_fallback: 'false'
+  - name: "KnowledgeReview"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "state"
+        type: "String"
+        decode_fallback: '""'
+      - name: "reviewState"
+        type: "String?"
+        json_key: "review_state"
+        init_default: 'nil'
+      - name: "changes"
+        type: "[KnowledgePageChange]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "authorId"
+        type: "String"
+        json_key: "author_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: '""'
+        decode_fallback: '""'
   - name: "KnowledgeReviewDecision"
     conformances: ["Codable", "Sendable", "Equatable"]
     has_public_init: true
@@ -4639,6 +5090,12 @@ structs:
       - name: "reason"
         type: "String?"
         init_default: "nil"
+  - name: "KnowledgeReviewResolveBody"
+    conformances: ["Encodable", "Sendable", "Equatable"]
+    has_public_init: true
+    fields:
+      - name: "decisions"
+        type: "[KnowledgeReviewDecision]"
   - name: "KnowledgeTemplatesResponse"
     conformances: ["Codable", "Sendable", "Equatable"]
     fields:
@@ -8220,6 +8677,66 @@ structs:
         type: "Bool?"
         json_key: "background_tasks_local"
         init_default: "nil"
+  - name: "PendingKnowledgeReview"
+    conformances: ["Codable", "Sendable", "Equatable", "Identifiable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "id"
+        type: "String"
+        decode_required: true
+      - name: "pageId"
+        type: "String"
+        json_key: "page_id"
+        decode_required: true
+      - name: "pageTitle"
+        type: "String"
+        json_key: "page_title"
+        decode_fallback: '""'
+      - name: "pagePath"
+        type: "String"
+        json_key: "page_path"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "audience"
+        type: "KnowledgeAudience"
+        init_default: '.private'
+        decode_fallback: '.private'
+      - name: "state"
+        type: "String"
+        init_default: '"suggested"'
+        decode_fallback: '""'
+      - name: "reviewState"
+        type: "String?"
+        json_key: "review_state"
+        init_default: '"pending"'
+      - name: "changes"
+        type: "[KnowledgePageChange]"
+        init_default: '[]'
+        decode_fallback: '[]'
+      - name: "note"
+        type: "String"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "authorId"
+        type: "String"
+        json_key: "author_id"
+        init_default: '""'
+        decode_fallback: '""'
+      - name: "createdAt"
+        type: "String"
+        json_key: "created_at"
+        init_default: '""'
+        decode_fallback: '""'
+  - name: "PendingKnowledgeReviewsResponse"
+    conformances: ["Codable", "Sendable", "Equatable"]
+    has_public_init: true
+    has_custom_decoder: true
+    fields:
+      - name: "reviews"
+        type: "[PendingKnowledgeReview]"
+        init_default: '[]'
+        decode_fallback: '[]'
   - name: "PersonaToneInfo"
     conformances: ["Sendable", "Equatable"]
     fields:
