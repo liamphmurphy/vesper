@@ -650,10 +650,33 @@ async fn golden_spine_loopback_node_link_turns() {
         "isolated helper must run in its own worktree, ran in {cwd:?}: {result}"
     );
 
+    // Feed canonical harness events while the turn is still open.
+    for subagent in [false, true, true] {
+        vesper_runner::store::runs::add_run_event(
+            &spine.pool,
+            run_id,
+            "tool_call",
+            &serde_json::json!({"tool":"Read","subagent":subagent}),
+        )
+        .await
+        .unwrap();
+    }
     std::fs::write(&spine.hold, b"").expect("release held turn");
     let t3 = spine.settled_turn(run_id, 3).await;
     assert_eq!(t3.exit_code, Some(0), "turn 3: {t3:?}");
 
+    let (usage, reply_usage): (serde_json::Value, serde_json::Value) = sqlx::query_as(
+        "SELECT t.usage, m.usage FROM run_turns t JOIN chat_messages m ON m.run_turn_id=t.id
+         WHERE t.id=$1 AND m.role='assistant' AND m.usage IS NOT NULL",
+    )
+    .bind(t3.id)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    for counts in [usage, reply_usage] {
+        assert_eq!(counts["subagent_tool_calls"], 2);
+        assert_eq!(counts["tool_calls"], 1);
+    }
     let took = began.elapsed();
     eprintln!("golden spine: three turns and a subagent in {took:?}");
     spine.stop().await;
