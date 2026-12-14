@@ -96,6 +96,10 @@ public enum RunFilesLogic {
         public var deletions: Int
         public var language: String?
         public var snippets: [FileChangeSnippet]
+        /// One compact hunk per edit or write, in the order the run made them.
+        public var hunks: [CcCompDiffHunk]
+        /// The run's first write was a whole-file write of a file it never read.
+        public var isNewFile: Bool
 
         public var isChanged: Bool { writes > 0 }
 
@@ -106,7 +110,9 @@ public enum RunFilesLogic {
             additions: Int,
             deletions: Int,
             language: String?,
-            snippets: [FileChangeSnippet]
+            snippets: [FileChangeSnippet],
+            hunks: [CcCompDiffHunk] = [],
+            isNewFile: Bool = false
         ) {
             self.path = path
             let split = enTlRfSplitPath(path: path)
@@ -118,6 +124,8 @@ public enum RunFilesLogic {
             self.deletions = deletions
             self.language = language
             self.snippets = snippets
+            self.hunks = hunks
+            self.isNewFile = isNewFile
         }
     }
 
