@@ -1502,7 +1502,6 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
          import VesperClient\n\n",
     );
 
-    out.push_str(FO_JSON_VALUE_BRIDGE);
     for e in doc.enums.iter().filter(|e| e.rust_owned) {
         write_rust_owned_enum_extensions(&mut out, e);
     }
@@ -1737,9 +1736,7 @@ fn write_rust_owned_struct_extensions(out: &mut String, s: &DomainStructSpec) {
         );
         for f in &s.fields {
             let ident = swift_escape_ident(&f.name);
-            // JSONValue members are FoJsonValue on the Rust record.
-            let ty_owned = f.ty.trim().replace("JSONValue", "FoJsonValue");
-            let ty = ty_owned.as_str();
+            let ty = f.ty.trim();
             let optional = ty.ends_with('?');
             let base = ty.strip_suffix('?').unwrap_or(ty);
             let c = "_codingContainer";
@@ -1794,66 +1791,6 @@ fn write_rust_owned_struct_extensions(out: &mut String, s: &DomainStructSpec) {
     }
     out.push_str("}\n\n");
 }
-
-/// `FoJsonValue` (the Rust free-form JSON enum) ⇄ `JSONValue` (VesperAPIRuntime), plus
-/// `Codable` and the same accessors `JSONValue` has, for rust-owned records' JSON members.
-const FO_JSON_VALUE_BRIDGE: &str = r#"extension FoJsonValue {
-    public init(_ value: JSONValue) {
-        switch value {
-        case .null: self = .null
-        case .bool(let b): self = .bool(b)
-        case .int(let i): self = .int(Int64(i))
-        case .double(let d): self = .double(d)
-        case .string(let s): self = .string(s)
-        case .array(let items): self = .array(items.map(FoJsonValue.init))
-        case .object(let map): self = .object(map.mapValues(FoJsonValue.init))
-        }
-    }
-
-    public subscript(key: Swift.String) -> FoJsonValue? {
-        if case .object(let map) = self { return map[key] }
-        return nil
-    }
-
-    public var stringValue: Swift.String? {
-        if case .string(let s) = self { return s }
-        return nil
-    }
-
-    public var doubleValue: Swift.Double? {
-        switch self {
-        case .double(let d): return d
-        case .int(let i): return Swift.Double(i)
-        default: return nil
-        }
-    }
-}
-
-extension JSONValue {
-    public init(_ value: FoJsonValue) {
-        switch value {
-        case .null: self = .null
-        case .bool(let b): self = .bool(b)
-        case .int(let i): self = .int(Int(i))
-        case .double(let d): self = .double(d)
-        case .string(let s): self = .string(s)
-        case .array(let items): self = .array(items.map(JSONValue.init))
-        case .object(let map): self = .object(map.mapValues(JSONValue.init))
-        }
-    }
-}
-
-extension FoJsonValue: Codable {
-    public init(from decoder: any Decoder) throws {
-        self.init(try JSONValue(from: decoder))
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        try JSONValue(self).encode(to: encoder)
-    }
-}
-
-"#;
 
 /// UniFFI renders a custom type's default with its builtin's literal (`FoInt = Int64(0)`), which
 /// Swift rejects for `FoInt`'s `Int`; rewrite those defaults as plain integer literals.
@@ -2140,7 +2077,5 @@ structs:
             "let tone: Tone? = try _codingContainer.decodeIfPresent(Tone.self, forKey: .tone)"
         ));
         assert!(swift.contains("try c.encodeIfPresent(tone, forKey: .tone)"));
-        // The FoJsonValue <-> JSONValue bridge is emitted once.
-        assert_eq!(swift.matches("extension FoJsonValue: Codable").count(), 1);
     }
 }

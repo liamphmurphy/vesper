@@ -24,6 +24,7 @@ let package = Package(
         // Hand-written runtime types shared by generated VesperAPI bindings and VesperCore.
         .target(
             name: "VesperAPIRuntime",
+            dependencies: ["VesperClient"],
             path: "Sources/VesperAPIRuntime"
         ),
         // Generated from api/openapi.yaml and domain-api-schemas.yaml by rust/vesper-client (uniffi-bindgen swift-api) into git-ignored staged/.

@@ -1,10 +1,10 @@
 //! Typed free-form JSON for the FFI boundary, and serde decoders the shells use instead of
 //! Swift `Codable`.
 //!
-//! - [`FoJsonValue`] replaces JSON *strings* crossing UniFFI (`propertiesJson`, `payloadJson`, …):
-//!   Swift gets an `indirect enum` it can switch over, with the same cases as the shell's old
-//!   `JSONValue` (`null`, `bool`, `int`, `double`, `string`, `array`, `object`). Integers that fit
-//!   `i64` stay exact, like the Swift decoder did.
+//! - [`FoJsonValue`] replaces JSON *strings* crossing UniFFI (`propertiesJson`, `payloadJson`, …).
+//!   It *is* Swift's `JSONValue` (`VesperAPIRuntime` declares `typealias JSONValue = FoJsonValue`):
+//!   an `indirect enum` with cases `null`, `bool`, `int` (Swift `Int`, via [`FoInt`]), `double`,
+//!   `string`, `array` and `object`. Integers that fit `i64` stay exact.
 //! - [`fo_json_decoder!`] exports `fn name(bytes: Vec<u8>) -> Result<T, FoDecodeError>` for a
 //!   `serde::Deserialize` record, so a shell can hand raw response bytes to Rust and get typed
 //!   UniFFI records back (Swift: `API.listX().decoded(by: decodeX)`).
@@ -16,13 +16,15 @@ use serde::de::Deserializer;
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use crate::int::FoInt;
+
 /// Free-form JSON (`additionalProperties: true`, untyped members) as a UniFFI enum.
 #[derive(Debug, Clone, PartialEq, Default, uniffi::Enum)]
 pub enum FoJsonValue {
     #[default]
     Null,
     Bool(bool),
-    Int(i64),
+    Int(FoInt),
     Double(f64),
     String(String),
     Array(Vec<FoJsonValue>),
@@ -49,7 +51,7 @@ impl FoJsonValue {
     /// The number as `f64`, if this is an integer or a double.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            FoJsonValue::Int(i) => Some(*i as f64),
+            FoJsonValue::Int(i) => Some(i.0 as f64),
             FoJsonValue::Double(d) => Some(*d),
             _ => None,
         }
@@ -62,7 +64,7 @@ impl From<serde_json::Value> for FoJsonValue {
             serde_json::Value::Null => FoJsonValue::Null,
             serde_json::Value::Bool(b) => FoJsonValue::Bool(b),
             serde_json::Value::Number(n) => match n.as_i64() {
-                Some(i) => FoJsonValue::Int(i),
+                Some(i) => FoJsonValue::Int(FoInt(i)),
                 None => FoJsonValue::Double(n.as_f64().unwrap_or(0.0)),
             },
             serde_json::Value::String(s) => FoJsonValue::String(s),
@@ -83,7 +85,7 @@ impl From<&FoJsonValue> for serde_json::Value {
         match value {
             FoJsonValue::Null => serde_json::Value::Null,
             FoJsonValue::Bool(b) => serde_json::Value::Bool(*b),
-            FoJsonValue::Int(i) => serde_json::Value::from(*i),
+            FoJsonValue::Int(i) => serde_json::Value::from(i.0),
             FoJsonValue::Double(d) => serde_json::Number::from_f64(*d)
                 .map(serde_json::Value::Number)
                 .unwrap_or(serde_json::Value::Null),
@@ -183,7 +185,10 @@ mod tests {
     fn integers_stay_exact_and_doubles_stay_doubles() {
         let v = fo_json_value_parse(r#"{"a":9007199254740993,"b":1.5,"c":[true,null,"x"]}"#.into())
             .expect("valid json");
-        assert_eq!(v.get("a"), Some(&FoJsonValue::Int(9_007_199_254_740_993)));
+        assert_eq!(
+            v.get("a"),
+            Some(&FoJsonValue::Int(FoInt(9_007_199_254_740_993)))
+        );
         assert_eq!(v.get("b"), Some(&FoJsonValue::Double(1.5)));
         assert_eq!(
             v.get("c"),
@@ -221,6 +226,6 @@ mod tests {
     fn records_decode_free_form_members() {
         let probe: Probe = fo_decode_json(br#"{"id":"p1","props":{"tags":["a"],"n":3}}"#).unwrap();
         assert_eq!(probe.id, "p1");
-        assert_eq!(probe.props.get("n"), Some(&FoJsonValue::Int(3)));
+        assert_eq!(probe.props.get("n"), Some(&FoJsonValue::Int(FoInt(3))));
     }
 }

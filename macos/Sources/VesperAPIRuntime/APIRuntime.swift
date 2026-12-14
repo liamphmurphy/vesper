@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// The namespace of the generated API types and request builders (`VesperAPI`, generated from
 /// `api/openapi.yaml` by `rust/vesper-client`). Generated names live here so a schema such as
@@ -83,15 +84,11 @@ extension KeyedDecodingContainer {
 }
 
 /// Free-form JSON (`additionalProperties: true`, untyped members). Integers stay exact.
-public enum JSONValue: Sendable, Equatable, Hashable, Codable {
-    case null
-    case bool(Bool)
-    case int(Int)
-    case double(Double)
-    case string(String)
-    case array([JSONValue])
-    case object([String: JSONValue])
+/// Declared once, in Rust (`vesper-client-foundation`'s `FoJsonValue`), so wire values, generated
+/// records and Rust logic all share it with no conversions.
+public typealias JSONValue = FoJsonValue
 
+extension FoJsonValue: Codable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null }
@@ -115,7 +112,9 @@ public enum JSONValue: Sendable, Equatable, Hashable, Codable {
         case .object(let v): try c.encode(v)
         }
     }
+}
 
+extension FoJsonValue {
     public subscript(key: String) -> JSONValue? {
         if case .object(let o) = self { return o[key] }
         return nil
