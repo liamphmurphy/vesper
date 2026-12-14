@@ -970,12 +970,18 @@ impl TurnCompiler {
             )
             .await;
 
+        let paths: Vec<_> = context_files
+            .iter()
+            .map(|f| f.path.clone())
+            .chain(attachment_digests.iter().map(|a| a.disk_path.clone()))
+            .collect();
         // 5. Build instructions markdown for `.agents/rules/vesper-01.md`.
         let (instructions_markdown, turn_skills) = self
             .build_instructions_markdown(
                 &run_purpose,
                 &resolved_spec,
                 chat_session.as_ref(),
+                &paths,
                 input.run_id,
                 input.workspace_id,
             )
@@ -1492,6 +1498,7 @@ impl TurnCompiler {
         purpose: &str,
         spec: &Resolved,
         chat: Option<&ChatSession>,
+        paths: &[String],
         run_id: Uuid,
         workspace_id: Uuid,
     ) -> Result<(String, Vec<Skill>), AppError> {
@@ -1513,7 +1520,7 @@ impl TurnCompiler {
                 purpose,
                 chat,
                 base_spec,
-                &[],
+                paths,
             )
             .await
             .map_err(|(outcome, err)| {

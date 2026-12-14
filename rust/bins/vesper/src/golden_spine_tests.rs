@@ -789,8 +789,19 @@ async fn golden_spine_reads_explicit_page_without_an_upload() {
         .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
         .await
         .expect("attach page");
-    let turn = spine.settled_turn(spine.run_id(chat).await, 1).await;
+    let run_id = spine.run_id(chat).await;
+    let turn = spine.settled_turn(run_id, 1).await;
     let reply = spine.reply(turn.id).await;
+    let section = std::fs::read_to_string(
+        spine
+            .workspace(run_id)
+            .join(".vesper-run/agents-section.md"),
+    )
+    .expect("read generated instructions");
+    assert!(
+        section.contains("## Context\n\n- `.vesper-run/context/chat-turn-1-ref-1.md`"),
+        "missing context index"
+    );
     spine.stop().await;
     assert!(
         reply.contains("explicit-page-marker"),
