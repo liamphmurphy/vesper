@@ -650,10 +650,33 @@ async fn golden_spine_loopback_node_link_turns() {
         "isolated helper must run in its own worktree, ran in {cwd:?}: {result}"
     );
 
+    // Feed canonical harness events while the turn is still open.
+    for subagent in [false, true, true] {
+        vesper_runner::store::runs::add_run_event(
+            &spine.pool,
+            run_id,
+            "tool_call",
+            &serde_json::json!({"tool":"Read","subagent":subagent}),
+        )
+        .await
+        .unwrap();
+    }
     std::fs::write(&spine.hold, b"").expect("release held turn");
     let t3 = spine.settled_turn(run_id, 3).await;
     assert_eq!(t3.exit_code, Some(0), "turn 3: {t3:?}");
 
+    let (usage, reply_usage): (serde_json::Value, serde_json::Value) = sqlx::query_as(
+        "SELECT t.usage, m.usage FROM run_turns t JOIN chat_messages m ON m.run_turn_id=t.id
+         WHERE t.id=$1 AND m.role='assistant' AND m.usage IS NOT NULL",
+    )
+    .bind(t3.id)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    for counts in [usage, reply_usage] {
+        assert_eq!(counts["subagent_tool_calls"], 2);
+        assert_eq!(counts["tool_calls"], 1);
+    }
     let took = began.elapsed();
     eprintln!("golden spine: three turns and a subagent in {took:?}");
     spine.stop().await;
@@ -789,11 +812,135 @@ async fn golden_spine_reads_explicit_page_without_an_upload() {
         .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
         .await
         .expect("attach page");
-    let turn = spine.settled_turn(spine.run_id(chat).await, 1).await;
+    let run_id = spine.run_id(chat).await;
+    let turn = spine.settled_turn(run_id, 1).await;
     let reply = spine.reply(turn.id).await;
+    let reads: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM artifact_reads ar
+         JOIN artifacts a ON a.current_version_id = ar.version_id
+         JOIN runs r ON r.id = ar.run_id AND r.agent_id = ar.agent_id
+         WHERE r.id = $1 AND a.id = $2 AND ar.read_at < $3",
+    )
+    .bind(run_id)
+    .bind(page)
+    .bind(turn.started_at)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("context reads");
+    assert_eq!(reads, 1, "expected one pre-turn page read");
+    let section = std::fs::read_to_string(
+        spine
+            .workspace(run_id)
+            .join(".vesper-run/agents-section.md"),
+    )
+    .expect("read generated instructions");
+    assert!(
+        section.contains("## Context\n\n- `.vesper-run/context/chat-turn-1-ref-1.md`"),
+        "missing context index"
+    );
     spine.stop().await;
     assert!(
         reply.contains("explicit-page-marker"),
         "harness reply: {reply}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_extracts_zip_uploads() {
+    use std::io::{Cursor, Write};
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("ZIP upload").await;
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["docs/note.txt", "../escape.txt"] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"archive-marker").unwrap();
+    }
+    let bytes = archive.finish().unwrap().into_inner();
+    spine
+        .blobs
+        .put(
+            "artifacts",
+            "uploads/demo.zip",
+            &bytes[..],
+            bytes.len() as u64,
+            "application/zip",
+        )
+        .await
+        .unwrap();
+    let upload: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_attachments (workspace_id,user_id,filename,content_type,size_bytes,blob_key)
+         VALUES ($1,$2,'demo.zip','application/zip',$3,'uploads/demo.zip') RETURNING id",
+    ).bind(spine.workspace_id).bind(spine.user_id).bind(bytes.len() as i64)
+    .fetch_one(&spine.pool).await.unwrap();
+    let mut msg = ChatMessageInput::default();
+    msg.body = "sh: cat .vesper-run/attachments/turn-1/1-demo/docs/note.txt".into();
+    msg.attachment_ids.push(upload);
+    spine
+        .runs
+        .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
+        .await
+        .unwrap();
+    let run_id = spine.run_id(chat).await;
+    let turn = spine.settled_turn(run_id, 1).await;
+    let reply = spine.reply(turn.id).await;
+    assert!(
+        !spine
+            .workspace(run_id)
+            .join(".vesper-run/attachments/turn-1/escape.txt")
+            .exists()
+    );
+    spine.stop().await;
+    assert!(reply.contains("archive-marker"), "zip reply: {reply}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_honors_session_rollover_once() {
+    let specs = Arc::new(Mutex::new(Vec::new()));
+    let Some(spine) = Spine::start_with_executor(Some(Arc::new(RecordingTurnExecutor {
+        specs: Arc::clone(&specs),
+    })))
+    .await
+    else {
+        return;
+    };
+    let chat = spine.new_chat("Fresh session").await;
+    spine.post(chat, "first").await;
+    let run_id = spine.run_id(chat).await;
+    spine.settled_turn(run_id, 1).await;
+    sqlx::query("UPDATE runs SET rollover_requested=true, harness_session_id='old', context_tokens=321 WHERE id=$1")
+        .bind(run_id).execute(&spine.pool).await.unwrap();
+    spine.post(chat, "continue here").await;
+    spine.settled_turn(run_id, 2).await;
+    let saved: String = sqlx::query_scalar(
+        "SELECT t.input_message FROM run_turns t JOIN runs r ON r.id=t.run_id
+         WHERE t.run_id=$1 AND t.seq=2 AND NOT r.rollover_requested
+         AND r.harness_session_id IS NULL AND r.context_tokens=0",
+    )
+    .bind(run_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("reset session and save retry brief");
+    spine.post(chat, "again").await;
+    spine.settled_turn(run_id, 3).await;
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_events WHERE run_id=$1 AND type='lifecycle'
+         AND payload->>'state'='session_rollover' AND payload->>'context_tokens'='321'",
+    )
+    .bind(run_id)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    spine.stop().await;
+    let turns = specs.lock().unwrap();
+    let intro = vesper_runner::engine::rollover::ROLLOVER_INTRO;
+    assert_eq!(turns[1].resume_session_id, None);
+    assert!(saved.starts_with(intro));
+    assert!(turns[1].prompt.starts_with(&saved));
+    assert!(turns[1].prompt.contains("continue here"));
+    assert!(!turns[2].prompt.contains(intro));
+    assert_eq!(events, 1);
 }
