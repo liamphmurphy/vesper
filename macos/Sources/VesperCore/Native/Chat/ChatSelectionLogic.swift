@@ -4,11 +4,7 @@ import VesperClient
 /// Actions available from the floating text-selection popover and context menu in chat replies.
 public typealias ChatSelectionAction = CcChatSelectionAction
 
-extension CcChatSelectionAction: CaseIterable, Identifiable, RawRepresentable {
-    public static var allCases: [CcChatSelectionAction] {
-        [.quote, .thread, .explain, .clipToKnowledge]
-    }
-
+extension CcChatSelectionAction: Identifiable, RawRepresentable {
     public init?(rawValue: String) {
         switch rawValue {
         case "quote": self = .quote

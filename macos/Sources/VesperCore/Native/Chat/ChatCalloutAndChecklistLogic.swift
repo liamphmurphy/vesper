@@ -5,9 +5,7 @@ import VesperClient
 
 public typealias ChatCalloutKind = RbCalloutKind
 
-extension RbCalloutKind: CaseIterable {
-    public static var allCases: [RbCalloutKind] { [.note, .tip, .warning, .caveat, .conflict] }
-
+extension RbCalloutKind {
     public var defaultTitle: String {
         switch self {
         case .note: "Note"

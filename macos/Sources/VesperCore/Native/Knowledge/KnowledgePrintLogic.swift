@@ -4,11 +4,7 @@ import VesperClient
 /// A paper style the `/print/knowledge/<id>` route renders.
 public typealias KnowledgePrintStyle = KnPrintStyle
 
-extension KnPrintStyle: CaseIterable, RawRepresentable {
-    public static var allCases: [KnPrintStyle] {
-        [.clean, .editorial, .compact, .technical]
-    }
-
+extension KnPrintStyle: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .clean: "clean"

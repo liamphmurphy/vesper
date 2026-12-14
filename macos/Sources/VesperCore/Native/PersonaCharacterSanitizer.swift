@@ -16,11 +16,7 @@ extension CharacterSpeed {
 
 public typealias CharacterState = ScCharacterState
 
-extension ScCharacterState: CaseIterable, RawRepresentable {
-    public static let allCases: [CharacterState] = [
-        .staticState, .idle, .working, .thinking, .reading, .coding, .creating, .needsYou,
-    ]
-
+extension ScCharacterState: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .staticState: "static"

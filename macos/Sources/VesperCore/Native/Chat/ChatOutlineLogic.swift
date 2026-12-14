@@ -3,11 +3,7 @@ import VesperClient
 
 public typealias ChatOutlineCategory = CcChatOutlineCategory
 
-extension CcChatOutlineCategory: CaseIterable, Identifiable {
-    public static var allCases: [CcChatOutlineCategory] {
-        [.all, .bookmarks, .links, .checklists, .code, .files]
-    }
-
+extension CcChatOutlineCategory: Identifiable {
     public var rawValue: String {
         switch self {
         case .all: "all"

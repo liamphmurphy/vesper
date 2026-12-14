@@ -5,10 +5,6 @@ import VesperClient
 
 public typealias CaptureKind = ShBrCaptureKind
 
-extension ShBrCaptureKind: CaseIterable {
-    public static var allCases: [Self] { [.note, .message] }
-}
-
 public struct CaptureInput: Sendable {
     public var kind: CaptureKind
     public var text: String

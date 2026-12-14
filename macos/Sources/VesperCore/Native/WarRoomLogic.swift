@@ -4,9 +4,7 @@ import VesperClient
 /// Interactive deliberation phase shown in the War Room 3-step stepper.
 public typealias WarRoomPhase = PeWrPhase
 
-extension PeWrPhase: CaseIterable {
-    public static var allCases: [PeWrPhase] { [.blind, .redTeam, .synthesis] }
-
+extension PeWrPhase {
     public var rawValue: String {
         switch self {
         case .blind: "blind"
@@ -33,9 +31,7 @@ extension PeWrPhase: CaseIterable {
 /// Filter modes for the Calibrated Decision Ledger.
 public typealias WarRoomDecisionFilter = PeWrDecisionFilter
 
-extension PeWrDecisionFilter: CaseIterable {
-    public static var allCases: [PeWrDecisionFilter] { [.all, .due, .open, .reviewed] }
-
+extension PeWrDecisionFilter {
     public var rawValue: String {
         switch self {
         case .all: "all"
@@ -63,9 +59,7 @@ extension PeWrDecisionFilter: CaseIterable {
 /// Graded outcome options for a committed decision.
 public typealias WarRoomOutcome = PeWrOutcome
 
-extension PeWrOutcome: CaseIterable {
-    public static var allCases: [PeWrOutcome] { [.succeeded, .mixed, .failed] }
-
+extension PeWrOutcome {
     public var rawValue: String {
         switch self {
         case .succeeded: "succeeded"

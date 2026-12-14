@@ -227,11 +227,7 @@ extension CcCompKnowledgeProperty: Identifiable {
     public var id: String { key }
 }
 
-extension CcCompLibraryFilter: CaseIterable, Identifiable {
-    public static let allCases: [Self] = [
-        .all, .images, .links, .videos, .audio, .files, .documents, .diagrams, .exports,
-    ]
-
+extension CcCompLibraryFilter: Identifiable {
     public var rawValue: String {
         switch self {
         case .all: "all"

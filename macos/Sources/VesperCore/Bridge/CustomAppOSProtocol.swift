@@ -22,9 +22,7 @@ public enum CustomAppOSLimits {
 
 public typealias CustomAppOSCapability = ShBrCustomAppOsCapability
 
-extension ShBrCustomAppOsCapability: RawRepresentable, Codable, CaseIterable {
-    public static let allCases: [ShBrCustomAppOsCapability] = [.notifications, .clipboard, .filePicker]
-
+extension ShBrCustomAppOsCapability: RawRepresentable, Codable {
     public var rawValue: String {
         switch self {
         case .notifications: "os.notifications"

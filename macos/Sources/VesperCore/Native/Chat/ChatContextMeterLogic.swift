@@ -19,11 +19,7 @@ public struct ChatContextMeterState: Sendable, Equatable {
 
 public typealias ChatContextBreakdownCategory = CcChatContextBreakdownCategory
 
-extension CcChatContextBreakdownCategory: CaseIterable, Identifiable {
-    public static var allCases: [CcChatContextBreakdownCategory] {
-        [.systemPersona, .memory, .spaceKnowledge, .attachmentsTools, .conversation]
-    }
-
+extension CcChatContextBreakdownCategory: Identifiable {
     public var rawValue: String {
         switch self {
         case .systemPersona: "systemPersona"

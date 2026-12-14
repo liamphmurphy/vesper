@@ -29,9 +29,7 @@ extension KlGraphGroup: Identifiable {
 
 public typealias KnowledgeGraphScope = KlGraphScope
 
-extension KlGraphScope: RawRepresentable, CaseIterable, Identifiable {
-    public static let allCases: [KlGraphScope] = [.global, .local]
-
+extension KlGraphScope: RawRepresentable, Identifiable {
     public var rawValue: String {
         switch self {
         case .global: "Global"

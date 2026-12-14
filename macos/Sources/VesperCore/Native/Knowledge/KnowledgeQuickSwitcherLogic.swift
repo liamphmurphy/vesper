@@ -5,9 +5,7 @@ import VesperClient
 
 public typealias KnowledgeQuickSwitcherScope = KlQuickSwitcherScope
 
-extension KlQuickSwitcherScope: RawRepresentable, CaseIterable, Identifiable {
-    public static let allCases: [KlQuickSwitcherScope] = [.all, .pages, .headings, .attachments]
-
+extension KlQuickSwitcherScope: RawRepresentable, Identifiable {
     public var rawValue: String {
         switch self {
         case .all: "All"

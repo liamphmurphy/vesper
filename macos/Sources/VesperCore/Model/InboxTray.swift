@@ -6,10 +6,6 @@ import VesperClient
 
 public typealias InboxTrayTab = ShBrInboxTrayTab
 
-extension ShBrInboxTrayTab: CaseIterable {
-    public static var allCases: [Self] { [.needs, .updates] }
-}
-
 /// What a tray row offers inline: approve/deny, a reply box, a Start button, or a labelled link.
 public typealias InboxTrayAction = ShBrInboxTrayAction
 

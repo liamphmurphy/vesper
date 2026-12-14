@@ -530,11 +530,7 @@ public enum ChatInspectorLogic {
     }
 }
 
-extension CcChatWorkbenchMode: CaseIterable {
-    public static var allCases: [CcChatWorkbenchMode] {
-        [.live, .branch, .visual, .trace]
-    }
-
+extension CcChatWorkbenchMode {
     public var rawValue: String {
         switch self {
         case .live: "Live"

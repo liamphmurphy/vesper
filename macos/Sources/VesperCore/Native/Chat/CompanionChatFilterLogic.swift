@@ -54,11 +54,7 @@ public enum CompanionChatFilterLogic {
     }
 }
 
-extension CcChatMidTurnSendMode: CaseIterable, Identifiable {
-    public static var allCases: [CcChatMidTurnSendMode] {
-        [.queue, .steer]
-    }
-
+extension CcChatMidTurnSendMode: Identifiable {
     public var rawValue: String {
         switch self {
         case .queue: "queue"

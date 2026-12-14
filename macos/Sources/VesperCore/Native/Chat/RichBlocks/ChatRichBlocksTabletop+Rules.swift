@@ -9,9 +9,7 @@ import VesperClient
 /// The six abilities, in stat block order.
 public typealias TabAbility = RbStatblockAbility
 
-extension RbStatblockAbility: CaseIterable {
-    public static var allCases: [RbStatblockAbility] { [.str, .dex, .con, .int, .wis, .cha] }
-
+extension RbStatblockAbility {
     /// The column header: "STR".
     public var label: String {
         switch self {

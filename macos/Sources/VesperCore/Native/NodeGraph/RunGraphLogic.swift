@@ -281,9 +281,7 @@ extension NgNodeStatus {
     }
 }
 
-extension NgGateKind: CaseIterable {
-    public static let allCases: [NgGateKind] = [.approval, .humanReply, .mockupReview]
-
+extension NgGateKind {
     public var label: String {
         switch self {
         case .approval: "Approval"

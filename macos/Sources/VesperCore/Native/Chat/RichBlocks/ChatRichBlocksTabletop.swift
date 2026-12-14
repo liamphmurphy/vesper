@@ -292,9 +292,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
 
 // MARK: - initiative
 
-extension RbInitiativeSide: CaseIterable, Codable {
-    public static var allCases: [RbInitiativeSide] { [.party, .ally, .enemy, .neutral] }
-
+extension RbInitiativeSide: Codable {
     public var rawValue: String {
         switch self {
         case .party: "party"
@@ -396,8 +394,7 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
 
 // MARK: - handout
 
-extension RbHandoutStyle: CaseIterable {
-    public static var allCases: [RbHandoutStyle] { [.parchment, .letter, .wanted, .newspaper, .shard, .note, .telegram] }
+extension RbHandoutStyle {
     public var rawValue: String {
         switch self {
         case .parchment: "parchment"

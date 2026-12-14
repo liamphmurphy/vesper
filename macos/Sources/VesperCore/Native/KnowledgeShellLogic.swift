@@ -5,9 +5,7 @@ import VesperClient
 
 public typealias KnowledgeViewMode = KnViewMode
 
-extension KnViewMode: CaseIterable, RawRepresentable {
-    public static var allCases: [KnViewMode] { [.yours, .agent] }
-
+extension KnViewMode: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .yours: "yours"
@@ -392,11 +390,7 @@ extension KnUnresolvedTarget: Identifiable {
 public typealias KnowledgePageContentTarget = KnPageContentTarget
 
 public typealias KnowledgeImportFilter = KnImportFilter
-extension KnImportFilter: CaseIterable, RawRepresentable {
-    public static var allCases: [KnImportFilter] {
-        [.all, .renamed, .conflicts, .unresolved, .files, .skipped]
-    }
-
+extension KnImportFilter: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .all: "all"

@@ -474,11 +474,7 @@ extension ChatComposerPrefill {
 
 public typealias ChatSendMode = CcChatSendMode
 
-extension CcChatSendMode: CaseIterable, Identifiable {
-    public static var allCases: [CcChatSendMode] {
-        [.send, .queue, .steer, .aside, .interrupt]
-    }
-
+extension CcChatSendMode: Identifiable {
     public var rawValue: String {
         switch self {
         case .send: "send"

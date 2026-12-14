@@ -15,9 +15,7 @@ public enum SlideConstants {
 
 public typealias SlideFontSlot = SlFontSlot
 
-extension SlFontSlot: CaseIterable {
-    public static var allCases: [SlFontSlot] { [.sans, .serif, .mono] }
-
+extension SlFontSlot {
     public var rawValue: String {
         switch self {
         case .sans: "sans"
@@ -70,11 +68,7 @@ extension SlFontSlot: CaseIterable {
 
 public typealias SlideThemeColorKey = SlThemeColorKey
 
-extension SlThemeColorKey: CaseIterable {
-    public static var allCases: [SlThemeColorKey] {
-        [.background, .text, .heading, .accent, .accent2, .muted, .surface]
-    }
-
+extension SlThemeColorKey {
     public var rawValue: String {
         switch self {
         case .background: "background"
@@ -129,9 +123,7 @@ public typealias SlideResolvedPaint = SlResolvedPaint
 
 public typealias SlideDash = SlDash
 
-extension SlDash: CaseIterable {
-    public static var allCases: [SlDash] { [.solid, .dash, .dot, .dashDot, .longDash] }
-
+extension SlDash {
     public var rawValue: String {
         switch self {
         case .solid: "solid"
@@ -251,17 +243,7 @@ extension SlCrop: Codable {
 
 public typealias SlideShapeKind = SlShapeKind
 
-extension SlShapeKind: CaseIterable {
-    public static var allCases: [SlShapeKind] {
-        [
-            .rect, .roundRect, .ellipse,
-            .triangle, .rtTriangle, .diamond, .pentagon, .hexagon, .octagon,
-            .rightArrow, .leftArrow, .upArrow, .downArrow, .chevron, .homePlate,
-            .wedgeRectCallout, .wedgeRoundRectCallout,
-            .star5, .plus, .donut, .heart,
-        ]
-    }
-
+extension SlShapeKind {
     public var rawValue: String {
         switch self {
         case .rect: "rect"
@@ -517,14 +499,7 @@ extension SlElement: Identifiable {
 
 public typealias SlideLayoutKind = SlLayoutKind
 
-extension SlLayoutKind: CaseIterable {
-    public static var allCases: [SlLayoutKind] {
-        [
-            .title, .titleBody, .twoColumn, .imageRight, .section, .blank, .quote,
-            .bigNumber, .threeColumn, .comparison, .imageFull, .imageLeft, .agenda, .closing,
-        ]
-    }
-
+extension SlLayoutKind {
     public var rawValue: String {
         switch self {
         case .title: "title"

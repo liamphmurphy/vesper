@@ -56,9 +56,7 @@ extension RbEstimateRange {
 /// The risk of extra iterations, lowest to highest.
 public typealias ChatEstimateRisk = RbEstimateRisk
 
-extension RbEstimateRisk: Comparable, CaseIterable {
-    public static let allCases: [RbEstimateRisk] = [.low, .medium, .high]
-
+extension RbEstimateRisk: Comparable {
     private var rank: Int {
         switch self {
         case .low: 0

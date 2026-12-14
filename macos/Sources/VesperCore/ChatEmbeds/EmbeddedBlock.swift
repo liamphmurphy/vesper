@@ -6,10 +6,6 @@ import VesperClient
 /// display math. Platform-neutral so an iOS client classifies the same way.
 public typealias EmbeddedBlockKind = EmBlockKind
 
-extension EmBlockKind: CaseIterable {
-    public static var allCases: [EmBlockKind] { [.math, .mermaid, .svgImage, .svgSteps, .app, .mockup] }
-}
-
 extension EmBlockKind: RawRepresentable {
     public init?(rawValue: String) {
         switch rawValue {

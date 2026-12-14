@@ -266,11 +266,7 @@ public enum LearnLogic {
     }
 }
 
-extension KlLearnBuildState: RawRepresentable, CaseIterable {
-    public static let allCases: [KlLearnBuildState] = [
-        .scoping, .outlineReady, .researching, .authoring, .verifying, .ready, .stopped, .failed,
-    ]
-
+extension KlLearnBuildState: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .scoping: "scoping"

@@ -19,14 +19,7 @@ public protocol ChatRichBlockSpec: Sendable, Equatable, Hashable {
 /// in `ChatRichBlock`, and in its group's spec and view files.
 public typealias ChatRichBlockKind = CcChatRichBlockKind
 
-extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
-    public static let allCases: [CcChatRichBlockKind] = [
-        .run, .stacktrace, .changeset, .flame, .logs, .cron, .codeTour,
-        .estimate, .decision, .positions, .palette, .gauge, .annotate,
-        .ask, .quiz, .week, .workout, .recipe, .itinerary, .briefing,
-        .statblock, .initiative, .handout, .scene,
-    ]
-
+extension CcChatRichBlockKind: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .run: "run"

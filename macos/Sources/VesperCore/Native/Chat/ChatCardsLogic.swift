@@ -221,9 +221,7 @@ extension RbWorkflowRunCard {
 
 public typealias ChatResearchPlanCard = RbResearchPlanCard
 
-extension RbResearchPlanLength: CaseIterable {
-    public static var allCases: [RbResearchPlanLength] { [.brief, .standard, .detailed, .inDepth] }
-
+extension RbResearchPlanLength {
     public var rawValue: String {
         switch self {
         case .brief: "brief"
@@ -242,9 +240,7 @@ extension RbResearchPlanLength: CaseIterable {
     }
 }
 
-extension RbResearchPlanTone: CaseIterable {
-    public static var allCases: [RbResearchPlanTone] { [.report, .explainer, .essay, .academic, .news] }
-
+extension RbResearchPlanTone {
     public var rawValue: String {
         switch self {
         case .report: "report"

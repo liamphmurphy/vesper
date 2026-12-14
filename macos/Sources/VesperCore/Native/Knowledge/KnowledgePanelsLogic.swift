@@ -21,9 +21,7 @@ extension KlUnlinkedMention: Identifiable {
 
 public typealias KnowledgePropertyType = KlPropertyType
 
-extension KlPropertyType: RawRepresentable, CaseIterable, Identifiable {
-    public static let allCases: [KlPropertyType] = [.text, .number, .bool, .date, .list]
-
+extension KlPropertyType: RawRepresentable, Identifiable {
     public var rawValue: String {
         switch self {
         case .text: "Text"
