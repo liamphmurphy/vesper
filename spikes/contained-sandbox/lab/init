@@ -1,0 +1,12 @@
+#!/bin/sh
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+mount -t securityfs none /sys/kernel/security 2>/dev/null
+for m in failover net_failover virtio_net; do insmod /mods/$m.ko 2>&1; done
+echo "LSMs: $(cat /sys/kernel/security/lsm 2>/dev/null)"
+ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2
+echo "nameserver 10.0.2.3" > /etc/resolv.conf
+echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd; mkdir -p /root /tmp /work
+echo "== e2e (probe's own sandbox-exec)"; /probe/nono_probe e2e
+echo "== e2e (branch vesper-sandbox-exec + ContainedPolicy)"; rm -rf /work; PROBE_HELPER=/probe/vesper-sandbox-exec /probe/nono_probe e2e
+echo "== helper with no policy network grant must block"; /probe/vesper-sandbox-exec '{"rw":[],"ro":["/lib","/usr","/bin","/probe"],"proxy_port":null,"localhost_ports":[]}' -- /probe/nono_probe child 1 x 2>&1 | grep -E 'tcp connect 1.1.1.1:443|udp'
+echo "== done"; poweroff -f
