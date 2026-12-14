@@ -873,6 +873,7 @@ paths:
               properties:
                 note: { type: string, maxLength: 2000 }
                 allow_in_chat: { type: boolean, description: "With approve, on a host chat's tool approval: also allow calls with the same tool, program and subcommand (the approval's allow_in_chat_label) for the rest of the chat. Ignored for installs, sudo and chained commands, which always ask. For a sudo approval, approve means the person ran the command in their own Terminal and deny means they skipped it; the harness never runs it." }
+                allow_all_in_chat: { type: boolean, description: "With approve, on a host chat's tool approval that isn't sudo: also approve every other host tool approval waiting in the chat (except sudo ones) and switch the chat's host_approval_mode to yolo, so later tool calls run without asking (installs included; sudo still asks). Refused on a sudo approval and with deny." }
       responses:
         "200":
           description: Decided
@@ -8590,6 +8591,14 @@ components:
         action_preview: { type: string, description: "What will run, e.g. the SQL, for brokered scopes" }
         command_kind: { type: string, enum: [install, sudo], description: "A tool call's kind on the person's machine: install (software that stays after the chat) or sudo (needs their admin password, so they run it themselves); absent for anything else" }
         allow_in_chat_label: { type: string, description: "What allow_in_chat would cover, e.g. \"npm test\"; absent when the call can't be allowed for the chat (installs, sudo, chained commands) or isn't a tool call" }
+        risk_flags:
+          type: array
+          description: "Vesper's own risk flags for a host tool call, from its command parser (never a model), in display order; absent when there are none"
+          items: { type: string, enum: [reads_only, needs_admin, deletes_files, outside_project, irreversible, network] }
+        explanation_state: { type: string, enum: [pending, generating, ready, failed, unavailable], description: "Where the card's plain-language explanation of a host command is; absent when it has none" }
+        explanation: { type: string, description: "A fast model's plain-language explanation of the command, once explanation_state is ready. It only explains; the risk flags are Vesper's own" }
+        explanation_model: { type: string, description: "The model that wrote explanation" }
+        agent_note: { type: string, description: "The persona's own description of the tool call (its input's description), if it gave one" }
         risk_summary: { type: string }
         state: { type: string, enum: [pending, approved, denied, expired] }
         brokered: { type: boolean }

@@ -26,6 +26,11 @@ pub struct ApprovalRequest {
     pub result: Option<serde_json::Value>,
     pub created_at: DateTime<Utc>,
     pub chat_id: Option<Uuid>,
+    pub risk_flags: Vec<String>,
+    pub explanation: String,
+    pub explanation_model: String,
+    pub explanation_state: String,
+    pub explanation_claimed_at: Option<DateTime<Utc>>,
 }
 
 /// A `artifact_sections` row.
@@ -1271,7 +1276,7 @@ pub(crate) type GeneratedColumn = (&'static str, &'static str, bool);
 #[cfg(test)]
 #[rustfmt::skip]
 pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
-    ("approval_requests", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("run_id", "uuid", false), ("agent_id", "uuid", false), ("scope", "text", false), ("action_summary", "text", false), ("action_detail", "jsonb", false), ("risk_summary", "text", false), ("state", "text", false), ("decided_by_user_id", "uuid", true), ("decided_at", "timestamptz", true), ("decision_note", "text", false), ("executed_at", "timestamptz", true), ("result", "jsonb", true), ("created_at", "timestamptz", false), ("chat_id", "uuid", true)]),
+    ("approval_requests", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("run_id", "uuid", false), ("agent_id", "uuid", false), ("scope", "text", false), ("action_summary", "text", false), ("action_detail", "jsonb", false), ("risk_summary", "text", false), ("state", "text", false), ("decided_by_user_id", "uuid", true), ("decided_at", "timestamptz", true), ("decision_note", "text", false), ("executed_at", "timestamptz", true), ("result", "jsonb", true), ("created_at", "timestamptz", false), ("chat_id", "uuid", true), ("risk_flags", "_text", false), ("explanation", "text", false), ("explanation_model", "text", false), ("explanation_state", "text", false), ("explanation_claimed_at", "timestamptz", true)]),
     ("artifact_sections", &[("id", "uuid", false), ("version_id", "uuid", false), ("position", "int4", false), ("level", "int4", false), ("anchor", "text", false), ("heading", "text", false)]),
     ("artifact_versions", &[("id", "uuid", false), ("artifact_id", "uuid", false), ("seq", "int4", false), ("label", "text", false), ("body_md", "text", true), ("blob_key", "text", true), ("filename", "text", true), ("content_type", "text", false), ("size_bytes", "int8", false), ("note", "text", false), ("created_by_type", "text", false), ("created_by_id", "uuid", false), ("created_at", "timestamptz", false), ("state", "text", false), ("based_on_version_id", "uuid", true), ("decided_by_id", "uuid", true), ("decided_at", "timestamptz", true), ("review_state", "text", true), ("reviewed_by_user_id", "uuid", true), ("reviewed_at", "timestamptz", true), ("review_note", "text", false), ("review_pins", "jsonb", false), ("properties", "jsonb", false), ("changes", "jsonb", false), ("source_canvas_version_id", "uuid", true), ("review_snapshot_key", "text", true), ("review_snapshot_renderer", "text", true), ("review_snapshot_sha256", "text", true), ("word_count", "int4", false)]),
     ("artifacts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("type", "text", false), ("title", "text", false), ("number", "int4", true), ("summary", "text", false), ("author_type", "text", false), ("author_id", "uuid", false), ("current_version_id", "uuid", true), ("search_text", "text", false), ("search", "tsvector", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("path", "text", true), ("audience", "text", false), ("owner_user_id", "uuid", true), ("persona_direct", "bool", false), ("persona_paused", "bool", false), ("chat_session_id", "uuid", true), ("canvas_id", "uuid", true), ("sheet_workbook_id", "uuid", true)]),

@@ -306,6 +306,23 @@ impl AppWorkers {
         }
 
         let (node_wake_tx, node_wake_rx) = watch::channel::<u64>(0);
+        // Host approval card explanations wake with the node dispatcher
+        // (every `approval.updated`).
+        {
+            let pool = deps.pool.clone();
+            let secret_box = deps.secret_box.clone();
+            let wake_rx = node_wake_rx.clone();
+            let cancel = cancel.clone();
+            tasks.push((
+                "approval-explainer",
+                tokio::spawn(async move {
+                    crate::approval_explainer::run_approval_explainer(
+                        pool, secret_box, wake_rx, cancel,
+                    )
+                    .await;
+                }),
+            ));
+        }
         let node_jobs_slot: SharedNodeJobs = Arc::new(StdRwLock::new(None));
         let pool_for_jobs = deps.pool.clone();
         let secret_box_for_jobs = deps.secret_box.clone();
@@ -1164,7 +1181,7 @@ async fn sweep_chat_and_blobs_once(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum ControlPlaneJobMeta {
+pub(crate) enum ControlPlaneJobMeta {
     MailTriage {
         account_id: Uuid,
         item_ids: Vec<Uuid>,
@@ -1207,6 +1224,13 @@ enum ControlPlaneJobMeta {
         turn_id: Option<Uuid>,
         source_event_id: String,
         trigger_summary: String,
+        model_used: String,
+    },
+    /// The plain-language explanation of a host command approval card
+    /// (see `approval_explainer`).
+    ToolExplanation {
+        approval_id: Uuid,
+        workspace_id: Uuid,
         model_used: String,
     },
 }
@@ -2093,17 +2117,52 @@ async fn enqueue_control_plane_job_run(
     prompt: &str,
     meta: &ControlPlaneJobMeta,
 ) -> Option<Uuid> {
+    enqueue_control_plane_job_run_with_options(
+        pool,
+        workspace_id,
+        user_id,
+        harness,
+        model,
+        instructions,
+        prompt,
+        meta,
+        &[],
+    )
+    .await
+}
+
+/// [`enqueue_control_plane_job_run`] with extra harness options (such as
+/// `effort`); the tool-less, read-only ones always win.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn enqueue_control_plane_job_run_with_options(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    user_id: Option<Uuid>,
+    harness: &str,
+    model: &str,
+    instructions: &str,
+    prompt: &str,
+    meta: &ControlPlaneJobMeta,
+    options: &[(&str, &str)],
+) -> Option<Uuid> {
     let agent_id = resolve_system_agent_id(pool, workspace_id).await?;
     let meta_val = serde_json::to_value(meta).ok()?;
+    let mut harness_options = serde_json::Map::new();
+    for (k, v) in options {
+        harness_options.insert((*k).to_owned(), json!(v));
+    }
+    for (k, v) in [
+        ("no_tools", "true"),
+        ("readonly", "true"),
+        ("sandbox", "read-only"),
+    ] {
+        harness_options.insert(k.to_owned(), json!(v));
+    }
     let spec_json = json!({
         "harness": harness,
         "model": model,
         "instructions": instructions,
-        "harness_options": {
-            "no_tools": "true",
-            "readonly": "true",
-            "sandbox": "read-only"
-        },
+        "harness_options": harness_options,
         "control_plane_job": meta_val,
         "cp_settled": false
     });
@@ -3026,6 +3085,20 @@ async fn settle_control_plane_background_runs(pool: &PgPool) {
                         .execute(pool)
                         .await;
                     }
+                }
+                ControlPlaneJobMeta::ToolExplanation {
+                    approval_id,
+                    workspace_id: _,
+                    model_used,
+                } => {
+                    crate::approval_explainer::settle_tool_explanation(
+                        pool,
+                        approval_id,
+                        &model_used,
+                        &state,
+                        outcome.as_deref(),
+                    )
+                    .await;
                 }
                 ControlPlaneJobMeta::SkillMining {
                     job_id,

@@ -122,6 +122,8 @@ pub struct CcChatExecInput {
     pub host_node_name: Option<String>,
     /// Labels of the chat's "allow in this chat" tool allowances.
     pub host_allow_labels: Vec<String>,
+    /// Host tool calls run without asking (approval mode `yolo`).
+    pub allow_all: bool,
 }
 
 /// The header pill for where the next turn runs.
@@ -180,24 +182,19 @@ pub fn cc_chat_exec_pill(input: CcChatExecInput) -> CcChatExecPill {
             locked: input.locked,
         };
     }
-    if input.backend == CcChatExecBackend::Contained {
-        return CcChatExecPill {
-            label: input.host_node_name.as_deref().map_or_else(
-                || "Sandboxed".to_owned(),
-                |n| format!("Sandboxed · {}", node_name(Some(n))),
-            ),
-            is_host: true,
-            is_contained: true,
-            locked: false,
-        };
+    let contained = input.backend == CcChatExecBackend::Contained;
+    let kind = if contained { "Sandboxed" } else { "Host" };
+    let mut label = input.host_node_name.as_deref().map_or_else(
+        || kind.to_owned(),
+        |n| format!("{kind} · {}", node_name(Some(n))),
+    );
+    if input.allow_all {
+        label.push_str(" · Allow all");
     }
     CcChatExecPill {
-        label: input.host_node_name.as_deref().map_or_else(
-            || "Host".to_owned(),
-            |n| format!("Host · {}", node_name(Some(n))),
-        ),
+        label,
         is_host: true,
-        is_contained: false,
+        is_contained: contained,
         locked: false,
     }
 }
@@ -297,6 +294,10 @@ pub struct CcHostApprovalCard {
     /// Ordinary commands with an allowance label only.
     pub allow_in_chat_title: Option<String>,
     pub allow_in_chat_hint: Option<String>,
+    /// "Allow all in this chat": approves this and every other waiting
+    /// card, then stops asking in the chat. Never on `sudo` cards.
+    pub allow_all_title: Option<String>,
+    pub allow_all_hint: Option<String>,
     pub footer: Option<String>,
     pub copy_title: String,
 }
@@ -319,6 +320,11 @@ pub fn cc_host_approval_card(
         open_terminal_title: None,
         allow_in_chat_title: None,
         allow_in_chat_hint: None,
+        allow_all_title: Some("Allow all in this chat".to_owned()),
+        allow_all_hint: Some(
+            "Allow all approves this and any other waiting cards, then stops asking in this chat. sudo still asks."
+                .to_owned(),
+        ),
         footer: None,
         copy_title: "Copy".to_owned(),
     };
@@ -339,8 +345,8 @@ pub fn cc_host_approval_card(
                 "Unlike a microVM, nothing is thrown away: every app on this Mac can use it."
                     .to_owned(),
             );
-            c.footer = Some(
-                "Installs always ask: there\u{2019}s no \u{201c}allow in this chat\u{201d} for them."
+            c.allow_all_hint = Some(
+                "Allow all approves this and any other waiting cards, then stops asking in this chat: installs will run without asking too. sudo still asks."
                     .to_owned(),
             );
         }
@@ -352,12 +358,134 @@ pub fn cc_host_approval_card(
                 "Vesper never types passwords, so it can\u{2019}t run this. Paste it into Terminal yourself, then tell {persona} you\u{2019}re done."
             ));
             c.footer = Some("Asks even in YOLO mode.".to_owned());
+            c.allow_all_title = None;
+            c.allow_all_hint = None;
             c.deny_title = "Skip".to_owned();
             c.open_terminal_title = Some("Open Terminal".to_owned());
             c.allow_once_title = "I\u{2019}ve run it".to_owned();
         }
     }
     c
+}
+
+/// How a risk flag chip is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CcRiskTone {
+    /// Green: nothing changes.
+    Calm,
+    /// Amber: worth a look.
+    Caution,
+    /// Red: loses data.
+    Danger,
+}
+
+/// One of Vesper's own risk flags on a host approval card.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CcRiskFlag {
+    pub label: String,
+    pub tone: CcRiskTone,
+}
+
+/// The chips for an approval's `risk_flags`, in the server's order;
+/// unknown flags are skipped.
+#[uniffi::export]
+pub fn cc_host_risk_flags(raw: Vec<String>) -> Vec<CcRiskFlag> {
+    raw.iter()
+        .filter_map(|f| {
+            let (label, tone) = match f.as_str() {
+                "reads_only" => ("Only reads", CcRiskTone::Calm),
+                "needs_admin" => ("Needs admin", CcRiskTone::Caution),
+                "deletes_files" => ("Deletes files", CcRiskTone::Danger),
+                "outside_project" => ("Outside the project", CcRiskTone::Caution),
+                "irreversible" => ("Can\u{2019}t be undone", CcRiskTone::Danger),
+                "network" => ("Uses the network", CcRiskTone::Caution),
+                _ => return None,
+            };
+            Some(CcRiskFlag {
+                label: label.to_owned(),
+                tone,
+            })
+        })
+        .collect()
+}
+
+/// The EXPLANATION section of a host approval card.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CcHostExplanation {
+    /// "EXPLANATION".
+    pub header: String,
+    /// Right of the header: "AI summary · <model>" once written.
+    pub source: Option<String>,
+    /// The explanation, once ready.
+    pub body: Option<String>,
+    /// Show a skeleton while the model writes it.
+    pub loading: bool,
+    /// Why there's none (failed or no model), in grey.
+    pub missing: Option<String>,
+    /// "<persona>'s own note: …", smaller and grey.
+    pub agent_note: Option<String>,
+    pub flags: Vec<CcRiskFlag>,
+}
+
+/// The EXPLANATION section, or `None` when the card has nothing for it
+/// (no explanation, flags or persona note).
+#[uniffi::export]
+pub fn cc_host_approval_explanation(
+    state: Option<String>,
+    explanation: Option<String>,
+    model: Option<String>,
+    persona: String,
+    agent_note: Option<String>,
+    risk_flags: Vec<String>,
+) -> Option<CcHostExplanation> {
+    let flags = cc_host_risk_flags(risk_flags);
+    let note = agent_note
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty());
+    let text = explanation
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    let state = state.unwrap_or_default();
+    let (body, loading, missing) = match state.as_str() {
+        "pending" | "generating" => (None, true, None),
+        "ready" if text.is_some() => (text, false, None),
+        "failed" => (
+            None,
+            false,
+            Some("Couldn\u{2019}t write an explanation this time.".to_owned()),
+        ),
+        "unavailable" => (
+            None,
+            false,
+            Some("No model is set up to explain commands in this chat.".to_owned()),
+        ),
+        _ => (None, false, None),
+    };
+    if body.is_none() && !loading && missing.is_none() && flags.is_empty() && note.is_none() {
+        return None;
+    }
+    let source =
+        body.as_ref().map(
+            |_| match model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()) {
+                Some(m) => format!("AI summary \u{00b7} {m}"),
+                None => "AI summary".to_owned(),
+            },
+        );
+    let persona = persona.trim();
+    let who = if persona.is_empty() {
+        "The persona"
+    } else {
+        persona
+    };
+    Some(CcHostExplanation {
+        header: "EXPLANATION".to_owned(),
+        source,
+        body,
+        loading,
+        missing,
+        agent_note: note.map(|n| format!("{who}\u{2019}s own note: {n}")),
+        flags,
+    })
 }
 
 /// A resolved install/sudo approval, shown as one compact row.
@@ -457,6 +585,7 @@ mod tests {
             locked: false,
             host_node_name: None,
             host_allow_labels: vec![],
+            allow_all: false,
         }
     }
 
@@ -539,8 +668,22 @@ mod tests {
         assert_eq!(menu.use_space_default_title, "Use Space default (microVM)");
         assert_eq!(menu.microvm_subtitle, "Isolated VM");
 
+        i.allow_all = true;
+        assert_eq!(
+            cc_chat_exec_pill(i.clone()).label,
+            "Host · This Mac · Allow all"
+        );
         i.host_node_name = None;
-        assert_eq!(cc_chat_exec_pill(i).label, "Host");
+        assert_eq!(cc_chat_exec_pill(i.clone()).label, "Host · Allow all");
+        i.allow_all = false;
+        assert_eq!(cc_chat_exec_pill(i.clone()).label, "Host");
+        i.backend = CcChatExecBackend::Microvm;
+        i.allow_all = true;
+        assert_eq!(
+            cc_chat_exec_pill(i).label,
+            "microVM",
+            "microVM never asks anyway"
+        );
     }
 
     #[test]
@@ -678,11 +821,12 @@ mod tests {
             c.note_body.as_deref(),
             Some("Unlike a microVM, nothing is thrown away: every app on this Mac can use it.")
         );
-        assert_eq!(
-            c.footer.as_deref(),
-            Some(
-                "Installs always ask: there\u{2019}s no \u{201c}allow in this chat\u{201d} for them."
-            )
+        assert_eq!(c.footer, None);
+        assert_eq!(c.allow_all_title.as_deref(), Some("Allow all in this chat"));
+        assert!(
+            c.allow_all_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("installs will run without asking too"))
         );
         assert!(c.allow_in_chat_title.is_none() && c.open_terminal_title.is_none());
         assert_eq!(c.allow_once_title, "Allow once");
@@ -708,6 +852,98 @@ mod tests {
         assert_eq!(c.open_terminal_title.as_deref(), Some("Open Terminal"));
         assert_eq!(c.allow_once_title, "I\u{2019}ve run it");
         assert!(c.allow_in_chat_title.is_none());
+        assert!(
+            c.allow_all_title.is_none() && c.allow_all_hint.is_none(),
+            "sudo always asks"
+        );
+    }
+
+    #[test]
+    fn ordinary_card_offers_allow_all() {
+        let c = cc_host_approval_card(CcHostCommandKind::Ordinary, "Ada".into(), None);
+        assert_eq!(c.allow_all_title.as_deref(), Some("Allow all in this chat"));
+        assert_eq!(
+            c.allow_all_hint.as_deref(),
+            Some(
+                "Allow all approves this and any other waiting cards, then stops asking in this chat. sudo still asks."
+            )
+        );
+    }
+
+    #[test]
+    fn explanation_section() {
+        use CcRiskTone::*;
+        let flags = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            cc_host_risk_flags(flags(&["reads_only", "deletes_files", "bogus", "network"])),
+            vec![
+                CcRiskFlag {
+                    label: "Only reads".into(),
+                    tone: Calm
+                },
+                CcRiskFlag {
+                    label: "Deletes files".into(),
+                    tone: Danger
+                },
+                CcRiskFlag {
+                    label: "Uses the network".into(),
+                    tone: Caution
+                },
+            ]
+        );
+        // Loading: skeleton, flags already there, no source yet.
+        let e = cc_host_approval_explanation(
+            Some("pending".into()),
+            None,
+            None,
+            "Judy".into(),
+            Some("Check for Firefox".into()),
+            flags(&["reads_only"]),
+        )
+        .unwrap();
+        assert!(e.loading && e.body.is_none() && e.source.is_none());
+        assert_eq!(
+            e.agent_note.as_deref(),
+            Some("Judy\u{2019}s own note: Check for Firefox")
+        );
+        assert_eq!(e.header, "EXPLANATION");
+        // Ready.
+        let e = cc_host_approval_explanation(
+            Some("ready".into()),
+            Some("Checks whether Firefox is installed.".into()),
+            Some("claude-haiku-5-5".into()),
+            "Judy".into(),
+            None,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(
+            e.source.as_deref(),
+            Some("AI summary \u{00b7} claude-haiku-5-5")
+        );
+        assert_eq!(
+            e.body.as_deref(),
+            Some("Checks whether Firefox is installed.")
+        );
+        assert!(!e.loading && e.missing.is_none());
+        // Failed / unavailable say so.
+        for state in ["failed", "unavailable"] {
+            let e = cc_host_approval_explanation(
+                Some(state.into()),
+                None,
+                None,
+                "Judy".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+            assert!(e.missing.is_some() && e.body.is_none());
+        }
+        // Nothing to show.
+        assert_eq!(
+            cc_host_approval_explanation(None, None, None, "Judy".into(), Some(" ".into()), vec![]),
+            None
+        );
     }
 
     #[test]

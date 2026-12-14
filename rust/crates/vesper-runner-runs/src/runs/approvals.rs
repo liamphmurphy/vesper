@@ -76,6 +76,86 @@ impl Service {
         Ok(ap)
     }
 
+    /// "Allow all in this chat" on a host tool card: approves it and every
+    /// other host card in the chat still waiting (except `sudo` ones, which
+    /// always ask), and switches the chat's host approval mode to `yolo`
+    /// so its later tool calls run without asking. The policy reads the
+    /// mode live, so it applies to the running turn's next call. Refused on
+    /// a `sudo` card and on cards that aren't a host chat's live tool call.
+    pub async fn decide_allow_all(
+        &self,
+        ws: Uuid,
+        user_id: Uuid,
+        approval_id: Uuid,
+        note: &str,
+    ) -> Result<ApprovalRequest, AppError> {
+        use crate::execution::{APPROVAL_YOLO, is_host_class, run_isolation};
+        use crate::policy::host_command::HostCommandKind;
+        use crate::policy::tool::{LIVE_TOOL_APPROVAL_RISK, host_approval_kind};
+        use crate::store::execution as qexec;
+
+        let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
+        let cur = q::lock_approval(&mut *tx, approval_id, ws)
+            .await
+            .map_err(AppError::internal)?
+            .ok_or_else(AppError::not_found)?;
+        if cur.state != "pending" {
+            return Err(AppError::conflict(format!(
+                "this request was already {}",
+                cur.state
+            )));
+        }
+        let Some(chat_id) = cur.chat_id else {
+            return Err(AppError::invalid(
+                "allow_all_in_chat",
+                "only a chat's host tool requests can be allowed for the whole chat",
+            ));
+        };
+        match chat::get_chat_session(&mut *tx, chat_id, ws)
+            .await
+            .map_err(AppError::internal)?
+        {
+            Some(c) if c.created_by == user_id => {}
+            _ => return Err(AppError::not_found()),
+        }
+        let run = q::get_run(&mut *tx, cur.run_id, ws)
+            .await
+            .map_err(AppError::internal)?
+            .ok_or_else(AppError::not_found)?;
+        if cur.risk_summary != LIVE_TOOL_APPROVAL_RISK
+            || !is_host_class(run_isolation(&run.resolved_spec))
+        {
+            return Err(AppError::invalid(
+                "allow_all_in_chat",
+                "only a chat's host tool requests can be allowed for the whole chat",
+            ));
+        }
+        if host_approval_kind(&cur.action_summary) == HostCommandKind::Sudo {
+            return Err(AppError::invalid(
+                "allow_all_in_chat",
+                "a command that needs your admin password always asks",
+            ));
+        }
+        let note = note.trim();
+        let ap = q::decide_approval(&mut *tx, cur.id, "approved", Some(user_id), note)
+            .await
+            .map_err(AppError::internal)?
+            .ok_or_else(|| AppError::internal(sqlx::Error::RowNotFound))?;
+        approve_waiting_host_cards(&mut tx, chat_id, user_id).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+
+        // Chat after approvals, never both locked in the other order (see
+        // `decide`). A card created between the two is caught by the sweep
+        // that follows; from then on the policy sees yolo and asks no more.
+        qexec::set_chat_host_approval_mode(&self.pool, chat_id, APPROVAL_YOLO)
+            .await
+            .map_err(AppError::internal)?;
+        let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
+        approve_waiting_host_cards(&mut tx, chat_id, user_id).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+        Ok(ap)
+    }
+
     /// Handles pause, resume and cancel from people.
     ///
     /// Chat runs cancel through `CancelChat`, which isn't ported
@@ -210,6 +290,31 @@ pub const MAX_HOST_TOOL_ALLOWS: usize = 50;
 /// the chat's host tool allowances (deduplicated, newest last, capped).
 /// Details without a tool name, and calls no allowance may cover (installs,
 /// `sudo`, chained commands), are ignored: those always ask.
+/// The note on cards approved along with the one "Allow all in this
+/// chat" was clicked on.
+pub const ALLOW_ALL_NOTE: &str = "Allowed with Allow all in this chat";
+
+/// Approves the chat's other live host cards still waiting (not `sudo`).
+async fn approve_waiting_host_cards(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    chat_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), AppError> {
+    let ids = crate::store::execution::lock_pending_host_cards_in_chat(
+        &mut **tx,
+        chat_id,
+        crate::policy::tool::LIVE_TOOL_APPROVAL_RISK,
+    )
+    .await
+    .map_err(AppError::internal)?;
+    for id in ids {
+        q::decide_approval(&mut **tx, id, "approved", Some(user_id), ALLOW_ALL_NOTE)
+            .await
+            .map_err(AppError::internal)?;
+    }
+    Ok(())
+}
+
 async fn allow_host_tool_in_chat(
     pool: &sqlx::PgPool,
     chat_id: Uuid,

@@ -1453,6 +1453,246 @@ async fn host_installs_and_sudo_always_ask() {
     assert_eq!(e.get(chat.id).await.host_tool_allows, json!([]));
 }
 
+/// Waits until the run has `n` cards waiting for the person and returns
+/// them as (id, summary), oldest first.
+async fn wait_pending(e: &Env, run_id: Uuid, n: usize) -> Vec<(Uuid, String)> {
+    for _ in 0..250 {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, action_summary FROM approval_requests \
+             WHERE run_id = $1 AND state = 'pending' ORDER BY created_at",
+        )
+        .bind(run_id)
+        .fetch_all(e.pool())
+        .await
+        .unwrap();
+        if rows.len() >= n {
+            return rows;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{n} cards never waited");
+}
+
+#[tokio::test]
+async fn allow_all_in_chat_approves_waiting_cards_and_stops_asking() {
+    use crate::store::approval_explanations as qexplain;
+
+    let Some(e) = env().await else { return };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(e.ws)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, None).await;
+    let chat = e.chat(Some(sp.id), "clean up").await;
+    let run_id = e.running(chat.id).await;
+    let run = q::get_run(e.pool(), run_id, e.ws).await.unwrap().unwrap();
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run.agent_id,
+        run_id: Some(run_id),
+    };
+    let policy =
+        ToolPolicyService::new(e.pool().clone()).with_poll_interval(Duration::from_millis(20));
+    let check = |tool: &str, input: Value, wait_ms: u64| ToolCheck {
+        tool: tool.into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+        wait: Duration::from_millis(wait_ms),
+    };
+
+    // A card carries Vesper's own risk flags and queues an explanation.
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "make build"}), 60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny");
+    let (first, flags, state): (Uuid, Vec<String>, String) = sqlx::query_as(
+        "SELECT id, risk_flags, explanation_state FROM approval_requests WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert!(flags.is_empty(), "{flags:?}");
+    assert_eq!(state, "pending");
+    // The explainer gives up on a card nobody waits on any more.
+    qexplain::give_up_stale_explanations(e.pool())
+        .await
+        .unwrap();
+    // An explanation written for the same command is reused on the next card.
+    sqlx::query(
+        "UPDATE approval_requests SET explanation = 'Builds the project.', \
+         explanation_model = 'llama3.2', explanation_state = 'ready' WHERE id = $1",
+    )
+    .bind(first)
+    .execute(e.pool())
+    .await
+    .unwrap();
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "make build"}), 60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny");
+    let (text, model, state): (String, String, String) = sqlx::query_as(
+        "SELECT explanation, explanation_model, explanation_state FROM approval_requests \
+         WHERE run_id = $1 AND id <> $2",
+    )
+    .bind(run_id)
+    .bind(first)
+    .fetch_one(e.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        (text.as_str(), model.as_str(), state.as_str()),
+        ("Builds the project.", "llama3.2", "ready")
+    );
+    sqlx::query("DELETE FROM approval_requests WHERE run_id = $1")
+        .bind(run_id)
+        .execute(e.pool())
+        .await
+        .unwrap();
+
+    // Three calls wait at once: a delete, a file write and a sudo command.
+    let p = policy.clone();
+    let c = caller.clone();
+    let rm = tokio::spawn(async move {
+        p.check_tool(
+            &c,
+            &check("Bash", json!({"command": "rm -rf build"}), 10_000),
+        )
+        .await
+        .unwrap()
+    });
+    wait_pending(&e, run_id, 1).await;
+    let p = policy.clone();
+    let c = caller.clone();
+    let write = tokio::spawn(async move {
+        p.check_tool(
+            &c,
+            &check("Write", json!({"file_path": "notes.txt"}), 10_000),
+        )
+        .await
+        .unwrap()
+    });
+    wait_pending(&e, run_id, 2).await;
+    let p = policy.clone();
+    let c = caller.clone();
+    let sudo = tokio::spawn(async move {
+        p.check_tool(
+            &c,
+            &check("Bash", json!({"command": "sudo make install"}), 1_500),
+        )
+        .await
+        .unwrap()
+    });
+    let cards = wait_pending(&e, run_id, 3).await;
+    let (rm_id, sudo_id) = (cards[0].0, cards[2].0);
+    assert_eq!(cards[2].1, "Needs your admin password: sudo make install");
+
+    let (flags, state): (Vec<String>, String) =
+        sqlx::query_as("SELECT risk_flags, explanation_state FROM approval_requests WHERE id = $1")
+            .bind(rm_id)
+            .fetch_one(e.pool())
+            .await
+            .unwrap();
+    assert_eq!(flags, vec!["deletes_files", "irreversible"]);
+    assert_eq!(state, "pending");
+    let write_state: String =
+        sqlx::query_scalar("SELECT explanation_state FROM approval_requests WHERE id = $1")
+            .bind(cards[1].0)
+            .fetch_one(e.pool())
+            .await
+            .unwrap();
+    assert_eq!(write_state, "none", "only shell commands are explained");
+
+    // The explainer queue: claim, then the answer fills the card.
+    let claimed = qexplain::claim_pending_explanations(e.pool(), 10)
+        .await
+        .unwrap();
+    let job = claimed
+        .iter()
+        .find(|j| j.id == rm_id)
+        .expect("rm card claimed");
+    assert_eq!(job.command, "rm -rf build");
+    assert_eq!(job.chat_id, Some(chat.id));
+    assert_eq!(job.chat_owner, Some(e.user));
+    qexplain::finish_explanation(e.pool(), rm_id, "Deletes the build folder.", "llama3.2")
+        .await
+        .unwrap();
+    for j in claimed.iter().filter(|j| j.id != rm_id) {
+        qexplain::end_explanation(e.pool(), j.id, "unavailable")
+            .await
+            .unwrap();
+    }
+
+    // Never offered on sudo: refused.
+    let err = e.svc.decide_allow_all(e.ws, e.user, sudo_id, "").await;
+    assert!(err.is_err(), "sudo always asks");
+
+    // Allow all: this card, the other waiting one, and yolo from now on.
+    let ap = e
+        .svc
+        .decide_allow_all(e.ws, e.user, rm_id, "")
+        .await
+        .unwrap();
+    assert_eq!(ap.state, "approved");
+    assert_eq!(ap.explanation, "Deletes the build folder.");
+    assert_eq!(rm.await.unwrap().decision, "allow");
+    assert_eq!(write.await.unwrap().decision, "allow");
+    assert_eq!(
+        e.get(chat.id).await.host_approval_mode.as_deref(),
+        Some("yolo")
+    );
+    let note: String =
+        sqlx::query_scalar("SELECT decision_note FROM approval_requests WHERE id = $1")
+            .bind(cards[1].0)
+            .fetch_one(e.pool())
+            .await
+            .unwrap();
+    assert_eq!(note, crate::runs::approvals::ALLOW_ALL_NOTE);
+    // The sudo card still waits, and never runs.
+    let d = sudo.await.unwrap();
+    assert_eq!(d.decision, "deny");
+    // The running turn's next call no longer asks.
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "rm -rf dist"}), 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+
+    // The header picker turns it back off.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                approval_mode: Some("prompt".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    let d = policy
+        .check_tool(
+            &caller,
+            &check("Bash", json!({"command": "rm -rf dist"}), 50),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny");
+}
+
 #[test]
 fn host_turns_hide_vesper_package_tools() {
     use crate::runs::chat_tools::{HOST_HIDDEN_CHAT_TOOLS, chat_tools_for};

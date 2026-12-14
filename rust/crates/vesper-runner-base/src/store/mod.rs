@@ -5,6 +5,7 @@
 //! the migrated schema; a query with its own column list (sqlc's `…Row`
 //! types) declares its row next to it. A single-row query that finds no row returns `Ok(None)`.
 
+pub mod approval_explanations;
 pub mod artifacts;
 pub mod attention;
 pub mod auth_profiles;
