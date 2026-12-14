@@ -75,20 +75,35 @@ pub enum NodeSandboxMode {
     #[default]
     Process,
     Bwrap,
+    /// Host toolchains under a kernel-enforced nono policy with a per-turn
+    /// egress proxy (spike; see [`crate::contained`]).
+    Contained,
 }
 
 impl NodeSandboxMode {
     #[must_use]
     pub fn from_env() -> Self {
         for var in ["RUNNER_BACKEND", "VESPER_RUNNER_PROFILE"] {
-            if let Ok(raw) = std::env::var(var)
-                && raw.trim().eq_ignore_ascii_case("bwrap")
-            {
-                return Self::Bwrap;
+            if let Ok(raw) = std::env::var(var) {
+                if raw.trim().eq_ignore_ascii_case("bwrap") {
+                    return Self::Bwrap;
+                }
+                if raw.trim().eq_ignore_ascii_case("contained") {
+                    return Self::Contained;
+                }
             }
         }
         Self::Process
     }
+}
+
+/// Loopback ports a contained process may connect to.
+#[derive(Debug, Clone, Default)]
+struct ContainedNet {
+    /// The turn's egress proxy; `None` blocks the network.
+    proxy_port: Option<u16>,
+    /// Other loopback ports (Vesper's MCP endpoint).
+    localhost_ports: Vec<u16>,
 }
 
 /// Per-turn runtime handles passed into [`TurnExecutor::execute_turn`].
@@ -295,7 +310,7 @@ impl ProcessTurnExecutor {
     fn agent_cache_dir(&self, run_id: &str) -> Result<PathBuf, NodeError> {
         match self.cfg.sandbox_mode {
             NodeSandboxMode::Process => Ok(self.cache_dir()),
-            NodeSandboxMode::Bwrap => {
+            NodeSandboxMode::Bwrap | NodeSandboxMode::Contained => {
                 let rel = validate_safe_relative_path(run_id)?;
                 Ok(self.cache_dir().join("runs").join(rel))
             }
@@ -321,10 +336,15 @@ impl ProcessTurnExecutor {
     /// scratch dir) are mounted back. Later mounts shadow earlier ones, so
     /// the order below matters. PID and IPC namespaces are private; the
     /// network stays shared.
+    ///
+    /// Contained mode grants `binds` plus the host toolchain roots through
+    /// a nono policy instead; `net` says which loopback ports it may reach
+    /// (none: the network is blocked).
     fn wrap_command_argv(
         &self,
         binds: &SandboxBinds,
         argv: Vec<String>,
+        net: &ContainedNet,
     ) -> Result<Vec<String>, NodeError> {
         if argv.is_empty() {
             return Err(NodeError::InvalidInput(
@@ -333,6 +353,46 @@ impl ProcessTurnExecutor {
         }
         match self.cfg.sandbox_mode {
             NodeSandboxMode::Process => Ok(argv),
+            NodeSandboxMode::Contained => {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let path_env = self
+                    .cfg
+                    .extra_env
+                    .get("PATH")
+                    .cloned()
+                    .or_else(|| std::env::var("PATH").ok());
+                let mut ro =
+                    crate::contained::host_read_roots(path_env.as_deref(), home.as_deref());
+                // The harness binary's own directory (it may live anywhere).
+                if let Some(dir) = Path::new(&argv[0]).parent().filter(|d| d.is_absolute()) {
+                    ro.push(host_path(dir));
+                }
+                ro.extend(binds.ro.iter().map(|p| host_path(p)));
+                let mut rw: Vec<PathBuf> = binds.rw.iter().map(|p| host_path(p)).collect();
+                // Harness state (sessions, settings, the person's own login)
+                // lives in $HOME; only those entries are writable.
+                if let Some(home) = &home {
+                    for rel in [
+                        ".claude",
+                        ".claude.json",
+                        ".codex",
+                        ".gemini",
+                        ".config/claude",
+                    ] {
+                        let p = home.join(rel);
+                        if p.exists() {
+                            rw.push(host_path(&p));
+                        }
+                    }
+                }
+                let policy = crate::contained::ContainedPolicy {
+                    rw,
+                    ro,
+                    proxy_port: net.proxy_port,
+                    localhost_ports: net.localhost_ports.clone(),
+                };
+                crate::contained::wrap_argv(&policy, argv)
+            }
             NodeSandboxMode::Bwrap => {
                 let bwrap_bin = match std::env::var("VESPER_BWRAP_BIN") {
                     Ok(raw) => {
@@ -542,6 +602,46 @@ impl ProcessTurnExecutor {
             (argv, Some(parser))
         };
 
+        // Contained mode: a per-turn egress proxy in this (unsandboxed)
+        // process; the child may reach only it and Vesper's MCP port.
+        let mut net = ContainedNet::default();
+        let mut egress = None;
+        if self.cfg.sandbox_mode == NodeSandboxMode::Contained {
+            #[cfg(test)]
+            let skip_check =
+                crate::contained::TEST_SKIP_SUPPORT_CHECK.load(std::sync::atomic::Ordering::SeqCst);
+            #[cfg(not(test))]
+            let skip_check = false;
+            if !skip_check {
+                crate::contained::support().map_err(|e| {
+                    NodeError::InvalidInput(format!("contained sandbox unavailable: {e}"))
+                })?;
+            }
+            let proxy = crate::contained::EgressProxy::start(
+                crate::contained::DEFAULT_ALLOWED_HOSTS
+                    .iter()
+                    .map(|h| (*h).to_string())
+                    .collect(),
+            )
+            .await?;
+            redactor = redactor.token(Some(proxy.token()));
+            for (k, v) in proxy.env() {
+                launch_env.insert(k, v);
+            }
+            // A private tmp: /tmp is shared with every other process.
+            let tmp = cache_dir.join("tmp");
+            fs::create_dir_all(&tmp).await?;
+            launch_env.insert("TMPDIR".to_string(), tmp.to_string_lossy().into_owned());
+            net.proxy_port = Some(proxy.port());
+            let mcp = spec
+                .mcp_url
+                .as_deref()
+                .unwrap_or("http://127.0.0.1:8000/mcp");
+            net.localhost_ports
+                .extend(crate::contained::loopback_port(mcp));
+            egress = Some(proxy);
+        }
+
         // Finished only now: the harness invocation adds env of its own
         // (e.g. a local model API key).
         let redactor = redactor.build();
@@ -554,7 +654,7 @@ impl ProcessTurnExecutor {
             rw,
             ro: vec![turn_scratch.to_path_buf()],
         };
-        let argv = self.wrap_command_argv(&binds, raw_argv)?;
+        let argv = self.wrap_command_argv(&binds, raw_argv, &net)?;
 
         let mut cmd = Command::new(&argv[0]);
         if argv.len() > 1 {
@@ -811,6 +911,15 @@ impl ProcessTurnExecutor {
                 error,
             }
         };
+
+        // Spike: refused hosts are only logged. The real tier would surface
+        // them to the agent (and offer a live approval card).
+        if let Some(proxy) = egress {
+            let denied = proxy.drain_denials();
+            if !denied.is_empty() {
+                tracing::info!(run_id = %spec.run_id, ?denied, "contained turn: egress refused");
+            }
+        }
 
         Ok((settlement, pump.into_transcript()))
     }
@@ -1242,7 +1351,8 @@ impl ProcessTurnExecutor {
                 rw: vec![workspace_dir.clone(), cache_dir.clone()],
                 ro: Vec::new(),
             };
-            let argv = match self.wrap_command_argv(&binds, raw_argv) {
+            // Contained gate checks get no network (no proxy runs for them).
+            let argv = match self.wrap_command_argv(&binds, raw_argv, &ContainedNet::default()) {
                 Ok(a) => a,
                 Err(err) => {
                     return TurnJobResult {

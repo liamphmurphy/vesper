@@ -151,6 +151,9 @@ hex = "0.4"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 mail-parser = "1"
+# Contained host sandbox (spike): pinned exactly while nono is pre-1.0.
+nono = { version = "=0.83.0", default-features = false }
+nono-proxy = { version = "=0.83.0", default-features = false }
 p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8"] }
 percent-encoding = "2"
 quick-xml = "0.42"

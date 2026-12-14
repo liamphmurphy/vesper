@@ -2941,3 +2941,144 @@ fn process_executor_config_extra_env_defaults_empty_and_builds() {
     let cfg = cfg.with_extra_env(BTreeMap::from([("PATH".into(), "/a:/b".into())]));
     assert_eq!(cfg.extra_env.get("PATH").map(String::as_str), Some("/a:/b"));
 }
+
+/// Contained mode refuses a turn where the kernel can't enforce the policy
+/// (Vesper's own microVM kernel has no Landlock), and never runs the command.
+#[tokio::test]
+async fn contained_turn_refuses_without_kernel_support() {
+    if crate::contained::support().is_ok() {
+        eprintln!("kernel supports contained turns; refusal path not exercised");
+        return;
+    }
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let marker = tmp.path().join("ran");
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(tmp.path().join("data"))
+            .with_sandbox_mode(NodeSandboxMode::Contained)
+            .with_custom_command(vec!["touch".into(), marker.to_string_lossy().into_owned()]),
+        None,
+    );
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let res = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-contained-0".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-contained-0".into(),
+                run_id: "run-contained-0".into(),
+                backend: "command".into(),
+                prompt: "x".into(),
+                ..PreparedTurnSpec::default()
+            },
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    let msg = match res {
+        Err(e) => e.to_string(),
+        Ok(s) => s.error.unwrap_or_default(),
+    };
+    assert!(msg.contains("contained sandbox unavailable"), "{msg}");
+    assert!(!marker.exists(), "command ran without a sandbox");
+}
+
+/// The policy handed to the helper: this run's workspace and cache are
+/// writable, the node data dir as a whole is not granted, the network is
+/// the turn's proxy plus Vesper's MCP port, and the child gets the proxy
+/// env and a private TMPDIR.
+#[tokio::test]
+async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
+    let _env_guard = ENV_TEST_RWLOCK.write().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    let policy_log = tmp.path().join("policy.json");
+    let env_log = tmp.path().join("env.txt");
+    let fake_helper = tmp.path().join("fake-sandbox-exec.sh");
+    std::fs::write(
+        &fake_helper,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf '%s' \"$1\" > '{}'\nshift\n[ \"$1\" = '--' ]\nshift\nexec \"$@\"\n",
+            policy_log.display()
+        ),
+    )
+    .expect("write fake helper");
+    std::fs::set_permissions(&fake_helper, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake helper");
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(true, Ordering::SeqCst);
+    // SAFETY: serialized across env-mutating tests in this binary via ENV_TEST_RWLOCK.
+    unsafe {
+        std::env::set_var(crate::contained::SANDBOX_EXEC_BIN_ENV, &fake_helper);
+    }
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Contained)
+            .with_custom_command(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("env > '{}'; echo CONTAINED-OK", env_log.display()),
+            ]),
+        None,
+    );
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let settlement = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-contained-1".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-contained-1".into(),
+                run_id: "run-contained-1".into(),
+                backend: "command".into(),
+                prompt: "x".into(),
+                mcp_url: Some("http://127.0.0.1:8123/mcp".into()),
+                ..PreparedTurnSpec::default()
+            },
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    unsafe {
+        std::env::remove_var(crate::contained::SANDBOX_EXEC_BIN_ENV);
+    }
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(false, Ordering::SeqCst);
+    let settlement = settlement.expect("contained execute_turn");
+    assert_eq!(
+        settlement.final_text.trim(),
+        "CONTAINED-OK",
+        "{settlement:?}"
+    );
+
+    let policy: crate::contained::ContainedPolicy =
+        serde_json::from_str(&std::fs::read_to_string(&policy_log).expect("policy log"))
+            .expect("policy json");
+    let data = std::fs::canonicalize(&data_dir).expect("canonical data");
+    let ws = std::fs::canonicalize(exec.workspace_dir_for_run("run-contained-1").unwrap())
+        .expect("canonical ws");
+    let cache = data.join("cache/runs/run-contained-1");
+    assert!(policy.rw.contains(&ws), "{policy:?}");
+    assert!(policy.rw.contains(&cache), "{policy:?}");
+    assert!(
+        !policy
+            .rw
+            .iter()
+            .chain(&policy.ro)
+            .any(|p| p == &data || data.starts_with(p) && p != std::path::Path::new("/")),
+        "node data dir granted: {policy:?}"
+    );
+    let proxy_port = policy.proxy_port.expect("proxy port");
+    assert_eq!(policy.localhost_ports, vec![8123]);
+
+    let env = std::fs::read_to_string(&env_log).expect("env log");
+    assert!(
+        env.contains(&format!("@127.0.0.1:{proxy_port}")),
+        "no proxy env:\n{env}"
+    );
+    assert!(
+        env.contains(&format!("TMPDIR={}", cache.join("tmp").display())),
+        "{env}"
+    );
+    // The proxy token is a secret like any other: it must not leak into output.
+    assert!(!settlement.final_text.contains("nono:"), "{settlement:?}");
+}
