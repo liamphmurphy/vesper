@@ -107,8 +107,8 @@ struct PrintDocumentBuilderTests {
 
     @Test func knowledgeDocumentOrdersHeaderQueryAndBodySegments() {
         let query = KnowledgePageTable(rows: [
-            KnowledgePageRow(id: "r1", title: "Alpha", path: "A", audience: .shared, properties: ["status": .string("done"), "tags": .array([.string("a"), .string("b"), .string("c"), .string("d")])]),
-            KnowledgePageRow(id: "r2", title: "Beta", path: "B", properties: ["status": .string(""), "owner": .string("Liam")]),
+            KnowledgePageRow(id: "r1", title: "Alpha", path: "A", audience: .shared, properties: ["status": .string("done"), "tags": .array([.string("a"), .string("b"), .string("c"), .string("d")])], kind: .document),
+            KnowledgePageRow(id: "r2", title: "Beta", path: "B", audience: .private, properties: ["status": .string(""), "owner": .string("Liam")], kind: .document),
         ], hasMore: true)
         let doc = PrintDocumentBuilder.knowledgeDocument(page: Self.page, style: .technical, showMetadata: true, savedQuery: query)
 

@@ -453,6 +453,7 @@ struct WarRoomLauncherForm: View {
         let idx = ephemeralPersonas.count
         ephemeralPersonas.append(
             WarRoomEphemeralPersonaInput(
+                id: UUID().uuidString.lowercased(),
                 name: "Panelist \(idx + 1)",
                 role: "analyst",
                 instructions: "",
