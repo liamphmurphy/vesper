@@ -632,6 +632,14 @@ pub struct NodeChatTurn {
     pub log_key: Option<String>,
 }
 
+/// Where [`settle_node_chat_turn`] keeps the images a node staged for the
+/// turn: the blob store and the chat attachment bucket.
+#[derive(Clone, Copy)]
+pub struct NodeImageStore<'a> {
+    pub blobs: &'a vesper_core::blob::Store,
+    pub bucket: &'a str,
+}
+
 /// What [`settle_node_chat_turn`] committed.
 #[derive(Debug, Clone, Default)]
 pub struct NodeChatTurnOutcome {
@@ -648,11 +656,14 @@ pub struct NodeChatTurnOutcome {
 ///
 /// The opening line and tool-call count come from the turn's stored
 /// `run_events`; pending push requests staged in the turn drive PR-gate
-/// remediation.
+/// remediation. With `images`, a successful turn of a run that may generate
+/// images gets the images its node staged attached to the reply; every other
+/// turn's staged images are deleted.
 pub async fn settle_node_chat_turn(
     pool: &sqlx::PgPool,
     svc: runs::Service,
     t: NodeChatTurn,
+    images: Option<NodeImageStore<'_>>,
 ) -> Result<NodeChatTurnOutcome, AppError> {
     let turn = one(qr::get_turn(pool, t.turn_id).await)?;
     let turn_seq = turn.seq;
@@ -694,10 +705,10 @@ pub async fn settle_node_chat_turn(
     }
 
     let mut staged_pushes = Vec::new();
-    if let Some(chat) = qc::chat_session_for_run(pool, Some(t.run_id))
+    let chat = qc::chat_session_for_run(pool, Some(t.run_id))
         .await
-        .map_err(db)?
-    {
+        .map_err(db)?;
+    if let Some(chat) = &chat {
         staged_pushes = qcr::chat_push_requests(pool, chat.id)
             .await
             .map_err(db)?
@@ -728,6 +739,33 @@ pub async fn settle_node_chat_turn(
         },
         ..TurnResult::default()
     };
+    let turn_failed = error.is_some() || t.exit_code != 0;
+    let mut imgs = Vec::new();
+    if let Some(store) = images {
+        // The node's own check isn't trusted: only a successful turn of a run
+        // frozen with image generation on keeps what it staged.
+        let generates = !turn_failed
+            && qs::get_run(pool, t.run_id, t.workspace_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|run| runs::spec(&run).ok())
+                .is_some_and(|spec| spec.option(OPTION_IMAGE_GENERATION) == "true");
+        match &chat {
+            Some(chat) if generates => {
+                imgs = super::node_images::collect(
+                    pool,
+                    store.blobs,
+                    store.bucket,
+                    t.run_id,
+                    t.turn_id,
+                    (chat.workspace_id, chat.created_by),
+                )
+                .await;
+            }
+            _ => super::node_images::clear_slots(store.blobs, t.run_id, t.turn_id).await,
+        }
+    }
     let f = TurnFinish {
         run_id: t.run_id,
         workspace_id: t.workspace_id,
@@ -735,7 +773,7 @@ pub async fn settle_node_chat_turn(
         turn,
         res,
         code: t.exit_code,
-        turn_failed: error.is_some() || t.exit_code != 0,
+        turn_failed,
         // Where the node uploads the turn's transcript (as the legacy
         // runner's session did).
         log_key: t
@@ -746,7 +784,7 @@ pub async fn settle_node_chat_turn(
             staged_pushes,
             ..ChatTurnCode::default()
         },
-        imgs: Vec::new(),
+        imgs,
         svc,
         voicer: None,
     };
@@ -765,6 +803,10 @@ pub async fn settle_node_chat_turn(
         if attempt < 2 {
             tokio::time::sleep(std::time::Duration::from_millis((attempt + 1) * 100)).await;
         }
+    }
+    let bound = last.as_ref().is_ok_and(|out| out.bound);
+    if !bound && let Some(store) = images {
+        super::node_images::discard(store.blobs, store.bucket, &f.imgs).await;
     }
     let out = last?;
     // A clean reply may teach a skill (the legacy runner's

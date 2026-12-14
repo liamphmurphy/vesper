@@ -2295,6 +2295,15 @@ impl TurnExecutor for ProcessTurnExecutor {
             // Scrub & unlink ephemeral turn credentials immediately after git push.
             drop(cred_guard);
 
+            if crate::images::enabled(&ctx.spec) {
+                let files = safe_fs::drain_images(&workspace_dir);
+                if settlement.error.is_none()
+                    && settlement.exit_code == Some(0)
+                    && let Some(blobs) = &self.blobs
+                {
+                    crate::images::stage(blobs, &ctx.spec, files).await;
+                }
+            }
             // Best-effort non-fatal turn transcript upload to CAS blob store.
             if let Some(blobs) = &self.blobs {
                 if transcript_bytes.is_empty() && !settlement.final_text.is_empty() {

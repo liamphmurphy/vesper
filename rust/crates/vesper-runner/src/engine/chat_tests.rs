@@ -930,3 +930,83 @@ async fn eval_turn_fail_chat_marks_failed_and_ends_segment() {
     );
     e.finish().await;
 }
+
+/// A node stages its outbox images beside the turn's transcript, but the
+/// control plane decides: only a run frozen with image generation on gets
+/// them attached, and every staged slot is gone after settlement.
+#[tokio::test]
+async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
+    use vesper_core::blob::{BlobError, Store};
+    use vesper_proto::runner_node::image_slot_key;
+
+    let Some(e) = setup().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::with_dir(dir.path(), vec!["artifacts".into(), "run-logs".into()]);
+    store.ensure_buckets().await.unwrap();
+    let images = NodeImageStore {
+        blobs: &store,
+        bucket: "artifacts",
+    };
+    for generates in [false, true] {
+        let (c, turn, chat) = running_chat(&e, "codex").await;
+        let option = if generates { "true" } else { "false" };
+        sqlx::query(
+            "UPDATE runs SET resolved_spec = jsonb_set(resolved_spec, '{harness_options}', \
+             jsonb_build_object('image_generation', $2::text)) WHERE id = $1",
+        )
+        .bind(c.run.id)
+        .bind(option)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        let slot = image_slot_key(&c.run.id.to_string(), &turn.id.to_string(), 0);
+        let staged = b"demo.gif\0GIF89a1234";
+        store
+            .put(
+                "run-logs",
+                &slot,
+                &staged[..],
+                staged.len() as u64,
+                "application/octet-stream",
+            )
+            .await
+            .unwrap();
+
+        let out = settle_node_chat_turn(
+            &e.pool,
+            e.runs.clone(),
+            NodeChatTurn {
+                run_id: c.run.id,
+                workspace_id: c.run.workspace_id,
+                turn_id: turn.id,
+                final_text: "drew".into(),
+                ..Default::default()
+            },
+            Some(images),
+        )
+        .await
+        .unwrap();
+
+        assert!(out.replied);
+        let attached: Vec<(String, String)> = sqlx::query_as(
+            "SELECT a.filename, a.content_type FROM chat_attachments a \
+             JOIN chat_messages m ON m.id = a.message_id \
+             WHERE m.session_id = $1 AND a.source = 'generated'",
+        )
+        .bind(chat)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap();
+        let expected = if generates {
+            vec![("demo.gif".to_owned(), "image/gif".to_owned())]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(attached, expected, "image_generation={option}");
+        assert!(
+            matches!(store.get("run-logs", &slot).await, Err(BlobError::NotFound)),
+            "the staged slot is deleted (image_generation={option})"
+        );
+    }
+    e.finish().await;
+}

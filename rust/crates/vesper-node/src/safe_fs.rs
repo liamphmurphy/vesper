@@ -287,6 +287,70 @@ fn open_existing_parent(root: &Path, rel: &Path) -> Option<(OwnedFd, CString)> {
     Some((cur, file_name.clone()))
 }
 
+/// Empties the turn's outbox (`.vesper-run/outbox`), returning the regular
+/// files in it (at most `IMAGE_SLOTS` of at most `IMAGE_BYTES` each). Every
+/// entry is opened relative to the pinned directory without following
+/// links, then unlinked before it is read: a file that still has a link
+/// afterwards was hard-linked from elsewhere (say, a secret outside the
+/// workspace) and is skipped, as is anything that isn't a regular file.
+pub(crate) fn drain_images(root: &Path) -> Vec<(String, Vec<u8>)> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS};
+    let Some((dir, _)) = open_existing_parent(root, Path::new(".vesper-run/outbox/.keep")) else {
+        return vec![];
+    };
+    #[cfg(target_os = "linux")]
+    let path = format!("/proc/self/fd/{}", dir.as_raw_fd());
+    #[cfg(not(target_os = "linux"))]
+    let path = format!("/dev/fd/{}", dir.as_raw_fd());
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return vec![];
+    };
+    let mut files = vec![];
+    for entry in entries.flatten().take(1024) {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(n) = CString::new(name.as_bytes()) else {
+            continue;
+        };
+        let opened = openat(
+            &dir,
+            &n,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            0,
+        );
+        // Unlinked even when it can't be opened (a symlink), so nothing is
+        // left for a later turn.
+        let _ = unlinkat(&dir, &n);
+        let Ok(fd) = opened else {
+            continue;
+        };
+        let file = File::from(fd);
+        if files.len() >= IMAGE_SLOTS
+            || !file
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.nlink() == 0 && m.len() <= IMAGE_BYTES as u64)
+        {
+            continue;
+        }
+        let mut bytes = vec![];
+        if file
+            .take(IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes.len() <= IMAGE_BYTES
+        {
+            files.push((name, bytes));
+        }
+    }
+    files
+}
+
 /// Whether `root/rel` exists as a regular file reached without links.
 pub(crate) fn regular_file_exists_in_root(root: &Path, rel: &Path) -> bool {
     let Some((parent, file_name)) = open_existing_parent(root, rel) else {
@@ -357,6 +421,37 @@ mod tests {
 
     fn mode_of(p: &Path) -> u32 {
         std::fs::metadata(p).expect("meta").permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn drain_images_takes_only_files_that_live_in_the_outbox() {
+        use vesper_proto::runner_node::IMAGE_BYTES;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ws");
+        let outbox = root.join(".vesper-run/outbox");
+        std::fs::create_dir_all(&outbox).expect("mkdir");
+        let secret = tmp.path().join("secret");
+        std::fs::write(&secret, "token").expect("secret");
+        std::fs::write(outbox.join("demo.gif"), "GIF89a").expect("image");
+        std::fs::write(outbox.join(".keep"), "").expect("marker");
+        symlink(&secret, outbox.join("link.png")).expect("symlink");
+        std::fs::hard_link(&secret, outbox.join("hard.png")).expect("hard link");
+        std::fs::write(outbox.join("huge.png"), vec![0u8; IMAGE_BYTES + 1]).expect("huge");
+
+        let files = drain_images(&root);
+
+        assert_eq!(files, vec![("demo.gif".to_owned(), b"GIF89a".to_vec())]);
+        // Every non-hidden entry is gone, so none is staged by a later turn;
+        // the hard link's other name, outside the outbox, is untouched.
+        let left: Vec<_> = std::fs::read_dir(&outbox)
+            .expect("list")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(".keep")]);
+        assert_eq!(std::fs::read_to_string(&secret).expect("secret"), "token");
+        // A workspace without an outbox has nothing to drain.
+        assert!(drain_images(tmp.path()).is_empty());
     }
 
     #[test]

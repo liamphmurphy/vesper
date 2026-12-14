@@ -7,6 +7,7 @@ pub mod enroll;
 pub mod error;
 pub mod executor;
 pub mod git;
+pub mod images;
 pub mod jobs;
 pub mod link;
 mod redact;

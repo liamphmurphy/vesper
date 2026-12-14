@@ -65,6 +65,9 @@ const TURN_EXECUTION_LEASE_SECS: i64 = 90;
 const MAX_NODE_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// How long a freshly upgraded node connection may take to send `NodeHello`.
 const NODE_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Where chat attachments, including a node turn's generated images, are kept.
+const CHAT_ATTACHMENT_BUCKET: &str = "artifacts";
+
 /// How often a session expires its node's unaccepted leases.
 const LEASE_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 /// Capability a terminal (TUI) node advertises to pin a chat to itself.
@@ -2582,7 +2585,9 @@ async fn settle_node_turn_complete(
             return true;
         }
     };
-    if let Err(err) = persist_turn_completion(&state.pool, &state.runs, &settled).await {
+    if let Err(err) =
+        persist_turn_completion(&state.pool, &state.runs, &state.blobs, &settled).await
+    {
         tracing::error!(
             node_id = %node_id,
             turn_id = %settled.turn_id,
@@ -2624,6 +2629,7 @@ async fn settle_node_turn_complete(
 async fn persist_turn_completion(
     pool: &PgPool,
     runs: &vesper_runner::runs::Service,
+    blobs: &vesper_core::blob::Store,
     settled: &CompletedNodeTurn,
 ) -> sqlx::Result<()> {
     let (Ok(tid), Ok(rid)) = (
@@ -2825,6 +2831,10 @@ async fn persist_turn_completion(
                 cost_usd: settled.usage.cost_usd,
                 log_key: None,
             },
+            Some(vesper_runner::engine::chat::NodeImageStore {
+                blobs,
+                bucket: CHAT_ATTACHMENT_BUCKET,
+            }),
         )
         .await;
         match settle {
@@ -3707,6 +3717,7 @@ mod tests {
         persist_turn_completion(
             &env.db.pool,
             &env.state.runs,
+            &env.state.blobs,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -4259,6 +4270,7 @@ mod tests {
         persist_turn_completion(
             &env.db.pool,
             &env.state.runs,
+            &env.state.blobs,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -4419,6 +4431,7 @@ mod tests {
         persist_turn_completion(
             &env.db.pool,
             &env.state.runs,
+            &env.state.blobs,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -4544,6 +4557,7 @@ mod tests {
         persist_turn_completion(
             &env.db.pool,
             &env.state.runs,
+            &env.state.blobs,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,

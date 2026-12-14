@@ -1731,6 +1731,28 @@ impl MicroVmNodeTurnExecutor {
                 None
             };
 
+            if !is_subagent
+                && vesper_node::images::enabled(&ctx.spec)
+                && let Ok((files, _)) = self.mv.read_outbox(&ctx.cancel, &ctx.spec.run_id).await
+            {
+                let names = files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+                if error.is_none() {
+                    vesper_node::images::stage(
+                        &self.blobs,
+                        &ctx.spec,
+                        files.into_iter().map(|f| (f.name, f.data)),
+                    )
+                    .await;
+                }
+                if !names.is_empty()
+                    && let Err(err) = self
+                        .mv
+                        .remove_outbox(&ctx.cancel, &ctx.spec.run_id, &names)
+                        .await
+                {
+                    tracing::warn!(%err, "clear generated images");
+                }
+            }
             vesper_node::upload_transcript(
                 &self.blobs,
                 &ctx.spec.run_id,
