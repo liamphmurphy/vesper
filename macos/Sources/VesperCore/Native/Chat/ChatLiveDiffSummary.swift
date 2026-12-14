@@ -30,22 +30,24 @@ public struct ChatLiveDiffSummary: Sendable, Equatable {
     /// The file first written most recently, which the chip names while the turn is running.
     public var latestFile: File? { files.last }
 
-    /// Files written by the turn's tool calls, in the order they were first written. Reads
-    /// are left out.
-    public static func fold(events: [ChatRunEvent], workspacePath: String? = nil) -> ChatLiveDiffSummary {
-        guard events.contains(where: { $0.type == "tool_call" }) else { return ChatLiveDiffSummary() }
-        let entries = CompanionActivityLogic.files(
-            events: events.filter(isFoldInput).map(CompanionChatLiveLogic.apiEvent),
-            workspacePath: workspacePath
-        )
+    /// Files written by the turn's tool calls, in first-written order. Pass `includeHunks: false`
+    /// when only counts and file names are needed.
+    public static func fold(events: [ChatRunEvent], workspacePath: String? = nil, includeHunks: Bool = true) -> ChatLiveDiffSummary {
+        guard events.contains(where: { $0.type == "tool_call" && isTool($0, writeSuffixes) }) else { return ChatLiveDiffSummary() }
+        let inputs = events.filter {
+            ($0.type == "tool_call" && (isTool($0, writeSuffixes) || isTool($0, readSuffixes)))
+                || (includeHunks && $0.type == "tool_result" && isTool($0, writeSuffixes))
+        }
+        let entries = CompanionActivityLogic.files(events: inputs.map(CompanionChatLiveLogic.apiEvent), workspacePath: workspacePath, includeHunks: includeHunks)
         return ChatLiveDiffSummary(files: entries.filter(\.isChanged))
     }
 
-    /// Tool calls, plus the results of edits and writes (they carry the edit's line numbers).
-    /// Other results are skipped so their output isn't re-encoded on every event flush.
-    private static func isFoldInput(_ event: ChatRunEvent) -> Bool {
-        guard event.type == "tool_result", case .string(let tool)? = event.payload["tool"] else { return event.type == "tool_call" }
-        return ["Edit", "edit", "Write", "write"].contains { tool.hasSuffix($0) }
+    private static let writeSuffixes = ["Edit", "edit", "Write", "write"]
+    private static let readSuffixes = ["Read", "read", "read_file"]
+
+    private static func isTool(_ event: ChatRunEvent, _ suffixes: [String]) -> Bool {
+        guard case .string(let tool)? = event.payload["tool"] else { return false }
+        return suffixes.contains { tool.hasSuffix($0) }
     }
 }
 

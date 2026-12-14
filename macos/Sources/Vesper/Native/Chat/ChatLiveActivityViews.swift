@@ -926,6 +926,7 @@ struct ChatLiveActivityCardView: View {
     @State private var watchedKey: QueryKey?
     @State private var now = Date()
     @State private var showAllSteps = false
+    @State private var diffExpanded = false
     /// When the client first saw each of the turn's text segments close, by index: where a note
     /// that closed mid-turn sits among the steps in the work log.
     @State private var noteSeenAt: [Int: TimeInterval] = [:]
@@ -945,7 +946,7 @@ struct ChatLiveActivityCardView: View {
         let persistedEvents = waitingForMessages ? [] : (entry?.data?.events ?? []).map(ChatRunEvent.init)
         let mergedEvents = waitingForMessages ? [] : context.chatStreams.mergedEvents(persisted: persistedEvents, runId: runId)
         let activity = ChatTurnActivity.fold(events: mergedEvents, since: since, now: now)
-        let diffSummary = ChatLiveDiffSummary.fold(events: mergedEvents)
+        let diffSummary = ChatLiveTurn.diffSummary(events: mergedEvents, includeHunks: diffExpanded)
         let speakerName = speaker?.name ?? fallbackSpeakerName
         let folded = ChatTurnActivity.foldSteps(activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown
@@ -1238,7 +1239,11 @@ struct ChatLiveActivityCardView: View {
                     }
 
                     if !diffSummary.isEmpty {
-                        ChatLiveDiffChipView(summary: diffSummary, live: !isStopping && !isSettling)
+                        ChatLiveDiffChipView(
+                            summary: diffSummary,
+                            live: !isStopping && !isSettling,
+                            expanded: $diffExpanded
+                        )
                     }
 
                     if let recalled = activity.recalledContext, !recalled.items.isEmpty {
@@ -1270,6 +1275,7 @@ struct ChatLiveActivityCardView: View {
         .onDisappear { ChatCompanions.companion(for: chatId).work = nil }
         .onChange(of: since) { _, _ in
             showAllSteps = false
+            diffExpanded = false
             noteSeenAt = [:]
             now = Date()
         }
