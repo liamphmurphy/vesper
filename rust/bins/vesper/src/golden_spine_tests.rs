@@ -110,14 +110,14 @@ fn fake_harness() -> &'static Path {
 /// A `claude` for the executor: the fake harness under that name (it picks
 /// the CLI it plays from argv[0]), started in `chat` mode with `hold` as its
 /// hold file (a prompt `held` waits until it exists).
-fn claude_wrapper(dir: &Path, hold: &Path) -> PathBuf {
+fn harness_wrapper(dir: &Path, hold: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
 
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("bin dir");
-    let claude = bin.join("claude");
+    let claude = bin.join(name);
     std::os::unix::fs::symlink(fake_harness(), &claude).expect("symlink claude");
-    let wrapper = dir.join("claude-chat");
+    let wrapper = dir.join(format!("{name}-chat"));
     std::fs::write(
         &wrapper,
         format!(
@@ -185,7 +185,20 @@ impl Spine {
             Hub::new(),
             Arc::clone(&blobs),
             "0.2.0-test",
-            |_| {},
+            // Starting a chat must not look for harness CLIs on the host:
+            // codex chats would fail as "unavailable" without one.
+            |runs| {
+                runs.model_discovery = Some(Arc::new(|harness, _key| {
+                    Box::pin(async move {
+                        Ok(vec![vesper_runner::chatmodels::Model {
+                            id: format!("{harness}-test"),
+                            label: format!("{harness} test"),
+                            default: true,
+                            ..Default::default()
+                        }])
+                    })
+                }));
+            },
         )
         .with_urls(base_url.as_str(), base_url.as_str());
         let runs = Arc::clone(&state.runs);
@@ -217,7 +230,8 @@ impl Spine {
         let data_dir = dir.path().join("loopback-node");
         let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir)
             .with_sandbox_mode(NodeSandboxMode::Process)
-            .with_binary_override("claude", claude_wrapper(dir.path(), &hold));
+            .with_binary_override("claude", harness_wrapper(dir.path(), &hold, "claude"))
+            .with_binary_override("codex", harness_wrapper(dir.path(), &hold, "codex"));
         let token = provision_local_loopback_node(&pool, "fake", 2, "0.2.0-test")
             .await
             .expect("provision loopback node");
@@ -944,3 +958,5 @@ async fn golden_spine_honors_session_rollover_once() {
     assert!(!turns[2].prompt.contains(intro));
     assert_eq!(events, 1);
 }
+
+mod image_inputs;
