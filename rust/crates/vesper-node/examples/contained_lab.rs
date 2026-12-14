@@ -1,7 +1,7 @@
 //! Manual check of a contained process on a real kernel (see
 //! `spikes/contained-sandbox/lab`): starts a turn's network session and a
 //! stand-in MCP server, launches `contained_lab child` through the real
-//! wrap (bubblewrap + `vesper-sandbox-exec` on Linux, Seatbelt on macOS)
+//! wrap (bubblewrap + `vesper-contained-exec` on Linux, Seatbelt on macOS)
 //! and prints one PASS/FAIL line per probe. Needs `VESPER_SANDBOX_EXEC_BIN`.
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, UdpSocket};

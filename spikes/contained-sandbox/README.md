@@ -1,15 +1,20 @@
-# Spike: contained host sandbox on nono
+# Spike and lab: contained host sandbox
 
-Evidence for the ADR. Not built by the workspace.
+Evidence for the ADR (Knowledge: Architecture/Contained host backend:
+kernel-sandboxed host turns). Not built by the workspace.
 
-- `probe/`: standalone nono 0.83 probe. `info` (kernel support), `apply`
-  (fail-closed check), `proxy` (nono-proxy domain filtering as a library),
-  `e2e` (proxy in the parent, a helper applies the sandbox and execs a child
-  that tries allowed and denied access). With `PROBE_HELPER` set, `e2e` uses
-  the branch's real `vesper-sandbox-exec` and a Vesper `ContainedPolicy`.
+- `probe/`: the original standalone nono 0.83 probe (`info`, `apply`,
+  `proxy`, `e2e`). Kept for the record; the shipped code no longer uses
+  `nono-proxy`.
 - `lab/`: boots Alpine's `linux-virt` kernel (Landlock built in) under QEMU
-  inside Docker and runs `e2e` both ways. Vesper's microVM kernel has no
-  Landlock (`deploy/microvm/kernel.fragment.config`), so this is how it was
-  tested from an agent run. Build context: this `lab/` as `lab/`, `probe/`
-  as `probe/`, the repo's `rust/` and `protocol/rich_blocks_skill.md`.
-- `lab/results-landlock-v10.txt`: the run the findings come from.
+  inside Docker and runs `vesper-node`'s `contained_lab` example through the
+  real path: `ContainedSession` (in-house proxy + Unix-socket bridge),
+  `contained::wrap_argv` (bubblewrap) and the `vesper-contained-exec`
+  sidecar (Landlock + seccomp). Vesper's microVM kernel has no Landlock
+  (`deploy/microvm/kernel.fragment.config`), so this is how Linux is tested
+  from an agent run. Build context: this `lab/` as `lab/` (its `Dockerfile`
+  at the root), the repo's `rust/` (without `target/` dirs) and `protocol/`;
+  `docker build` then `docker run` and read the log.
+- `lab/results-contained-bwrap-landlock.txt`: the implementation's run
+  (17/17). `lab/results-landlock-v10.txt`: the spike's Landlock-only run,
+  showing the three holes bubblewrap closes.

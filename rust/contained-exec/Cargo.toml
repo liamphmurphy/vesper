@@ -1,0 +1,35 @@
+# The contained-turn sandbox helper (see vesper-node's `contained` module):
+# applies Landlock + seccomp (Linux) or Seatbelt (macOS) to itself through
+# `nono`, then execs the harness.
+#
+# A workspace of its own on purpose: `nono` turns on `serde_json`'s
+# `preserve_order` unconditionally, and inside the main workspace Cargo
+# would unify that into every crate (every `serde_json::Map` in the server
+# would switch from sorted to insertion order). Built with
+# `--manifest-path rust/contained-exec/Cargo.toml`; staged next to `vesper`.
+[package]
+name = "vesper-contained-exec"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "vesper-contained-exec"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+nono = { version = "=0.83.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+strip = "symbols"
+
+[workspace]

@@ -4,31 +4,29 @@
 //!
 //! | | macOS | Linux |
 //! |---|---|---|
-//! | Files | Seatbelt (`nono`) | bubblewrap binding only the grants, then Landlock (`nono`) inside |
+//! | Files | Seatbelt | bubblewrap binding only the grants, then Landlock inside |
 //! | Network | Seatbelt: `localhost:<proxy>` / `localhost:<mcp>` only | private network namespace; a loopback forwarder bridges to the node over Unix sockets |
 //! | Unix sockets | Seatbelt denies paths it wasn't given | not mounted at all |
 //! | Processes | Seatbelt `same-sandbox` only | private PID namespace and `/proc` |
 //!
-//! Egress goes through a per-turn [`EgressProxy`] in the node (domain
-//! allowlist, session token). The policy is applied by `vesper sandbox-exec`
-//! ([`sandbox_exec_main`]), which applies it to itself (irreversibly) and
-//! then execs the harness. Everything fails closed: a machine that can't
-//! enforce the policy ([`preflight`]) refuses the turn.
+//! Egress goes through a per-turn [`EgressProxy`] in the node (CONNECT
+//! only, domain allowlist, session token, no private addresses). The kernel
+//! policy is applied by the `vesper-contained-exec` sidecar
+//! (`rust/contained-exec`, built on `nono`), which applies it to itself
+//! (irreversibly) and execs the harness. Everything fails closed: a machine
+//! that can't enforce the policy ([`preflight`]) refuses the turn.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::NodeError;
 
-/// Env var naming a sandbox helper binary to use instead of
-/// `<current vesper binary> sandbox-exec` (tests, standalone nodes).
+/// Env var naming the sandbox helper binary (tests, standalone nodes);
+/// otherwise [`HELPER_BIN_NAME`] next to the running binary.
 pub const SANDBOX_EXEC_BIN_ENV: &str = "VESPER_SANDBOX_EXEC_BIN";
-/// The `vesper` subcommand that applies a policy and execs a command.
-pub const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
-/// Exit code the helper uses when it refused to run the command.
-pub const EXIT_SANDBOX_REFUSED: i32 = 126;
+/// The sidecar that applies a policy and execs a command.
+pub const HELPER_BIN_NAME: &str = "vesper-contained-exec";
 /// Where the node's bridge sockets appear inside a Linux sandbox.
 pub const BRIDGE_MOUNT: &str = "/run/vesper-bridge";
 
@@ -409,336 +407,25 @@ pub fn remote_host(url: &str) -> Option<String> {
     parsed.host_str().map(str::to_owned)
 }
 
-/// Builds the nono capability set for `policy`.
-pub fn capabilities(policy: &ContainedPolicy) -> Result<nono::CapabilitySet, String> {
-    let mut caps = nono::CapabilitySet::new();
-    for p in &policy.ro {
-        caps = grant(caps, p, nono::AccessMode::Read)?;
-    }
-    for p in &policy.rw {
-        caps = grant(caps, p, nono::AccessMode::ReadWrite)?;
-    }
-    for dev in ["/dev/null", "/dev/zero", "/dev/tty"] {
-        if Path::new(dev).exists() {
-            caps = caps
-                .allow_file(dev, nono::AccessMode::ReadWrite)
-                .map_err(|e| format!("{dev}: {e}"))?;
-        }
-    }
-    for dev in ["/dev/urandom", "/dev/random"] {
-        if Path::new(dev).exists() {
-            caps = caps
-                .allow_file(dev, nono::AccessMode::Read)
-                .map_err(|e| format!("{dev}: {e}"))?;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if Path::new("/dev/fd").is_dir() {
-        caps = grant(caps, Path::new("/dev/fd"), nono::AccessMode::ReadWrite)?;
-    }
-    // Linux: inside the sandbox's own PID namespace /proc lists only the
-    // sandbox's processes (bubblewrap mounts a fresh one).
-    #[cfg(target_os = "linux")]
-    {
-        caps = grant(caps, Path::new("/proc"), nono::AccessMode::Read)?;
-    }
-    caps = match policy.proxy_port {
-        Some(port) => caps.proxy_only(port),
-        None => caps.block_network(),
-    };
-    let mut ports: Vec<u16> = policy.localhost_ports.clone();
-    // The forwarder binds the bridged ports inside the sandbox.
-    ports.extend(policy.bridges.iter().map(|b| b.port));
-    ports.sort_unstable();
-    ports.dedup();
-    for port in ports {
-        caps = caps.allow_localhost_port(port);
-    }
-    Ok(caps)
-}
-
-fn grant(
-    caps: nono::CapabilitySet,
-    path: &Path,
-    mode: nono::AccessMode,
-) -> Result<nono::CapabilitySet, String> {
-    if path.is_dir() {
-        caps.allow_path(path, mode)
-    } else if path.exists() {
-        caps.allow_file(path, mode)
-    } else {
-        return Ok(caps);
-    }
-    .map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Applies `policy` to the calling process, irreversibly. Fails closed.
-pub fn apply(policy: &ContainedPolicy) -> Result<(), String> {
-    let caps = capabilities(policy)?;
-    #[cfg(target_os = "linux")]
-    {
-        let abi = nono::Sandbox::detect_abi().map_err(|e| e.to_string())?;
-        if !abi.has_network() {
-            return Err(format!(
-                "Landlock {:?} has no TCP rules (needs Linux 6.7+)",
-                abi.abi
-            ));
-        }
-        // The CLI's baseline: seccomp also refuses UDP, raw sockets and
-        // io_uring, which Landlock's TCP-only rules don't cover.
-        let fallback = nono::Sandbox::apply_seccomp_with_abi(
-            &caps,
-            &abi,
-            nono::sandbox::SeccompOpts::network_baseline(),
-        )
-        .map_err(|e| e.to_string())?;
-        // A fallback would need a seccomp-notify supervisor, which Vesper
-        // doesn't run: refuse rather than run with weaker rules.
-        if !matches!(fallback, nono::sandbox::SeccompNetFallback::None) {
-            return Err(format!("unsupported network fallback {fallback:?}"));
-        }
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        nono::Sandbox::apply_auto(&caps).map_err(|e| e.to_string())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = caps;
-        Err("contained turns need Linux or macOS".into())
-    }
-}
-
-/// `sandbox-exec <policy-json> -- COMMAND [ARG...]` (`args[0]` is the
-/// program name): applies the policy, starts the Linux bridge forwarder,
-/// then execs COMMAND. Returns only on failure (the exit code). Must run
-/// before the process starts any threads (it forks on Linux).
-pub fn sandbox_exec_main(args: Vec<OsString>) -> i32 {
-    let refuse = |msg: String| {
-        eprintln!("vesper sandbox-exec: refusing to run unsandboxed: {msg}");
-        EXIT_SANDBOX_REFUSED
-    };
-    let mut it = args.into_iter().skip(1);
-    let Some(policy_raw) = it.next() else {
-        return refuse("missing policy".into());
-    };
-    if it.next().as_deref() != Some(std::ffi::OsStr::new("--")) {
-        return refuse("expected -- before the command".into());
-    }
-    let argv: Vec<OsString> = it.collect();
-    if argv.is_empty() {
-        return refuse("missing command".into());
-    }
-    let policy: ContainedPolicy = match serde_json::from_str(&policy_raw.to_string_lossy()) {
-        Ok(p) => p,
-        Err(e) => return refuse(format!("bad policy: {e}")),
-    };
-    // The forwarder's ports are bound before Landlock applies (it may
-    // refuse `bind` afterwards); it starts serving only once the policy is
-    // in force, so it runs sandboxed too.
-    #[cfg(target_os = "linux")]
-    let listeners = match forwarder::bind(&policy.bridges) {
-        Ok(l) => l,
-        Err(e) => return refuse(format!("bridge: {e}")),
-    };
-    if let Err(e) = apply(&policy) {
-        return refuse(e);
-    }
-    #[cfg(target_os = "linux")]
-    if !listeners.is_empty()
-        && let Err(e) = forwarder::start(listeners)
-    {
-        return refuse(format!("bridge: {e}"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-        eprintln!("vesper sandbox-exec: exec {:?}: {err}", argv[0]);
-        127
-    }
-    #[cfg(not(unix))]
-    {
-        refuse("unsupported platform".into())
-    }
-}
-
-/// Linux: a process inside the sandbox's network namespace listening on
-/// the bridged loopback ports and relaying each connection to its
-/// node-side Unix socket.
-#[cfg(target_os = "linux")]
-mod forwarder {
-    use std::net::{Shutdown, TcpListener, TcpStream};
-    use std::os::unix::net::UnixStream;
-    use std::path::{Path, PathBuf};
-
-    use super::BridgePort;
-
-    type Listeners = Vec<(TcpListener, PathBuf)>;
-
-    /// Binds every bridged port on loopback (and `::1`, best effort:
-    /// `localhost` may resolve to it first).
-    pub(super) fn bind(bridges: &[BridgePort]) -> Result<Listeners, String> {
-        let mut out = Vec::new();
-        for b in bridges {
-            let l = TcpListener::bind(("127.0.0.1", b.port))
-                .map_err(|e| format!("127.0.0.1:{}: {e}", b.port))?;
-            out.push((l, b.socket.clone()));
-            if let Ok(l) = TcpListener::bind(("::1", b.port)) {
-                out.push((l, b.socket.clone()));
-            }
-        }
-        Ok(out)
-    }
-
-    /// Forks the forwarder serving `listeners` and returns once it runs.
-    pub(super) fn start(listeners: Listeners) -> Result<(), String> {
-        let mut fds = [0 as libc::c_int; 2];
-        // SAFETY: `fds` is a valid two-element array.
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return Err(format!("pipe: {}", std::io::Error::last_os_error()));
-        }
-        let [read_fd, write_fd] = fds;
-        // SAFETY: the helper is single-threaded here (it runs before any
-        // runtime starts), so the child may allocate and spawn threads.
-        let pid = unsafe { libc::fork() };
-        if pid < 0 {
-            return Err(format!("fork: {}", std::io::Error::last_os_error()));
-        }
-        if pid == 0 {
-            // SAFETY: closing our copy of the read end.
-            unsafe { libc::close(read_fd) };
-            detach_stdio();
-            serve(listeners, write_fd);
-            // SAFETY: leaving the forked child without running the parent's
-            // exit handlers.
-            unsafe { libc::_exit(0) };
-        }
-        // The forwarder holds the listeners now; the command doesn't.
-        drop(listeners);
-        // SAFETY: closing our copy of the write end.
-        unsafe { libc::close(write_fd) };
-        let mut status = [0u8; 1];
-        let mut pfd = libc::pollfd {
-            fd: read_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is valid for one entry.
-        let ready = unsafe { libc::poll(&mut pfd, 1, 10_000) };
-        // SAFETY: `status` is a valid one-byte buffer.
-        let n = if ready == 1 {
-            unsafe { libc::read(read_fd, status.as_mut_ptr().cast(), 1) }
-        } else {
-            0
-        };
-        // SAFETY: closing the read end.
-        unsafe { libc::close(read_fd) };
-        if n == 1 && status[0] == b'K' {
-            Ok(())
-        } else {
-            Err("forwarder did not start".into())
-        }
-    }
-
-    /// The forwarder must not hold the harness's output pipes open (the
-    /// node waits for EOF on them).
-    fn detach_stdio() {
-        // SAFETY: plain fd juggling on the forked child's own descriptors.
-        unsafe {
-            let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-            if devnull >= 0 {
-                for fd in 0..=2 {
-                    libc::dup2(devnull, fd);
-                }
-                if devnull > 2 {
-                    libc::close(devnull);
-                }
-            }
-        }
-    }
-
-    fn serve(listeners: Listeners, ready_fd: libc::c_int) {
-        signal(ready_fd, b'K');
-        let handles: Vec<_> = listeners
-            .into_iter()
-            .map(|(l, sock)| std::thread::spawn(move || accept_loop(&l, &sock)))
-            .collect();
-        for h in handles {
-            let _ = h.join();
-        }
-    }
-
-    fn signal(fd: libc::c_int, byte: u8) {
-        // SAFETY: writing one byte from a valid buffer, then closing.
-        unsafe {
-            libc::write(fd, (&raw const byte).cast(), 1);
-            libc::close(fd);
-        }
-    }
-
-    fn accept_loop(listener: &TcpListener, socket: &Path) {
-        for conn in listener.incoming() {
-            let Ok(tcp) = conn else { continue };
-            let socket = socket.to_path_buf();
-            std::thread::spawn(move || {
-                if let Ok(unix) = UnixStream::connect(&socket) {
-                    relay(tcp, unix);
-                }
-            });
-        }
-    }
-
-    fn relay(tcp: TcpStream, unix: UnixStream) {
-        let (Ok(tcp2), Ok(unix2)) = (tcp.try_clone(), unix.try_clone()) else {
-            return;
-        };
-        let up = std::thread::spawn(move || {
-            copy(tcp2, unix2, |s| {
-                let _ = s.shutdown(Shutdown::Write);
-            })
-        });
-        copy(unix, tcp, |s| {
-            let _ = s.shutdown(Shutdown::Write);
-        });
-        let _ = up.join();
-    }
-
-    fn copy<R: std::io::Read, W: std::io::Write>(mut from: R, mut to: W, done: impl Fn(&W)) {
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            match from.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if to.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-        done(&to);
-    }
-}
-
-/// The program (and leading args) that runs `sandbox-exec`:
-/// `VESPER_SANDBOX_EXEC_BIN`, else this `vesper` binary's subcommand.
-pub fn sandbox_exec_command() -> Result<(PathBuf, Vec<String>), NodeError> {
+/// The sandbox helper: `VESPER_SANDBOX_EXEC_BIN`, else
+/// [`HELPER_BIN_NAME`] beside the running binary (where the Mac app and
+/// runner installs stage it).
+pub fn helper_bin() -> Result<PathBuf, NodeError> {
     if let Ok(raw) = std::env::var(SANDBOX_EXEC_BIN_ENV) {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
-            return Ok((PathBuf::from(trimmed), Vec::new()));
+            return Ok(PathBuf::from(trimmed));
         }
     }
     let exe = std::env::current_exe()?;
-    if exe.file_name().and_then(|n| n.to_str()) != Some("vesper") {
-        return Err(NodeError::InvalidInput(format!(
-            "contained turns need the vesper binary to run `{SANDBOX_EXEC_SUBCOMMAND}` \
-             (this is {}; set {SANDBOX_EXEC_BIN_ENV})",
-            exe.display()
-        )));
+    let sibling = exe.with_file_name(HELPER_BIN_NAME);
+    if sibling.is_file() {
+        return Ok(sibling);
     }
-    Ok((exe, vec![SANDBOX_EXEC_SUBCOMMAND.to_owned()]))
+    Err(NodeError::InvalidInput(format!(
+        "contained turns need {HELPER_BIN_NAME} beside {} (or {SANDBOX_EXEC_BIN_ENV})",
+        exe.display()
+    )))
 }
 
 /// The bubblewrap binary (`VESPER_BWRAP_BIN`, else `bwrap` on `PATH`).
@@ -784,12 +471,11 @@ pub fn policy_for(launch: &ContainedLaunch) -> ContainedPolicy {
 /// `argv` wrapped for `launch`: the helper on macOS; bubblewrap around the
 /// helper on Linux.
 pub fn wrap_argv(launch: &ContainedLaunch, argv: Vec<String>) -> Result<Vec<String>, NodeError> {
-    let (helper, prefix) = sandbox_exec_command()?;
+    let helper = helper_bin()?;
     let policy = policy_for(launch);
     let policy_json =
         serde_json::to_string(&policy).map_err(|e| NodeError::Protocol(e.to_string()))?;
     let mut inner = vec![helper.to_string_lossy().into_owned()];
-    inner.extend(prefix);
     inner.push(policy_json);
     inner.push("--".into());
     inner.extend(argv);
@@ -1037,61 +723,306 @@ async fn relay_loop(listener: tokio::net::UnixListener, host: String, port: u16)
     }
 }
 
-/// A per-turn domain-filtering CONNECT proxy, running in the node (outside
-/// the sandbox). Shut down on drop.
+/// A per-turn egress proxy in the node (outside the sandbox): `CONNECT`
+/// only, to allowlisted hosts on port 443 that resolve to public addresses,
+/// for clients presenting this proxy's session token. Stops on drop.
 pub struct EgressProxy {
-    handle: nono_proxy::ProxyHandle,
+    port: u16,
+    token: String,
+    denials: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
 }
 
+struct ProxyState {
+    /// Lower-case hosts; `*.example.com` admits subdomains.
+    allowed: Vec<String>,
+    token: String,
+    denials: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// Longest request head the proxy reads.
+const MAX_PROXY_HEAD: usize = 8 * 1024;
+const PROXY_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 impl EgressProxy {
-    /// Starts a proxy on an ephemeral loopback port that admits `allowed`
-    /// hosts only, for clients presenting this proxy's session token.
+    /// Starts a proxy on an ephemeral loopback port admitting `allowed`.
     pub async fn start(allowed: Vec<String>) -> Result<Self, NodeError> {
-        let cfg = nono_proxy::ProxyConfig {
-            allowed_hosts: allowed,
-            // Without this, CONNECT works without the token: any local
-            // process could use the proxy (nono's library default is lax).
-            strict_connect_auth: true,
-            ..Default::default()
-        };
-        let handle = nono_proxy::start(cfg)
-            .await
-            .map_err(|e| NodeError::Protocol(format!("egress proxy: {e}")))?;
-        Ok(Self { handle })
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        // Two v4 UUIDs: 244 random bits from the OS generator.
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let denials = std::sync::Arc::default();
+        let state = std::sync::Arc::new(ProxyState {
+            allowed: allowed
+                .into_iter()
+                .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect(),
+            token: token.clone(),
+            denials: std::sync::Arc::clone(&denials),
+        });
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((conn, _)) = listener.accept().await else {
+                    return;
+                };
+                let state = std::sync::Arc::clone(&state);
+                tokio::spawn(async move {
+                    let _ = proxy_conn(conn, &state).await;
+                });
+            }
+        });
+        Ok(Self {
+            port,
+            token,
+            denials,
+            task,
+        })
     }
 
     pub fn port(&self) -> u16 {
-        self.handle.port
+        self.port
     }
 
-    /// `HTTPS_PROXY` & co. for the sandboxed child (carry the token).
+    /// `HTTPS_PROXY` & co. for the sandboxed child (they carry the token).
+    /// Loopback stays direct: Vesper's MCP endpoint is reached there.
     pub fn env(&self) -> Vec<(String, String)> {
-        self.handle.env_vars()
+        let url = format!("http://vesper:{}@127.0.0.1:{}", self.token, self.port);
+        let mut env: Vec<(String, String)> = [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ]
+        .iter()
+        .map(|k| ((*k).to_owned(), url.clone()))
+        .collect();
+        for k in ["NO_PROXY", "no_proxy"] {
+            env.push((k.to_owned(), "localhost,127.0.0.1,::1".to_owned()));
+        }
+        // Node 24+: make fetch() honor the variables above.
+        env.push(("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned()));
+        env
     }
 
     /// The session token, for the redactor.
     pub fn token(&self) -> &str {
-        &self.handle.token
+        &self.token
     }
 
-    /// Hosts refused since the last call, with nono's reason.
+    /// Requests refused since the last call (`host:port: reason`).
     pub fn drain_denials(&self) -> Vec<String> {
-        self.handle
-            .drain_audit_events()
-            .into_iter()
-            .filter(|ev| matches!(ev.decision, nono::undo::NetworkAuditDecision::Deny))
-            .map(|ev| match ev.reason {
-                Some(r) => format!("{}: {r}", ev.target),
-                None => ev.target,
-            })
-            .collect()
+        std::mem::take(
+            &mut *self
+                .denials
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 }
 
 impl Drop for EgressProxy {
     fn drop(&mut self) {
-        self.handle.shutdown();
+        self.task.abort();
     }
+}
+
+impl ProxyState {
+    fn allows(&self, host: &str) -> bool {
+        self.allowed.iter().any(|a| match a.strip_prefix("*.") {
+            Some(suffix) => {
+                host.len() > suffix.len() + 1
+                    && host.ends_with(suffix)
+                    && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+            }
+            None => a == host,
+        })
+    }
+
+    fn deny(&self, target: &str, reason: &str) {
+        let mut d = self
+            .denials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if d.len() < 256 {
+            d.push(format!("{target}: {reason}"));
+        }
+    }
+
+    fn authorized(&self, head: &str) -> bool {
+        use base64::Engine as _;
+        head.lines().skip(1).any(|line| {
+            let Some((name, value)) = line.split_once(':') else {
+                return false;
+            };
+            if !name.trim().eq_ignore_ascii_case("proxy-authorization") {
+                return false;
+            }
+            let value = value.trim();
+            let Some(b64) = value
+                .get(..6)
+                .filter(|p| p.eq_ignore_ascii_case("basic "))
+                .map(|_| value[6..].trim())
+            else {
+                return false;
+            };
+            let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+                return false;
+            };
+            let Some(pass) = decoded.splitn(2, |b| *b == b':').nth(1) else {
+                return false;
+            };
+            constant_time_eq(pass, self.token.as_bytes())
+        })
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Whether `ip` is a public unicast address (not loopback, private,
+/// link-local, CGNAT, multicast, documentation or unspecified).
+fn is_public(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                || seg[0] == 0x2001 && seg[1] == 0x0db8)
+        }
+    }
+}
+
+async fn proxy_conn(mut conn: tokio::net::TcpStream, state: &ProxyState) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut buf = Vec::with_capacity(1024);
+    let head_end = tokio::time::timeout(PROXY_IO_TIMEOUT, async {
+        let mut chunk = [0u8; 1024];
+        loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                return Ok::<_, std::io::Error>(Some(pos + 4));
+            }
+            if buf.len() > MAX_PROXY_HEAD {
+                return Ok(None);
+            }
+            let n = conn.read(&mut chunk).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    let Some(head_end) = head_end else {
+        return Ok(());
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut parts = head.lines().next().unwrap_or_default().split_whitespace();
+    let (method, target) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    let reply = |status: &str, body: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    if !state.authorized(&head) {
+        let msg = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"vesper\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        return conn.write_all(msg.as_bytes()).await;
+    }
+    if !method.eq_ignore_ascii_case("CONNECT") {
+        state.deny(target, "only HTTPS (CONNECT) is allowed");
+        let r = reply(
+            "403 Forbidden",
+            "contained turns reach the network over HTTPS only\n",
+        );
+        return conn.write_all(r.as_bytes()).await;
+    }
+    let (host, port) = match target.rsplit_once(':') {
+        Some((h, p)) => (
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.')
+                .to_ascii_lowercase(),
+            p.parse::<u16>().unwrap_or(0),
+        ),
+        None => (String::new(), 0),
+    };
+    if port != 443 || !state.allows(&host) {
+        let why = if port == 443 {
+            "not in the allowlist"
+        } else {
+            "only port 443 is allowed"
+        };
+        state.deny(target, why);
+        let r = reply(
+            "403 Forbidden",
+            &format!("{target} is {why} for contained turns\n"),
+        );
+        return conn.write_all(r.as_bytes()).await;
+    }
+    let addrs: Vec<std::net::SocketAddr> = match tokio::time::timeout(
+        PROXY_IO_TIMEOUT,
+        tokio::net::lookup_host((host.as_str(), port)),
+    )
+    .await
+    {
+        Ok(Ok(a)) => a.filter(|a| is_public(a.ip())).collect(),
+        _ => Vec::new(),
+    };
+    let mut upstream = None;
+    for addr in addrs {
+        if let Ok(Ok(s)) =
+            tokio::time::timeout(PROXY_IO_TIMEOUT, tokio::net::TcpStream::connect(addr)).await
+        {
+            upstream = Some(s);
+            break;
+        }
+    }
+    let Some(mut upstream) = upstream else {
+        state.deny(target, "no public address reachable");
+        let r = reply("502 Bad Gateway", "");
+        return conn.write_all(r.as_bytes()).await;
+    };
+    conn.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await?;
+    // Bytes the client sent after the head (rare before the 200).
+    if buf.len() > head_end {
+        upstream.write_all(&buf[head_end..]).await?;
+    }
+    tokio::io::copy_bidirectional(&mut conn, &mut upstream).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1184,10 +1115,9 @@ mod tests {
         let argv = bwrap_argv(
             "bwrap".into(),
             &launch,
-            Path::new("/opt/v/vesper"),
+            Path::new("/opt/v/vesper-contained-exec"),
             vec![
-                "/opt/v/vesper".into(),
-                "sandbox-exec".into(),
+                "/opt/v/vesper-contained-exec".into(),
                 "{}".into(),
                 "--".into(),
                 "claude".into(),
@@ -1215,7 +1145,7 @@ mod tests {
         assert!(joined.contains("--ro-bind /tmp/vesper-bX /run/vesper-bridge"));
         assert!(joined.contains("--symlink /usr/bin /bin"));
         assert!(!joined.contains("--symlink /usr/lib/go/bin"), "{joined}");
-        assert!(joined.contains("--chdir /data/workspaces/r1 -- /opt/v/vesper sandbox-exec"));
+        assert!(joined.contains("--chdir /data/workspaces/r1 -- /opt/v/vesper-contained-exec"));
         // The data dir as a whole is not bound.
         assert!(!joined.contains("--bind /data /data"));
     }
@@ -1330,47 +1260,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn helper_refuses_bad_invocations() {
-        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(sandbox_exec_main(os(&["x"])), EXIT_SANDBOX_REFUSED);
-        assert_eq!(
-            sandbox_exec_main(os(&["x", "{}", "true"])),
-            EXIT_SANDBOX_REFUSED
-        );
-        assert_eq!(
-            sandbox_exec_main(os(&["x", "{}", "--"])),
-            EXIT_SANDBOX_REFUSED
-        );
-        assert_eq!(
-            sandbox_exec_main(os(&["x", "nope", "--", "true"])),
-            EXIT_SANDBOX_REFUSED
-        );
-    }
-
-    /// Where the kernel can't enforce the policy (this includes Vesper's own
-    /// microVM kernel, built without Landlock), the helper must refuse rather
-    /// than exec the command unsandboxed.
-    #[test]
-    fn helper_fails_closed_without_kernel_support() {
-        #[cfg(target_os = "linux")]
-        if nono::Sandbox::detect_abi().is_ok_and(|a| a.has_network()) {
-            eprintln!("kernel supports Landlock TCP rules; fail-closed path not exercised");
-            return;
-        }
-        let marker = std::env::temp_dir().join(format!("contained-ran-{}", std::process::id()));
-        let policy = serde_json::to_string(&ContainedPolicy::default()).unwrap();
-        let code = sandbox_exec_main(vec![
-            "x".into(),
-            policy.into(),
-            "--".into(),
-            "touch".into(),
-            marker.clone().into(),
-        ]);
-        assert_eq!(code, EXIT_SANDBOX_REFUSED);
-        assert!(!marker.exists(), "command ran without a sandbox");
-    }
-
     #[tokio::test]
     async fn preflight_reports_why_it_cant_run() {
         // Without a helper binary configured (a test binary isn't `vesper`)
@@ -1394,7 +1283,7 @@ mod tests {
                 .unwrap();
             let auth = base64::Engine::encode(
                 &base64::engine::general_purpose::STANDARD,
-                format!("nono:{token}"),
+                format!("vesper:{token}"),
             );
             let req = format!(
                 "CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
@@ -1424,6 +1313,100 @@ mod tests {
             env.iter()
                 .any(|(k, v)| k == "HTTPS_PROXY" && v.contains(&port.to_string()))
         );
+    }
+
+    /// An allowlisted name that resolves to a private address is refused
+    /// (no reaching the host's own services or cloud metadata through the
+    /// proxy), and so are other ports and plain HTTP.
+    #[tokio::test]
+    async fn egress_proxy_refuses_private_addresses_ports_and_plain_http() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let proxy = EgressProxy::start(vec!["localhost".into(), "*.allowed.invalid".into()])
+            .await
+            .unwrap();
+        let auth = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("vesper:{}", proxy.token()),
+        );
+        let send = |req: String| {
+            let port = proxy.port();
+            async move {
+                let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                s.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = vec![0u8; 256];
+                let n = s.read(&mut buf).await.unwrap();
+                String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            }
+        };
+        let r = send(format!(
+            "CONNECT localhost:443 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+        ))
+        .await;
+        assert!(r.contains(" 502"), "{r}");
+        let r = send(format!(
+            "CONNECT a.allowed.invalid:80 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+        ))
+        .await;
+        assert!(r.contains(" 403"), "{r}");
+        let r = send(format!(
+            "GET http://a.allowed.invalid/ HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+        ))
+        .await;
+        assert!(r.contains(" 403"), "{r}");
+        let denials = proxy.drain_denials();
+        assert!(
+            denials.iter().any(|d| d.contains("no public address")),
+            "{denials:?}"
+        );
+        assert!(
+            denials.iter().any(|d| d.contains("port 443")),
+            "{denials:?}"
+        );
+        assert!(proxy.drain_denials().is_empty());
+        assert!(
+            proxy
+                .env()
+                .iter()
+                .any(|(k, v)| k == "NO_PROXY" && v.contains("127.0.0.1"))
+        );
+    }
+
+    #[test]
+    fn proxy_host_matching_and_public_addresses() {
+        let state = ProxyState {
+            allowed: vec!["github.com".into(), "*.githubusercontent.com".into()],
+            token: "t".into(),
+            denials: std::sync::Arc::default(),
+        };
+        assert!(state.allows("github.com"));
+        assert!(!state.allows("evilgithub.com"));
+        assert!(!state.allows("api.github.com"));
+        assert!(state.allows("raw.githubusercontent.com"));
+        assert!(!state.allows("githubusercontent.com"));
+        assert!(!state.allows("xgithubusercontent.com"));
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "140.82.112.3", "2606:4700::1111"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     /// The Linux bridge: a node-side relay socket reaches a loopback TCP

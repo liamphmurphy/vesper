@@ -14,7 +14,7 @@ echo "LSMs: $(cat /sys/kernel/security/lsm 2>/dev/null)"
 ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2
 echo "nameserver 10.0.2.3" > /etc/resolv.conf
 echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd; mkdir -p /root /work; echo secret > /root/secret
-export PATH=/bin:/usr/bin HOME=/root VESPER_SANDBOX_EXEC_BIN=/probe/vesper-sandbox-exec VESPER_BWRAP_BIN=/bin/bwrap
+export PATH=/bin:/usr/bin HOME=/root VESPER_SANDBOX_EXEC_BIN=/probe/vesper-contained-exec VESPER_BWRAP_BIN=/bin/bwrap
 echo "== contained lab (bwrap + Landlock + bridge, the branch's real path)"
 /probe/contained_lab
 echo "== done"; poweroff -f

@@ -10,14 +10,13 @@ publish = false
 workspace = true
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 http.workspace = true
 libc = "0.2"
-nono.workspace = true
-nono-proxy.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -35,6 +34,5 @@ vesper-harness.workspace = true
 vesper-proto.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

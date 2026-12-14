@@ -2,11 +2,12 @@
 # Builds the branch's contained path and runs it under a Landlock kernel
 # (Alpine linux-virt) in QEMU. See ../README.md.
 set -e
-(cd /rust && cargo build -q --release -p vesper-node --bin vesper-sandbox-exec --example contained_lab 2>&1 | grep -E '^error' -A8 || true)
+(cd /rust && cargo build -q --release -p vesper-node --example contained_lab 2>&1 | grep -E "^error" -A8 || true)
+(cd /rust/contained-exec && cargo build -q --release 2>&1 | grep -E "^error" -A8 || true)
 R=/rootfs; mkdir -p $R/bin $R/probe $R/etc/ssl $R/proc $R/sys $R/dev $R/lib $R/usr/lib $R/mods
 cp /bin/busybox.static $R/bin/busybox
 for a in sh mount ip echo cat poweroff mkdir ls insmod rm grep cp switch_root touch; do ln -sf busybox $R/bin/$a; done
-cp /rust/target/release/vesper-sandbox-exec /rust/target/release/examples/contained_lab $R/probe/
+cp /rust/contained-exec/target/release/vesper-contained-exec /rust/target/release/examples/contained_lab $R/probe/
 cp /usr/bin/bwrap $R/bin/bwrap
 cp /lib/ld-musl-aarch64.so.1 $R/lib/; cp /usr/lib/libgcc_s.so.1 $R/lib/ 2>/dev/null || true
 for lib in $(ldd /usr/bin/bwrap | awk '/=>/ {print $3}'); do cp "$lib" $R/lib/; done
