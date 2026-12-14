@@ -20,7 +20,11 @@
 //! - a push requested as a turn's last step is still staged after the turn
 //!   settles and its lease is gone (`may_stage_push`);
 //! - a persona's connector in the run's resolved spec reaches the harness's
-//!   MCP config (`PreparedTurnSpec::mcp_servers`).
+//!   MCP config (`PreparedTurnSpec::mcp_servers`);
+//! - a chat turn's instructions carry the person's memory index and the
+//!   assistant's playbooks, and a learned skill the person approved lands as
+//!   a SKILL.md that doesn't dirty the worktree (`TurnCompiler` parity with
+//!   the legacy runner's `chat_instructions`).
 //!
 //! Disk-budget eviction of Node Link workspaces (`workspace_volume IS NULL`)
 //! is pinned by `disk_budget_evicts_node_link_chat_without_workspace_volume`
@@ -372,6 +376,44 @@ impl Spine {
         assert_eq!(granted.rows_affected(), 1, "the chat has no persona");
     }
 
+    /// Saves an entry in the person's own memory.
+    async fn remember(&self, title: &str) {
+        vesper_knowledge::memory::Service::new(self.pool.clone())
+            .save(
+                &vesper_knowledge::memory::Owner {
+                    workspace_id: self.workspace_id,
+                    user_id: self.user_id,
+                    ..Default::default()
+                },
+                vesper_knowledge::memory::Input {
+                    title: title.into(),
+                    summary: "spine memory".into(),
+                    body: "spine memory body".into(),
+                    r#type: "preference".into(),
+                    ..Default::default()
+                },
+                &vesper_knowledge::memory::Source {
+                    label: "manual".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("save memory");
+    }
+
+    /// Adds a workspace-wide learned skill, as approving a proposal does.
+    async fn approve_skill(&self, name: &str) {
+        sqlx::query(
+            "INSERT INTO active_skills (workspace_id, scope, target_id, name, description, body) \
+             VALUES ($1, 'workspace', '', $2, 'Spine playbook', 'Do the spine thing.')",
+        )
+        .bind(self.workspace_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .expect("approve skill");
+    }
+
     fn workspace(&self, run_id: Uuid) -> PathBuf {
         self.data_dir.join("workspaces").join(run_id.to_string())
     }
@@ -395,6 +437,8 @@ async fn golden_spine_loopback_node_link_turns() {
     let began = Instant::now();
     let chat = spine.new_chat("Golden Spine").await;
     spine.grant_connector(chat, "spine-gamedev").await;
+    spine.remember("Prefers tabs over spaces").await;
+    spine.approve_skill("spine-playbook").await;
 
     // Turn 1: the agent makes its workspace a git repository, as a chat with
     // a checkout has, so the worktree checks below are real. It also prints
@@ -460,6 +504,21 @@ async fn golden_spine_loopback_node_link_turns() {
         ws.join(".agents/rules/vesper-01.md").is_file(),
         "turns write the generated rule file into {}",
         ws.display()
+    );
+    // The chat's instructions are the full chat section, not a thin one:
+    // the person's memory index, the assistant's playbooks and the learned
+    // skill all reach the turn.
+    let section =
+        std::fs::read_to_string(ws.join(".vesper-run/agents-section.md")).expect("agents section");
+    assert!(
+        section.contains("### Memory index") && section.contains("Prefers tabs over spaces"),
+        "the memory index never reached the chat's instructions"
+    );
+    let learned = ws.join(".claude/skills/spine-playbook/SKILL.md");
+    assert!(
+        std::fs::read_to_string(&learned).is_ok_and(|b| b.contains("Do the spine thing.")),
+        "the learned skill never reached {}",
+        learned.display()
     );
     let (clean, _, detail) = vesper_node::git::check_git_clean_worktree(
         &ws,

@@ -25,6 +25,11 @@ use vesper_customapps::customapps::{
     VmExecRequest as CaVmExecRequest, VmProcess as CaVmProcess, VmState as CaVmState,
     VmStatus as CaVmStatus,
 };
+use vesper_dev::prgates_extra::catalog::{
+    Policy as GatesPolicy, STORAGE_INTERNAL, STORAGE_UNSET, normalize_gate_storage,
+};
+use vesper_dev::prgates_extra::yaml_preview::RepoConfig as GatesRepoConfig;
+use vesper_harness::agentdef::Skill;
 use vesper_harness::core::{Price, PriceTable};
 use vesper_runner::doctor::{BridgeConfigSummary, BridgeInspector, BridgeTransportHealth};
 use vesper_runner::engine::autorag::{MemoryOwner, Recall, RecallQuery, TurnRecall};
@@ -46,8 +51,11 @@ use vesper_runner::engine::microvm_customapp::{
 };
 use vesper_runner::engine::microvm_trust::load_extra_ca_certs;
 use vesper_runner::engine::playgrounds::PlaygroundAuth;
+use vesper_runner::engine::prepare::ChatContextSources;
 use vesper_runner::heartbeat::Notifier as HeartbeatNotifier;
 use vesper_runner::runs::image_engine::GeminiImageStatusFn;
+use vesper_runner::store::code_review::get_repository_push_policy;
+use vesper_runner::store::skill_mining::{ActiveSkill, SkillMiningStore};
 
 // ---------------------------------------------------------------------------
 // Doctor / Heartbeat <-> Messaging Bridge adapter
@@ -279,6 +287,132 @@ impl TurnRecall for RecallAdapter {
             })
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Chat context sources (memory, learned skills, PR gate prompt)
+// ---------------------------------------------------------------------------
+
+/// Gives `vesper-runner`'s chat instructions the parts that live in crates it
+/// doesn't depend on: the person's memory index and a persona's memory
+/// (`vesper-knowledge`), the PR gate prompt (`vesper-dev`), and the learned
+/// skills the person approved.
+pub struct ChatSourcesAdapter {
+    pub pool: PgPool,
+}
+
+impl ChatContextSources for ChatSourcesAdapter {
+    fn memory_index<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        space: Option<Uuid>,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let mem = vesper_knowledge::memory::Service::new(self.pool.clone());
+            let (entries, total) = mem
+                .index(&vesper_knowledge::memory::Owner {
+                    workspace_id: ws,
+                    user_id: user,
+                    persona_id: None,
+                    scope: vesper_knowledge::memory::Scope::Own,
+                    space_id: space,
+                })
+                .await?;
+            Ok(vesper_knowledge::memory::index_markdown(&entries, total))
+        })
+    }
+
+    fn persona_memory<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        persona: Uuid,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let mem = vesper_knowledge::memory::Service::new(self.pool.clone());
+            let (entries, total) = mem
+                .persona_context(&vesper_knowledge::memory::Owner {
+                    workspace_id: ws,
+                    user_id: user,
+                    persona_id: Some(persona),
+                    scope: vesper_knowledge::memory::Scope::Own,
+                    space_id: None,
+                })
+                .await?;
+            Ok(vesper_knowledge::memory::persona_markdown(&entries, total))
+        })
+    }
+
+    fn learned_skills<'a>(
+        &'a self,
+        ws: Uuid,
+        space: Option<Uuid>,
+        targets: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<Skill>, AppError>> {
+        Box::pin(async move {
+            let store = SkillMiningStore::new(self.pool.clone());
+            let mut active = store.list_active_skills(ws, "workspace", "").await?;
+            if let Some(space) = space {
+                active.extend(
+                    store
+                        .list_active_skills(ws, "space", &space.to_string())
+                        .await?,
+                );
+            }
+            for t in targets.iter().filter(|t| !t.trim().is_empty()) {
+                active.extend(store.list_active_skills(ws, "persona", t).await?);
+            }
+            Ok(learned_skills_from(active))
+        })
+    }
+
+    fn pr_gates_prompt<'a>(
+        &'a self,
+        persona_name: &'a str,
+        pr_gates: &'a serde_json::Value,
+        repo_url: Option<&'a str>,
+        user: Uuid,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let policy: GatesPolicy = match serde_json::from_value(pr_gates.clone()) {
+                Ok(p) => p,
+                Err(err) => {
+                    tracing::warn!(%err, "PR gate policy for the chat prompt");
+                    return Ok(String::new());
+                }
+            };
+            let mut storage = STORAGE_UNSET;
+            let mut repo_cfg: Option<GatesRepoConfig> = None;
+            if let Some(url) = repo_url.filter(|u| !u.trim().is_empty())
+                && let Some(row) = get_repository_push_policy(&self.pool, user, url)
+                    .await
+                    .map_err(AppError::internal)?
+            {
+                storage = normalize_gate_storage(&row.gate_storage);
+                repo_cfg = serde_json::from_value(row.gate_config).ok();
+            }
+            let repo_override = repo_cfg.as_ref().filter(|_| storage == STORAGE_INTERNAL);
+            Ok(policy.prompt_markdown(persona_name, repo_override, storage))
+        })
+    }
+}
+
+/// Approved learned skills as harness skills: first of each name wins
+/// (workspace, then space, then persona), disabled ones and empty bodies
+/// skipped.
+fn learned_skills_from(active: Vec<ActiveSkill>) -> Vec<Skill> {
+    let mut seen = std::collections::HashSet::new();
+    active
+        .into_iter()
+        .filter(|a| a.enabled && !a.body.trim().is_empty())
+        .filter(|a| seen.insert(a.name.clone()))
+        .map(|a| Skill {
+            name: a.name,
+            description: a.description,
+            body: a.body,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

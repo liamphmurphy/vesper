@@ -447,6 +447,70 @@ fn build_rules_files_excludes_generated_rules_from_git() {
     }
 }
 
+/// A chat's skills land where each harness loads them, and the exclude file
+/// keeps both the generated rules and the skill directories, each once, so
+/// neither shows as untracked changes in the chat's repository.
+#[test]
+fn add_skill_files_writes_skills_and_merges_the_exclude_file() {
+    let skill = |name: &str| Skill {
+        name: name.into(),
+        description: format!("{name} playbook"),
+        body: format!("Do {name}."),
+    };
+    for (backend, dir) in [
+        ("claude-code", ".claude/skills"),
+        ("antigravity", ".agents/skills"),
+    ] {
+        let mut files = build_rules_files(backend, "## Rules\n");
+        add_skill_files(&mut files, &[skill("canvas"), skill("learned")], backend);
+        // A second pass (a skill written again) keeps one file and one line.
+        add_skill_files(&mut files, &[skill("canvas")], backend);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|r| r.path == format!("{dir}/canvas/SKILL.md"))
+                .count(),
+            1,
+            "{backend}: canvas written twice"
+        );
+        let skill_md = files
+            .iter()
+            .find(|r| r.path == format!("{dir}/learned/SKILL.md"))
+            .unwrap_or_else(|| panic!("{backend}: no learned skill in {files:?}"));
+        assert!(skill_md.content.contains("Do learned."), "{backend}");
+        let exclude: Vec<&str> = files
+            .iter()
+            .filter(|r| r.path == SKILLS_EXCLUDE_FILE)
+            .flat_map(|r| r.content.lines())
+            .collect();
+        assert_eq!(
+            files
+                .iter()
+                .filter(|r| r.path == SKILLS_EXCLUDE_FILE)
+                .count(),
+            1,
+            "{backend}: one exclude file"
+        );
+        for want in [
+            format!("/{PRIMARY_RULES_FILE_PATH}"),
+            format!("/{dir}/canvas/"),
+            format!("/{dir}/learned/"),
+        ] {
+            assert!(
+                exclude.contains(&want.as_str()),
+                "{backend}: {want} missing from {exclude:?}"
+            );
+        }
+        let mut sorted = exclude.clone();
+        sorted.dedup();
+        assert_eq!(sorted, exclude, "{backend}: duplicate exclude lines");
+    }
+    let mut none = build_rules_files("claude-code", "x");
+    let before = none.clone();
+    add_skill_files(&mut none, &[], "claude-code");
+    assert_eq!(none, before, "no skills, no change");
+}
+
 #[test]
 fn repository_dedupe_key_treats_github_spellings_as_one() {
     let a = repo_dedupe_key("https://github.com/liamphmurphy/vesper.git");

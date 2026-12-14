@@ -1012,7 +1012,7 @@ fn write_zip_attachment(
 }
 
 /// A chat's space and its sources laid out as files, without their contents.
-async fn chat_space_files(
+pub(crate) async fn chat_space_files(
     conn: &mut PgConnection,
     chat: &ChatSession,
 ) -> Result<(Option<ChatSpace>, Vec<SpaceFile>), AppError> {
@@ -1284,150 +1284,25 @@ impl Runner {
         base_spec: Resolved,
         paths: &[String],
     ) -> Result<(Vec<u8>, Vec<Skill>), (String, AppError)> {
-        // Refreshed every turn, so memory saves and persona edits show on the
-        // next turn.
-        let fail = |outcome: &str| {
-            let outcome = outcome.to_string();
-            move |err: AppError| (outcome.clone(), err)
+        let chat = {
+            let mut conn = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|e| ("Could not load the conversation.".to_string(), db(e)))?;
+            one(qc::chat_session_for_run(&mut *conn, Some(c.run.id)).await)
+                .map_err(|e| ("Could not load the conversation.".to_string(), e))?
         };
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| fail("Could not load the conversation.")(db(e)))?;
-        let conn = &mut *conn;
-        let chat = one(qc::chat_session_for_run(&mut *conn, Some(c.run.id)).await)
-            .map_err(fail("Could not load the conversation."))?;
-        let sources = self.chat_sources.as_deref();
-        let idx = self
-            .chat_memory_index(conn, sources, &chat)
-            .await
-            .map_err(fail("Could not load the assistant's memory index."))?;
-        let persona = self
-            .chat_persona(conn, sources, &chat)
-            .await
-            .map_err(fail("Could not load the conversation's persona."))?;
-        let group = group_note(conn, &chat)
-            .await
-            .map_err(fail("Could not load the conversation's personas."))?;
-        let (space, space_files, space_live) = chat_space_context(conn, &chat)
-            .await
-            .map_err(fail("Could not load the conversation's space."))?;
-        let svg = chat_can_draw_svgs(conn, &chat)
-            .await
-            .map_err(fail("Could not load the conversation's persona."))?;
-        let suggest_followups = !is_eval_spec(&base_spec)
-            && speaker_suggests_followups(&mut *conn, &chat)
-                .await
-                .map_err(fail("Could not load the conversation's persona."))?;
-        let mut spec = base_spec;
-        // Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
-        spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);
-        spec.instructions.push_str(ASSISTANT_RICH_REPLIES_SECTION);
-        spec.instructions.push_str(ASSISTANT_KNOWLEDGE_SECTION);
-        spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
-        if suggest_followups {
-            spec.instructions.push_str(ASSISTANT_FOLLOWUPS_SECTION);
-        }
-        let build_workflows = speaker_can_create_workflows(conn, &chat)
-            .await
-            .map_err(fail("Could not load the conversation's persona."))?;
-        let workflows = workflow_note(conn, &chat)
-            .await
-            .map_err(fail("Could not load the person's workflows."))?;
-        if c.run.purpose != PURPOSE_SPACE_COORDINATOR {
-            let note = chat_repository_note(conn, sources, &chat)
-                .await
-                .map_err(fail("Could not load repositories."))?;
-            spec.instructions.push_str(&note);
-        }
-        spec.instructions.push_str(&workflows);
-        let tutor = learning_tutor_note(conn, &chat)
-            .await
-            .map_err(fail("Could not load the course."))?;
-        spec.instructions.push_str(&tutor);
-        let mut skills = assistant_skills(allowed_scope(&spec, "repo:write"), build_workflows, svg);
-        if let Some(sources) = sources {
-            let mut targets = Vec::new();
-            if let Some(id) = chat_speaker_id(&chat).filter(|id| !id.is_nil()) {
-                targets.push(id.to_string());
-            }
-            if let Some(p) = persona.as_ref().filter(|p| !p.name.trim().is_empty()) {
-                targets.push(p.name.clone());
-            }
-            let learned = sources
-                .learned_skills(chat.workspace_id, chat.space_id, &targets)
-                .await
-                .map_err(fail("Could not load active skills."))?;
-            if !learned.is_empty() {
-                skills = merge_skills(&[&skills, &learned]);
-            }
-        }
-        spec.skills = merge_skills(&[&spec.skills, &skills]);
-        let md = chat_agents_md_in_space(
-            &spec,
+        let (md, skills) = chat_instructions(
+            &self.pool,
+            self.chat_sources.as_deref(),
+            &c.run.purpose,
+            &chat,
+            base_spec,
             paths,
-            "",
-            &idx,
-            persona.as_ref(),
-            &group,
-            &space_section_with_context(space.as_ref(), &space_files, &space_live),
-            chat.temporary,
-        );
+        )
+        .await?;
         Ok((md.into_bytes(), skills))
-    }
-
-    /// The memory index of the person the chat belongs to: titles and
-    /// summaries only, never another person's, and nothing in a temporary
-    /// chat.
-    async fn chat_memory_index(
-        &self,
-        conn: &mut PgConnection,
-        sources: Option<&dyn ChatContextSources>,
-        chat: &ChatSession,
-    ) -> Result<String, AppError> {
-        let Some(sources) = sources.filter(|_| !chat.temporary) else {
-            return Ok(String::new());
-        };
-        let space = chat_memory_space(conn, chat).await?;
-        sources
-            .memory_index(chat.workspace_id, chat.created_by, space)
-            .await
-    }
-
-    /// Loads the persona answering this turn (the chat's speaker, else its
-    /// host) and that persona's own memory fresh each turn, so edits show on
-    /// the next turn, a new segment keeps the same voice, and each persona in
-    /// a shared chat answers in its own. It must belong to the chat's
-    /// creator; `None` is the built-in Assistant.
-    async fn chat_persona(
-        &self,
-        conn: &mut PgConnection,
-        sources: Option<&dyn ChatContextSources>,
-        chat: &ChatSession,
-    ) -> Result<Option<HarnessPersona>, AppError> {
-        let Some(id) = chat_speaker_id(chat) else {
-            return Ok(None);
-        };
-        let Some(p) = get_persona(&mut *conn, id, chat.workspace_id, chat.created_by)
-            .await
-            .map_err(db)?
-        else {
-            return Ok(None);
-        };
-        let memory = match sources {
-            Some(s) => s
-                .persona_memory(chat.workspace_id, chat.created_by, p.id)
-                .await
-                .map_err(|e| AppError::internal(format!("persona memory: {e}")))?,
-            None => String::new(),
-        };
-        Ok(Some(HarnessPersona {
-            name: p.name,
-            tone: p.tone,
-            instructions: p.custom_instructions,
-            memory,
-        }))
     }
 
     /// The voice of the persona whose work record runs this ticket: its name,
@@ -1557,6 +1432,155 @@ pub(super) async fn populate_harness_credentials_into(
         _ => {}
     }
     Ok(())
+}
+
+/// A chat turn's AGENTS.md section and the skills it adds for this turn only,
+/// or the message to fail the chat with and why. Shared by the legacy runner
+/// and [`super::turn_compiler::TurnCompiler`], so both paths give a chat the
+/// same memory index, persona, group note, Space section and playbooks.
+/// Refreshed every turn, so memory saves and persona edits show on the next
+/// turn. `paths` are the turn's context files, listed under `## Context`.
+pub(crate) async fn chat_instructions(
+    pool: &sqlx::PgPool,
+    sources: Option<&dyn ChatContextSources>,
+    purpose: &str,
+    chat: &ChatSession,
+    base_spec: Resolved,
+    paths: &[String],
+) -> Result<(String, Vec<Skill>), (String, AppError)> {
+    let fail = |outcome: &str| {
+        let outcome = outcome.to_string();
+        move |err: AppError| (outcome.clone(), err)
+    };
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| fail("Could not load the conversation.")(db(e)))?;
+    let conn = &mut *conn;
+    let idx = chat_memory_index(conn, sources, chat)
+        .await
+        .map_err(fail("Could not load the assistant's memory index."))?;
+    let persona = chat_persona(conn, sources, chat)
+        .await
+        .map_err(fail("Could not load the conversation's persona."))?;
+    let group = group_note(conn, chat)
+        .await
+        .map_err(fail("Could not load the conversation's personas."))?;
+    let (space, space_files, space_live) = chat_space_context(conn, chat)
+        .await
+        .map_err(fail("Could not load the conversation's space."))?;
+    let svg = chat_can_draw_svgs(conn, chat)
+        .await
+        .map_err(fail("Could not load the conversation's persona."))?;
+    let suggest_followups = !is_eval_spec(&base_spec)
+        && speaker_suggests_followups(&mut *conn, chat)
+            .await
+            .map_err(fail("Could not load the conversation's persona."))?;
+    let mut spec = base_spec;
+    // Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
+    spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);
+    spec.instructions.push_str(ASSISTANT_RICH_REPLIES_SECTION);
+    spec.instructions.push_str(ASSISTANT_KNOWLEDGE_SECTION);
+    spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
+    if suggest_followups {
+        spec.instructions.push_str(ASSISTANT_FOLLOWUPS_SECTION);
+    }
+    let build_workflows = speaker_can_create_workflows(conn, chat)
+        .await
+        .map_err(fail("Could not load the conversation's persona."))?;
+    let workflows = workflow_note(conn, chat)
+        .await
+        .map_err(fail("Could not load the person's workflows."))?;
+    if purpose != PURPOSE_SPACE_COORDINATOR {
+        let note = chat_repository_note(conn, sources, chat)
+            .await
+            .map_err(fail("Could not load repositories."))?;
+        spec.instructions.push_str(&note);
+    }
+    spec.instructions.push_str(&workflows);
+    let tutor = learning_tutor_note(conn, chat)
+        .await
+        .map_err(fail("Could not load the course."))?;
+    spec.instructions.push_str(&tutor);
+    let mut skills = assistant_skills(allowed_scope(&spec, "repo:write"), build_workflows, svg);
+    if let Some(sources) = sources {
+        let mut targets = Vec::new();
+        if let Some(id) = chat_speaker_id(chat).filter(|id| !id.is_nil()) {
+            targets.push(id.to_string());
+        }
+        if let Some(p) = persona.as_ref().filter(|p| !p.name.trim().is_empty()) {
+            targets.push(p.name.clone());
+        }
+        let learned = sources
+            .learned_skills(chat.workspace_id, chat.space_id, &targets)
+            .await
+            .map_err(fail("Could not load active skills."))?;
+        if !learned.is_empty() {
+            skills = merge_skills(&[&skills, &learned]);
+        }
+    }
+    spec.skills = merge_skills(&[&spec.skills, &skills]);
+    let md = chat_agents_md_in_space(
+        &spec,
+        paths,
+        "",
+        &idx,
+        persona.as_ref(),
+        &group,
+        &space_section_with_context(space.as_ref(), &space_files, &space_live),
+        chat.temporary,
+    );
+    Ok((md, skills))
+}
+
+/// The memory index of the person the chat belongs to: titles and summaries
+/// only, never another person's, and nothing in a temporary chat.
+async fn chat_memory_index(
+    conn: &mut PgConnection,
+    sources: Option<&dyn ChatContextSources>,
+    chat: &ChatSession,
+) -> Result<String, AppError> {
+    let Some(sources) = sources.filter(|_| !chat.temporary) else {
+        return Ok(String::new());
+    };
+    let space = chat_memory_space(conn, chat).await?;
+    sources
+        .memory_index(chat.workspace_id, chat.created_by, space)
+        .await
+}
+
+/// Loads the persona answering this turn (the chat's speaker, else its host)
+/// and that persona's own memory fresh each turn, so edits show on the next
+/// turn, a new segment keeps the same voice, and each persona in a shared
+/// chat answers in its own. It must belong to the chat's creator; `None` is
+/// the built-in Assistant.
+async fn chat_persona(
+    conn: &mut PgConnection,
+    sources: Option<&dyn ChatContextSources>,
+    chat: &ChatSession,
+) -> Result<Option<HarnessPersona>, AppError> {
+    let Some(id) = chat_speaker_id(chat) else {
+        return Ok(None);
+    };
+    let Some(p) = get_persona(&mut *conn, id, chat.workspace_id, chat.created_by)
+        .await
+        .map_err(db)?
+    else {
+        return Ok(None);
+    };
+    let memory = match sources {
+        Some(s) => s
+            .persona_memory(chat.workspace_id, chat.created_by, p.id)
+            .await
+            .map_err(|e| AppError::internal(format!("persona memory: {e}")))?,
+        None => String::new(),
+    };
+    Ok(Some(HarnessPersona {
+        name: p.name,
+        tone: p.tone,
+        instructions: p.custom_instructions,
+        memory,
+    }))
 }
 
 #[cfg(test)]
