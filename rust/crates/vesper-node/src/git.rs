@@ -1536,38 +1536,58 @@ async fn hydrate_repo_checkpoint(
     let target_ref = if primary_fetch.success {
         local_cp_ref
     } else {
-        let fallback_branch_spec = format!("+refs/heads/{cp_suffix}:{local_cp_ref}");
-        let fallback_heads = run_git(
-            target_dir,
-            cred_env,
-            &[],
-            &["fetch", "--depth=50", "origin", &fallback_branch_spec],
-            Some(cancel),
-        )
-        .await?;
-        if fallback_heads.success {
-            local_cp_ref
-        } else {
-            let fallback_plain = run_git(
+        let mut legacy_hidden_ok = false;
+        if let Some(legacy_rest) = cp_suffix.strip_prefix("vesper-checkpoint/")
+            && !legacy_rest.is_empty()
+        {
+            let legacy_hidden_spec =
+                format!("+refs/vesper/checkpoints/{legacy_rest}:{local_cp_ref}");
+            let legacy_hidden = run_git(
                 target_dir,
                 cred_env,
                 &[],
-                &[
-                    "fetch",
-                    "--depth=50",
-                    "origin",
-                    raw_checkpoint_branch.trim(),
-                ],
+                &["fetch", "--depth=50", "origin", &legacy_hidden_spec],
                 Some(cancel),
             )
             .await?;
-            if !fallback_plain.success {
-                return Err(NodeError::Protocol(fallback_plain.error_detail(&format!(
-                    "failed to fetch checkpoint {raw_checkpoint_branch:?} from origin (primary: {})",
-                    primary_fetch.stderr.trim()
-                ))));
+            legacy_hidden_ok = legacy_hidden.success;
+        }
+        if legacy_hidden_ok {
+            local_cp_ref
+        } else {
+            let fallback_branch_spec = format!("+refs/heads/{cp_suffix}:{local_cp_ref}");
+            let fallback_heads = run_git(
+                target_dir,
+                cred_env,
+                &[],
+                &["fetch", "--depth=50", "origin", &fallback_branch_spec],
+                Some(cancel),
+            )
+            .await?;
+            if fallback_heads.success {
+                local_cp_ref
+            } else {
+                let fallback_plain = run_git(
+                    target_dir,
+                    cred_env,
+                    &[],
+                    &[
+                        "fetch",
+                        "--depth=50",
+                        "origin",
+                        raw_checkpoint_branch.trim(),
+                    ],
+                    Some(cancel),
+                )
+                .await?;
+                if !fallback_plain.success {
+                    return Err(NodeError::Protocol(fallback_plain.error_detail(&format!(
+                        "failed to fetch checkpoint {raw_checkpoint_branch:?} from origin (primary: {})",
+                        primary_fetch.stderr.trim()
+                    ))));
+                }
+                "FETCH_HEAD".to_string()
             }
-            "FETCH_HEAD".to_string()
         }
     };
 
@@ -1626,6 +1646,12 @@ pub async fn prepare_repo_checkouts(
     } else {
         git_author_email.trim()
     };
+
+    let any_repo_checkpoint = repos.iter().any(|r| {
+        r.checkpoint_branch
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    });
 
     for repo in repos {
         if cancel.is_cancelled() {
@@ -1758,7 +1784,9 @@ pub async fn prepare_repo_checkouts(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    turn_checkpoint_branch
+                    (!any_repo_checkpoint)
+                        .then_some(turn_checkpoint_branch)
+                        .flatten()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                 });

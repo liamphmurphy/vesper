@@ -3,6 +3,21 @@ import VesperCore
 
 // MARK: - Shared pieces
 
+/// Cheap animation key so SwiftUI doesn't deep-compare every hunk/line/segment on each redraw.
+private struct ChatLiveDiffAnimationKey: Equatable {
+    let fileCount: Int
+    let additions: Int
+    let deletions: Int
+    let latestPath: String?
+
+    init(_ summary: ChatLiveDiffSummary) {
+        self.fileCount = summary.files.count
+        self.additions = summary.additions
+        self.deletions = summary.deletions
+        self.latestPath = summary.latestFile?.path
+    }
+}
+
 /// `+N −M` with digits that roll as the counts grow during a turn.
 private struct ChatLiveDiffCounts: View {
     @Environment(\.vesperTheme) private var theme
@@ -127,20 +142,17 @@ private struct ChatLiveDiffHunksView: View {
         let hidden = showAll ? 0 : lineCount - shown.reduce(0) { n, item in if case .line = item { return n + 1 }; return n }
         let digits = String(file.hunks.flatMap(\.lines).compactMap(\.lineNumber).max() ?? 0).count
         let hasNumbers = file.hunks.contains { $0.lines.contains { $0.lineNumber != nil } }
+        let numberWidth: CGFloat? = hasNumbers ? CGFloat(max(digits, 2)) * monoCharWidth + 4 : nil
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(shown) { item in
-                switch item {
-                case .line(_, let line):
-                    row(line, numberWidth: hasNumbers ? CGFloat(max(digits, 2)) * monoCharWidth + 4 : nil)
-                case .gap:
-                    Text("⋯")
-                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 1)
-                        .background(p.accent.opacity(0.06))
+            if showAll && lineCount > 24 {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        hunkRows(shown, numberWidth: numberWidth)
+                    }
                 }
+                .frame(maxHeight: 360)
+            } else {
+                hunkRows(shown, numberWidth: numberWidth)
             }
             if hidden > 0 {
                 footer {
@@ -165,6 +177,25 @@ private struct ChatLiveDiffHunksView: View {
     }
 
     private var monoCharWidth: CGFloat { theme.pointSize(.mono) * 0.62 }
+
+    @ViewBuilder
+    private func hunkRows(_ items: [Item], numberWidth: CGFloat?) -> some View {
+        let p = theme.palette
+        ForEach(items) { item in
+            switch item {
+            case .line(_, let line):
+                row(line, numberWidth: numberWidth)
+            case .gap:
+                Text("⋯")
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 1)
+                    .background(p.accent.opacity(0.06))
+            }
+        }
+    }
 
     /// Every hunk's lines in order, with a gap marker between hunks.
     private var flatItems: [Item] {
@@ -266,26 +297,51 @@ private struct ChatLiveDiffHunksView: View {
 
 // MARK: - A: inline ticker chip
 
-/// Collapsed: one line (`Editing node_lease.rs  +42 −7`) in the live card. Expanded: a row per
-/// file, each opening in place onto its changed lines. The latest file opens by itself until the
-/// person toggles it.
+/// Collapsed by default: one line (`Editing node_lease.rs  +42 −7`) in the live card, deferring
+/// hunk computation until expanded. Expanded: a row per file, each opening in place onto its
+/// changed lines. The latest file opens by itself until the person toggles it.
 struct ChatLiveDiffChipView: View {
     @Environment(\.vesperTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let summary: ChatLiveDiffSummary
     let live: Bool
+    private let expandedBinding: Binding<Bool>?
 
-    @State private var expanded = true
+    @State private var localExpanded: Bool
     /// Files the person opened or closed; the rest follow `isOpen`'s default.
     @State private var fileToggles: [String: Bool] = [:]
+
+    init(
+        summary: ChatLiveDiffSummary,
+        live: Bool,
+        expanded: Binding<Bool>? = nil,
+        initiallyExpanded: Bool = false
+    ) {
+        self.summary = summary
+        self.live = live
+        self.expandedBinding = expanded
+        _localExpanded = State(initialValue: initiallyExpanded)
+    }
+
+    private var expanded: Bool {
+        expandedBinding?.wrappedValue ?? localExpanded
+    }
+
+    private func toggleExpanded() {
+        if let expandedBinding {
+            expandedBinding.wrappedValue.toggle()
+        } else {
+            localExpanded.toggle()
+        }
+    }
 
     var body: some View {
         let p = theme.palette
         let count = summary.files.count
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9)) { expanded.toggle() }
+                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9)) { toggleExpanded() }
             } label: {
                 HStack(spacing: 8) {
                     if live {
@@ -328,7 +384,7 @@ struct ChatLiveDiffChipView: View {
         .background(theme.swiftUIColor("surface-raised", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
         .frame(maxWidth: 560, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: summary)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: ChatLiveDiffAnimationKey(summary))
     }
 
     @ViewBuilder
@@ -418,7 +474,7 @@ struct ChatLiveDiffDock: View {
         }
         .background(theme.swiftUIColor("surface-raised", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: summary)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: ChatLiveDiffAnimationKey(summary))
         .onChange(of: turnKey) { _, _ in expanded = false }
     }
 }
