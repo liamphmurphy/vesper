@@ -11,9 +11,11 @@ use crate::RbError;
 pub struct RbFlame {
     pub title: Option<String>,
     pub unit: Option<String>,
-    /// As the block gave it: the shell raises each frame to its children's sum when it lays the
-    /// profile out.
+    /// Each frame raised to at least its children's sum.
     pub root: RbFlameFrame,
+    /// The tree flattened in preorder for drawing, so a frame's descendants are the ids
+    /// `id + 1 ..< subtree_end`.
+    pub nodes: Vec<RbFlameNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -21,6 +23,21 @@ pub struct RbFlameFrame {
     pub name: String,
     pub value: f64,
     pub children: Vec<RbFlameFrame>,
+}
+
+/// A frame flattened for drawing.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RbFlameNode {
+    pub id: i64,
+    pub name: String,
+    pub value: f64,
+    /// What the frame spent itself: its value less its children's.
+    pub self_value: f64,
+    pub depth: i64,
+    /// Offset from the root's left edge, in value units.
+    pub start: f64,
+    pub subtree_end: i64,
+    pub parent: Option<i64>,
 }
 
 /// Deep trees are cut here: deeper frames are never wide enough to read and would only cost time
@@ -47,11 +64,11 @@ pub fn parse_rb_flame(source: String) -> Result<RbFlame, RbError> {
             "A flame block needs a root frame with a name and a value.",
         ));
     };
-    Ok(RbFlame {
-        title: json::string(&obj, &["title"]),
-        unit: json::string(&obj, &["unit"]),
+    Ok(RbFlame::laid_out(
+        json::string(&obj, &["title"]),
+        json::string(&obj, &["unit"]),
         root,
-    })
+    ))
 }
 
 fn frame_from(obj: &Obj, depth: usize) -> Option<RbFlameFrame> {
@@ -84,6 +101,58 @@ fn swift_max(a: f64, b: f64) -> f64 {
 fn normalized_value(frame: &RbFlameFrame) -> f64 {
     let sum = frame.children.iter().map(normalized_value).sum();
     swift_max(frame.value, sum)
+}
+
+/// Raises every frame's value to at least the sum of its children's, bottom up.
+fn normalized(frame: RbFlameFrame) -> RbFlameFrame {
+    let children: Vec<RbFlameFrame> = frame.children.into_iter().map(normalized).collect();
+    let sum = children.iter().map(|c| c.value).sum();
+    RbFlameFrame {
+        name: frame.name,
+        value: swift_max(frame.value, sum),
+        children,
+    }
+}
+
+impl RbFlame {
+    fn laid_out(title: Option<String>, unit: Option<String>, root: RbFlameFrame) -> Self {
+        let root = normalized(root);
+        let mut nodes = Vec::new();
+        flatten(&root, 0, 0.0, None, &mut nodes);
+        RbFlame {
+            title,
+            unit,
+            root,
+            nodes,
+        }
+    }
+}
+
+fn flatten(
+    frame: &RbFlameFrame,
+    depth: i64,
+    start: f64,
+    parent: Option<i64>,
+    nodes: &mut Vec<RbFlameNode>,
+) {
+    let id = nodes.len();
+    let child_sum: f64 = frame.children.iter().map(|c| c.value).sum();
+    nodes.push(RbFlameNode {
+        id: id as i64,
+        name: frame.name.clone(),
+        value: frame.value,
+        self_value: swift_max(0.0, frame.value - child_sum),
+        depth,
+        start,
+        subtree_end: id as i64 + 1,
+        parent,
+    });
+    let mut offset = start;
+    for child in &frame.children {
+        flatten(child, depth + 1, offset, Some(id as i64), nodes);
+        offset += child.value;
+    }
+    nodes[id].subtree_end = nodes.len() as i64;
 }
 
 /// Folded stacks merged into one tree under an "all" root; a stack that appears twice adds up.
@@ -143,11 +212,11 @@ fn parse_folded(code: &str) -> Result<RbFlame, RbError> {
                 .collect(),
         }
     }
-    Ok(RbFlame {
-        title: None,
-        unit: None,
-        root: build(0, &names, &values, &children),
-    })
+    Ok(RbFlame::laid_out(
+        None,
+        None,
+        build(0, &names, &values, &children),
+    ))
 }
 
 #[cfg(test)]
@@ -185,9 +254,32 @@ mod tests {
         let spec = parse(
             r#"{"root":{"name":"root","value":10,"children":[{"name":"a","value":8},{"name":"b","children":[{"name":"c","value":7}]}]}}"#,
         );
-        assert_eq!(normalized_value(&spec.root), 15.0);
-        assert_eq!(normalized_value(&spec.root.children[1]), 7.0);
-        assert_eq!(spec.root.children[1].value, 0.0);
+        assert_eq!(spec.root.value, 15.0);
+        assert_eq!(spec.root.children[1].value, 7.0);
+        let flat: Vec<(&str, f64, f64, i64, f64, i64)> = spec
+            .nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.name.as_str(),
+                    n.value,
+                    n.self_value,
+                    n.depth,
+                    n.start,
+                    n.subtree_end,
+                )
+            })
+            .collect();
+        assert_eq!(
+            flat,
+            [
+                ("root", 15.0, 0.0, 0, 0.0, 4),
+                ("a", 8.0, 8.0, 1, 0.0, 2),
+                ("b", 7.0, 0.0, 1, 8.0, 4),
+                ("c", 7.0, 7.0, 2, 8.0, 4),
+            ]
+        );
+        assert_eq!(spec.nodes[3].parent, Some(2));
     }
 
     #[test]

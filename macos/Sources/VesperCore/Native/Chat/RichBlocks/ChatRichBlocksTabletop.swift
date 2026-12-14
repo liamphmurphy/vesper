@@ -102,7 +102,9 @@ extension RbStatblockItem {
 }
 
 /// A D&D 2024 creature, spell or magic item.
-public struct ChatStatblockSpec: ChatRichBlockSpec {
+public typealias ChatStatblockSpec = RbStatblock
+
+extension RbStatblock {
     public typealias Kind = RbStatblockKind
     public typealias Entry = RbStatblockEntry
     public typealias Creature = RbStatblockCreature
@@ -110,33 +112,6 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
     public typealias Weapon = RbStatblockWeapon
     public typealias Armor = RbStatblockArmor
     public typealias Item = RbStatblockItem
-
-    public var title: String?
-    public var kind: Kind
-    public var name: String
-    /// Where "Save to Knowledge" puts the page; `knowledgePath` falls back to a folder per kind.
-    public var path: String?
-    public var creature: Creature?
-    public var spell: Spell?
-    public var item: Item?
-    /// Trimmed fence body captured by `parse(_:)`, so "Save to Knowledge" preserves the rich block.
-    public var rawSource: String?
-
-    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/statblock.rs`).
-    public static func parse(_ code: String) -> Result<ChatStatblockSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbStatblock(source: code) }) { r in
-            ChatStatblockSpec(
-                title: r.title,
-                kind: r.kind,
-                name: r.name,
-                path: r.path,
-                creature: r.creature,
-                spell: r.spell,
-                item: r.item,
-                rawSource: r.rawSource
-            )
-        }
-    }
 
     /// The header subtitle: "Creature · CR 3", "Level 2 spell", "Rare item".
     public var subtitle: String {
@@ -255,9 +230,9 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
     public func knowledgePage(at path: String, source: String? = nil) -> KnowledgePageInput {
         var body = "# \(name)\n\n"
         var properties: [String: JSONValue] = ["source": .string("statblock")]
-        let fenceSource = (source ?? rawSource)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fenceSource = (source ?? rawSource).trimmingCharacters(in: .whitespacesAndNewlines)
         let blockContent: String
-        if let fenceSource, !fenceSource.isEmpty {
+        if !fenceSource.isEmpty {
             blockContent = KnowledgeRichBlockModel.fencedMarkdown(tag: "statblock", body: fenceSource)
         } else {
             blockContent = markdownBody
@@ -322,7 +297,7 @@ extension RbInitiativeSide: Codable {
 }
 
 /// A combat tracker's starting state.
-public struct ChatInitiativeSpec: ChatRichBlockSpec {
+public struct ChatInitiativeSpec: Sendable, Equatable, Hashable {
     public typealias Side = RbInitiativeSide
 
     public struct Combatant: Sendable, Equatable, Hashable, Codable {
@@ -347,26 +322,24 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
     public var round: Int
     public var combatants: [Combatant]
 
-    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/initiative.rs`).
-    public static func parse(_ code: String) -> Result<ChatInitiativeSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbInitiative(source: code) }) { r in
-            ChatInitiativeSpec(
-                title: r.title,
-                round: Int(r.round),
-                combatants: r.combatants.map { c in
-                    Combatant(
-                        index: Int(c.index),
-                        name: c.name,
-                        initiative: c.initiative.map(Int.init),
-                        initiativeBonus: c.initiativeBonus.map(Int.init),
-                        initiativeMode: c.initiativeMode,
-                        hp: c.hp.map(Int.init),
-                        maxHp: c.maxHp.map(Int.init),
-                        ac: c.ac.map(Int.init),
-                        side: c.side,
-                        conditions: c.conditions
-                    )
-                }
+    /// The tracker's starting state from the block the Rust core parsed
+    /// (`rich_blocks/tabletop/initiative.rs`). Combatants are `Codable` because the tracker saves
+    /// them, so they keep their own shape.
+    public init(_ r: RbInitiative) {
+        title = r.title
+        round = Int(r.round)
+        combatants = r.combatants.map { c in
+            Combatant(
+                index: Int(c.index),
+                name: c.name,
+                initiative: c.initiative.map(Int.init),
+                initiativeBonus: c.initiativeBonus.map(Int.init),
+                initiativeMode: c.initiativeMode,
+                hp: c.hp.map(Int.init),
+                maxHp: c.maxHp.map(Int.init),
+                ac: c.ac.map(Int.init),
+                side: c.side,
+                conditions: c.conditions
             )
         }
     }
@@ -411,13 +384,8 @@ extension RbHandoutStyle {
 /// An in-world document the characters could hold.
 public typealias ChatHandoutSpec = RbHandout
 
-extension RbHandout: ChatRichBlockSpec {
+extension RbHandout {
     public typealias Style = RbHandoutStyle
-
-    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/handout.rs`).
-    public static func parse(_ code: String) -> Result<ChatHandoutSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbHandout(source: code) }, map: { $0 })
-    }
 
     /// The handout's words, for Copy text.
     public var plainText: String {
@@ -460,18 +428,9 @@ extension RbSceneBeat {
 /// Role-play beats: narration, dialogue, action and table talk kept apart.
 public typealias ChatSceneSpec = RbScene
 
-extension RbScene: ChatRichBlockSpec {
+extension RbScene {
     public typealias BeatType = RbSceneBeatKind
     public typealias Beat = RbSceneBeat
-
-    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/scene.rs`): JSON, or raw
-    /// text with one beat per line. "Name: line" (up to three capitalized words, with an optional
-    /// "(direction)") is dialogue, a line in single *asterisks* or _underscores_ is action, "((…))",
-    /// "OOC:" and "> " are asides, a first "Setting:" line sets the scene, and anything else is
-    /// narration.
-    public static func parse(_ code: String) -> Result<ChatSceneSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbScene(source: code) }, map: { $0 })
-    }
 
     /// The scene as plain text, for Copy text.
     public var plainText: String {

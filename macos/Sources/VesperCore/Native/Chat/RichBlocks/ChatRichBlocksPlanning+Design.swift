@@ -97,33 +97,16 @@ extension RbPaletteColor {
 }
 
 /// A text-on-background combination to check, as indexes into `colors`.
+public typealias ChatPalettePair = RbPalettePair
 
-public struct ChatPaletteSpec: ChatRichBlockSpec {
-    public var title: String?
-    public var colors: [ChatPaletteColor]
-    public var pairs: [ChatPalettePair]
+public typealias ChatPaletteSpec = RbPalette
 
-    public init(title: String? = nil, colors: [ChatPaletteColor], pairs: [ChatPalettePair] = []) {
-        self.title = title
-        self.colors = colors
-        self.pairs = pairs
-    }
-
-    public static func parse(_ code: String) -> Result<ChatPaletteSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbPalette(source: code) }) { rb in
-            ChatPaletteSpec(
-                title: rb.title,
-                colors: rb.colors,
-                pairs: rb.pairs.map { ChatPalettePair(foreground: Int($0.foreground), background: Int($0.background)) }
-            )
-        }
-    }
-
+extension RbPalette {
     /// Whether any color has its own dark hex, so the fallback adds the dark columns.
     public var hasDarkVariants: Bool { colors.contains { $0.dark != nil } }
 
     public func contrast(_ pair: ChatPalettePair, mode: ChatPaletteMode) -> Double {
-        colors[pair.foreground].rgb(mode).contrast(with: colors[pair.background].rgb(mode))
+        colors[Int(pair.foreground)].rgb(mode).contrast(with: colors[Int(pair.background)].rgb(mode))
     }
 
     public var markdownFallback: String {
@@ -150,7 +133,7 @@ public struct ChatPaletteSpec: ChatRichBlockSpec {
         if !pairs.isEmpty {
             lines += ["", "**Pairs**", ""]
             for pair in pairs {
-                var line = "- \(colors[pair.foreground].displayName) on \(colors[pair.background].displayName): \(badge(contrast(pair, mode: .light)))"
+                var line = "- \(colors[Int(pair.foreground)].displayName) on \(colors[Int(pair.background)].displayName): \(badge(contrast(pair, mode: .light)))"
                 if showDark { line += " (dark: \(badge(contrast(pair, mode: .dark))))" }
                 lines.append(line)
             }
@@ -230,11 +213,7 @@ extension RbGaugeItem {
 
 public typealias ChatGaugeSpec = RbGauge
 
-extension RbGauge: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatGaugeSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbGauge(source: code) }
-    }
-
+extension RbGauge {
     public var markdownFallback: String {
         var lines: [String] = []
         if let title { lines += ["**\(title)**", ""] }
@@ -252,22 +231,6 @@ extension RbGauge: ChatRichBlockSpec {
 public typealias ChatAnnotateMark = RbAnnotateMark
 
 extension RbAnnotateMark {
-    /// Clamps `x`/`y` to `0...1` and clips a box's `w`/`h` to the image.
-    func clamped() -> RbAnnotateMark {
-        let cx = min(1, max(0, x))
-        let cy = min(1, max(0, y))
-        let cw: Double?
-        let ch: Double?
-        if let w, let h, w > 0, h > 0 {
-            cw = min(w, 1 - cx)
-            ch = min(h, 1 - cy)
-        } else {
-            cw = nil
-            ch = nil
-        }
-        return RbAnnotateMark(x: cx, y: cy, w: cw, h: ch, label: label, note: note)
-    }
-
     /// Whether it's drawn as a box rather than a pin.
     public var isBox: Bool { (w ?? 0) > 0 && (h ?? 0) > 0 }
 
@@ -277,26 +240,7 @@ extension RbAnnotateMark {
 
 public typealias ChatAnnotateSpec = RbAnnotate
 
-extension RbAnnotate: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatAnnotateSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbAnnotate(source: code) }) { rb in
-            // Rust passes coordinates as written; clamp each mark to the image here.
-            RbAnnotate(title: rb.title, image: rb.image, marks: rb.marks.map { $0.clamped() })
-        }
-    }
-
+extension RbAnnotate {
     /// Where the image loads from; nil when the id isn't one the app can resolve.
     public var imageRef: ChatImageRef? { ChatImageRef.resolve(image) }
-
-    public var markdownFallback: String {
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        lines += ["Image: `\(image)`", ""]
-        for (i, mark) in marks.enumerated() {
-            let position = "at \(PlanParse.whole(mark.x * 100))%, \(PlanParse.whole(mark.y * 100))%"
-            let tag = mark.label.map { "**\($0)** " } ?? ""
-            lines.append("\(i + 1). \(tag)\(mark.note) _(\(position))_")
-        }
-        return lines.joined(separator: "\n")
-    }
 }

@@ -136,13 +136,16 @@ struct ChatRichBlockView: View {
         case .annotate(let spec): ChatAnnotateCardView(spec: spec, env: env)
         case .ask(let spec): ChatAskCardView(spec: spec, env: env)
         case .quiz(let spec): ChatQuizCardView(spec: spec, env: env)
-        case .week(let spec): ChatWeekCardView(spec: spec, env: env)
+        case .week(let week):
+            if let spec = ChatWeekSpec(week) {
+                ChatWeekCardView(spec: spec, env: env)
+            }
         case .workout(let spec): ChatWorkoutCardView(spec: spec, env: env)
         case .recipe(let spec): ChatRecipeCardView(spec: spec, env: env)
         case .itinerary(let spec): ChatItineraryCardView(spec: spec, env: env)
         case .briefing(let spec): ChatBriefingCardView(spec: spec, env: env)
         case .statblock(let spec): ChatStatblockCardView(spec: spec, env: env)
-        case .initiative(let spec): ChatInitiativeCardView(spec: spec, env: env)
+        case .initiative(let initiative): ChatInitiativeCardView(spec: ChatInitiativeSpec(initiative), env: env)
         case .handout(let spec): ChatHandoutCardView(spec: spec, env: env)
         case .scene(let spec): ChatSceneCardView(spec: spec, env: env)
         }

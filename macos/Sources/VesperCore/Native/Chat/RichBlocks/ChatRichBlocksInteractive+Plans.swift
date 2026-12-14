@@ -4,7 +4,7 @@ import VesperClient
 // MARK: - week
 
 /// A few days laid out as hour columns, with fixed events and slots the person can add.
-public struct ChatWeekSpec: ChatRichBlockSpec {
+public struct ChatWeekSpec: Sendable, Equatable, Hashable {
     public struct Item: Sendable, Hashable, Identifiable {
         /// "e0" for the first event, "s0" for the first suggestion: the key an added slot is stored under.
         public var id: String
@@ -53,24 +53,14 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
     public var timeZone: TimeZone { TimeZone(identifier: timeZoneID) ?? .current }
     var calendar: Calendar { ActDay.gregorian(timeZone) }
 
-    public static func parse(_ code: String) -> Result<ChatWeekSpec, ChatVisualizationError> {
-        parse(code, defaultTimeZone: .current)
-    }
-
-    /// Parses with `defaultTimeZone` standing in for a missing or unknown `timezone`. The Rust core
-    /// reads the fence body; dates need the zone database and the calendar, so they're placed here.
-    static func parse(_ code: String, defaultTimeZone: TimeZone) -> Result<ChatWeekSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbWeek(source: code) }
-            .flatMap { layOut($0, defaultTimeZone: defaultTimeZone) }
-    }
-
-    private static func layOut(_ week: RbWeek, defaultTimeZone: TimeZone) -> Result<ChatWeekSpec, ChatVisualizationError> {
+    /// The week the Rust core read (`rust/crates/client/vesper-client-rich-blocks/src/interactive/week.rs`)
+    /// laid out with `defaultTimeZone` standing in for a missing or unknown `timezone`. Dates need
+    /// the zone database and the calendar, so they're placed here; nil only for a start that isn't
+    /// a day, which the parser already refuses.
+    public init?(_ week: RbWeek, defaultTimeZone: TimeZone = .current) {
         let zone = week.timeZone.flatMap(TimeZone.init(identifier:)) ?? defaultTimeZone
         let calendar = ActDay.gregorian(zone)
-        let dayText = String(week.start.prefix(10))
-        guard let first = ActDay.date(dayText, calendar: calendar) else {
-            return .failure(ChatVisualizationError("This week block's start isn't a yyyy-MM-dd date."))
-        }
+        guard let first = ActDay.date(String(week.start.prefix(10)), calendar: calendar) else { return nil }
         let days = Int(week.days)
 
         let bounds = (0...days).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
@@ -78,7 +68,7 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         let lists: [(String, [RbWeekEntry], Bool)] = [("e", week.events, false), ("s", week.suggestions, true)]
         for (prefix, entries, isSuggestion) in lists {
             for entry in entries {
-                guard let span = span(entry, calendar: calendar),
+                guard let span = Self.span(entry, calendar: calendar),
                       let lo = bounds.first, let hi = bounds.last, span.start < hi, span.end > lo
                 else { continue }
                 items.append(Item(
@@ -87,17 +77,15 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
                 ))
             }
         }
-        return .success(ChatWeekSpec(
-            title: week.title,
-            start: ActDay.string(first, calendar: calendar),
-            days: days,
-            timeZoneID: zone.identifier,
-            dayStartHour: Int(week.dayStartHour),
-            dayEndHour: Int(week.dayEndHour),
-            items: items,
-            dayBlocks: layout(items: items, dayBounds: bounds, calendar: calendar),
-            allDayBars: allDayBars(items: items, dayBounds: bounds)
-        ))
+        title = week.title
+        start = ActDay.string(first, calendar: calendar)
+        self.days = days
+        timeZoneID = zone.identifier
+        dayStartHour = Int(week.dayStartHour)
+        dayEndHour = Int(week.dayEndHour)
+        self.items = items
+        dayBlocks = Self.layout(items: items, dayBounds: bounds, calendar: calendar)
+        allDayBars = Self.allDayBars(items: items, dayBounds: bounds)
     }
 
     /// An item's start and end, and whether it's all-day. It's all-day when it says so (`allDay`),
@@ -332,34 +320,12 @@ extension RbRecipeStep {
 }
 
 /// Ingredients that scale with the servings, steps with timers, and nutrition per serving.
-public struct ChatRecipeSpec: ChatRichBlockSpec {
+public typealias ChatRecipeSpec = RbRecipe
+
+extension RbRecipe {
     public typealias Ingredient = RbRecipeIngredient
     public typealias Step = RbRecipeStep
     public typealias Nutrient = RbRecipeNutrient
-
-    public var title: String?
-    public var servings: Int?
-    public var prepMinutes: Int?
-    public var cookMinutes: Int?
-    public var tags: [String]
-    public var ingredients: [Ingredient]
-    public var steps: [Step]
-    public var nutrition: [Nutrient]
-
-    public static func parse(_ code: String) -> Result<ChatRecipeSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbRecipe(source: code) }, map: { recipe in
-            ChatRecipeSpec(
-                title: recipe.title,
-                servings: recipe.servings.map { Int($0) },
-                prepMinutes: recipe.prepMinutes.map { Int($0) },
-                cookMinutes: recipe.cookMinutes.map { Int($0) },
-                tags: recipe.tags,
-                ingredients: recipe.ingredients,
-                steps: recipe.steps,
-                nutrition: recipe.nutrition
-            )
-        })
-    }
 
     // MARK: Scaling
 
@@ -402,7 +368,7 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
         guard let quantity = ingredient.quantity else {
             return [ingredient.item, ingredient.unit].compactMap { $0 }.joined(separator: ", ")
         }
-        let amount = Self.formatQuantity(quantity * scale(for: servings ?? self.servings ?? 1))
+        let amount = Self.formatQuantity(quantity * scale(for: servings ?? self.servings.map { Int($0) } ?? 1))
         return [amount, ingredient.unit, ingredient.item].compactMap { $0 }.joined(separator: " ")
     }
 
@@ -416,7 +382,7 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
 
     public var totalMinutes: Int? {
         guard prepMinutes != nil || cookMinutes != nil else { return nil }
-        return (prepMinutes ?? 0) + (cookMinutes ?? 0)
+        return Int((prepMinutes ?? 0) + (cookMinutes ?? 0))
     }
 
     /// "Calories 420 · Protein 14 g".
@@ -427,8 +393,8 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
     public var markdownFallback: String {
         var meta: [String] = []
         if let servings { meta.append("\(servings) \(servings == 1 ? "serving" : "servings")") }
-        if let prepMinutes { meta.append("Prep \(ActClock.minutesLabel(prepMinutes))") }
-        if let cookMinutes { meta.append("Cook \(ActClock.minutesLabel(cookMinutes))") }
+        if let prepMinutes { meta.append("Prep \(ActClock.minutesLabel(Int(prepMinutes)))") }
+        if let cookMinutes { meta.append("Cook \(ActClock.minutesLabel(Int(cookMinutes)))") }
         if !tags.isEmpty { meta.append(tags.joined(separator: ", ")) }
         var parts: [String] = []
         if !meta.isEmpty { parts.append(meta.joined(separator: " · ")) }
@@ -487,14 +453,10 @@ extension RbItineraryDay {
     public var pinned: [RbItineraryItem] { items.filter { $0.coordinate != nil } }
 }
 
-extension RbItinerary: ChatRichBlockSpec {
+extension RbItinerary {
     public typealias Kind = RbItineraryKind
     public typealias Item = RbItineraryItem
     public typealias Day = RbItineraryDay
-
-    public static func parse(_ code: String) -> Result<ChatItinerarySpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbItinerary(source: code) }
-    }
 
     /// A day's header: "Fri 12 Mar · Arrive", the raw date when it isn't yyyy-MM-dd, or "Day 2"
     /// from its position as written.
@@ -569,13 +531,9 @@ extension RbBriefingItem {
     }
 }
 
-extension RbBriefing: ChatRichBlockSpec {
+extension RbBriefing {
     public typealias Layout = RbBriefingLayout
     public typealias Item = RbBriefingItem
-
-    public static func parse(_ code: String) -> Result<ChatBriefingSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbBriefing(source: code) }
-    }
 
     public var markdownFallback: String {
         var lines: [String] = []

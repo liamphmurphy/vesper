@@ -268,7 +268,7 @@ struct ChatDecisionCardView: View {
 
     @ViewBuilder
     private var options: some View {
-        let chosen = spec.chosenIndex
+        let chosen = spec.chosenIndex().map(Int.init)
         if (2...3).contains(spec.options.count) {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(Array(spec.options.enumerated()), id: \.offset) { i, option in
@@ -348,7 +348,7 @@ struct ChatDecisionCardView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Confidence \(confidence) percent")
             }
-            Label(spec.reviewLabel, systemImage: "calendar.badge.clock")
+            Label(spec.reviewLabel(), systemImage: "calendar.badge.clock")
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(theme.palette.secondaryText)
         }
@@ -399,7 +399,7 @@ struct ChatDecisionCardView: View {
         case (_, .done): "Already saved as a page at \(savedPath ?? spec.knowledgePath); tracking would save a second note"
         case (_, .working): "Saving the page…"
         default: canTrack
-            ? "Log it in the Decision Ledger with a review reminder in \(spec.reviewDays == 1 ? "1 day" : "\(spec.reviewDays) days"); this also saves a note under Decisions/ in Knowledge"
+            ? "Log it in the Decision Ledger with a review reminder in \(spec.reviewDays() == 1 ? "1 day" : "\(spec.reviewDays()) days"); this also saves a note under Decisions/ in Knowledge"
             : "Mark an option as chosen to track it in the Decision Ledger"
         }
         let saveHelp: String = switch (knowledge, ledger) {
@@ -536,8 +536,8 @@ struct ChatPositionsCardView: View {
     }
 
     private var tallyStrip: some View {
-        let tally = spec.tally
-        let total = max(1, tally.reduce(0) { $0 + $1.count })
+        let tally = spec.tally()
+        let total = max(1, tally.reduce(0) { $0 + Int($1.count) })
         return VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
                 let gaps = CGFloat(max(0, tally.count - 1)) * 2
@@ -552,7 +552,7 @@ struct ChatPositionsCardView: View {
             .frame(height: 6)
             .clipShape(Capsule())
             .accessibilityHidden(true)
-            Text(spec.tallyText)
+            Text(spec.tallyText())
                 .font(.system(size: theme.pointSize(.micro)).monospacedDigit())
                 .foregroundStyle(theme.palette.secondaryText)
         }
@@ -562,7 +562,7 @@ struct ChatPositionsCardView: View {
         let p = theme.palette
         let tint = textColor(position.stance.side)
         return HStack(alignment: .top, spacing: 10) {
-            Text(position.initials)
+            Text(position.initials())
                 .font(.system(size: theme.pointSize(.micro), weight: .bold))
                 .foregroundStyle(tint)
                 .frame(width: 28, height: 28)

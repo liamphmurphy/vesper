@@ -115,16 +115,10 @@ extension RbAskField: Identifiable {
     }
 }
 
-extension RbAsk: ChatRichBlockSpec {
+extension RbAsk {
     public typealias FieldType = RbAskFieldKind
     public typealias Answer = RbAskAnswer
     public typealias Field = RbAskField
-
-    // MARK: Parsing
-
-    public static func parse(_ code: String) -> Result<ChatAskSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbAsk(source: code) }
-    }
 
     // MARK: Answers
 
@@ -307,10 +301,20 @@ extension RbAskAnswer {
         guard let obj = json.objectVal else { return nil }
         if case .string(let s)? = obj["text"] { self = .text(value: s) }
         else if let arr = obj["choices"]?.arrayVal { self = .choices(values: arr.compactMap(\.stringValue)) }
-        else if let n = ChatRichBlockJSON.number(obj, "number") { self = .number(value: n) }
+        else if let n = obj["number"].flatMap(Self.number) { self = .number(value: n) }
         else if case .string(let s)? = obj["date"] { self = .date(value: s) }
         else if case .bool(let b)? = obj["toggle"] { self = .toggle(value: b) }
         else { return nil }
+    }
+
+    /// A number kept as an int, a double or a numeric string.
+    private static func number(_ value: JSONValue) -> Double? {
+        switch value {
+        case .int(let n): Double(n)
+        case .double(let d): d
+        case .string(let s): Double(s.trimmingCharacters(in: .whitespaces))
+        default: nil
+        }
     }
 }
 
@@ -319,12 +323,8 @@ extension RbAskAnswer {
 /// Flashcards rated again/hard/good/easy, logged to FSRS when a card has an id.
 public typealias ChatQuizSpec = RbQuiz
 
-extension RbQuiz: ChatRichBlockSpec {
+extension RbQuiz {
     public typealias Card = RbQuizCard
-
-    public static func parse(_ code: String) -> Result<ChatQuizSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbQuiz(source: code) }
-    }
 
     /// The deck unsaved cards are added to.
     public var deckName: String { deck ?? "General" }
@@ -362,16 +362,12 @@ extension RbWorkoutExercise {
     public var isUniform: Bool { Set(sets).count <= 1 }
 }
 
-extension RbWorkout: ChatRichBlockSpec {
+extension RbWorkout {
     public typealias SetRow = RbWorkoutSet
     public typealias Exercise = RbWorkoutExercise
 
     /// Rest when neither the exercise nor the block sets one.
     public static let defaultRestSeconds = 90
-
-    public static func parse(_ code: String) -> Result<ChatWorkoutSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbWorkout(source: code) }
-    }
 
     // MARK: Derived
 

@@ -15,7 +15,7 @@ struct ChatWeekSpecTests {
          "events":[{"title":"Offsite","start":"2026-12-08T00:00","end":"2026-12-09T00:00"},
                    {"title":"Standup","start":"2026-12-08T09:30","end":"2026-12-08T09:45"}]}
         """#
-        let spec = try ChatWeekSpec.parse(code, defaultTimeZone: zone).get()
+        let spec = try #require(ChatWeekSpec(parseRbWeek(source: code), defaultTimeZone: zone))
 
         let offsite = try #require(spec.items.firstIndex { $0.title == "Offsite" })
         #expect(spec.items[offsite].allDay)

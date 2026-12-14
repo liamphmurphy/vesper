@@ -1,5 +1,27 @@
-//! Rich reply block kind classification, display metadata, and Knowledge path sanitization
-//! (`RichBlocks/ChatRichBlock.swift`).
+//! Rich reply blocks: kind classification, display metadata, the parsed block every shell draws,
+//! and Knowledge path sanitization (`RichBlocks/ChatRichBlock.swift`).
+
+use vesper_client_rich_blocks::RbError;
+use vesper_client_rich_blocks::engineering::{
+    RbChangeset, RbCodeTour, RbCron, RbFlame, RbLogs, RbRun, RbStacktrace, parse_rb_changeset,
+    parse_rb_code_tour, parse_rb_cron, parse_rb_flame, parse_rb_logs, parse_rb_run,
+    parse_rb_stacktrace,
+};
+use vesper_client_rich_blocks::interactive::ask::{RbAsk, parse_rb_ask};
+use vesper_client_rich_blocks::interactive::briefing::{RbBriefing, parse_rb_briefing};
+use vesper_client_rich_blocks::interactive::itinerary::{RbItinerary, parse_rb_itinerary};
+use vesper_client_rich_blocks::interactive::quiz::{RbQuiz, parse_rb_quiz};
+use vesper_client_rich_blocks::interactive::recipe::{RbRecipe, parse_rb_recipe};
+use vesper_client_rich_blocks::interactive::week::{RbWeek, parse_rb_week};
+use vesper_client_rich_blocks::interactive::workout::{RbWorkout, parse_rb_workout};
+use vesper_client_rich_blocks::planning::{
+    RbAnnotate, RbDecision, RbEstimate, RbGauge, RbPalette, RbPositions, parse_rb_annotate,
+    parse_rb_decision, parse_rb_estimate, parse_rb_gauge, parse_rb_palette, parse_rb_positions,
+};
+use vesper_client_rich_blocks::tabletop::{
+    RbHandout, RbInitiative, RbScene, RbStatblock, parse_rb_handout, parse_rb_initiative,
+    parse_rb_scene, parse_rb_statblock,
+};
 
 pub const MAX_KNOWLEDGE_SEGMENTS: usize = 9;
 
@@ -69,6 +91,41 @@ pub fn cc_chat_rich_block_classify(info: Option<String>) -> Option<CcChatRichBlo
         "handout" => Some(CcChatRichBlockKind::Handout),
         "scene" => Some(CcChatRichBlockKind::Scene),
         _ => None,
+    }
+}
+
+#[uniffi::export]
+impl CcChatRichBlockKind {
+    /// The fence tag that opens the block: what `cc_chat_rich_block_classify` reads back (it also
+    /// takes `hero` for a briefing).
+    pub fn fence_tag(&self) -> String {
+        match self {
+            CcChatRichBlockKind::Run => "run",
+            CcChatRichBlockKind::Stacktrace => "stacktrace",
+            CcChatRichBlockKind::Changeset => "changeset",
+            CcChatRichBlockKind::Flame => "flame",
+            CcChatRichBlockKind::Logs => "logs",
+            CcChatRichBlockKind::Cron => "cron",
+            CcChatRichBlockKind::CodeTour => "code-tour",
+            CcChatRichBlockKind::Estimate => "estimate",
+            CcChatRichBlockKind::Decision => "decision",
+            CcChatRichBlockKind::Positions => "positions",
+            CcChatRichBlockKind::Palette => "palette",
+            CcChatRichBlockKind::Gauge => "gauge",
+            CcChatRichBlockKind::Annotate => "annotate",
+            CcChatRichBlockKind::Ask => "ask",
+            CcChatRichBlockKind::Quiz => "quiz",
+            CcChatRichBlockKind::Week => "week",
+            CcChatRichBlockKind::Workout => "workout",
+            CcChatRichBlockKind::Recipe => "recipe",
+            CcChatRichBlockKind::Itinerary => "itinerary",
+            CcChatRichBlockKind::Briefing => "briefing",
+            CcChatRichBlockKind::Statblock => "statblock",
+            CcChatRichBlockKind::Initiative => "initiative",
+            CcChatRichBlockKind::Handout => "handout",
+            CcChatRichBlockKind::Scene => "scene",
+        }
+        .into()
     }
 }
 
@@ -253,6 +310,160 @@ pub fn cc_chat_rich_block_meta(kind: CcChatRichBlockKind) -> CcChatRichBlockMeta
     }
 }
 
+/// One parsed rich block. The fence tags share one transcript segment so each platform's
+/// exhaustive switch handles them in one place; a new kind is added here, in
+/// `CcChatRichBlockKind`, and in its group's parser and card.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum CcChatRichBlock {
+    Run(RbRun),
+    Stacktrace(RbStacktrace),
+    Changeset(RbChangeset),
+    Flame(RbFlame),
+    Logs(RbLogs),
+    Cron(RbCron),
+    CodeTour(RbCodeTour),
+    Estimate(RbEstimate),
+    Decision(RbDecision),
+    Positions(RbPositions),
+    Palette(RbPalette),
+    Gauge(RbGauge),
+    Annotate(RbAnnotate),
+    Ask(RbAsk),
+    Quiz(RbQuiz),
+    Week(RbWeek),
+    Workout(RbWorkout),
+    Recipe(RbRecipe),
+    Itinerary(RbItinerary),
+    Briefing(RbBriefing),
+    Statblock(RbStatblock),
+    Initiative(RbInitiative),
+    Handout(RbHandout),
+    Scene(RbScene),
+}
+
+/// Parses a rich block's fence body; the error is the message the card shows instead.
+#[uniffi::export]
+pub fn cc_chat_rich_block_parse(
+    kind: CcChatRichBlockKind,
+    source: String,
+) -> Result<CcChatRichBlock, RbError> {
+    Ok(match kind {
+        CcChatRichBlockKind::Run => CcChatRichBlock::Run(parse_rb_run(source)?),
+        CcChatRichBlockKind::Stacktrace => {
+            CcChatRichBlock::Stacktrace(parse_rb_stacktrace(source)?)
+        }
+        CcChatRichBlockKind::Changeset => CcChatRichBlock::Changeset(parse_rb_changeset(source)?),
+        CcChatRichBlockKind::Flame => CcChatRichBlock::Flame(parse_rb_flame(source)?),
+        CcChatRichBlockKind::Logs => CcChatRichBlock::Logs(parse_rb_logs(source)?),
+        CcChatRichBlockKind::Cron => CcChatRichBlock::Cron(parse_rb_cron(source)?),
+        CcChatRichBlockKind::CodeTour => CcChatRichBlock::CodeTour(parse_rb_code_tour(source)?),
+        CcChatRichBlockKind::Estimate => CcChatRichBlock::Estimate(parse_rb_estimate(source)?),
+        CcChatRichBlockKind::Decision => CcChatRichBlock::Decision(parse_rb_decision(source)?),
+        CcChatRichBlockKind::Positions => CcChatRichBlock::Positions(parse_rb_positions(source)?),
+        CcChatRichBlockKind::Palette => CcChatRichBlock::Palette(parse_rb_palette(source)?),
+        CcChatRichBlockKind::Gauge => CcChatRichBlock::Gauge(parse_rb_gauge(source)?),
+        CcChatRichBlockKind::Annotate => CcChatRichBlock::Annotate(parse_rb_annotate(source)?),
+        CcChatRichBlockKind::Ask => CcChatRichBlock::Ask(parse_rb_ask(source)?),
+        CcChatRichBlockKind::Quiz => CcChatRichBlock::Quiz(parse_rb_quiz(source)?),
+        CcChatRichBlockKind::Week => CcChatRichBlock::Week(parse_rb_week(source)?),
+        CcChatRichBlockKind::Workout => CcChatRichBlock::Workout(parse_rb_workout(source)?),
+        CcChatRichBlockKind::Recipe => CcChatRichBlock::Recipe(parse_rb_recipe(source)?),
+        CcChatRichBlockKind::Itinerary => CcChatRichBlock::Itinerary(parse_rb_itinerary(source)?),
+        CcChatRichBlockKind::Briefing => CcChatRichBlock::Briefing(parse_rb_briefing(source)?),
+        CcChatRichBlockKind::Statblock => CcChatRichBlock::Statblock(parse_rb_statblock(source)?),
+        CcChatRichBlockKind::Initiative => {
+            CcChatRichBlock::Initiative(parse_rb_initiative(source)?)
+        }
+        CcChatRichBlockKind::Handout => CcChatRichBlock::Handout(parse_rb_handout(source)?),
+        CcChatRichBlockKind::Scene => CcChatRichBlock::Scene(parse_rb_scene(source)?),
+    })
+}
+
+#[uniffi::export]
+impl CcChatRichBlock {
+    pub fn kind(&self) -> CcChatRichBlockKind {
+        match self {
+            CcChatRichBlock::Run(_) => CcChatRichBlockKind::Run,
+            CcChatRichBlock::Stacktrace(_) => CcChatRichBlockKind::Stacktrace,
+            CcChatRichBlock::Changeset(_) => CcChatRichBlockKind::Changeset,
+            CcChatRichBlock::Flame(_) => CcChatRichBlockKind::Flame,
+            CcChatRichBlock::Logs(_) => CcChatRichBlockKind::Logs,
+            CcChatRichBlock::Cron(_) => CcChatRichBlockKind::Cron,
+            CcChatRichBlock::CodeTour(_) => CcChatRichBlockKind::CodeTour,
+            CcChatRichBlock::Estimate(_) => CcChatRichBlockKind::Estimate,
+            CcChatRichBlock::Decision(_) => CcChatRichBlockKind::Decision,
+            CcChatRichBlock::Positions(_) => CcChatRichBlockKind::Positions,
+            CcChatRichBlock::Palette(_) => CcChatRichBlockKind::Palette,
+            CcChatRichBlock::Gauge(_) => CcChatRichBlockKind::Gauge,
+            CcChatRichBlock::Annotate(_) => CcChatRichBlockKind::Annotate,
+            CcChatRichBlock::Ask(_) => CcChatRichBlockKind::Ask,
+            CcChatRichBlock::Quiz(_) => CcChatRichBlockKind::Quiz,
+            CcChatRichBlock::Week(_) => CcChatRichBlockKind::Week,
+            CcChatRichBlock::Workout(_) => CcChatRichBlockKind::Workout,
+            CcChatRichBlock::Recipe(_) => CcChatRichBlockKind::Recipe,
+            CcChatRichBlock::Itinerary(_) => CcChatRichBlockKind::Itinerary,
+            CcChatRichBlock::Briefing(_) => CcChatRichBlockKind::Briefing,
+            CcChatRichBlock::Statblock(_) => CcChatRichBlockKind::Statblock,
+            CcChatRichBlock::Initiative(_) => CcChatRichBlockKind::Initiative,
+            CcChatRichBlock::Handout(_) => CcChatRichBlockKind::Handout,
+            CcChatRichBlock::Scene(_) => CcChatRichBlockKind::Scene,
+        }
+    }
+
+    /// The header title: the block's own, else the kind's name.
+    pub fn title(&self) -> String {
+        let own = match self {
+            CcChatRichBlock::Run(s) => s.title.as_deref(),
+            CcChatRichBlock::Stacktrace(s) => s.title.as_deref(),
+            CcChatRichBlock::Changeset(s) => s.title.as_deref(),
+            CcChatRichBlock::Flame(s) => s.title.as_deref(),
+            CcChatRichBlock::Logs(s) => s.title.as_deref(),
+            CcChatRichBlock::Cron(s) => s.title.as_deref(),
+            CcChatRichBlock::CodeTour(s) => s.title.as_deref(),
+            CcChatRichBlock::Estimate(s) => s.title.as_deref(),
+            CcChatRichBlock::Decision(s) => s.title.as_deref(),
+            CcChatRichBlock::Positions(s) => s.title.as_deref(),
+            CcChatRichBlock::Palette(s) => s.title.as_deref(),
+            CcChatRichBlock::Gauge(s) => s.title.as_deref(),
+            CcChatRichBlock::Annotate(s) => s.title.as_deref(),
+            CcChatRichBlock::Ask(s) => s.title.as_deref(),
+            CcChatRichBlock::Quiz(s) => s.title.as_deref(),
+            CcChatRichBlock::Week(s) => s.title.as_deref(),
+            CcChatRichBlock::Workout(s) => s.title.as_deref(),
+            CcChatRichBlock::Recipe(s) => s.title.as_deref(),
+            CcChatRichBlock::Itinerary(s) => s.title.as_deref(),
+            CcChatRichBlock::Briefing(s) => s.title.as_deref(),
+            CcChatRichBlock::Statblock(s) => Some(s.title.as_str()),
+            CcChatRichBlock::Initiative(s) => s.title.as_deref(),
+            CcChatRichBlock::Handout(s) => s.title.as_deref(),
+            CcChatRichBlock::Scene(s) => s.title.as_deref(),
+        };
+        match own.map(str::trim) {
+            Some(own) if !own.is_empty() => own.to_string(),
+            _ => cc_chat_rich_block_meta(self.kind()).display_name,
+        }
+    }
+
+    /// The block as ordinary markdown, for platforms without its native card and for export.
+    /// None for the kinds whose fallback the shell writes: a week is laid out with the zone
+    /// database, and a gauge's currencies need the platform's number formatter.
+    pub fn portable_markdown_fallback(&self) -> Option<String> {
+        Some(match self {
+            CcChatRichBlock::Run(s) => s.markdown_fallback(),
+            CcChatRichBlock::Stacktrace(s) => s.markdown_fallback(),
+            CcChatRichBlock::Changeset(s) => s.markdown_fallback(),
+            CcChatRichBlock::Flame(s) => s.markdown_fallback(),
+            CcChatRichBlock::Logs(s) => s.markdown_fallback(),
+            CcChatRichBlock::Cron(s) => s.markdown_fallback(),
+            CcChatRichBlock::CodeTour(s) => s.markdown_fallback(),
+            CcChatRichBlock::Decision(s) => s.markdown_fallback(),
+            CcChatRichBlock::Positions(s) => s.markdown_fallback(),
+            CcChatRichBlock::Annotate(s) => s.markdown_fallback(),
+            _ => return None,
+        })
+    }
+}
+
 #[uniffi::export(default(fallback = "Untitled"))]
 pub fn cc_chat_rich_block_knowledge_segment(raw: String, fallback: String) -> String {
     let mut cleaned = String::with_capacity(raw.len());
@@ -325,6 +536,65 @@ pub fn cc_chat_rich_block_looks_like_json(code: String) -> bool {
 mod tests {
     use super::*;
 
+    const ALL_KINDS: [CcChatRichBlockKind; 24] = [
+        CcChatRichBlockKind::Run,
+        CcChatRichBlockKind::Stacktrace,
+        CcChatRichBlockKind::Changeset,
+        CcChatRichBlockKind::Flame,
+        CcChatRichBlockKind::Logs,
+        CcChatRichBlockKind::Cron,
+        CcChatRichBlockKind::CodeTour,
+        CcChatRichBlockKind::Estimate,
+        CcChatRichBlockKind::Decision,
+        CcChatRichBlockKind::Positions,
+        CcChatRichBlockKind::Palette,
+        CcChatRichBlockKind::Gauge,
+        CcChatRichBlockKind::Annotate,
+        CcChatRichBlockKind::Ask,
+        CcChatRichBlockKind::Quiz,
+        CcChatRichBlockKind::Week,
+        CcChatRichBlockKind::Workout,
+        CcChatRichBlockKind::Recipe,
+        CcChatRichBlockKind::Itinerary,
+        CcChatRichBlockKind::Briefing,
+        CcChatRichBlockKind::Statblock,
+        CcChatRichBlockKind::Initiative,
+        CcChatRichBlockKind::Handout,
+        CcChatRichBlockKind::Scene,
+    ];
+
+    #[test]
+    fn parses_blocks_with_their_kind_title_and_fallback() {
+        let run = cc_chat_rich_block_parse(
+            CcChatRichBlockKind::Run,
+            r#"{"title":"  Repro  ","runs":[{"command":"make","exitCode":0}]}"#.into(),
+        )
+        .unwrap();
+        assert_eq!(run.kind(), CcChatRichBlockKind::Run);
+        assert_eq!(run.title(), "Repro");
+        assert_eq!(
+            run.portable_markdown_fallback().as_deref(),
+            Some("**Repro**\n\nexit 0\n\n```sh\n$ make\n```")
+        );
+
+        let untitled = cc_chat_rich_block_parse(
+            CcChatRichBlockKind::Changeset,
+            r#"{"title":" ","files":[{"path":"a.rs"}]}"#.into(),
+        )
+        .unwrap();
+        assert_eq!(untitled.title(), "Changes");
+
+        let week = cc_chat_rich_block_parse(
+            CcChatRichBlockKind::Week,
+            r#"{"start":"2026-12-07"}"#.into(),
+        )
+        .unwrap();
+        assert_eq!(week.portable_markdown_fallback(), None);
+
+        let error = cc_chat_rich_block_parse(CcChatRichBlockKind::Estimate, "nope".into());
+        assert!(matches!(error, Err(RbError::Invalid { .. })));
+    }
+
     #[test]
     fn classifies_kinds_and_sanitizes_knowledge_paths() {
         assert_eq!(
@@ -340,6 +610,20 @@ mod tests {
             Some(CcChatRichBlockKind::Briefing)
         );
         assert_eq!(cc_chat_rich_block_classify(Some("swift".into())), None);
+        for kind in ALL_KINDS {
+            assert_eq!(
+                cc_chat_rich_block_classify(Some(kind.fence_tag())),
+                Some(kind)
+            );
+        }
+        assert_eq!(
+            ALL_KINDS
+                .iter()
+                .map(CcChatRichBlockKind::fence_tag)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            ALL_KINDS.len()
+        );
         assert_eq!(
             cc_chat_rich_block_knowledge_path(
                 Some("Campaign/#1 [NPCs]/Mara".into()),

@@ -115,7 +115,7 @@ private struct EngRunSection: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
-    let run: ChatRunSpec.Run
+    let run: RbRunEntry
     let index: Int
     let env: ChatRichBlockEnv
 
@@ -131,7 +131,7 @@ private struct EngRunSection: View {
                     .foregroundStyle(p.tertiaryText)
             }
             commandRow
-            if let summary = run.summary, summary.total > 0 {
+            if let summary = run.summary, summary.total() > 0 {
                 EngRunSummaryBar(summary: summary)
             }
             if !run.failures.isEmpty {
@@ -166,10 +166,10 @@ private struct EngRunSection: View {
             .buttonStyle(.plain)
             .help("Copy command")
             .accessibilityLabel("Copy command")
-            if let label = run.outcomeLabel {
-                EngTagPill(text: label, color: run.outcome == .passed ? EngColors.pass(theme) : EngColors.fail(theme), monospaced: true)
+            if let label = run.outcomeLabel() {
+                EngTagPill(text: label, color: run.outcome() == .passed ? EngColors.pass(theme) : EngColors.fail(theme), monospaced: true)
             }
-            if let duration = run.durationText {
+            if let duration = run.durationText() {
                 Text(duration)
                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
                     .foregroundStyle(p.secondaryText)
@@ -189,7 +189,7 @@ private struct EngRunSection: View {
         return prompt + command
     }
 
-    private func failureRow(_ failure: ChatRunSpec.Failure) -> some View {
+    private func failureRow(_ failure: RbRunFailure) -> some View {
         let p = theme.palette
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -220,7 +220,7 @@ private struct EngRunSection: View {
     private func outputSection(_ output: String) -> some View {
         let p = theme.palette
         let expanded = ChatRichBlockStateStore.shared.bool(env, "run.\(index).output")
-        let lineCount = run.outputLineCount
+        let lineCount = Int(run.outputLineCount())
         return VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.easeOut(duration: 0.15)) { expanded.wrappedValue.toggle() }
@@ -264,14 +264,14 @@ private struct EngRunSection: View {
 private struct EngRunSummaryBar: View {
     @Environment(\.vesperTheme) private var theme
 
-    let summary: ChatRunSpec.Summary
+    let summary: RbRunSummary
 
     var body: some View {
         let p = theme.palette
         let parts: [(Int, Color)] = [
-            (summary.passed, EngColors.passFill(theme)),
-            (summary.failed, EngColors.failFill(theme)),
-            (summary.skipped, p.tertiaryText.opacity(0.6)),
+            (Int(summary.passed), EngColors.passFill(theme)),
+            (Int(summary.failed), EngColors.failFill(theme)),
+            (Int(summary.skipped), p.tertiaryText.opacity(0.6)),
         ].filter { $0.0 > 0 }
         VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
@@ -280,16 +280,16 @@ private struct EngRunSummaryBar: View {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         RoundedRectangle(cornerRadius: 2)
                             .fill(part.1)
-                            .frame(width: max(2, (geo.size.width - gaps) * CGFloat(part.0) / CGFloat(max(1, summary.total))))
+                            .frame(width: max(2, (geo.size.width - gaps) * CGFloat(part.0) / CGFloat(max(1, summary.total()))))
                     }
                 }
             }
             .frame(height: 6)
             .accessibilityHidden(true)
             HStack(spacing: 10) {
-                if summary.passed > 0 { count(summary.passed, "passed", EngColors.pass(theme)) }
-                if summary.failed > 0 { count(summary.failed, "failed", EngColors.fail(theme)) }
-                if summary.skipped > 0 { count(summary.skipped, "skipped", p.secondaryText) }
+                if summary.passed > 0 { count(Int(summary.passed), "passed", EngColors.pass(theme)) }
+                if summary.failed > 0 { count(Int(summary.failed), "failed", EngColors.fail(theme)) }
+                if summary.skipped > 0 { count(Int(summary.skipped), "skipped", p.secondaryText) }
             }
         }
         .accessibilityElement(children: .combine)
@@ -346,7 +346,7 @@ struct ChatStacktraceCardView: View {
                     .help(showAll.wrappedValue ? "Fold library frames" : "Show every frame")
                 }
                 EngHeaderIconButton(symbol: "doc.on.doc", help: "Copy trace") {
-                    context.copyToClipboard(env.source.isEmpty ? spec.plainText : env.source)
+                    context.copyToClipboard(env.source.isEmpty ? spec.plainText() : env.source)
                     context.showToast(ToastItemModel(id: "stacktrace.copy", title: "Copied stack trace", tone: .success))
                 }
             }
@@ -363,16 +363,16 @@ struct ChatStacktraceCardView: View {
                         .background(EngColors.fail(theme).opacity(0.07))
                     Rectangle().fill(p.rowBorder).frame(height: 1)
                 }
-                let highlighted = spec.highlightedFrameIndex
+                let highlighted = spec.highlightedFrameIndex().map(Int.init)
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(spec.rows(showAll: showAll.wrappedValue, expanded: expandedRuns), id: \.self) { row in
+                    ForEach(spec.rows(showAll: showAll.wrappedValue, expanded: expandedRuns.map(Int64.init)), id: \.self) { row in
                         switch row {
                         case .frame(let i):
-                            if let cause = spec.frames[i].cause { causeRow(cause) }
-                            frameRow(spec.frames[i], index: i, highlighted: i == highlighted)
+                            if let cause = spec.frames[Int(i)].cause { causeRow(cause) }
+                            frameRow(spec.frames[Int(i)], index: Int(i), highlighted: Int(i) == highlighted)
                         case .folded(let start, let count):
-                            if let cause = spec.frames[start].cause { causeRow(cause) }
-                            foldedRow(start: start, count: count)
+                            if let cause = spec.frames[Int(start)].cause { causeRow(cause) }
+                            foldedRow(start: Int(start), count: Int(count))
                         }
                     }
                 }
@@ -400,7 +400,7 @@ struct ChatStacktraceCardView: View {
             .padding(.bottom, 4)
     }
 
-    private func frameRow(_ frame: ChatStacktraceSpec.Frame, index: Int, highlighted: Bool) -> some View {
+    private func frameRow(_ frame: RbStackFrame, index: Int, highlighted: Bool) -> some View {
         let p = theme.palette
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(index + 1)")
@@ -408,7 +408,7 @@ struct ChatStacktraceCardView: View {
                 .foregroundStyle(p.tertiaryText)
                 .frame(width: 22, alignment: .trailing)
             VStack(alignment: .leading, spacing: 3) {
-                Text(frame.displayName)
+                Text(frame.displayName())
                     .font(.system(size: theme.pointSize(.mono), weight: highlighted ? .semibold : .regular, design: .monospaced))
                     .foregroundStyle(frame.inApp ? p.text : p.secondaryText)
                     .textSelection(.enabled)
@@ -424,7 +424,7 @@ struct ChatStacktraceCardView: View {
                 }
             }
             Spacer(minLength: 8)
-            if let location = frame.location { EngLocationChip(location: location) }
+            if let location = frame.location() { EngLocationChip(location: location) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
@@ -473,7 +473,7 @@ struct ChatChangesetCardView: View {
         ChatVizCard(
             icon: ChatRichBlockKind.changeset.symbol,
             title: spec.title ?? ChatRichBlockKind.changeset.displayName,
-            subtitle: spec.summaryText
+            subtitle: spec.summaryText()
         ) {
             EngHeaderIconButton(symbol: "doc.on.doc", help: "Copy paths") {
                 context.copyToClipboard(spec.files.map(\.path).joined(separator: "\n"))
@@ -489,7 +489,7 @@ struct ChatChangesetCardView: View {
         }
     }
 
-    private func statusColor(_ status: ChatChangesetSpec.Status) -> Color {
+    private func statusColor(_ status: RbChangeStatus) -> Color {
         switch status {
         case .added: EngColors.pass(theme)
         case .modified: EngColors.warn(theme)
@@ -498,17 +498,17 @@ struct ChatChangesetCardView: View {
         }
     }
 
-    private func fileRow(_ file: ChatChangesetSpec.File) -> some View {
+    private func fileRow(_ file: RbChangesetFile) -> some View {
         let p = theme.palette
         let color = statusColor(file.status)
         return HStack(alignment: .top, spacing: 10) {
-            Text(file.status.letter)
+            Text(file.status.letter())
                 .font(.system(size: theme.pointSize(.micro), weight: .bold, design: .monospaced))
                 .foregroundStyle(color)
                 .frame(width: 18, height: 18)
                 .background(color.opacity(theme.mode == .dark ? 0.2 : 0.13), in: RoundedRectangle(cornerRadius: 4))
-                .help(file.status.rawValue.capitalized)
-                .accessibilityLabel(file.status.rawValue)
+                .help(file.status.wireName().capitalized)
+                .accessibilityLabel(file.status.wireName())
             VStack(alignment: .leading, spacing: 2) {
                 Text(pathText(file))
                     .font(.system(size: theme.pointSize(.mono), design: .monospaced))
@@ -529,7 +529,7 @@ struct ChatChangesetCardView: View {
     }
 
     /// The directory dimmed and the file name emphasized; a rename leads with its old path.
-    private func pathText(_ file: ChatChangesetSpec.File) -> AttributedString {
+    private func pathText(_ file: RbChangesetFile) -> AttributedString {
         let p = theme.palette
         var out = AttributedString()
         if let from = file.from {
@@ -540,9 +540,9 @@ struct ChatChangesetCardView: View {
             arrow.foregroundColor = p.tertiaryText
             out += arrow
         }
-        var dir = AttributedString(file.directory)
+        var dir = AttributedString(file.directory())
         dir.foregroundColor = p.secondaryText
-        var name = AttributedString(file.fileName)
+        var name = AttributedString(file.fileName())
         name.foregroundColor = p.text
         name.font = .system(size: theme.pointSize(.mono), weight: .semibold, design: .monospaced)
         out += dir
@@ -551,15 +551,15 @@ struct ChatChangesetCardView: View {
     }
 
     @ViewBuilder
-    private func counts(_ file: ChatChangesetSpec.File) -> some View {
+    private func counts(_ file: RbChangesetFile) -> some View {
         let p = theme.palette
         if file.binary {
             Text("binary")
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.tertiaryText)
         } else if file.additions != nil || file.deletions != nil {
-            let adds = file.additions ?? 0
-            let dels = file.deletions ?? 0
+            let adds = Int(file.additions ?? 0)
+            let dels = Int(file.deletions ?? 0)
             HStack(spacing: 6) {
                 Text("+\(adds)")
                     .foregroundStyle(adds > 0 ? EngColors.pass(theme) : p.tertiaryText)
@@ -576,7 +576,7 @@ struct ChatChangesetCardView: View {
     /// A bar scaled to the file that changed most, split additions / deletions.
     private func changeBar(adds: Int, dels: Int) -> some View {
         let width: CGFloat = 44
-        let scale = CGFloat(max(1, spec.maxChangedLines))
+        let scale = CGFloat(max(1, spec.maxChangedLines()))
         let addWidth = width * CGFloat(adds) / scale
         let delWidth = width * CGFloat(dels) / scale
         return HStack(spacing: 0) {

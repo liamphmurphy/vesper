@@ -99,8 +99,8 @@ struct ChatPaletteCardView: View {
                 .font(.system(size: theme.pointSize(.micro), weight: .semibold))
                 .foregroundStyle(p.secondaryText)
             ForEach(Array(spec.pairs.enumerated()), id: \.offset) { _, pair in
-                let fg = spec.colors[pair.foreground]
-                let bg = spec.colors[pair.background]
+                let fg = spec.colors[Int(pair.foreground)]
+                let bg = spec.colors[Int(pair.background)]
                 let ratio = spec.contrast(pair, mode: mode)
                 let level = ChatContrastLevel(ratio: ratio)
                 HStack(spacing: 12) {

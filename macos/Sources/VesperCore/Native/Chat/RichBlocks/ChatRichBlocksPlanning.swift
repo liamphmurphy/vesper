@@ -109,11 +109,7 @@ public struct ChatEstimateTotals: Sendable, Equatable, Hashable {
 
 public typealias ChatEstimateSpec = RbEstimate
 
-extension RbEstimate: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatEstimateSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbEstimate(source: code) }
-    }
-
+extension RbEstimate {
     // MARK: Derived
 
     public var totals: ChatEstimateTotals {
@@ -246,43 +242,18 @@ extension RbEstimate: ChatRichBlockSpec {
 public typealias ChatDecisionOption = RbDecisionOption
 public typealias ChatDecisionSpec = RbDecision
 
-extension RbDecision: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatDecisionSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbDecision(source: code) }
-    }
-
-    // MARK: Derived
-
-    /// The chosen option: the first marked chosen, nil when the block is undecided.
-    public var chosenIndex: Int? { options.firstIndex { $0.chosen } }
-
-    public var chosenOption: ChatDecisionOption? { chosenIndex.map { options[$0] } }
-
-    /// The record's name: its title, else its question, else the chosen option.
-    public var recordTitle: String {
-        title ?? question ?? chosenOption.map { "Chose \($0.name)" } ?? "Decision"
-    }
-
-    /// The review interval the card, the page and the ledger all use: `reviewInDays`, 90 by
-    /// default as the ledger does, capped at the ledger's 3650.
-    public var reviewDays: Int { min(3650, max(1, reviewInDays.map(Int.init) ?? 90)) }
-
-    /// "Review in 30 days", "Review tomorrow".
-    public var reviewLabel: String {
-        reviewDays == 1 ? "Review tomorrow" : "Review in \(reviewDays) days"
-    }
-
+extension RbDecision {
     /// The Knowledge page path: `path` as given (a trailing slash means a folder to put the
     /// title in), else `Decisions/<title>`, made safe for the server.
     public var knowledgePath: String {
-        ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: "Decisions", name: recordTitle)
+        ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: "Decisions", name: recordTitle())
     }
 
     /// The day the decision should be reviewed, counted from `savedOn`.
     public func reviewDate(savedOn: Date, timeZone: TimeZone = .current) -> Date? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        return calendar.date(byAdding: .day, value: reviewDays, to: savedOn)
+        return calendar.date(byAdding: .day, value: Int(reviewDays()), to: savedOn)
     }
 
     static func isoDay(_ date: Date, timeZone: TimeZone) -> String {
@@ -299,7 +270,7 @@ extension RbDecision: ChatRichBlockSpec {
     /// back to plain prose sections when no source is available).
     public func knowledgePageMarkdown(savedOn: Date, timeZone: TimeZone = .current, source: String? = nil) -> String {
         var lines: [String] = []
-        lines.append("- **Status:** \(chosenOption == nil ? "Undecided" : "Decided")")
+        lines.append("- **Status:** \(chosenOption() == nil ? "Undecided" : "Decided")")
         lines.append("- **Date:** \(Self.isoDay(savedOn, timeZone: timeZone))")
         if let confidence { lines.append("- **Confidence:** \(confidence)%") }
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
@@ -312,6 +283,7 @@ extension RbDecision: ChatRichBlockSpec {
         }
         if let question { lines += ["", "## Question", "", question] }
         lines += ["", "## Options"]
+        let chosenIndex = chosenIndex().map(Int.init)
         for (i, option) in options.enumerated() {
             lines += ["", "### \(option.name)\(i == chosenIndex ? " (chosen)" : "")"]
             if !option.pros.isEmpty {
@@ -321,7 +293,7 @@ extension RbDecision: ChatRichBlockSpec {
                 lines += ["", "**Cons**", ""] + option.cons.map { "- \($0)" }
             }
         }
-        lines += ["", "## Decision", "", chosenOption.map { "We chose **\($0.name)**." } ?? "Not decided yet."]
+        lines += ["", "## Decision", "", chosenOption().map { "We chose **\($0.name)**." } ?? "Not decided yet."]
         if let rationale { lines += ["", "## Rationale", "", rationale] }
         if let killCriteria { lines += ["", "## Kill criteria", "", killCriteria] }
         return lines.joined(separator: "\n")
@@ -331,10 +303,10 @@ extension RbDecision: ChatRichBlockSpec {
     public func knowledgeProperties(savedOn: Date, timeZone: TimeZone = .current) -> [String: JSONValue] {
         var props: [String: JSONValue] = [
             "type": .string("decision"),
-            "status": .string(chosenOption == nil ? "undecided" : "decided"),
+            "status": .string(chosenOption() == nil ? "undecided" : "decided"),
             "tags": .array([.string("decision")]),
         ]
-        if let chosen = chosenOption { props["chosen"] = .string(chosen.name) }
+        if let chosen = chosenOption() { props["chosen"] = .string(chosen.name) }
         if let confidence { props["confidence"] = .int(Int(confidence)) }
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
             props["review_date"] = .string(Self.isoDay(review, timeZone: timeZone))
@@ -346,7 +318,7 @@ extension RbDecision: ChatRichBlockSpec {
     /// card passes "Name 2"… when that's taken).
     public func knowledgePageInput(path: String? = nil, savedOn: Date, timeZone: TimeZone = .current, source: String? = nil) -> KnowledgePageInput {
         KnowledgePageInput(
-            title: recordTitle,
+            title: recordTitle(),
             path: path ?? knowledgePath,
             bodyMd: knowledgePageMarkdown(savedOn: savedOn, timeZone: timeZone, source: source),
             properties: knowledgeProperties(savedOn: savedOn, timeZone: timeZone)
@@ -357,39 +329,20 @@ extension RbDecision: ChatRichBlockSpec {
     /// Confidence is kept within the ledger's 1–99 calibration range, 50 when the block gives none;
     /// the other options go in as alternatives with their cons as the reason they lost.
     public var ledgerRequest: CommitWarRoomDecisionRequest? {
-        guard let chosen = chosenOption, let chosenIndex else { return nil }
+        guard let chosen = chosenOption(), let chosenIndex = chosenIndex().map(Int.init) else { return nil }
         let alternatives = options.enumerated()
             .filter { $0.offset != chosenIndex }
             .map { WarRoomDecisionAlternative(option: $0.element.name, reason: $0.element.cons.joined(separator: "; ")) }
         let summary = rationale ?? "Chose \(chosen.name)."
         return CommitWarRoomDecisionRequest(
-            title: recordTitle,
+            title: recordTitle(),
             decisionSummary: summary,
             chosenOption: chosen.name,
             alternatives: alternatives.isEmpty ? nil : alternatives,
             confidencePct: min(99, max(1, confidence.map(Int.init) ?? 50)),
             killCriteria: killCriteria,
-            reviewIntervalDays: reviewDays
+            reviewIntervalDays: Int(reviewDays())
         )
-    }
-
-    // MARK: Markdown
-
-    public var markdownFallback: String {
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        if let question { lines += ["_\(question)_", ""] }
-        for (i, option) in options.enumerated() {
-            lines.append("- **\(option.name)**\(i == chosenIndex ? " — chosen" : "")")
-            lines += option.pros.map { "  - + \($0)" }
-            lines += option.cons.map { "  - − \($0)" }
-        }
-        lines += ["", "**Decision:** \(chosenOption?.name ?? "Undecided")"]
-        if let rationale { lines += ["", "**Rationale:** \(rationale)"] }
-        if let confidence { lines += ["", "**Confidence:** \(confidence)%"] }
-        lines += ["", "**\(reviewLabel).**"]
-        if let killCriteria { lines += ["", "**Kill criteria:** \(killCriteria)"] }
-        return lines.joined(separator: "\n")
     }
 }
 
@@ -398,17 +351,7 @@ extension RbDecision: ChatRichBlockSpec {
 /// The side a stance falls on, for color and the tally; `other` keeps the persona's phrase.
 public typealias ChatStanceSide = RbStanceSide
 
-extension RbStanceSide: Comparable {
-    private var rank: Int {
-        switch self {
-        case .forSide: 0
-        case .against: 1
-        case .mixed: 2
-        case .neutral: 3
-        case .other: 4
-        }
-    }
-
+extension RbStanceSide {
     /// The tone name `ChatVizPalette.toneColor` reads.
     public var tone: String {
         switch self {
@@ -419,68 +362,10 @@ extension RbStanceSide: Comparable {
         case .other: "accent"
         }
     }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
 public typealias ChatStance = RbStance
 public typealias ChatPosition = RbPosition
 
-extension RbPosition {
-    /// Up to two initials for the avatar circle ("Tech Lead" → "TL").
-    public var initials: String {
-        let words = who.split(whereSeparator: { $0.isWhitespace || $0 == "-" || $0 == "_" })
-        let letters = words.prefix(2).compactMap { $0.first.map(String.init) }
-        return letters.joined().uppercased()
-    }
-}
-
-/// One segment of the tally strip.
-public struct ChatPositionsTally: Sendable, Equatable, Hashable {
-    public var label: String
-    public var side: ChatStanceSide
-    public var count: Int
-}
-
 public typealias ChatPositionsSpec = RbPositions
 
-extension RbPositions: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatPositionsSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbPositions(source: code) }
-    }
-
-    /// Counts per stance: for, against, mixed, neutral, then other phrases in the order they appear.
-    public var tally: [ChatPositionsTally] {
-        var result: [ChatPositionsTally] = []
-        for position in positions {
-            let key = position.stance.label.lowercased()
-            if let i = result.firstIndex(where: { $0.side == position.stance.side && $0.label.lowercased() == key }) {
-                result[i].count += 1
-            } else {
-                result.append(ChatPositionsTally(label: position.stance.label, side: position.stance.side, count: 1))
-            }
-        }
-        return result.enumerated()
-            .sorted { ($0.element.side, $0.offset) < ($1.element.side, $1.offset) }
-            .map(\.element)
-    }
-
-    /// "for 1 · against 1 · mixed 1".
-    public var tallyText: String {
-        tally.map { "\($0.label) \($0.count)" }.joined(separator: " · ")
-    }
-
-    public var markdownFallback: String {
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        if let question { lines += ["_\(question)_", ""] }
-        for position in positions {
-            var line = "- **\(position.who)** — \(position.stance.label)"
-            if let confidence = position.confidence { line += " (\(confidence)%)" }
-            if let summary = position.summary { line += ": \(summary)" }
-            lines.append(line)
-        }
-        if let verdict { lines += ["", "**Verdict:** \(verdict)"] }
-        return lines.joined(separator: "\n")
-    }
-}

@@ -433,7 +433,7 @@ struct ChatRecipeCardView: View {
 
     private var state: ActState { ActState(env: env) }
     private var servings: Int? {
-        spec.servings.map { max(1, state.int("recipe.servings", default: $0)) }
+        spec.servings.map { max(1, state.int("recipe.servings", default: Int($0))) }
     }
 
     var body: some View {
@@ -492,8 +492,8 @@ struct ChatRecipeCardView: View {
                     }
                 }
             }
-            if let prep = spec.prepMinutes { timeLabel("Prep", prep) }
-            if let cook = spec.cookMinutes { timeLabel("Cook", cook) }
+            if let prep = spec.prepMinutes { timeLabel("Prep", Int(prep)) }
+            if let cook = spec.cookMinutes { timeLabel("Cook", Int(cook)) }
             if let total = spec.totalMinutes, spec.prepMinutes != nil, spec.cookMinutes != nil { timeLabel("Total", total) }
             Spacer(minLength: 0)
         }
