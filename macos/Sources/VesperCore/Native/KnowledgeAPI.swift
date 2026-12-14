@@ -27,13 +27,20 @@ private enum KnowledgeAPIRust {
             summary: r.summary, properties: decodeProperties(r.propertiesJson),
             updatedAt: r.updatedAt, versionId: r.versionId,
             pending: Int(r.pending), unresolved: Int(r.unresolved), wordCount: Int(r.wordCount),
-            kind: KnowledgePageKind(rawValue: knApiNormalizePageKind(raw: r.kind)) ?? .document,
+            kind: KnowledgePageKind(normalizing: r.kind),
             canvasId: r.canvasId, sheetWorkbookId: r.sheetWorkbookId
         )
     }
 }
 
 // MARK: - Pages, Embeds, Reviews & Versions
+
+extension KnowledgePageKind {
+    /// The kind a raw server or route value names; unknown values are documents.
+    public init(normalizing raw: String) {
+        self = KnowledgePageKind(rawValue: knApiNormalizePageKind(raw: raw)) ?? .document
+    }
+}
 
 // `KnowledgeAudience`, `KnowledgePageKind`, `KnowledgePageRow`, `KnowledgePageTable`, `KnowledgePage`,
 // reviews, network, attachments and headings are generated from `domain-api-schemas.yaml` (VesperAPI).

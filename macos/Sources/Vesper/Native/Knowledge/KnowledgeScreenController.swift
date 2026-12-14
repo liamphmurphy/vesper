@@ -647,8 +647,8 @@ final class KnowledgeShellController {
                 ],
                 inspector: inspector
             )
-        case .start(let kind):
-            let title = switch kind {
+        case .start(let rawKind):
+            let title = switch KnowledgePageKind(normalizing: rawKind) {
             case .document: "Documents"
             case .sheet: "Sheets"
             case .deck: "Decks"

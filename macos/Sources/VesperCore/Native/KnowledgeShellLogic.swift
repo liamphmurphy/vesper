@@ -24,18 +24,10 @@ extension KnViewMode: CaseIterable, RawRepresentable {
     }
 }
 
-public enum KnowledgeDestination: Sendable, Equatable, Hashable {
-    case home
-    case start(KnowledgePageKind)
-    case search(initialQuery: String?)
-    case connect
-    case graph
-    case base(id: String)
-    case folderBase(folder: String)
-    case page(id: String)
-    case attachment(id: String)
-    case legacyWiki(path: String)
+/// Where the Knowledge screen is; `.start(kind:)` carries the raw page kind (see `KnowledgePageKind(normalizing:)`).
+public typealias KnowledgeDestination = KnDestination
 
+extension KnDestination {
     public var activePageId: String? {
         if case .page(let id) = self { return id }
         return nil
@@ -663,23 +655,7 @@ public enum KnowledgeShellLogic: Sendable {
     // MARK: Routing
 
     public static func destination(for match: NativeRouteMatch) -> KnowledgeDestination {
-        switch knShellDestination(
-            screen: match.screen.rawValue,
-            path: match.path,
-            params: match.params,
-            query: match.query
-        ) {
-        case .home: .home
-        case .start(let kind): .start(KnowledgePageKind(rawValue: kind) ?? .document)
-        case .search(let initialQuery): .search(initialQuery: initialQuery)
-        case .connect: .connect
-        case .graph: .graph
-        case .base(let id): .base(id: id)
-        case .folderBase(let folder): .folderBase(folder: folder)
-        case .page(let id): .page(id: id)
-        case .attachment(let id): .attachment(id: id)
-        case .legacyWiki(let path): .legacyWiki(path: path)
-        }
+        knShellDestination(screen: match.screen.rawValue, path: match.path, params: match.params, query: match.query)
     }
 
     // MARK: Tree Building & Flattening

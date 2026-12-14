@@ -125,13 +125,7 @@ public enum KnowledgeInspectorLogic {
         case .search:
             return klInspectorScreenLabel(kind: "search", startKind: nil, folder: nil)
         case .start(let kind):
-            let sk: String = switch kind {
-            case .document: "document"
-            case .sheet: "sheet"
-            case .deck: "deck"
-            case .design: "design"
-            }
-            return klInspectorScreenLabel(kind: "start", startKind: sk, folder: nil)
+            return klInspectorScreenLabel(kind: "start", startKind: KnowledgePageKind(normalizing: kind).rawValue, folder: nil)
         case .page:
             return klInspectorScreenLabel(kind: "page", startKind: nil, folder: nil)
         case .base:

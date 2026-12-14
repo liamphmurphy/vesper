@@ -92,7 +92,7 @@ struct KnowledgeScreen: View {
                 case .home:
                     KnowledgeHomeView(controller: controller, startKind: nil)
                 case .start(let kind):
-                    KnowledgeHomeView(controller: controller, startKind: kind)
+                    KnowledgeHomeView(controller: controller, startKind: KnowledgePageKind(normalizing: kind))
                 case .search:
                     KnowledgeSearchView(controller: controller)
                 case .connect:
