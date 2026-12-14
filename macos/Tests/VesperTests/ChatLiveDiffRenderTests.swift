@@ -64,10 +64,14 @@ struct ChatLiveDiffRenderTests {
         ], workspacePath: "/w")
     }
 
-    private func render(_ mode: ColorMode, name: String) throws {
+    private func render(_ mode: ColorMode, name: String, initiallyExpanded: Bool = true) throws {
         let theme = ThemeTokens(mode: mode)
         let size = NSSize(width: 600, height: 420)
-        let host = NSHostingView(rootView: ChatLiveDiffChipView(summary: summary, live: false)
+        let host = NSHostingView(rootView: ChatLiveDiffChipView(
+            summary: summary,
+            live: false,
+            initiallyExpanded: initiallyExpanded
+        )
             .padding(16)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(theme.palette.background)
@@ -107,6 +111,38 @@ struct ChatLiveDiffRenderTests {
         #expect(s.files.first?.isNewFile == true)
     }
 
+    @Test func diffCacheReusesFoldAcrossNonEditEventsAndSwitchesOnExpand() {
+        ChatLiveTurn.clearDiffCache()
+        let edit = call(1, id: "e1", tool: "Edit", path: "/w/a.rs", input: [
+            "old_string": .string("let x = 1;"),
+            "new_string": .string("let x = 2;"),
+        ])
+        let noise = ChatRunEvent(
+            seq: 2, type: "tool_call", at: "2026-12-13T00:00:02Z",
+            payload: ["id": .string("b1"), "tool": .string("Bash"), "input": .object(["command": .string("cargo check")])]
+        )
+        let res = result(3, id: "e1", output: "    10\tlet x = 2;")
+
+        let collapsed = ChatLiveTurn.diffSummary(events: [edit], workspacePath: "/w", includeHunks: false)
+        #expect(collapsed.additions == 1)
+        #expect(collapsed.deletions == 1)
+        #expect(collapsed.files.first?.hunks.isEmpty == true)
+        #expect(ChatLiveTurn.diffFoldCount == 1)
+
+        // Adding non-edit events and tool_results while collapsed hits cache without re-folding.
+        let collapsedAgain = ChatLiveTurn.diffSummary(events: [edit, noise, res], workspacePath: "/w", includeHunks: false)
+        #expect(collapsedAgain == collapsed)
+        #expect(ChatLiveTurn.diffFoldCount == 1)
+
+        // Expanding triggers a single fold with hunks, then subsequent redraws hit cache.
+        let expanded = ChatLiveTurn.diffSummary(events: [edit, noise, res], workspacePath: "/w", includeHunks: true)
+        #expect(expanded.files.first?.hunks.first?.lines.first?.lineNumber == 10)
+        #expect(ChatLiveTurn.diffFoldCount == 2)
+        _ = ChatLiveTurn.diffSummary(events: [edit, noise, res], workspacePath: "/w", includeHunks: true)
+        #expect(ChatLiveTurn.diffFoldCount == 2)
+    }
+
+    @Test func rendersCollapsedByDefault() throws { try render(.light, name: "live-diff-chip-collapsed.png", initiallyExpanded: false) }
     @Test func rendersLight() throws { try render(.light, name: "live-diff-chip-light.png") }
     @Test func rendersDark() throws { try render(.dark, name: "live-diff-chip-dark.png") }
 }

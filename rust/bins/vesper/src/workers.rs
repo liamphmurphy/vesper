@@ -1470,6 +1470,10 @@ async fn dispatch_pinned_chat_turns(
 
         let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &turn, Some(chat_id));
         compile_in.policy_mode = RunnerPolicyMode::InteractivePrompt;
+        // Hydrate a saved checkpoint on the run's initial turn, then suppress
+        // hydration on subsequent turns so the pinned node's live local edits
+        // are not overwritten.
+        compile_in.hydrate_from_checkpoint_override = (turn.seq > 1).then_some(false);
         let compiled = match compiler.compile(compile_in).await {
             Ok(spec) => spec,
             Err(AppError::Conflict { message, .. }) => {
@@ -3692,8 +3696,14 @@ async fn dispatch_turns_via_scheduler(
         }
 
         let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &claimed.turn, None);
-        compile_in.hydrate_from_checkpoint_override =
-            Some(claimed.decision.hydrate_from_checkpoint);
+        // Only suppress checkpoint hydration on warm sticky follow-up turns
+        // (`seq > 1`), where this node already holds the run's live checkout
+        // on disk. On turn 1 of a fresh run (even after
+        // `promote_queued_runs_via_scheduler` pre-assigned `assigned_node_id`)
+        // or on cold failover to another node (`!warm_affinity`), let
+        // `TurnCompiler` hydrate whenever a saved checkpoint ref exists.
+        let warm_same_node = claimed.decision.warm_affinity && claimed.turn.seq > 1;
+        compile_in.hydrate_from_checkpoint_override = warm_same_node.then_some(false);
 
         let compiled = match compiler.compile(compile_in).await {
             Ok(spec) => spec,

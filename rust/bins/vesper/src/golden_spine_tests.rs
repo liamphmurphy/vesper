@@ -34,9 +34,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -46,7 +47,11 @@ use vesper_core::blob;
 use vesper_core::config::BlobConfig;
 use vesper_db::testdb;
 use vesper_http::{AppState, router};
-use vesper_node::{NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutor};
+use vesper_node::{
+    NodeError, NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig,
+    TurnExecutionContext, TurnExecutor, TurnSettlement,
+};
+use vesper_proto::runner_node::PreparedTurnSpec;
 use vesper_realtime::hub::Hub;
 use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
 use vesper_runner::store::subagent_jobs::{CreateSubagentJobParams, create_subagent_job};
@@ -147,6 +152,10 @@ impl Spine {
     /// Starts the router, the workers and the loopback node; `None` when no
     /// test database is configured outside CI.
     async fn start() -> Option<Self> {
+        Self::start_with_executor(None).await
+    }
+
+    async fn start_with_executor(custom_executor: Option<Arc<dyn TurnExecutor>>) -> Option<Self> {
         let db = match testdb::new().await {
             Ok(db) => db,
             Err(err) if err.is_skip() => return None,
@@ -218,8 +227,8 @@ impl Spine {
             ))
             .expect("blob client"),
         );
-        let executor: Arc<dyn TurnExecutor> =
-            Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+        let executor: Arc<dyn TurnExecutor> = custom_executor
+            .unwrap_or_else(|| Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))));
         let node = spawn_loopback_node_link_with_executor(
             &base_url,
             &token,
@@ -647,5 +656,96 @@ async fn golden_spine_loopback_node_link_turns() {
 
     let took = began.elapsed();
     eprintln!("golden spine: three turns and a subagent in {took:?}");
+    spine.stop().await;
+}
+
+/// Captures each [`PreparedTurnSpec`] delivered over Node Link without
+/// running a real git clone against an external host.
+struct RecordingTurnExecutor {
+    specs: Arc<Mutex<Vec<PreparedTurnSpec>>>,
+}
+
+impl TurnExecutor for RecordingTurnExecutor {
+    fn execute_turn(
+        &self,
+        ctx: TurnExecutionContext,
+    ) -> BoxFuture<'static, Result<TurnSettlement, NodeError>> {
+        let specs = Arc::clone(&self.specs);
+        Box::pin(async move {
+            let seq = ctx.spec.seq;
+            specs.lock().expect("lock specs").push(ctx.spec);
+            Ok(TurnSettlement {
+                final_text: format!("recorded turn {seq}"),
+                exit_code: Some(0),
+                ..TurnSettlement::default()
+            })
+        })
+    }
+}
+
+/// A fresh chat run resuming after an idle cleanup (with a saved
+/// `chat_repositories.checkpoint_branch` and `assigned_node_id IS NULL`)
+/// must arrive on Node Link with `hydrate_from_checkpoint = true` on its
+/// initial placement, then suppress hydration on warm follow-up turns on
+/// the same node so live local edits are never overwritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_hydrates_saved_chat_checkpoint_on_initial_turn_only() {
+    let specs = Arc::new(Mutex::new(Vec::<PreparedTurnSpec>::new()));
+    let executor: Arc<dyn TurnExecutor> = Arc::new(RecordingTurnExecutor {
+        specs: Arc::clone(&specs),
+    });
+    let Some(spine) = Spine::start_with_executor(Some(executor)).await else {
+        return;
+    };
+
+    let chat = spine.new_chat("Checkpoint Hydration").await;
+    let saved_ref = "refs/vesper/checkpoints/chat/deadbeef/01900000-0000-7000-8000-000000000001";
+    sqlx::query(
+        "INSERT INTO chat_repositories (chat_id, repo_url, directory, checkpoint_branch) \
+         VALUES ($1, 'https://github.com/example/vesper-test.git', '.', $2)",
+    )
+    .bind(chat)
+    .bind(saved_ref)
+    .execute(&spine.pool)
+    .await
+    .expect("attach repo with saved checkpoint");
+
+    // Turn 1: initial placement of a brand-new run (`assigned_node_id = NULL`).
+    // Must hydrate from the saved chat checkpoint ref.
+    spine.post(chat, "resume overnight work").await;
+    let run_id = spine.run_id(chat).await;
+    let t1 = spine.settled_turn(run_id, 1).await;
+    assert_eq!(t1.exit_code, Some(0), "turn 1: {t1:?}");
+
+    // Turn 2: warm sticky follow-up on the same node while
+    // `chat_repositories.checkpoint_branch` is still populated.
+    // Must NOT re-hydrate over the live local working tree.
+    spine.post(chat, "keep going on warm checkout").await;
+    let t2 = spine.settled_turn(run_id, 2).await;
+    assert_eq!(t2.exit_code, Some(0), "turn 2: {t2:?}");
+
+    let recorded = specs.lock().expect("lock specs").clone();
+    assert_eq!(recorded.len(), 2, "expected 2 recorded specs");
+
+    let s1 = &recorded[0];
+    assert!(
+        s1.hydrate_from_checkpoint,
+        "initial turn of a fresh run with a saved chat checkpoint must set hydrate_from_checkpoint=true; got chat_id={:?} cp={:?} repos={:?}",
+        s1.chat_id, s1.checkpoint_branch, s1.repo_checkouts
+    );
+    assert_eq!(s1.checkpoint_branch.as_deref(), Some(saved_ref));
+    assert_eq!(
+        s1.repo_checkouts
+            .first()
+            .and_then(|r| r.checkpoint_branch.as_deref()),
+        Some(saved_ref)
+    );
+
+    let s2 = &recorded[1];
+    assert!(
+        !s2.hydrate_from_checkpoint,
+        "warm follow-up turn on the same node must not re-hydrate over live edits"
+    );
+
     spine.stop().await;
 }
