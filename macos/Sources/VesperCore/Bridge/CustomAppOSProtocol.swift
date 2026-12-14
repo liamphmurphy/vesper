@@ -104,36 +104,7 @@ extension ShBrCustomAppOsRequest {
     }
 }
 
-public struct CustomAppOSResponse: Codable, Sendable, Equatable {
-    public var v: Int
-    public var requestId: String
-    public var ok: Bool
-    public var data: JSONValue?
-    public var error: String?
-    public var approvalRequired: Bool?
-    public var capability: String?
-    public var summary: String?
-
-    public init(
-        v: Int = CustomAppOSLimits.protocolVersion,
-        requestId: String,
-        ok: Bool,
-        data: JSONValue? = nil,
-        error: String? = nil,
-        approvalRequired: Bool? = nil,
-        capability: String? = nil,
-        summary: String? = nil
-    ) {
-        self.v = v
-        self.requestId = requestId
-        self.ok = ok
-        self.data = data
-        self.error = error
-        self.approvalRequired = approvalRequired
-        self.capability = capability
-        self.summary = summary
-    }
-
+extension CustomAppOSResponse {
     public static func success(requestId: String, data: JSONValue) -> CustomAppOSResponse {
         CustomAppOSResponse(requestId: requestId, ok: true, data: data)
     }

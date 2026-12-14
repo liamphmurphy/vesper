@@ -4,49 +4,8 @@ import VesperClient
 // MARK: - Event-Driven Automations API Models
 
 
-public struct AutomationTemplate: Codable, Sendable, Equatable, Identifiable {
+extension AutomationTemplate: Identifiable {
     public var id: String { slug }
-    public var slug: String
-    public var name: String
-    public var tagline: String
-    public var description: String
-    public var triggerKind: String
-    public var triggerFilter: [String: String]
-    public var category: String
-    public var graph: API.WorkflowGraph
-
-    enum CodingKeys: String, CodingKey {
-        case slug, name, tagline, description, category, graph
-        case triggerKind = "trigger_kind"
-        case triggerFilter = "trigger_filter"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        slug = try c.decode(String.self, forKey: .slug)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        tagline = try c.decodeIfPresent(String.self, forKey: .tagline) ?? ""
-        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        triggerKind = try c.decodeIfPresent(String.self, forKey: .triggerKind) ?? ""
-        triggerFilter = try c.decodeIfPresent([String: String].self, forKey: .triggerFilter) ?? [:]
-        category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
-        graph = try c.decodeIfPresent(API.WorkflowGraph.self, forKey: .graph) ?? API.WorkflowGraph(edges: [], nodes: [])
-    }
-}
-
-public struct AutomationTemplatesResponse: Codable, Sendable, Equatable {
-    public var templates: [AutomationTemplate]
-
-    public init(templates: [AutomationTemplate] = []) {
-        self.templates = templates
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        templates = try c.decodeIfPresent([AutomationTemplate].self, forKey: .templates) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey { case templates }
 }
 
 

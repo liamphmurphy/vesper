@@ -39,98 +39,7 @@ private extension KeyedDecodingContainer {
     }
 }
 
-// MARK: - Knowledge Enums
-
-public enum KnowledgeAudience: String, Codable, Sendable, CaseIterable, Hashable {
-    case `private` = "private"
-    case shared = "shared"
-    case agent = "agent"
-
-    public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = KnowledgeAudience(rawValue: knApiNormalizeAudience(raw: raw)) ?? .private
-    }
-}
-
-public enum KnowledgePageKind: String, Codable, Sendable, CaseIterable, Hashable {
-    case document, sheet, deck, design
-
-    public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = KnowledgePageKind(rawValue: knApiNormalizePageKind(raw: raw)) ?? .document
-    }
-}
-
 // MARK: - Pages, Embeds, Reviews & Versions
-
-public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var title: String
-    public var path: String
-    public var audience: KnowledgeAudience
-    public var summary: String
-    public var properties: [String: JSONValue]
-    public var updatedAt: String
-    public var versionId: String?
-    public var pending: Int
-    public var unresolved: Int
-    public var wordCount: Int
-    public var kind: KnowledgePageKind
-    public var canvasId: String?
-    public var sheetWorkbookId: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, path, audience, summary, properties, pending, unresolved, kind
-        case updatedAt = "updated_at", versionId = "version_id", wordCount = "word_count"
-        case canvasId = "canvas_id", sheetWorkbookId = "sheet_workbook_id"
-    }
-
-    public init(
-        id: String, title: String, path: String, audience: KnowledgeAudience = .private,
-        summary: String = "", properties: [String: JSONValue] = [:], updatedAt: String = "",
-        versionId: String? = nil, pending: Int = 0, unresolved: Int = 0, wordCount: Int = 0,
-        kind: KnowledgePageKind = .document, canvasId: String? = nil, sheetWorkbookId: String? = nil
-    ) {
-        self.id = id; self.title = title; self.path = path; self.audience = audience
-        self.summary = summary; self.properties = properties; self.updatedAt = updatedAt
-        self.versionId = versionId; self.pending = pending; self.unresolved = unresolved
-        self.wordCount = wordCount; self.kind = kind; self.canvasId = canvasId
-        self.sheetWorkbookId = sheetWorkbookId
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        title = try c.opt(.title, ""); path = try c.opt(.path, "")
-        audience = try c.opt(.audience, .private); summary = try c.opt(.summary, "")
-        properties = try c.opt(.properties, [:]); updatedAt = try c.opt(.updatedAt, "")
-        versionId = try c.decodeIfPresent(String.self, forKey: .versionId)
-        pending = try c.opt(.pending, 0); unresolved = try c.opt(.unresolved, 0)
-        wordCount = try c.opt(.wordCount, 0); kind = try c.opt(.kind, .document)
-        canvasId = try c.decodeIfPresent(String.self, forKey: .canvasId)
-        sheetWorkbookId = try c.decodeIfPresent(String.self, forKey: .sheetWorkbookId)
-    }
-}
-
-public struct KnowledgePageTable: Codable, Sendable, Equatable {
-    public var columns: [String]
-    public var rows: [KnowledgePageRow]
-    public var hasMore: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case columns, rows
-        case hasMore = "has_more"
-    }
-
-    public init(columns: [String] = [], rows: [KnowledgePageRow] = [], hasMore: Bool = false) {
-        self.columns = columns; self.rows = rows; self.hasMore = hasMore
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        columns = try c.opt(.columns, []); rows = try c.opt(.rows, []); hasMore = try c.opt(.hasMore, false)
-    }
-}
 
 public struct KnowledgePageQuery: Encodable, Sendable, Equatable {
     public var text: String?
@@ -367,88 +276,9 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-// MARK: - Network Graph
-
-public struct KnowledgeNetworkNode: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var title: String
-    public var path: String
-    public var audience: KnowledgeAudience
-
-    public init(id: String, title: String, path: String, audience: KnowledgeAudience = .private) {
-        self.id = id; self.title = title; self.path = path; self.audience = audience
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id); title = try c.opt(.title, "")
-        path = try c.opt(.path, ""); audience = try c.opt(.audience, .private)
-    }
-}
-
-public struct KnowledgeNetwork: Codable, Sendable, Equatable {
-    public var nodes: [KnowledgeNetworkNode]
-    public var links: [KnowledgeNetworkLink]
-
-    public init(nodes: [KnowledgeNetworkNode] = [], links: [KnowledgeNetworkLink] = []) {
-        self.nodes = nodes; self.links = links
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        nodes = try c.opt(.nodes, []); links = try c.opt(.links, [])
-    }
-}
-
 // MARK: - Attachments & Headings
 
-public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var filename: String
-    public var title: String
-    public var path: String
-    public var ref: String
-    public var url: String
-    public var contentType: String
-    public var sizeBytes: Int64
-    public var createdAt: String
-    public var usageCount: Int
-    public var usedIn: [KnowledgeAttachmentUsage]
-    public var isOwner: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, filename, title, path, ref, url
-        case contentType = "content_type", sizeBytes = "size_bytes", createdAt = "created_at"
-        case usageCount = "usage_count", usedIn = "used_in", isOwner = "is_owner"
-    }
-
-    public init(
-        id: String, filename: String, title: String? = nil, path: String? = nil,
-        ref: String, url: String, contentType: String, sizeBytes: Int64 = 0,
-        createdAt: String = "", usageCount: Int? = nil, usedIn: [KnowledgeAttachmentUsage] = [],
-        isOwner: Bool = true
-    ) {
-        self.id = id; self.filename = filename; self.title = title ?? filename
-        self.path = path ?? "attachments/\(filename)"; self.ref = ref; self.url = url
-        self.contentType = contentType; self.sizeBytes = sizeBytes; self.createdAt = createdAt
-        self.usedIn = usedIn; self.usageCount = usageCount ?? usedIn.count; self.isOwner = isOwner
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        filename = try c.opt(.filename, "")
-        title = try c.opt(.title, filename)
-        path = try c.opt(.path, "attachments/\(filename)")
-        ref = try c.opt(.ref, ""); url = try c.opt(.url, "")
-        contentType = try c.opt(.contentType, "application/octet-stream")
-        sizeBytes = try c.opt(.sizeBytes, 0); createdAt = try c.opt(.createdAt, "")
-        let decodedUsedIn = try c.opt(.usedIn, [KnowledgeAttachmentUsage]())
-        usedIn = decodedUsedIn
-        usageCount = try c.opt(.usageCount, decodedUsedIn.count)
-        isOwner = try c.opt(.isOwner, true)
-    }
-
+extension KnowledgeAttachment {
     public var isOrphaned: Bool { usageCount == 0 }
     public var usageSummary: String { knApiAttachmentUsageSummary(usageCount: Int64(usageCount)) }
 
@@ -461,64 +291,8 @@ public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Ident
     }
 }
 
-public struct KnowledgeHeadingRow: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension KnowledgeHeadingRow: Identifiable {
     public var id: String { "\(pageId):\(position):\(anchor)" }
-    public var pageId: String
-    public var pageTitle: String
-    public var pagePath: String
-    public var audience: KnowledgeAudience
-    public var level: Int
-    public var anchor: String
-    public var heading: String
-    public var position: Int
-
-    enum CodingKeys: String, CodingKey {
-        case pageId = "page_id", pageTitle = "page_title", pagePath = "page_path"
-        case audience, level, anchor, heading, position
-    }
-
-    public init(
-        pageId: String, pageTitle: String, pagePath: String = "",
-        audience: KnowledgeAudience = .private, level: Int = 1,
-        anchor: String = "", heading: String, position: Int = 0
-    ) {
-        self.pageId = pageId; self.pageTitle = pageTitle; self.pagePath = pagePath
-        self.audience = audience; self.level = level; self.anchor = anchor
-        self.heading = heading; self.position = position
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        pageId = try c.decode(String.self, forKey: .pageId)
-        pageTitle = try c.opt(.pageTitle, ""); pagePath = try c.opt(.pagePath, "")
-        audience = try c.opt(.audience, .private); level = try c.opt(.level, 1)
-        anchor = try c.opt(.anchor, ""); heading = try c.opt(.heading, ""); position = try c.opt(.position, 0)
-    }
-}
-
-public struct KnowledgeHeadingsResponse: Codable, Sendable, Equatable {
-    public var headings: [KnowledgeHeadingRow]
-
-    public init(headings: [KnowledgeHeadingRow] = []) { self.headings = headings }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        headings = try c.opt(.headings, [])
-    }
-}
-
-public struct KnowledgeAttachmentsResponse: Codable, Sendable, Equatable {
-    public var folder: String
-    public var attachments: [KnowledgeAttachment]
-
-    public init(folder: String = "attachments", attachments: [KnowledgeAttachment] = []) {
-        self.folder = folder; self.attachments = attachments
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        folder = try c.opt(.folder, "attachments"); attachments = try c.opt(.attachments, [])
-    }
 }
 
 extension KnowledgeUploadedAsset {
