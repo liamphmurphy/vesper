@@ -231,6 +231,7 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         None => cfg.public_url.clone(),
     };
 
+    crate::wiring::start_workloads(&state, bg_cancel.clone(), cfg.runner.playground_idle_ttl);
     let workers = AppWorkers::start(WorkerDeps {
         pool: pool.clone(),
         blobs: Arc::clone(&blobs),

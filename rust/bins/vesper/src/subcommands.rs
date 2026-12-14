@@ -914,6 +914,7 @@ mod microvm_subagent;
 /// Plane 2 [`vesper_node::TurnExecutor`] driving turns and mid-turn jobs inside
 /// `vesper app`'s booted [`MicroVm`] backend over the loopback Node Link.
 struct MicroVmNodeTurnExecutor {
+    workloads: Arc<crate::node_workloads::MicroVmWorkloadHandler>,
     mv: Arc<MicroVm>,
     blobs: Arc<vesper_node::NodeCasBlobClient>,
     guest_mcp_url: String,
@@ -1527,6 +1528,18 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
+            let (managed, networks) = self
+                .workloads
+                .environment(&ctx.spec.workspace_id, &ctx.spec.run_id)
+                .await;
+            for (k, v) in managed {
+                if v.len() >= 6 && !sensitive.contains(&v) {
+                    redactor.add_token(&v);
+                    sensitive.push(v.clone());
+                }
+                launch_env.insert(k, v);
+            }
+            turn_networks.extend(networks);
             // What the legacy turn ran beside its harness: its playground,
             // the code-graph query worker and video sync. The guard stops
             // them on every early exit.
@@ -2477,6 +2490,7 @@ async fn run_app_with_db(
         .runner_starting
         .store(!disable_runner, Ordering::SeqCst);
 
+    crate::wiring::start_workloads(&state, bg_cancel.clone(), cfg.runner.playground_idle_ttl);
     let workers = AppWorkers::start(WorkerDeps {
         pool: pool.clone(),
         blobs: Arc::clone(&blobs),
@@ -2824,8 +2838,14 @@ async fn run_app_with_db(
                         &node_token,
                     )) {
                         Ok(blob_client) => {
+                            let workload_handler =
+                                Arc::new(crate::node_workloads::MicroVmWorkloadHandler::new(
+                                    Arc::clone(&mv),
+                                    cancel.clone(),
+                                ));
                             let executor: Arc<dyn vesper_node::TurnExecutor> =
                                 Arc::new(MicroVmNodeTurnExecutor {
+                                    workloads: workload_handler.clone(),
                                     mv: Arc::clone(&mv),
                                     blobs: Arc::new(blob_client),
                                     guest_mcp_url,
@@ -2835,12 +2855,6 @@ async fn run_app_with_db(
                                 });
                             let job_registry =
                                 crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));
-                            let workload_handler: Arc<dyn vesper_node::WorkloadHandler> =
-                                Arc::new(crate::node_workloads::MicroVmWorkloadHandler::new(
-                                    Arc::clone(&mv),
-                                    Some(Arc::clone(&runner)),
-                                    cancel.clone(),
-                                ));
                             let mv_for_cfg = Arc::clone(&mv);
                             let config_handler: vesper_node::NodeConfigHandler =
                                 Arc::new(move |rev: Option<String>| {

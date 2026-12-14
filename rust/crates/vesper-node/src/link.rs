@@ -1130,6 +1130,9 @@ impl NodeLinkClient {
                 .run_single_connection(&mut state, &internal_tx, &mut internal_rx, &shutdown)
                 .await;
 
+            if let Some(handler) = &self.workload_handler {
+                handler.disconnected().await;
+            }
             match connect_res {
                 Ok(()) => {
                     cancel_all_turns(&mut state);
@@ -1519,6 +1522,9 @@ impl NodeLinkClient {
                             endpoints: outcome.endpoints.clone(),
                             message: outcome.message.clone(),
                         };
+                        let mut spec = spec;
+                        spec.config = serde_json::Value::Null;
+                        spec.env.clear();
                         registry.record_workload_status(
                             spec,
                             outcome.state,
