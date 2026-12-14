@@ -552,12 +552,11 @@ pub fn choose_default_verifier(
     worker_harness: &str,
 ) -> VerifierChoice {
     let worker_h = worker_harness.trim().to_ascii_lowercase();
-    let alternate_harness = match worker_h.as_str() {
-        "claude-code" | "claude" => "codex",
-        "codex" => "claude-code",
-        "antigravity" | "agy" => "codex",
-        _ => "codex",
-    };
+    let alternate_harness = vesper_harness::agentdef::HARNESSES
+        .iter()
+        .copied()
+        .find(|h| !h.eq_ignore_ascii_case(&worker_h))
+        .unwrap_or(worker_harness);
 
     // 1. Prefer a different persona whose default_harness differs from worker_harness.
     if let Some(p) = personas.iter().find(|p| {
