@@ -63,17 +63,13 @@ public enum ChatExecutionDisplay {
                            allowLabel: approval.allowInChatLabel)
     }
 
-    public typealias RiskTone = CcRiskTone
     public typealias RiskFlag = CcRiskFlag
     public typealias Explanation = CcHostExplanation
 
-    /// The card's EXPLANATION section (Vesper's risk flags, the fast model's summary, the
-    /// persona's own note); nil when it has none of them.
-    public static func explanation(for approval: API.Approval) -> Explanation? {
-        ccHostApprovalExplanation(
-            state: approval.explanationState?.rawValue, explanation: approval.explanation,
-            model: approval.explanationModel, persona: approval.agent.name,
-            agentNote: approval.agentNote, riskFlags: (approval.riskFlags ?? []).map(\.rawValue))
+    /// The card's EXPLANATION section (risk flags, model summary, persona note); nil when empty.
+    public static func explanation(for a: API.Approval) -> Explanation? {
+        ccHostApprovalExplanation(state: a.explanationState?.rawValue, explanation: a.explanation, model: a.explanationModel,
+                                  persona: a.agent.name, agentNote: a.agentNote, riskFlags: (a.riskFlags ?? []).map(\.rawValue))
     }
 
     /// The compact row for a resolved install/sudo approval; nil keeps the standard card.
