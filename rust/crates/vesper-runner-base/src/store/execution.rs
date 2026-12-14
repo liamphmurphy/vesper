@@ -162,14 +162,16 @@ pub async fn set_chat_host_tool_allows<'e>(
     )
 }
 
-/// Distinct runs of the chat's messages that ran on the person's machine
-/// (host or contained).
-pub async fn chat_host_run_ids<'e>(
+/// Distinct runs of the chat's messages that ran on the person's machine,
+/// with their isolation (`host` or `contained`).
+pub async fn chat_host_runs<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,
-) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT r.id FROM chat_messages m JOIN runs r ON r.id = m.run_id \
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query_as(
+        "SELECT DISTINCT r.id, \
+                lower(btrim(coalesce(r.resolved_spec->'harness_options'->>'isolation', ''))) AS iso \
+         FROM chat_messages m JOIN runs r ON r.id = m.run_id \
          WHERE m.session_id = $1 \
            AND lower(btrim(coalesce(r.resolved_spec->'harness_options'->>'isolation', ''))) IN ('host', 'contained') \
          ORDER BY r.id",

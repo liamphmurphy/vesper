@@ -9,6 +9,7 @@ pub const THIS_MAC: &str = "This Mac";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum CcChatExecMarkerKind {
     Host,
+    Contained,
     Microvm,
     Refused,
 }
@@ -16,6 +17,10 @@ pub enum CcChatExecMarkerKind {
 /// The system-message prefixes the server writes as execution markers
 /// (`vesper_runner::execution::marker_*`).
 const MARKER_PREFIXES: &[(&str, CcChatExecMarkerKind)] = &[
+    (
+        "Switched to sandboxed host",
+        CcChatExecMarkerKind::Contained,
+    ),
     ("Switched to host", CcChatExecMarkerKind::Host),
     ("Switched to microVM", CcChatExecMarkerKind::Microvm),
     ("Following the Space default", CcChatExecMarkerKind::Microvm),
@@ -44,6 +49,10 @@ pub struct CcChatExecHostLabels {
     pub proposal_title: String,
     /// A live host tool approval's title.
     pub live_approval_title: String,
+    /// "Run sandboxed on this Mac" / "Run sandboxed on Studio".
+    pub run_contained_button: String,
+    /// The proposal card title for a persona proposing the sandboxed host.
+    pub contained_proposal_title: String,
 }
 
 fn node_name(name: Option<&str>) -> String {
@@ -72,6 +81,12 @@ pub fn cc_chat_exec_host_labels(
         } else {
             format!("Run on {name}")
         },
+        run_contained_button: if is_this_mac {
+            "Run sandboxed on this Mac".to_owned()
+        } else {
+            format!("Run sandboxed on {name}")
+        },
+        contained_proposal_title: format!("Switch this chat to run sandboxed on {target}?"),
         proposal_title: format!("Switch this chat to run on {target}?"),
         live_approval_title: format!("Allow {persona} to run this on {target}?"),
         node_name: name,
@@ -79,14 +94,29 @@ pub fn cc_chat_exec_host_labels(
     }
 }
 
+/// Where a chat's turns run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CcChatExecBackend {
+    Microvm,
+    Host,
+    /// The host node, inside a kernel sandbox ("Sandboxed host").
+    Contained,
+}
+
+impl CcChatExecBackend {
+    fn is_host_class(self) -> bool {
+        self != Self::Microvm
+    }
+}
+
 /// A chat's execution settings, as the header reads them.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatExecInput {
-    /// The next person-started turn runs on host.
-    pub backend_host: bool,
+    /// Where the next person-started turn runs.
+    pub backend: CcChatExecBackend,
     /// The chat overrides its Space default.
     pub has_override: bool,
-    pub space_default_host: bool,
+    pub space_default: CcChatExecBackend,
     pub locked: bool,
     /// The chosen host machine's name; absent: any online machine.
     pub host_node_name: Option<String>,
@@ -98,7 +128,9 @@ pub struct CcChatExecInput {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatExecPill {
     pub label: String,
+    /// Host-class: host or sandboxed host.
     pub is_host: bool,
+    pub is_contained: bool,
     pub locked: bool,
 }
 
@@ -111,6 +143,11 @@ pub struct CcChatExecMenuState {
     /// Caption under the disabled host item, e.g. "Work never allows host".
     pub host_disabled_caption: Option<String>,
     pub host_checked: bool,
+    /// "Run sandboxed on this Mac" / "Run sandboxed on {name}".
+    pub contained_title: String,
+    pub contained_enabled: bool,
+    pub contained_disabled_caption: Option<String>,
+    pub contained_checked: bool,
     pub shows_use_space_default: bool,
     pub use_space_default_title: String,
     pub shows_why_locked: bool,
@@ -135,11 +172,23 @@ pub struct CcChatExecAllowRow {
 
 #[uniffi::export]
 pub fn cc_chat_exec_pill(input: CcChatExecInput) -> CcChatExecPill {
-    if !input.backend_host {
+    if !input.backend.is_host_class() {
         return CcChatExecPill {
             label: "microVM".to_owned(),
             is_host: false,
+            is_contained: false,
             locked: input.locked,
+        };
+    }
+    if input.backend == CcChatExecBackend::Contained {
+        return CcChatExecPill {
+            label: input.host_node_name.as_deref().map_or_else(
+                || "Sandboxed".to_owned(),
+                |n| format!("Sandboxed · {}", node_name(Some(n))),
+            ),
+            is_host: true,
+            is_contained: true,
+            locked: false,
         };
     }
     CcChatExecPill {
@@ -148,13 +197,15 @@ pub fn cc_chat_exec_pill(input: CcChatExecInput) -> CcChatExecPill {
             |n| format!("Host · {}", node_name(Some(n))),
         ),
         is_host: true,
+        is_contained: false,
         locked: false,
     }
 }
 
 #[uniffi::export]
 pub fn cc_chat_exec_menu_state(input: CcChatExecInput, space_name: String) -> CcChatExecMenuState {
-    let follows_default = !input.has_override && !input.space_default_host;
+    let labels = cc_chat_exec_host_labels(input.host_node_name.clone(), None);
+    let follows_default = !input.has_override && !input.space_default.is_host_class();
     CcChatExecMenuState {
         microvm_subtitle: if input.locked {
             "Isolated VM · required here"
@@ -175,18 +226,24 @@ pub fn cc_chat_exec_menu_state(input: CcChatExecInput, space_name: String) -> Cc
         host_disabled_caption: input
             .locked
             .then(|| format!("{space_name} never allows host")),
-        host_checked: input.backend_host,
+        host_checked: input.backend == CcChatExecBackend::Host,
+        contained_title: labels.run_contained_button,
+        contained_enabled: !input.locked,
+        contained_disabled_caption: input
+            .locked
+            .then(|| format!("{space_name} never allows host")),
+        contained_checked: input.backend == CcChatExecBackend::Contained,
         shows_use_space_default: input.has_override && !input.locked,
         use_space_default_title: format!(
             "Use Space default ({})",
-            if input.space_default_host {
-                "Host"
-            } else {
-                "microVM"
+            match input.space_default {
+                CcChatExecBackend::Host => "Host",
+                CcChatExecBackend::Contained => "Sandboxed host",
+                CcChatExecBackend::Microvm => "microVM",
             }
         ),
         shows_why_locked: input.locked,
-        shows_allows: input.backend_host || !input.host_allow_labels.is_empty(),
+        shows_allows: input.backend.is_host_class() || !input.host_allow_labels.is_empty(),
         allows_title: "Allowed in this chat".to_owned(),
         allows: input
             .host_allow_labels
@@ -379,15 +436,24 @@ pub fn cc_chat_exec_is_host_run(run_id: Option<String>, host_run_ids: Vec<String
     }
 }
 
+/// Whether a message's run ran in the sandboxed host (gets the SANDBOXED badge).
+#[uniffi::export]
+pub fn cc_chat_exec_is_contained_run(
+    run_id: Option<String>,
+    contained_run_ids: Vec<String>,
+) -> bool {
+    cc_chat_exec_is_host_run(run_id, contained_run_ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn input() -> CcChatExecInput {
         CcChatExecInput {
-            backend_host: false,
+            backend: CcChatExecBackend::Microvm,
             has_override: false,
-            space_default_host: false,
+            space_default: CcChatExecBackend::Microvm,
             locked: false,
             host_node_name: None,
             host_allow_labels: vec![],
@@ -403,6 +469,10 @@ mod tests {
         assert_eq!(m("Following the Space default (microVM)"), Some(Microvm));
         assert_eq!(m("Host request refused · Space is locked"), Some(Refused));
         assert_eq!(m("Ran in microVM instead · Mac offline"), Some(Microvm));
+        assert_eq!(
+            m("Switched to sandboxed host · This Mac · approved by you"),
+            Some(Contained)
+        );
         assert_eq!(m("Run cancelled"), None);
         assert_eq!(m("Handoff: Switched to host"), None);
     }
@@ -438,6 +508,7 @@ mod tests {
             CcChatExecPill {
                 label: "microVM".into(),
                 is_host: false,
+                is_contained: false,
                 locked: false
             }
         );
@@ -457,7 +528,7 @@ mod tests {
         assert_eq!(menu.microvm_subtitle, "Isolated VM · required here");
 
         i.locked = false;
-        i.backend_host = true;
+        i.backend = CcChatExecBackend::Host;
         i.has_override = true;
         i.host_node_name = Some("This Mac".into());
         let pill = cc_chat_exec_pill(i.clone());
@@ -470,6 +541,46 @@ mod tests {
 
         i.host_node_name = None;
         assert_eq!(cc_chat_exec_pill(i).label, "Host");
+    }
+
+    #[test]
+    fn contained_pill_menu_and_labels() {
+        let mut i = input();
+        i.backend = CcChatExecBackend::Contained;
+        i.host_node_name = Some("Studio".into());
+        let pill = cc_chat_exec_pill(i.clone());
+        assert_eq!(pill.label, "Sandboxed · Studio");
+        assert!(pill.is_host && pill.is_contained);
+        i.host_node_name = None;
+        assert_eq!(cc_chat_exec_pill(i.clone()).label, "Sandboxed");
+        let m = cc_chat_exec_menu_state(i.clone(), "Work".into());
+        assert!(m.contained_checked && !m.host_checked && m.shows_allows);
+        assert_eq!(m.contained_title, "Run sandboxed on this Mac");
+        i.space_default = CcChatExecBackend::Contained;
+        i.has_override = true;
+        let m = cc_chat_exec_menu_state(i.clone(), "Work".into());
+        assert_eq!(
+            m.use_space_default_title,
+            "Use Space default (Sandboxed host)"
+        );
+        i.locked = true;
+        let m = cc_chat_exec_menu_state(i, "Work".into());
+        assert!(!m.contained_enabled);
+        assert_eq!(
+            m.contained_disabled_caption.as_deref(),
+            Some("Work never allows host")
+        );
+        let l = cc_chat_exec_host_labels(None, None);
+        assert_eq!(
+            l.contained_proposal_title,
+            "Switch this chat to run sandboxed on your Mac?"
+        );
+        let l = cc_chat_exec_host_labels(Some("Studio".into()), None);
+        assert_eq!(l.run_contained_button, "Run sandboxed on Studio");
+        assert!(cc_chat_exec_is_contained_run(
+            Some("A".into()),
+            vec!["a".into()]
+        ));
     }
 
     #[test]
@@ -489,12 +600,12 @@ mod tests {
     fn menu_lists_allowances_and_notes() {
         let mut i = input();
         assert!(!cc_chat_exec_menu_state(i.clone(), "W".into()).shows_allows);
-        i.backend_host = true;
+        i.backend = CcChatExecBackend::Host;
         let m = cc_chat_exec_menu_state(i.clone(), "W".into());
         assert!(m.shows_allows && m.allows.is_empty() && !m.shows_remove_all);
         assert_eq!(m.allow_notes[0], "Installs and sudo always ask.");
         assert_eq!(m.allow_notes[1], "Chained commands (&&, |, ;) always ask.");
-        i.backend_host = false;
+        i.backend = CcChatExecBackend::Microvm;
         i.host_allow_labels = vec!["npm test".into()];
         let m = cc_chat_exec_menu_state(i, "W".into());
         assert!(m.shows_allows && m.shows_remove_all);

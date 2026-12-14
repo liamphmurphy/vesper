@@ -157,6 +157,7 @@ struct ChatExecutionRenderTests {
         let exec = API.ChatExecution(
             approvalMode: .prompt,
             backend: .host,
+            containedRunIds: [],
             hostNode: node,
             hostNodes: [node],
             hostRunIds: [],
@@ -202,6 +203,7 @@ struct ChatExecutionRenderTests {
         let vmExec = API.ChatExecution(
             approvalMode: .prompt,
             backend: .microvm,
+            containedRunIds: [],
             hostNodes: [node],
             hostRunIds: [],
             hostToolAllows: [],
@@ -227,6 +229,7 @@ struct ChatExecutionRenderTests {
         let exec = API.ChatExecution(
             approvalMode: .prompt,
             backend: .host,
+            containedRunIds: [],
             hostNode: node,
             hostNodes: [node],
             hostRunIds: [],

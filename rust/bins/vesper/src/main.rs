@@ -155,6 +155,18 @@ fn normalize_go_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> ExitCode {
+    // `vesper sandbox-exec POLICY -- CMD...` (contained turns) applies a
+    // kernel sandbox to itself and execs CMD. Dispatched before logging,
+    // clap and the runtime: it forks, so no other thread may exist yet.
+    let mut args = std::env::args_os();
+    if args.nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            vesper_node::contained::SANDBOX_EXEC_SUBCOMMAND,
+        ))
+    {
+        let code = vesper_node::contained::sandbox_exec_main(std::env::args_os().skip(1).collect());
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     logging::init();
     // Install aws-lc-rs as the process-wide rustls provider so all TLS 1.3
     // connections (companion HTTPS, mail, reqwest, WebSockets) negotiate

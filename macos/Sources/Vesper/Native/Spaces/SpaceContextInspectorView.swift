@@ -942,6 +942,7 @@ struct SpaceContextInspectorView: View {
                     )) {
                         Label("microVM", systemImage: "shield").tag(API.ExecutionBackend.microvm)
                         Label("Host", systemImage: "laptopcomputer").tag(API.ExecutionBackend.host)
+                        Label("Sandboxed", systemImage: "lock.shield").tag(API.ExecutionBackend.contained)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -1001,7 +1002,7 @@ struct SpaceContextInspectorView: View {
                     set: { on in
                         // Locking while the default is host also moves the default back to microVM.
                         patchSpace(API.ChatSpacePatch(
-                            defaultBackend: on && defaultBackend == .host ? .microvm : nil,
+                            defaultBackend: on && defaultBackend != .microvm ? .microvm : nil,
                             hostLocked: on
                         ))
                     }

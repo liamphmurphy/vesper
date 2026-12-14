@@ -2921,6 +2921,14 @@ fn isolation_mismatch_rejects_cross_isolation_turns() {
     assert!(host_vs_empty.contains("needs microvm"), "{host_vs_empty}");
     assert!(isolation_mismatch("host", "microvm").is_some());
     assert!(isolation_mismatch("host", "host").is_none());
+    // A host node runs contained turns too (sandboxed per turn).
+    assert!(isolation_mismatch("host", "contained").is_none());
+    let vm_vs_contained =
+        isolation_mismatch("microvm", "contained").expect("microvm node rejects contained");
+    assert!(
+        vm_vs_contained.contains("needs contained"),
+        "{vm_vs_contained}"
+    );
     // Microvm node: refuses host specs, accepts empty and microvm.
     let vm_vs_host = isolation_mismatch("microvm", "host").expect("microvm node rejects host");
     assert!(vm_vs_host.contains("runs microvm"), "{vm_vs_host}");
@@ -2946,16 +2954,17 @@ fn process_executor_config_extra_env_defaults_empty_and_builds() {
 /// (Vesper's own microVM kernel has no Landlock), and never runs the command.
 #[tokio::test]
 async fn contained_turn_refuses_without_kernel_support() {
-    if crate::contained::support().is_ok() {
-        eprintln!("kernel supports contained turns; refusal path not exercised");
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    if crate::contained::preflight().await.is_ok() {
+        eprintln!("this machine runs contained turns; refusal path not exercised");
         return;
     }
-    let _env_guard = ENV_TEST_RWLOCK.read().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let marker = tmp.path().join("ran");
+    // A host node (plain process mode) asked for a contained turn.
     let exec = ProcessTurnExecutor::new(
         ProcessTurnExecutorConfig::from_env(tmp.path().join("data"))
-            .with_sandbox_mode(NodeSandboxMode::Contained)
+            .with_sandbox_mode(NodeSandboxMode::Process)
             .with_custom_command(vec!["touch".into(), marker.to_string_lossy().into_owned()]),
         None,
     );
@@ -2969,6 +2978,7 @@ async fn contained_turn_refuses_without_kernel_support() {
                 run_id: "run-contained-0".into(),
                 backend: "command".into(),
                 prompt: "x".into(),
+                isolation: "contained".into(),
                 ..PreparedTurnSpec::default()
             },
             cancel: CancellationToken::new(),
@@ -3006,14 +3016,26 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
     .expect("write fake helper");
     std::fs::set_permissions(&fake_helper, std::fs::Permissions::from_mode(0o755))
         .expect("chmod fake helper");
+    // Linux wraps the helper in bubblewrap: a stand-in that runs what
+    // follows its `--`.
+    let fake_bwrap = tmp.path().join("fake-bwrap.sh");
+    std::fs::write(
+        &fake_bwrap,
+        "#!/bin/sh\nwhile [ \"$1\" != '--' ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .expect("write fake bwrap");
+    std::fs::set_permissions(&fake_bwrap, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake bwrap");
     crate::contained::TEST_SKIP_SUPPORT_CHECK.store(true, Ordering::SeqCst);
     // SAFETY: serialized across env-mutating tests in this binary via ENV_TEST_RWLOCK.
     unsafe {
         std::env::set_var(crate::contained::SANDBOX_EXEC_BIN_ENV, &fake_helper);
+        std::env::set_var("VESPER_BWRAP_BIN", &fake_bwrap);
     }
+    // A host node (plain process mode): the turn's isolation picks the sandbox.
     let exec = ProcessTurnExecutor::new(
         ProcessTurnExecutorConfig::from_env(&data_dir)
-            .with_sandbox_mode(NodeSandboxMode::Contained)
+            .with_sandbox_mode(NodeSandboxMode::Process)
             .with_custom_command(vec![
                 "/bin/sh".into(),
                 "-c".into(),
@@ -3031,6 +3053,7 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
                 run_id: "run-contained-1".into(),
                 backend: "command".into(),
                 prompt: "x".into(),
+                isolation: "contained".into(),
                 mcp_url: Some("http://127.0.0.1:8123/mcp".into()),
                 ..PreparedTurnSpec::default()
             },
@@ -3041,8 +3064,14 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
         .await;
     unsafe {
         std::env::remove_var(crate::contained::SANDBOX_EXEC_BIN_ENV);
+        std::env::remove_var("VESPER_BWRAP_BIN");
     }
     crate::contained::TEST_SKIP_SUPPORT_CHECK.store(false, Ordering::SeqCst);
+    // The run is contained only while its turn runs.
+    assert_eq!(
+        exec.mode_for_run("run-contained-1"),
+        NodeSandboxMode::Process
+    );
     let settlement = settlement.expect("contained execute_turn");
     assert_eq!(
         settlement.final_text.trim(),
@@ -3059,11 +3088,21 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
     let cache = data.join("cache/runs/run-contained-1");
     assert!(policy.rw.contains(&ws), "{policy:?}");
     assert!(policy.rw.contains(&cache), "{policy:?}");
+    // Linux grants /tmp and $HOME too: inside bubblewrap both are the
+    // sandbox's own empty tmpfs mounts, not the host's.
+    let private: Vec<std::path::PathBuf> = if cfg!(target_os = "linux") {
+        let mut v = vec![std::path::PathBuf::from("/tmp")];
+        v.extend(std::env::var_os("HOME").map(std::path::PathBuf::from));
+        v
+    } else {
+        Vec::new()
+    };
     assert!(
         !policy
             .rw
             .iter()
             .chain(&policy.ro)
+            .filter(|p| !private.contains(p))
             .any(|p| p == &data || data.starts_with(p) && p != std::path::Path::new("/")),
         "node data dir granted: {policy:?}"
     );
@@ -3081,4 +3120,24 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
     );
     // The proxy token is a secret like any other: it must not leak into output.
     assert!(!settlement.final_text.contains("nono:"), "{settlement:?}");
+}
+
+/// Subagent and gate jobs of a run follow its live contained turn, and the
+/// run goes back to the node's own mode when the last turn ends.
+#[test]
+fn contained_runs_are_tracked_per_live_turn() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(tmp.path()).with_sandbox_mode(NodeSandboxMode::Process),
+        None,
+    );
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Process);
+    let a = exec.enter_contained_run("r1");
+    let b = exec.enter_contained_run("r1");
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Contained);
+    assert_eq!(exec.mode_for_run("r2"), NodeSandboxMode::Process);
+    drop(a);
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Contained);
+    drop(b);
+    assert_eq!(exec.mode_for_run("r1"), NodeSandboxMode::Process);
 }

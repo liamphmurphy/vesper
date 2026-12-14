@@ -233,7 +233,11 @@ pub struct ChatExecutionView {
     pub waiting_for_host: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<DateTime<Utc>>,
+    /// Segments that ran on the person's machine (host or contained).
     pub host_run_ids: Vec<Uuid>,
+    /// The subset of `host_run_ids` that ran contained (sandboxed).
+    #[serde(default)]
+    pub contained_run_ids: Vec<Uuid>,
     pub host_nodes: Vec<HostNodeView>,
     /// What the person allowed for the rest of this chat on host, oldest
     /// first. Installs, `sudo` and chained commands are never here.
@@ -1190,9 +1194,13 @@ pub async fn chat_execution_view(
             }
         }
     }
-    let host_run_ids = qe::chat_host_run_ids(&mut *conn, chat.id)
-        .await
-        .map_err(db)?;
+    let host_runs = qe::chat_host_runs(&mut *conn, chat.id).await.map_err(db)?;
+    let host_run_ids: Vec<Uuid> = host_runs.iter().map(|(id, _)| *id).collect();
+    let contained_run_ids: Vec<Uuid> = host_runs
+        .iter()
+        .filter(|(_, iso)| iso == BACKEND_CONTAINED)
+        .map(|(id, _)| *id)
+        .collect();
     Ok(ChatExecutionView {
         backend: resolved.backend.to_owned(),
         backend_override: resolved.backend_override.clone(),
@@ -1204,6 +1212,7 @@ pub async fn chat_execution_view(
         waiting_for_host,
         waiting_since,
         host_run_ids,
+        contained_run_ids,
         host_nodes: nodes
             .iter()
             .map(|n| HostNodeView::from_node(n, now))

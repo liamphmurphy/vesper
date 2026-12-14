@@ -17,13 +17,21 @@ public enum ChatExecutionDisplay {
     public static func nodeName(_ node: API.HostNode?) -> String { labels(node).nodeName }
     public static func runButtonLabel(_ node: API.HostNode?) -> String { labels(node).runButton }
     public static func proposalTitle(_ node: API.HostNode?) -> String { labels(node).proposalTitle }
+    public static func containedProposalTitle(_ node: API.HostNode?) -> String { labels(node).containedProposalTitle }
+    public static func runContainedButtonLabel(_ node: API.HostNode?) -> String { labels(node).runContainedButton }
     public static func liveApprovalTitle(persona: String?, node: API.HostNode?) -> String {
         labels(node, persona: persona).liveApprovalTitle
     }
 
+    static func coreBackend(_ backend: API.ExecutionBackend?) -> CcChatExecBackend {
+        if backend == .host { return .host }
+        if backend == .contained { return .contained }
+        return .microvm
+    }
+
     static func input(_ exec: API.ChatExecution) -> CcChatExecInput {
-        CcChatExecInput(backendHost: exec.backend == .host, hasOverride: exec.override != nil,
-                        spaceDefaultHost: exec.spaceDefault == .host, locked: exec.locked,
+        CcChatExecInput(backend: coreBackend(exec.backend), hasOverride: exec.override != nil,
+                        spaceDefault: coreBackend(exec.spaceDefault), locked: exec.locked,
                         hostNodeName: exec.hostNode.map { $0.name },
                         hostAllowLabels: exec.hostToolAllows.map { $0.label })
     }
@@ -38,6 +46,11 @@ public enum ChatExecutionDisplay {
     /// Whether a message's run ran on host (gets the HOST badge).
     public static func isHostRun(runId: String?, hostRunIds: [String]) -> Bool {
         ccChatExecIsHostRun(runId: runId, hostRunIds: hostRunIds)
+    }
+
+    /// Whether a message's run ran in the sandboxed host (gets the SANDBOXED badge).
+    public static func isContainedRun(runId: String?, containedRunIds: [String]) -> Bool {
+        ccChatExecIsContainedRun(runId: runId, containedRunIds: containedRunIds)
     }
 
     // MARK: Host approval cards (install / sudo / ordinary)

@@ -1441,6 +1441,7 @@ async fn contained_toggle_runs_sandboxed_on_the_host_node() {
         .unwrap();
     assert_eq!(v.current_backend.as_deref(), Some("contained"));
     assert_eq!(v.host_run_ids, vec![run2]);
+    assert_eq!(v.contained_run_ids, vec![run2]);
 
     // Switching to host on the same machine starts a new segment.
     e.svc

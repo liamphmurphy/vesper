@@ -194,6 +194,7 @@ struct ChatTranscriptView: View {
         // A turn's stored opening line draws inside its reply's row, as the work note it was.
         let workNotes = ChatWorkNoteItem.index(messages)
         let hostRunIds = context.store.entry(chatExecutionRequest).data?.hostRunIds ?? []
+        let containedRunIds = context.store.entry(chatExecutionRequest).data?.containedRunIds ?? []
         let visibleMessages = visibleRange
             .filter { !workNotes.noteIds.contains(messages[$0].id) }
             .map { idx in (index: idx, message: messages[idx]) }
@@ -393,6 +394,7 @@ struct ChatTranscriptView: View {
                                     isLatestScheduledBoundary: isLatestScheduledBoundary,
                                     isScheduledReply: isScheduledReply,
                                     isHostRun: ChatExecutionDisplay.isHostRun(runId: message.runId, hostRunIds: hostRunIds),
+                                    isContainedRun: ChatExecutionDisplay.isContainedRun(runId: message.runId, containedRunIds: containedRunIds),
                                     suppressInlineMaps: suppressInlineMaps,
                                     avatarSize: chatAvatarSize,
                                     onDismissVMDepReceipt: dismissVMDepReceipt,
@@ -1144,6 +1146,8 @@ private struct ChatMessageRowView: View, Equatable {
     let isScheduledReply: Bool
     /// The turn that wrote this reply ran on the person's machine (HOST badge).
     var isHostRun: Bool = false
+    /// Subset of host runs that ran in the sandboxed host (SANDBOXED badge).
+    var isContainedRun: Bool = false
     var suppressInlineMaps: Bool = false
     var avatarSize: AppearanceChatAvatarSize? = nil
     /// Dismisses a settled inline VM dependency receipt chip from this turn.
@@ -1187,6 +1191,7 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.isLatestScheduledBoundary == rhs.isLatestScheduledBoundary
             && lhs.isScheduledReply == rhs.isScheduledReply
             && lhs.isHostRun == rhs.isHostRun
+            && lhs.isContainedRun == rhs.isContainedRun
             && lhs.suppressInlineMaps == rhs.suppressInlineMaps
             && lhs.avatarSize == rhs.avatarSize
     }
@@ -1300,7 +1305,8 @@ private struct ChatMessageRowView: View, Equatable {
                         personaId: personaId,
                         speakerName: speakerName,
                         avatarSize: resolvedAvatarSize,
-                        isHostRun: isHostRun
+                        isHostRun: isHostRun,
+                        isContainedRun: isContainedRun
                     )
                 }
             }
@@ -1460,7 +1466,8 @@ private struct ChatMessageRowView: View, Equatable {
                         personaId: personaId,
                         speakerName: speakerName,
                         avatarSize: resolvedAvatarSize,
-                        isHostRun: isHostRun
+                        isHostRun: isHostRun,
+                        isContainedRun: isContainedRun
                     )
                 }
             }
@@ -1478,7 +1485,8 @@ private struct ChatMessageRowView: View, Equatable {
                         personaId: personaId,
                         speakerName: speakerName,
                         avatarSize: resolvedAvatarSize,
-                        isHostRun: isHostRun
+                        isHostRun: isHostRun,
+                        isContainedRun: isContainedRun
                     )
                 }
                 ForEach(audios, id: \.id) { audio in
@@ -1523,7 +1531,7 @@ private struct ChatMessageRowView: View, Equatable {
                         Text(speakerName)
                             .font(.system(size: theme.pointSize(.body), weight: .semibold))
                             .foregroundStyle(p.text)
-                        if isHostRun { HostBadgeView() }
+                        if isHostRun { HostBadgeView(contained: isContainedRun) }
                         Text(APIDate.shortAgo(message.createdAt))
                             .font(.system(size: theme.pointSize(.micro)))
                             .foregroundStyle(p.tertiaryText)
