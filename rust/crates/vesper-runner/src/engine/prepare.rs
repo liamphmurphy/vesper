@@ -1096,17 +1096,18 @@ pub(super) async fn message_context(
     workspace_id: Uuid,
     msg: &crate::store::models::ChatMessage,
     seq: i32,
-) -> Result<(Vec<ContextFile>, String), AppError> {
+) -> Result<(Vec<ContextFile>, String, Vec<Uuid>), AppError> {
     let refs: Vec<ChatContextRef> =
         serde_json::from_value(msg.context_refs.clone()).map_err(AppError::internal)?;
     let after = previous_user_seq(conn, msg).await?;
     let mut b = design_feedback(conn, msg, after).await?;
     b.push_str(&mockup_feedback(conn, msg, after).await?);
     if refs.is_empty() {
-        return Ok((Vec::new(), b));
+        return Ok((Vec::new(), b, Vec::new()));
     }
     b.push_str("\n\nThe person attached these references to this message. Read them first:\n");
     let mut files = Vec::new();
+    let mut versions = Vec::new();
     for (i, r) in refs.iter().enumerate() {
         let docs = resolve_chat_refs(
             resolver,
@@ -1127,13 +1128,14 @@ pub(super) async fn message_context(
         };
         let path = format!(".vesper-run/context/chat-turn-{}-ref-{}.md", seq, i + 1);
         b.push_str(&format!("- `{path}`: {} {}\n", r.kind, go_quote(&d.title)));
+        versions.extend(d.version_id);
         files.push(ContextFile {
             path,
             body: d.body.into_bytes(),
             artifact_id: d.artifact_id.unwrap_or_default(),
         });
     }
-    Ok((files, b))
+    Ok((files, b, versions))
 }
 
 impl Runner {
@@ -1156,7 +1158,9 @@ impl Runner {
         else {
             return Ok((Vec::new(), String::new()));
         };
-        message_context(&mut conn, &self.chat_refs, run.workspace_id, &msg, turn.seq).await
+        let (files, note, _) =
+            message_context(&mut conn, &self.chat_refs, run.workspace_id, &msg, turn.seq).await?;
+        Ok((files, note))
     }
 
     /// Delivers the files uploaded with a chat turn's message under

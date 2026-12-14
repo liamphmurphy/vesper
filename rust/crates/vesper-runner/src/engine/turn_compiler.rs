@@ -741,7 +741,16 @@ impl TurnCompiler {
         &self,
         input: impl Into<CompileTurnInput>,
     ) -> Result<PreparedTurnSpec, TurnCompileError> {
-        let mut input = input.into();
+        self.compile_for_dispatch(input.into())
+            .await
+            .map(|(spec, _)| spec)
+    }
+
+    /// Keep delivered page versions on the control plane until assignment succeeds.
+    pub async fn compile_for_dispatch(
+        &self,
+        mut input: CompileTurnInput,
+    ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
         let hydrate_override = input.hydrate_from_checkpoint_override;
         let loaded_run = qs::get_run(&self.pool, input.run_id, input.workspace_id)
             .await
@@ -937,6 +946,7 @@ impl TurnCompiler {
 
         // 3. Explicit references and uploads share the same user message.
         let mut context_files = Vec::new();
+        let mut context_versions = Vec::new();
         let mut attachment_digests = Vec::new();
         if let Some(msg) = qc::chat_message_for_turn(&self.pool, Some(input.turn_id))
             .await
@@ -945,10 +955,11 @@ impl TurnCompiler {
             let seq = input.seq.max(1);
             if is_chat_purpose(&run_purpose) {
                 let mut conn = self.pool.acquire().await.map_err(db)?;
-                let (files, note) =
+                let (files, note, versions) =
                     message_context(&mut conn, &self.chat_refs, input.workspace_id, &msg, seq)
                         .await?;
                 context_files = files;
+                context_versions = versions;
                 input.prompt.push_str(&note);
             }
             let (digests, note) = self.resolve_turn_attachments(msg.id, seq).await?;
@@ -1095,7 +1106,7 @@ impl TurnCompiler {
         {
             self.add_space_sources(&mut spec, chat).await?;
         }
-        Ok(spec)
+        Ok((spec, context_versions))
     }
 
     /// Appends Auto-RAG's `<relevant_context>` to a chat turn's prompt and

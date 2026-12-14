@@ -743,6 +743,8 @@ pub struct ChatRefDoc {
     pub body: String,
     /// Set for artifact-backed refs.
     pub artifact_id: Option<Uuid>,
+    /// Pin the exact text sent even if the page changes before assignment.
+    pub version_id: Option<Uuid>,
 }
 
 /// Fetches a chat message's YouTube transcripts ahead of its turn; returns at once. A stand-in

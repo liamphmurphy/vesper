@@ -792,6 +792,19 @@ async fn golden_spine_reads_explicit_page_without_an_upload() {
     let run_id = spine.run_id(chat).await;
     let turn = spine.settled_turn(run_id, 1).await;
     let reply = spine.reply(turn.id).await;
+    let reads: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM artifact_reads ar
+         JOIN artifacts a ON a.current_version_id = ar.version_id
+         JOIN runs r ON r.id = ar.run_id AND r.agent_id = ar.agent_id
+         WHERE r.id = $1 AND a.id = $2 AND ar.read_at < $3",
+    )
+    .bind(run_id)
+    .bind(page)
+    .bind(turn.started_at)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("context reads");
+    assert_eq!(reads, 1, "expected one pre-turn page read");
     let section = std::fs::read_to_string(
         spine
             .workspace(run_id)
