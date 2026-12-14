@@ -161,6 +161,39 @@ pub fn parse_rb_compare(source: String) -> Result<RbCompareSpec, RbError> {
     })
 }
 
+/// Live weighted totals per option id, given optional user-adjusted weight overrides by criterion id.
+#[uniffi::export]
+pub fn rb_compare_weighted_totals(
+    spec: RbCompareSpec,
+    weights: HashMap<u32, f64>,
+) -> HashMap<String, f64> {
+    let mut totals: HashMap<String, f64> =
+        spec.options.iter().map(|o| (o.id.clone(), 0.0)).collect();
+    let mut weight_sum = 0.0;
+    for c in spec.criteria.iter().filter(|c| !c.scores.is_empty()) {
+        let w = weights
+            .get(&c.id)
+            .copied()
+            .or(c.weight)
+            .unwrap_or(1.0)
+            .max(0.0);
+        weight_sum += w;
+        for opt in &spec.options {
+            if let Some(score) = c.scores.get(&opt.id) {
+                *totals.entry(opt.id.clone()).or_insert(0.0) += score * w;
+            }
+        }
+    }
+    if weight_sum > 0.0 {
+        for opt in &spec.options {
+            if let Some(t) = totals.get_mut(&opt.id) {
+                *t /= weight_sum;
+            }
+        }
+    }
+    totals
+}
+
 fn stringify_scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -279,5 +312,26 @@ mod tests {
                 .unwrap_err(),
             RbError::invalid("Criterion 1 needs a name.")
         );
+    }
+
+    #[test]
+    fn weighted_totals_use_overrides_and_normalise() {
+        let spec = parse_rb_compare(
+            r#"{"options":["A","B"],"criteria":[
+                {"name":"Cost","weight":1,"scores":{"A":10,"B":0}},
+                {"name":"Speed","weight":3,"scores":{"A":0,"B":10}},
+                {"name":"Note","values":{"A":"x"}}]}"#
+                .into(),
+        )
+        .unwrap();
+        let ids: Vec<String> = spec.options.iter().map(|o| o.id.clone()).collect();
+        let t = rb_compare_weighted_totals(spec.clone(), HashMap::new());
+        assert_eq!(t[&ids[0]], 2.5);
+        assert_eq!(t[&ids[1]], 7.5);
+        let first = spec.criteria[0].id;
+        let t = rb_compare_weighted_totals(spec, HashMap::from([(first, -4.0)]));
+        // Negative override clamps to zero weight.
+        assert_eq!(t[&ids[0]], 0.0);
+        assert_eq!(t[&ids[1]], 10.0);
     }
 }

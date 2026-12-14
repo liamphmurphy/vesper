@@ -10,8 +10,8 @@ struct ChatDiffCardView: View {
     let spec: ChatDiffSpec
 
     @State private var layout: DiffLayout = .unified
-    @State private var expandedCollapses: Set<Int> = []
-    @State private var highlights: [Int: [CodeToken]] = [:]
+    @State private var expandedCollapses: Set<UInt32> = []
+    @State private var highlights: [UInt32: [CodeToken]] = [:]
     @State private var showLightbox = false
 
     private enum DiffLayout: String, CaseIterable {
@@ -111,7 +111,7 @@ struct ChatDiffCardView: View {
         }
     }
 
-    private func collapsedBanner(id: Int, count: Int) -> some View {
+    private func collapsedBanner(id: UInt32, count: Int) -> some View {
         let p = theme.palette
         return Button {
             expandedCollapses.insert(id)
@@ -264,7 +264,7 @@ struct ChatDiffCardView: View {
         let joined = codeLines.map(\.text).joined(separator: "\n")
         guard let tokenized = await CodeHighlighter.shared.highlight(joined, language: lang),
               !Task.isCancelled else { return }
-        var map: [Int: [CodeToken]] = [:]
+        var map: [UInt32: [CodeToken]] = [:]
         for (idx, line) in codeLines.enumerated() where idx < tokenized.count {
             map[line.id] = tokenized[idx]
         }
@@ -279,7 +279,7 @@ struct ChatCompareCardView: View {
 
     let spec: ChatCompareSpec
 
-    @State private var weightOverrides: [Int: Double] = [:]
+    @State private var weightOverrides: [UInt32: Double] = [:]
     @State private var sortByScore = false
     @State private var showWeights = false
     @State private var showLightbox = false

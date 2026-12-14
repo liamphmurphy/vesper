@@ -117,6 +117,163 @@ pub fn parse_rb_diff(source: String, info: Option<String>) -> Result<RbDiffSpec,
     parse_unified(&source, None, None, meta_lang, RbDiffMode::Code)
 }
 
+/// One entry of a collapsed diff: a visible line or a run of hidden unchanged lines.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RbDiffChunk {
+    Line { line: RbDiffLine },
+    Collapsed { id: u32, lines: Vec<RbDiffLine> },
+}
+
+/// A left/right row in the side-by-side diff layout.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RbDiffSidePair {
+    pub id: u32,
+    pub left: Option<RbDiffLine>,
+    pub right: Option<RbDiffLine>,
+}
+
+/// Word-level spans for an old/new line pair.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RbDiffWordDiff {
+    pub old_spans: Vec<RbDiffWordSpan>,
+    pub new_spans: Vec<RbDiffWordSpan>,
+}
+
+/// Collapses long unchanged runs (> `threshold` lines) while keeping `keep_context` lines around edits.
+#[uniffi::export]
+pub fn rb_diff_collapsed_chunks(
+    lines: Vec<RbDiffLine>,
+    threshold: u32,
+    keep_context: u32,
+) -> Vec<RbDiffChunk> {
+    let threshold = threshold as usize;
+    let keep = keep_context as usize;
+    let mut chunks = Vec::new();
+    let mut run: Vec<RbDiffLine> = Vec::new();
+    let mut next_id = 0u32;
+
+    fn flush(
+        run: &mut Vec<RbDiffLine>,
+        chunks: &mut Vec<RbDiffChunk>,
+        next_id: &mut u32,
+        threshold: usize,
+        keep: usize,
+        is_start: bool,
+        is_end: bool,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let lead = if is_start { 0 } else { keep };
+        let trail = if is_end { 0 } else { keep };
+        if run.len() > threshold && run.len() > lead + trail + 2 {
+            let tail_start = run.len() - trail;
+            for l in &run[..lead] {
+                chunks.push(RbDiffChunk::Line { line: l.clone() });
+            }
+            chunks.push(RbDiffChunk::Collapsed {
+                id: *next_id,
+                lines: run[lead..tail_start].to_vec(),
+            });
+            *next_id += 1;
+            for l in &run[tail_start..] {
+                chunks.push(RbDiffChunk::Line { line: l.clone() });
+            }
+        } else {
+            for l in run.iter() {
+                chunks.push(RbDiffChunk::Line { line: l.clone() });
+            }
+        }
+        run.clear();
+    }
+
+    let mut seen_change = false;
+    for line in lines {
+        if line.kind == RbDiffLineKind::Context {
+            run.push(line);
+        } else {
+            flush(
+                &mut run,
+                &mut chunks,
+                &mut next_id,
+                threshold,
+                keep,
+                !seen_change,
+                false,
+            );
+            seen_change = true;
+            chunks.push(RbDiffChunk::Line { line });
+        }
+    }
+    flush(
+        &mut run,
+        &mut chunks,
+        &mut next_id,
+        threshold,
+        keep,
+        !seen_change,
+        true,
+    );
+    chunks
+}
+
+/// Builds side-by-side pairs aligning removed/added hunks row-for-row.
+#[uniffi::export]
+pub fn rb_diff_side_by_side_pairs(lines: Vec<RbDiffLine>) -> Vec<RbDiffSidePair> {
+    let mut pairs = Vec::new();
+    let mut i = 0;
+    let mut next_id = 0u32;
+    while i < lines.len() {
+        match lines[i].kind {
+            RbDiffLineKind::Context | RbDiffLineKind::HunkHeader => {
+                pairs.push(RbDiffSidePair {
+                    id: next_id,
+                    left: Some(lines[i].clone()),
+                    right: Some(lines[i].clone()),
+                });
+                next_id += 1;
+                i += 1;
+            }
+            RbDiffLineKind::Removed | RbDiffLineKind::Added => {
+                let mut removed = Vec::new();
+                let mut added = Vec::new();
+                while i < lines.len()
+                    && matches!(
+                        lines[i].kind,
+                        RbDiffLineKind::Removed | RbDiffLineKind::Added
+                    )
+                {
+                    if lines[i].kind == RbDiffLineKind::Removed {
+                        removed.push(lines[i].clone());
+                    } else {
+                        added.push(lines[i].clone());
+                    }
+                    i += 1;
+                }
+                for k in 0..removed.len().max(added.len()) {
+                    pairs.push(RbDiffSidePair {
+                        id: next_id,
+                        left: removed.get(k).cloned(),
+                        right: added.get(k).cloned(),
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Word-level diff spans between two strings (prose diffs and changed-line pairs).
+#[uniffi::export]
+pub fn rb_diff_word_diff(old: String, new: String) -> RbDiffWordDiff {
+    let (old_spans, new_spans) = word_diff(&old, &new);
+    RbDiffWordDiff {
+        old_spans,
+        new_spans,
+    }
+}
+
 fn build_from_pair(
     before: &str,
     after: &str,
@@ -599,5 +756,73 @@ index 1234567..89abcdef 100644
                 "Diff block must contain unified diff lines (+/-, @@) or a JSON before/after spec."
             )
         );
+    }
+
+    fn ctx(id: u32) -> RbDiffLine {
+        RbDiffLine {
+            id,
+            kind: RbDiffLineKind::Context,
+            old_line: Some(id as i64 + 1),
+            new_line: Some(id as i64 + 1),
+            text: format!("l{id}"),
+            word_spans: Vec::new(),
+        }
+    }
+
+    fn change(id: u32, kind: RbDiffLineKind) -> RbDiffLine {
+        RbDiffLine { kind, ..ctx(id) }
+    }
+
+    #[test]
+    fn collapses_long_context_runs_but_keeps_edge_context() {
+        let mut lines: Vec<RbDiffLine> = (0..12).map(ctx).collect();
+        lines.push(change(12, RbDiffLineKind::Added));
+        lines.extend((13..25).map(ctx));
+        let chunks = rb_diff_collapsed_chunks(lines, 7, 2);
+        let collapsed: Vec<_> = chunks
+            .iter()
+            .filter_map(|c| match c {
+                RbDiffChunk::Collapsed { id, lines } => Some((*id, lines.len())),
+                _ => None,
+            })
+            .collect();
+        // Leading run keeps only trailing context (12 - 2), trailing run keeps leading context.
+        assert_eq!(collapsed, vec![(0, 10), (1, 10)]);
+        assert_eq!(chunks.len(), 7);
+    }
+
+    #[test]
+    fn short_context_runs_stay_visible() {
+        let mut lines: Vec<RbDiffLine> = (0..3).map(ctx).collect();
+        lines.push(change(3, RbDiffLineKind::Removed));
+        let chunks = rb_diff_collapsed_chunks(lines, 7, 2);
+        assert_eq!(chunks.len(), 4);
+        assert!(chunks.iter().all(|c| matches!(c, RbDiffChunk::Line { .. })));
+    }
+
+    #[test]
+    fn side_by_side_pairs_align_hunks() {
+        let lines = vec![
+            ctx(0),
+            change(1, RbDiffLineKind::Removed),
+            change(2, RbDiffLineKind::Removed),
+            change(3, RbDiffLineKind::Added),
+            ctx(4),
+        ];
+        let pairs = rb_diff_side_by_side_pairs(lines);
+        assert_eq!(pairs.len(), 4);
+        assert_eq!(pairs[0].left, pairs[0].right);
+        assert_eq!(pairs[1].left.as_ref().unwrap().id, 1);
+        assert_eq!(pairs[1].right.as_ref().unwrap().id, 3);
+        assert_eq!(pairs[2].left.as_ref().unwrap().id, 2);
+        assert!(pairs[2].right.is_none());
+        assert_eq!(pairs[3].id, 3);
+    }
+
+    #[test]
+    fn word_diff_marks_changed_tokens() {
+        let d = rb_diff_word_diff("a b c".into(), "a x c".into());
+        assert!(d.old_spans.iter().any(|s| s.changed && s.text == "b"));
+        assert!(d.new_spans.iter().any(|s| s.changed && s.text == "x"));
     }
 }

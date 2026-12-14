@@ -1513,29 +1513,6 @@ structs:
         init_default: "0"
       - name: "text"
         type: "String"
-  - name: "ChatCompareCriterion"
-    conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    fields:
-      - name: "id"
-        type: "Int"
-      - name: "name"
-        type: "String"
-      - name: "weight"
-        type: "Double?"
-        init_default: "nil"
-      - name: "dealbreaker"
-        type: "Bool"
-        init_default: "false"
-      - name: "winner"
-        type: "String?"
-        init_default: "nil"
-      - name: "values"
-        type: "[String: String]"
-        init_default: "[:]"
-      - name: "scores"
-        type: "[String: Double]"
-        init_default: "[:]"
   - name: "ChatComposerPrefill"
     conformances: ["Sendable", "Equatable"]
     has_public_init: true
