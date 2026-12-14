@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 pub use vesper_proto::runner_node::{
-    ISOLATION_HOST as BACKEND_HOST, ISOLATION_MICROVM as BACKEND_MICROVM, normalize_isolation,
+    ISOLATION_CONTAINED as BACKEND_CONTAINED, ISOLATION_HOST as BACKEND_HOST,
+    ISOLATION_MICROVM as BACKEND_MICROVM, is_host_class, isolation_class, normalize_isolation,
 };
 
 /// Harness option naming where a run executes (`microvm` or `host`).
