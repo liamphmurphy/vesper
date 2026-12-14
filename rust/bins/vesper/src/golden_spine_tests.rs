@@ -16,7 +16,11 @@
 //! - an `isolated: true` helper subagent runs in its own git worktree with
 //!   `VESPER_SUBAGENT_JOB_ID` set and without the parent's MCP token, so it
 //!   can't start subagents of its own;
-//! - every turn's transcript reaches the blob store, redacted.
+//! - every turn's transcript reaches the blob store, redacted;
+//! - a compiled chat turn gets what the legacy runner gave it
+//!   (`TurnInputBuilder`): the memory index, persona and Space section in its
+//!   rules, its skills on disk for the harness, a `[[ref]]`'s document and
+//!   the Space's sources in the workspace, and the refs note in its prompt.
 //!
 //! Disk-budget eviction of Node Link workspaces (`workspace_volume IS NULL`)
 //! is pinned by `disk_budget_evicts_node_link_chat_without_workspace_volume`
@@ -40,7 +44,7 @@ use vesper_db::testdb;
 use vesper_http::{AppState, router};
 use vesper_node::{NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutor};
 use vesper_realtime::hub::Hub;
-use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
+use vesper_runner::runs::chat::{ChatContextRef, ChatInput, ChatMessageInput};
 use vesper_runner::store::subagent_jobs::{CreateSubagentJobParams, create_subagent_job};
 
 use crate::runner_node_cmd::{
@@ -272,6 +276,10 @@ impl Spine {
     async fn post(&self, chat_id: Uuid, body: &str) {
         let mut msg = ChatMessageInput::default();
         msg.body = body.into();
+        self.post_message(chat_id, msg).await;
+    }
+
+    async fn post_message(&self, chat_id: Uuid, msg: ChatMessageInput) {
         self.runs
             .post_chat_message(self.workspace_id, self.user_id, chat_id, msg)
             .await
@@ -510,5 +518,243 @@ async fn golden_spine_loopback_node_link_turns() {
 
     let took = began.elapsed();
     eprintln!("golden spine: three turns and a subagent in {took:?}");
+    spine.stop().await;
+}
+
+/// A wiki page with one published version, for a `[[ref]]`.
+async fn wiki_page(spine: &Spine, title: &str, body: &str) -> Uuid {
+    let artifact: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, path, author_type, author_id, audience) \
+         VALUES ($1, 'note', $2, $3, 'user', $4, 'shared') RETURNING id",
+    )
+    .bind(spine.workspace_id)
+    .bind(title)
+    .bind(format!("Docs/{title}"))
+    .bind(spine.user_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("insert page");
+    let version: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md) \
+         VALUES ($1, 1, 'v1', 'user', $2, $3) RETURNING id",
+    )
+    .bind(artifact)
+    .bind(spine.user_id)
+    .bind(body)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("insert page version");
+    sqlx::query("UPDATE artifacts SET current_version_id = $1 WHERE id = $2")
+        .bind(version)
+        .bind(artifact)
+        .execute(&spine.pool)
+        .await
+        .expect("publish page");
+    artifact
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_compiled_chat_turn_gets_the_legacy_context() {
+    use vesper_knowledge::memory as mem;
+    use vesper_runner::personas::store::{CreatePersonaParams, create_persona};
+    use vesper_runner::store::chat_spaces::{
+        CreateChatSpaceParams, CreateChatSpaceSourceParams, create_chat_space,
+        create_chat_space_source,
+    };
+
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let (ws, me) = (spine.workspace_id, spine.user_id);
+
+    // What the person has: a memory, a persona, a Space with a source, a
+    // learned skill and a wiki page to point at.
+    mem::Service::new(spine.pool.clone())
+        .save(
+            &mem::Owner {
+                workspace_id: ws,
+                user_id: me,
+                persona_id: None,
+                scope: mem::Scope::Own,
+                space_id: None,
+            },
+            mem::Input {
+                title: "Spine memory title".into(),
+                summary: "Prefers golden spines".into(),
+                body: "The person prefers golden spines.".into(),
+                tags: Vec::new(),
+                r#type: "preference".into(),
+            },
+            &mem::Source {
+                label: "manual".into(),
+                ..mem::Source::default()
+            },
+        )
+        .await
+        .expect("save memory");
+    let persona = create_persona(
+        &spine.pool,
+        &CreatePersonaParams {
+            workspace_id: ws,
+            user_id: me,
+            name: "Spine Persona".into(),
+            tone: "friendly".into(),
+            color: "#3366cc".into(),
+            custom_instructions: "Always mention the vertebrae.".into(),
+            is_default: false,
+            can_code: false,
+            can_generate_images: false,
+            repos: Vec::new(),
+            can_create_personas: false,
+            can_create_svgs: false,
+            can_create_workflows: false,
+            can_create_connectors: false,
+            default_harness: String::new(),
+            default_model: String::new(),
+            default_effort: String::new(),
+            suggest_followups: None,
+            pr_gates: None,
+            code_mode: None,
+            vm_deps: None,
+        },
+    )
+    .await
+    .expect("create persona");
+    let space = create_chat_space(
+        &spine.pool,
+        &CreateChatSpaceParams {
+            workspace_id: ws,
+            user_id: me,
+            name: "Golden Space".into(),
+            description: "Where spines live".into(),
+            color: "amber".into(),
+            instructions: "Keep answers short in this space.".into(),
+            persona_id: None,
+            connector_ids: Vec::new(),
+            space_memory: false,
+            vm_deps: None,
+            pr_gates: None,
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
+        },
+    )
+    .await
+    .expect("create space")
+    .expect("space row");
+    create_chat_space_source(
+        &spine.pool,
+        &CreateChatSpaceSourceParams {
+            space_id: space.id,
+            kind: "text".into(),
+            title: "Spine Notes".into(),
+            url: None,
+            body: "Space source body: L1 to L5.".into(),
+            filename: None,
+            content_type: "text/markdown".into(),
+            size_bytes: 28,
+            blob_key: None,
+            tokens: 8,
+        },
+    )
+    .await
+    .expect("create space source")
+    .expect("space source row");
+    sqlx::query(
+        "INSERT INTO active_skills (id, workspace_id, scope, target_id, name, description, body, enabled) \
+         VALUES ($1, $2, 'workspace', '', 'spine-playbook', 'How to handle spines', 'Count the vertebrae.', true)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(ws)
+    .execute(&spine.pool)
+    .await
+    .expect("insert active skill");
+    let page = wiki_page(&spine, "Spine Page", "# Spine Page\nVertebrae: 33").await;
+
+    let chat = spine
+        .runs
+        .start_chat(
+            ws,
+            me,
+            ChatInput {
+                title: "Golden Context".into(),
+                persona_id: Some(persona.id),
+                space_id: Some(space.id),
+                ..ChatInput::default()
+            },
+        )
+        .await
+        .expect("start chat")
+        .id;
+
+    // Turn 1 points at the page and prints the prompt it was given (and
+    // makes the workspace a repository for the worktree check below).
+    let mut msg = ChatMessageInput::default();
+    msg.body = "sh: git init -q && git -c user.email=spine@example.com -c user.name=Spine commit -q --allow-empty -m init && cat \"$VESPER_TURN_PROMPT_FILE\"".into();
+    msg.context_refs = vec![ChatContextRef {
+        kind: "page".into(),
+        id: Some(page),
+        ..ChatContextRef::default()
+    }];
+    spine.post_message(chat, msg).await;
+    let run_id = spine.run_id(chat).await;
+    let t1 = spine.settled_turn(run_id, 1).await;
+    assert_eq!(t1.exit_code, Some(0), "turn 1: {t1:?}");
+    let r1 = spine.reply(t1.id).await;
+    let ref_path = ".vesper-run/context/chat-turn-1-ref-1.md";
+    assert!(
+        r1.contains("The person attached these references") && r1.contains(ref_path),
+        "the refs note didn't reach the prompt: {r1}"
+    );
+
+    let ws_dir = spine.workspace(run_id);
+    let doc = std::fs::read_to_string(ws_dir.join(ref_path)).unwrap_or_default();
+    assert!(doc.contains("Vertebrae: 33"), "[[ref]] document: {doc:?}");
+    let space_file = std::fs::read_dir(ws_dir.join(".vesper-run/context"))
+        .expect("context dir")
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("space-1-"))
+        .expect("the space source is in the workspace");
+    let source = std::fs::read_to_string(space_file.path()).unwrap_or_default();
+    assert!(source.contains("L1 to L5"), "space source: {source:?}");
+
+    let rules = std::fs::read_to_string(ws_dir.join(".agents/rules/vesper-01.md"))
+        .expect("generated rules file");
+    for (what, needle) in [
+        ("memory index", "Spine memory title"),
+        ("persona name", "Spine Persona"),
+        ("persona instructions", "Always mention the vertebrae."),
+        ("space section", "Golden Space"),
+        ("space instructions", "Keep answers short in this space."),
+        ("space source", &*space_file.file_name().to_string_lossy()),
+        ("referenced file in ## Context", ref_path),
+    ] {
+        assert!(
+            rules.contains(needle),
+            "rules lack the {what} ({needle:?}):\n{rules}"
+        );
+    }
+    let skill = std::fs::read_to_string(ws_dir.join(".claude/skills/spine-playbook/SKILL.md"))
+        .unwrap_or_default();
+    assert!(
+        skill.contains("Count the vertebrae."),
+        "the learned skill didn't reach the harness: {skill:?}"
+    );
+
+    // Turn 2 starts in the repository turn 1 made: the generated rules,
+    // skills and `.vesper-run/` files stay out of the clean_worktree gate.
+    spine.post(chat, "sh: echo second").await;
+    let t2 = spine.settled_turn(run_id, 2).await;
+    assert_eq!(t2.exit_code, Some(0), "turn 2: {t2:?}");
+    let (clean, _, detail) = vesper_node::git::check_git_clean_worktree(
+        &ws_dir,
+        &BTreeMap::new(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("clean_worktree check");
+    assert!(clean, "generated files dirty the worktree: {detail}");
+
     spine.stop().await;
 }

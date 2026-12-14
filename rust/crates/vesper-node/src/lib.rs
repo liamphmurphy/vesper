@@ -48,6 +48,7 @@ pub use link::{
 };
 pub use timing::TurnTimer;
 pub use turn_common::{
-    GitAuthor, HarnessOutputPump, TurnRedactor, harness_usage, map_harness_event,
-    settled_session_id, steered_event, transcript_key, upload_transcript,
+    GitAuthor, HarnessOutputPump, TurnRedactor, add_invocation_files, harness_usage,
+    main_turn_resolved, map_harness_event, merge_exclude_lists, settled_session_id, steered_event,
+    transcript_key, turn_workspace_files, upload_transcript,
 };

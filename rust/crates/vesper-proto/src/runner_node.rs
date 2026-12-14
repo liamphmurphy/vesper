@@ -297,6 +297,29 @@ pub struct AttachmentDigest {
     pub download_url: Option<String>,
 }
 
+/// A generated file the node writes into the turn's workspace before the
+/// harness starts: a message's `[[ref]]` context, a zip attachment's
+/// unpacked files, the Space's sources, reference images, a workflow step's
+/// outbox marker. Small text travels inline in `content`; anything else is a
+/// CAS blob (`sha256`, fetched like an [`AttachmentDigest`]). Unlike an
+/// attachment it is never handed to the harness as an image input. Paths are
+/// workspace-relative and stay under `.vesper-run/`, which the node keeps out
+/// of git (the `clean_worktree` PR gate).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFileSpec {
+    pub path: String,
+    /// The file's text when `sha256` is empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
+    /// Lowercase hex SHA-256 of a CAS blob holding the bytes ("" when inline).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+}
+
 /// Git repository checkout instructions prepared for a turn workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoCheckoutSpec {
@@ -400,6 +423,18 @@ pub struct PreparedTurnSpec {
     /// harness's default hook timeout.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub approval_wait_secs: u64,
+    /// The harness spec the turn runs with, as the harness's `Resolved`
+    /// JSON (`vesper_harness::agentdef::Resolved`): the run's frozen spec
+    /// with this turn's merged skills (assistant playbooks, learned skills)
+    /// and harness options, scopes with their modes and MCP servers. The node
+    /// still overrides its harness, and its model and effort from the fields
+    /// above. `None` (an older server) builds a minimal spec from `scopes`,
+    /// `model` and `effort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_spec: Option<serde_json::Value>,
+    /// Generated files written into the workspace before the harness starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_files: Vec<TurnFileSpec>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -1025,6 +1060,8 @@ impl fmt::Debug for PreparedTurnSpec {
             .field("nix_packages", &self.nix_packages)
             .field("nix_flake_ref", &self.nix_flake_ref)
             .field("allow_unfree", &self.allow_unfree)
+            .field("harness_spec", &self.harness_spec.is_some())
+            .field("workspace_files", &self.workspace_files.len())
             .finish()
     }
 }
@@ -1080,6 +1117,56 @@ mod tests {
         let out = serde_json::to_value(&spec).unwrap_or_default();
         assert!(out.get("isolation").is_none());
         assert!(out.get("approval_wait_secs").is_none());
+    }
+
+    #[test]
+    fn harness_spec_and_workspace_files_are_optional_and_round_trip() {
+        // An older server's spec has neither field.
+        let old: PreparedTurnSpec = serde_json::from_value(serde_json::json!({
+            "turn_id": "t", "run_id": "r", "backend": "claude", "prompt": "hi"
+        }))
+        .unwrap_or_else(|e| unreachable!("decode: {e}"));
+        assert!(old.harness_spec.is_none());
+        assert!(old.workspace_files.is_empty());
+        let out = serde_json::to_value(&old).unwrap_or_default();
+        assert!(out.get("harness_spec").is_none());
+        assert!(out.get("workspace_files").is_none());
+
+        let spec = PreparedTurnSpec {
+            turn_id: "t".into(),
+            run_id: "r".into(),
+            backend: "codex".into(),
+            prompt: "hi".into(),
+            harness_spec: Some(serde_json::json!({
+                "harness": "codex",
+                "skills": [{"name": "canvas", "description": "d", "body": "b"}],
+                "harness_options": {"subagents": "true"}
+            })),
+            workspace_files: vec![
+                TurnFileSpec {
+                    path: ".vesper-run/context/chat-turn-1-ref-1.md".into(),
+                    content: "# Doc".into(),
+                    ..TurnFileSpec::default()
+                },
+                TurnFileSpec {
+                    path: ".vesper-run/references/persona.png".into(),
+                    sha256: "ab".repeat(32),
+                    size_bytes: 3,
+                    download_url: Some("http://x/api/v1/runner-nodes/blobs/ab".into()),
+                    ..TurnFileSpec::default()
+                },
+            ],
+            ..PreparedTurnSpec::default()
+        };
+        let json = serde_json::to_value(&spec).unwrap_or_default();
+        // Inline files omit the CAS fields and vice versa.
+        assert!(json["workspace_files"][0].get("sha256").is_none());
+        assert!(json["workspace_files"][1].get("content").is_none());
+        let back: PreparedTurnSpec =
+            serde_json::from_value(json).unwrap_or_else(|e| unreachable!("decode: {e}"));
+        assert_eq!(back, spec);
+        // A node built before these fields ignores them (serde skips unknown keys).
+        assert!(format!("{spec:?}").contains("workspace_files: 2"));
     }
 
     #[test]
@@ -1350,6 +1437,12 @@ mod tests {
             nix_packages: vec!["cargo".into(), "rustc".into()],
             nix_flake_ref: Some("github:NixOS/nixpkgs/nixos-unstable".into()),
             allow_unfree: true,
+            harness_spec: Some(serde_json::json!({"skills": [{"name": "canvas"}]})),
+            workspace_files: vec![TurnFileSpec {
+                path: ".vesper-run/context/space-1-notes.md".into(),
+                content: "notes".into(),
+                ..TurnFileSpec::default()
+            }],
         };
 
         let mut wl_env = BTreeMap::new();

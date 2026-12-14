@@ -615,9 +615,22 @@ impl AppWorkers {
         public_url: String,
     ) -> Self {
         if let Some(ctx) = self.node_dispatch.take() {
-            let compiler =
+            // The same collaborators `wire_runner_collaborators` gives a
+            // `Runner`, so a compiled chat turn gets the legacy instructions,
+            // skills, `[[refs]]` and Auto-RAG.
+            let mut compiler =
                 TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
-                    .with_blobs(ctx.blobs, ctx.artifact_bucket);
+                    .with_blobs(ctx.blobs, ctx.artifact_bucket)
+                    .with_chat_sources(Arc::new(crate::wiring::ChatSourcesAdapter {
+                        pool: ctx.pool.clone(),
+                    }))
+                    .with_chat_refs(vesper_http::chat_ports::canvas_chat_refs());
+            if let Some(semantic) = self.semantic.clone() {
+                compiler = compiler.with_recall(Arc::new(crate::wiring::RecallAdapter {
+                    pool: ctx.pool.clone(),
+                    semantic,
+                }));
+            }
             let cancel = self.cancel.clone();
             self.tasks.push((
                 "node-turn-dispatcher",

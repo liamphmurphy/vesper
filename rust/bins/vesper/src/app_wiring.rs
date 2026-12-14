@@ -25,6 +25,7 @@ use vesper_customapps::customapps::{
     VmExecRequest as CaVmExecRequest, VmProcess as CaVmProcess, VmState as CaVmState,
     VmStatus as CaVmStatus,
 };
+use vesper_harness::agentdef::Skill;
 use vesper_harness::core::{Price, PriceTable};
 use vesper_runner::doctor::{BridgeConfigSummary, BridgeInspector, BridgeTransportHealth};
 use vesper_runner::engine::autorag::{MemoryOwner, Recall, RecallQuery, TurnRecall};
@@ -46,6 +47,7 @@ use vesper_runner::engine::microvm_customapp::{
 };
 use vesper_runner::engine::microvm_trust::load_extra_ca_certs;
 use vesper_runner::engine::playgrounds::PlaygroundAuth;
+use vesper_runner::engine::prepare::ChatContextSources;
 use vesper_runner::heartbeat::Notifier as HeartbeatNotifier;
 use vesper_runner::runs::image_engine::GeminiImageStatusFn;
 
@@ -277,6 +279,114 @@ impl TurnRecall for RecallAdapter {
                 model: res.model,
                 prompt,
             })
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chat context sources (memory, learned skills, PR gate prompt)
+// ---------------------------------------------------------------------------
+
+/// Backs `vesper-runner`'s [`ChatContextSources`] with the ported domain
+/// crates: the person's memory index and a persona's own memory
+/// (`vesper_knowledge::memory`), the skills learned from approved proposals
+/// (`vesper_dev::skillproposals`) and the PR gate prompt
+/// (`vesper_dev::prgates_extra`). Node Link's `TurnCompiler` and the legacy
+/// `Runner` share it, so chat turns get the same instructions on both.
+pub struct ChatSourcesAdapter {
+    pub pool: PgPool,
+}
+
+impl ChatSourcesAdapter {
+    fn memory(&self) -> vesper_knowledge::memory::Service {
+        vesper_knowledge::memory::Service::new(self.pool.clone())
+    }
+}
+
+impl ChatContextSources for ChatSourcesAdapter {
+    fn memory_index<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        space: Option<Uuid>,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let (entries, total) = self
+                .memory()
+                .index(&vesper_knowledge::memory::Owner {
+                    workspace_id: ws,
+                    user_id: user,
+                    persona_id: None,
+                    scope: vesper_knowledge::memory::Scope::Own,
+                    space_id: space,
+                })
+                .await?;
+            Ok(vesper_knowledge::memory::index_markdown(&entries, total))
+        })
+    }
+
+    fn persona_memory<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        persona: Uuid,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let (entries, total) = self
+                .memory()
+                .persona_context(&vesper_knowledge::memory::Owner {
+                    workspace_id: ws,
+                    user_id: user,
+                    persona_id: Some(persona),
+                    scope: vesper_knowledge::memory::Scope::Own,
+                    space_id: None,
+                })
+                .await?;
+            Ok(vesper_knowledge::memory::persona_markdown(&entries, total))
+        })
+    }
+
+    fn learned_skills<'a>(
+        &'a self,
+        ws: Uuid,
+        space: Option<Uuid>,
+        targets: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<Skill>, AppError>> {
+        Box::pin(async move {
+            let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+            vesper_dev::skillproposals::Service::new(Some(self.pool.clone()))
+                .resolve_chat_skills(ws, space, &targets)
+                .await
+        })
+    }
+
+    fn pr_gates_prompt<'a>(
+        &'a self,
+        persona_name: &'a str,
+        pr_gates: &'a serde_json::Value,
+        repo_url: Option<&'a str>,
+        user: Uuid,
+    ) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            let policy: vesper_dev::prgates_extra::Policy =
+                serde_json::from_value(pr_gates.clone()).unwrap_or_default();
+            let mut repo_override = None;
+            let mut storage = String::new();
+            if let Some(url) = repo_url.filter(|u| !u.trim().is_empty())
+                && let Some(row) = vesper_runner::store::code_review::get_repository_push_policy(
+                    &self.pool, user, url,
+                )
+                .await
+                .map_err(AppError::internal)?
+            {
+                repo_override = serde_json::from_value::<
+                    vesper_dev::prgates_extra::yaml_preview::RepoConfig,
+                >(row.gate_config.clone())
+                .ok()
+                .filter(|c| *c != Default::default());
+                storage = row.gate_storage;
+            }
+            Ok(policy.prompt_markdown(persona_name, repo_override.as_ref(), &storage))
         })
     }
 }

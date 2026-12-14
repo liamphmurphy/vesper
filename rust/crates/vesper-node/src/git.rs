@@ -1211,7 +1211,7 @@ fn login_history_error(action: &str, paths: &[String]) -> String {
 /// Writes the advisory `info/exclude` patterns (Vesper scratch, rule files
 /// and every credential file pattern) for an already-hardened checkout. The
 /// file is written directly (no git runs) and never through a symlink.
-fn write_exclude_patterns(paths: &RepoGitPaths) {
+fn write_exclude_patterns(paths: &RepoGitPaths, extra: &[String]) {
     let info_dir = paths.common_dir.join("info");
     match std::fs::symlink_metadata(&info_dir) {
         Ok(m) if !m.is_dir() => return,
@@ -1237,7 +1237,13 @@ fn write_exclude_patterns(paths: &RepoGitPaths) {
         .into_iter()
         .map(str::to_string)
         .chain(HARNESS_LOGIN_FILES.iter().map(|path| format!("/{path}")))
-        .chain(LOGIN_EXCLUDE_PATTERNS.iter().map(|p| (*p).to_string()));
+        .chain(LOGIN_EXCLUDE_PATTERNS.iter().map(|p| (*p).to_string()))
+        .chain(
+            extra
+                .iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+        );
     for pattern in patterns {
         let already_listed = updated.lines().any(|line| line.trim() == pattern);
         if !already_listed {
@@ -1268,7 +1274,17 @@ pub(crate) async fn ensure_local_exclude_patterns(
     _cred_env: &BTreeMap<String, String>,
 ) {
     if let Ok(paths) = resolve_repo_git_paths(repo_dir, repo_dir) {
-        write_exclude_patterns(&paths);
+        write_exclude_patterns(&paths, &[]);
+    }
+}
+
+/// Adds `patterns` (a turn's `.vesper-run/skills-exclude.txt` lines: the
+/// generated skill folders and rule files) to the checkout's advisory
+/// `info/exclude` alongside the fixed ones, as the legacy turn wrapper did,
+/// so they never show as untracked changes (the `clean_worktree` gate).
+pub(crate) fn add_local_exclude_patterns(repo_dir: &Path, patterns: &[String]) {
+    if let Ok(paths) = resolve_repo_git_paths(repo_dir, repo_dir) {
+        write_exclude_patterns(&paths, patterns);
     }
 }
 

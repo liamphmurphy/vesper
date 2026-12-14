@@ -232,6 +232,8 @@ fn assemble_turn_spec_builds_rules_checkpoint_mcp_and_scrubs_secrets_key() {
         scopes: vec!["chat".into(), "repo:write".into()],
         repo_checkouts: vec![sample_repo()],
         attachment_digests: vec![att.clone()],
+        workspace_files: Vec::new(),
+        harness_spec: None,
         credentials: creds,
         env,
         policy_mode: RunnerPolicyMode::VmAuto,
@@ -326,7 +328,9 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
             definition_version_id: None,
             harness: "claude-code".into(),
             model: "claude-sonnet-4-6".into(),
-            purpose: "workflow".into(),
+            // Research uses its instructions as they are (a workflow run
+            // needs its workflow step for the step's images).
+            purpose: "research".into(),
         },
     )
     .await

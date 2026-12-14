@@ -40,7 +40,9 @@ use vesper_runner::store::models::PushRequest as RunnerPushRequest;
 
 /// Sets the collaborators the binary can back with ported crates: GitHub
 /// shipping and checkpoint checks, draft PR backups, PR gate code-graph
-/// resolution, and skill usage telemetry. `github_api_url` is `GITHUB_API_URL`
+/// resolution, skill usage telemetry, and a chat turn's memory, learned
+/// skills and PR gate prompt ([`ChatSourcesAdapter`], which Node Link's
+/// `TurnCompiler` gets too). `github_api_url` is `GITHUB_API_URL`
 /// ("" means api.github.com).
 pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     let pool = runner.pool.clone();
@@ -51,8 +53,10 @@ pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     runner.draft_pr_backup = Some(Arc::new(DraftBackupAdapter::new(github_api_url)));
     runner.pr_gate_code_graph = Some(Arc::new(PrGateCodeGraphAdapter));
     runner.skill_usage = Some(Arc::new(SkillUsageAdapter(skillproposals::Service::new(
-        Some(pool),
+        Some(pool.clone()),
     ))));
+    // Node Link's TurnCompiler gets the same (`AppWorkers::with_node_leases`).
+    runner.chat_sources = Some(Arc::new(ChatSourcesAdapter { pool }));
 }
 
 /// `GITHUB_API_URL`, read once when a runner is wired (as the API's

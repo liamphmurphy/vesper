@@ -2,7 +2,7 @@
 //! [`vesper_proto::runner_node::PreparedTurnSpec`] payloads so compute nodes
 //! execute turns without `PgPool` or `SECRETS_KEY`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -13,21 +13,26 @@ use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{HarnessKind, Mode, Resolved};
-use vesper_harness::instructions::{
-    AGENTS_SECTION_PATH, chat_agents_md_in_space, instruction_files, persona_agents_md,
-};
-use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
+use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files};
+use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills};
 use vesper_proto::runner_node::RunnerPolicyMode;
 use vesper_proto::runner_node::{
     AttachmentDigest, ISOLATION_CONTAINED, ISOLATION_HOST, ISOLATION_MICROVM,
-    PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
+    PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec, TurnFileSpec,
 };
 
+use super::autorag::TurnRecall;
+use super::chat_image_worker::BlobStoreAdapter;
 use super::chat_images::{IMAGE_FOLLOWUP_STEPS, image_followup_path, push_image_followup_entry};
-use super::chat_repositories::chat_repository_note;
 use super::execution::db;
-use super::prepare::{chat_commit_author, populate_harness_credentials_into};
-use super::runner_lifecycle::short_id;
+use super::prepare::{
+    ChatContextSources, ContextFile, chat_commit_author, populate_harness_credentials_into,
+};
+use super::rollover::{clear_plan_step_rollover, plan_step_prompt};
+use super::runner_lifecycle::{AttachmentStore, short_id};
+use super::turn_inputs::{
+    TurnInputBuilder, TurnInputError, TurnInputs, TurnRef, first_turn, record_context_reads,
+};
 use super::vm_deps::load_chat_vm_deps;
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
@@ -38,8 +43,8 @@ use crate::localmodel::locality::{
 };
 use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::repositories::canonical;
-use crate::runs::attachments::{chat_attachment_disk_name, chat_attachment_name};
 use crate::runs::chat_personas::chat_speaker_id;
+use crate::runs::chatrefs::ChatRefs;
 use crate::runs::execution::resolve_execution_settings;
 use crate::runs::{PURPOSE_CHAT, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
@@ -201,6 +206,12 @@ pub struct CompileTurnInput {
     pub dispatched_by_user_id: Option<Uuid>,
     pub seq: i32,
     pub prompt: String,
+    /// What queued the turn (`run_turns.trigger`): an image follow-up or a PR
+    /// gate remediation gets no reference hints or Auto-RAG.
+    pub trigger: String,
+    /// When the turn was queued (`run_turns.started_at`); a first turn's
+    /// context reads are timed just before it.
+    pub turn_started_at: Option<chrono::DateTime<Utc>>,
     pub harness: String,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -224,6 +235,8 @@ impl Default for CompileTurnInput {
             dispatched_by_user_id: None,
             seq: 1,
             prompt: String::new(),
+            trigger: String::new(),
+            turn_started_at: None,
             harness: String::new(),
             model: None,
             effort: None,
@@ -257,6 +270,8 @@ impl CompileTurnInput {
             dispatched_by_user_id: run.dispatched_by_user_id,
             seq: turn.seq.max(1),
             prompt: turn.input_message.clone(),
+            trigger: turn.trigger.clone(),
+            turn_started_at: Some(turn.started_at),
             harness: run.harness.clone(),
             model,
             effort,
@@ -293,6 +308,11 @@ pub struct AssembleTurnParams {
     pub scopes: Vec<String>,
     pub repo_checkouts: Vec<RepoCheckoutSpec>,
     pub attachment_digests: Vec<AttachmentDigest>,
+    /// Generated files for the workspace (context, unpacked zips, Space
+    /// sources, reference images).
+    pub workspace_files: Vec<TurnFileSpec>,
+    /// The harness spec as `Resolved` JSON (skills, harness options, scopes).
+    pub harness_spec: Option<serde_json::Value>,
     pub credentials: PreparedCredentialBundle,
     pub env: BTreeMap<String, String>,
     pub policy_mode: RunnerPolicyMode,
@@ -365,6 +385,10 @@ pub fn build_rules_files(backend: &str, instructions_markdown: &str) -> Vec<Rule
 
     out
 }
+
+/// The largest generated text file a [`PreparedTurnSpec`] carries inline;
+/// larger or binary ones go through CAS.
+const MAX_INLINE_TURN_FILE_BYTES: usize = 64 * 1024;
 
 /// Where generated always-on rule files are written (agy's `.agents/rules`).
 const GENERATED_RULES_DIR: &str = ".agents/rules/";
@@ -440,6 +464,8 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         // `compile` sets these from the run's spec; default-no is microVM.
         isolation: ISOLATION_MICROVM.to_owned(),
         approval_wait_secs: 0,
+        harness_spec: params.harness_spec,
+        workspace_files: params.workspace_files,
     }
 }
 
@@ -540,6 +566,14 @@ pub struct TurnCompiler {
     public_url: String,
     blobs: Option<Arc<blob::Store>>,
     artifact_bucket: String,
+    /// `blobs` as the turn-input builder reads attachment bytes.
+    attachments: Option<Arc<dyn AttachmentStore>>,
+    /// The memory index, persona memory, learned skills and PR gate prompt;
+    /// `None` leaves them out, as a `Runner` without them does.
+    chat_sources: Option<Arc<dyn ChatContextSources>>,
+    chat_refs: ChatRefs,
+    /// `None`: Auto-RAG is off.
+    recall: Option<Arc<dyn TurnRecall>>,
 }
 
 fn match_local_provider_for_model<'a>(
@@ -600,6 +634,10 @@ impl TurnCompiler {
             public_url: public_url.into(),
             blobs: None,
             artifact_bucket: "artifacts".to_owned(),
+            attachments: None,
+            chat_sources: None,
+            chat_refs: ChatRefs::default(),
+            recall: None,
         }
     }
 
@@ -620,9 +658,44 @@ impl TurnCompiler {
         blobs: Arc<blob::Store>,
         artifact_bucket: impl Into<String>,
     ) -> Self {
+        self.attachments = Some(Arc::new(BlobStoreAdapter(Arc::clone(&blobs))));
         self.blobs = Some(blobs);
         self.artifact_bucket = artifact_bucket.into();
         self
+    }
+
+    /// The not-yet-ported prompt parts (memory index, persona memory,
+    /// learned skills, PR gate prompt) chat turns get.
+    #[must_use]
+    pub fn with_chat_sources(mut self, sources: Arc<dyn ChatContextSources>) -> Self {
+        self.chat_sources = Some(sources);
+        self
+    }
+
+    /// Resolves a message's `[[refs]]` (canvas refs need the HTTP port).
+    #[must_use]
+    pub fn with_chat_refs(mut self, chat_refs: ChatRefs) -> Self {
+        self.chat_refs = chat_refs;
+        self
+    }
+
+    /// Turns on Auto-RAG for chat turns.
+    #[must_use]
+    pub fn with_recall(mut self, recall: Arc<dyn TurnRecall>) -> Self {
+        self.recall = Some(recall);
+        self
+    }
+
+    /// The shared turn-input builder over this compiler's collaborators.
+    fn turn_inputs(&self) -> TurnInputBuilder<'_> {
+        TurnInputBuilder {
+            pool: &self.pool,
+            chat_sources: self.chat_sources.as_deref(),
+            attachments: self.attachments.as_deref(),
+            attachment_bucket: &self.artifact_bucket,
+            chat_refs: &self.chat_refs,
+            recall: self.recall.as_deref(),
+        }
     }
 
     #[must_use]
@@ -840,17 +913,84 @@ impl TurnCompiler {
             )
             .await?;
 
-        // 3. Resolve attachment blobs (including SHA-256 digests when present).
-        let (mut attachment_digests, attachment_note) = self
-            .resolve_turn_attachments(input.turn_id, input.seq.max(1))
-            .await?;
-        if !attachment_note.is_empty() {
-            input.prompt.push_str(&attachment_note);
+        // 3. The turn's inputs: the one copy of each step the legacy runner
+        // took (`TurnInputBuilder`), delivered as CAS digests and inline
+        // files instead of bytes in a local workspace.
+        let plan_rollover = loaded_run.as_ref().is_some_and(|r| r.rollover_requested);
+        if plan_rollover {
+            // A plan step asked this run to continue in a fresh session.
+            input.resume_session_id = None;
+            input.prompt = plan_step_prompt(&input.prompt);
         }
-        // 3b. An image_followup turn carries what the previous turn's
+        // An image_followup turn carries what the previous turn's
         // generate_image jobs made (or why they failed).
         let (followup_digests, followup_note) = self.resolve_image_followup(input.turn_id).await?;
-        input.prompt.push_str(&followup_note);
+        let image_followup = (!followup_note.is_empty()).then(|| (Vec::new(), followup_note));
+        let prompt = std::mem::take(&mut input.prompt);
+        let inputs = match loaded_run.as_ref() {
+            Some(run) => {
+                let turn = TurnRef {
+                    id: input.turn_id,
+                    seq: input.seq.max(1),
+                    trigger: &input.trigger,
+                };
+                let label = format!("RUN-{}", short_id(input.run_id));
+                self.turn_inputs()
+                    .build(run, &resolved_spec, &label, turn, prompt, image_followup)
+                    .await
+                    .map_err(|e| match e {
+                        // What the legacy runner failed the chat with: the
+                        // dispatcher fails the turn with it, not requeues it.
+                        TurnInputError::Chat(msg, err) => {
+                            tracing::warn!(run = %input.run_id, %err, "turn inputs");
+                            AppError::conflict(msg)
+                        }
+                        TurnInputError::Run(msg) => AppError::conflict(msg),
+                    })?
+            }
+            None => TurnInputs {
+                prompt: prompt + &image_followup.map(|(_, p)| p).unwrap_or_default(),
+                ..TurnInputs::default()
+            },
+        };
+        if let Some(run) = loaded_run.as_ref() {
+            if plan_rollover {
+                let payload = clear_plan_step_rollover(&self.pool, run).await;
+                self.record_lifecycle(run.id, &payload).await;
+            }
+            if let Some(payload) = &inputs.recalled {
+                self.record_lifecycle(run.id, payload).await;
+            }
+            // The first turn's delivered pages each count as one read (§6.5).
+            let turn = TurnRef {
+                id: input.turn_id,
+                seq: input.seq.max(1),
+                trigger: &input.trigger,
+            };
+            if first_turn(run, turn) {
+                let at = input.turn_started_at.unwrap_or_else(Utc::now);
+                record_context_reads(&self.pool, run, at, &inputs.context_files).await;
+            }
+        }
+        // A chat's playbooks and learned skills reach the harness for this
+        // turn only; the run's stored spec keeps the persona's own.
+        let mut turn_spec = resolved_spec.clone();
+        if !inputs.skills.is_empty() {
+            turn_spec.skills = merge_skills(&[&resolved_spec.skills, &inputs.skills]);
+        }
+        let harness_spec = Some(serde_json::to_value(&turn_spec).map_err(AppError::internal)?);
+        let TurnInputs {
+            prompt,
+            section: instructions_markdown,
+            context_files,
+            files,
+            input_images,
+            ..
+        } = inputs;
+        input.prompt = prompt;
+        let (mut attachment_digests, workspace_files) = self
+            .deliver_turn_files(context_files, files, &input_images)
+            .await?;
         attachment_digests.extend(followup_digests);
 
         // 4. Resolve commit author identity for credentials & git env.
@@ -861,16 +1001,6 @@ impl TurnCompiler {
                 chat_session.as_ref(),
             )
             .await;
-
-        // 5. Build instructions markdown for `.agents/rules/vesper-01.md`.
-        let instructions_markdown = self
-            .build_instructions_markdown(
-                &run_purpose,
-                &resolved_spec,
-                chat_session.as_ref(),
-                input.run_id,
-            )
-            .await?;
 
         // 6. Broker turn-scoped credentials via JitSecretBroker (zero SECRETS_KEY exposure).
         let credentials = self
@@ -883,7 +1013,7 @@ impl TurnCompiler {
             )
             .await?;
 
-        // 5b. Tell a chat turn where it runs (appended to the instructions,
+        // 5. Tell a chat turn where it runs (appended to the instructions,
         // which become the rules file and, for chat turns, the system
         // append).
         let mut instructions_markdown = instructions_markdown;
@@ -928,6 +1058,8 @@ impl TurnCompiler {
             scopes,
             repo_checkouts,
             attachment_digests,
+            workspace_files,
+            harness_spec,
             credentials,
             env: BTreeMap::new(),
             policy_mode: input.policy_mode,
@@ -1084,74 +1216,142 @@ impl TurnCompiler {
         Ok(out)
     }
 
-    async fn resolve_turn_attachments(
+    /// Records a lifecycle event on `run_id` (best effort), as the legacy
+    /// runner's `Runner::event` did for the same step.
+    async fn record_lifecycle(&self, run_id: Uuid, payload: &serde_json::Value) {
+        if let Err(err) = qs::add_run_event(&self.pool, run_id, "lifecycle", payload).await {
+            tracing::warn!(run = %run_id, %err, "record turn lifecycle event");
+        }
+    }
+
+    /// Packs a turn's built files for the node: attachments (context files
+    /// with a type) and a workflow step's input images as CAS
+    /// [`AttachmentDigest`]s, which the node hands the harness as image
+    /// inputs when they are images; everything else as [`TurnFileSpec`]s,
+    /// small text inline and the rest as CAS blobs. A file there is no blob
+    /// store to deliver is left out.
+    async fn deliver_turn_files(
         &self,
-        turn_id: Uuid,
-        seq: i32,
-    ) -> Result<(Vec<AttachmentDigest>, String), AppError> {
-        let Some(msg) = qc::chat_message_for_turn(&self.pool, Some(turn_id))
-            .await
-            .map_err(db)?
-        else {
-            return Ok((Vec::new(), String::new()));
-        };
-        let attachments = qc::list_chat_attachments_for_messages(&self.pool, &[msg.id])
-            .await
-            .map_err(db)?;
-        if attachments.is_empty() {
-            return Ok((Vec::new(), String::new()));
-        }
-
-        let mut digests = Vec::with_capacity(attachments.len());
-        let mut note = String::from(
-            "\n\nThe person attached these files to this message. Open each with your file-reading tool before answering:\n",
-        );
-
-        for (idx, att) in attachments.iter().enumerate() {
-            let mut clean_name = chat_attachment_disk_name(&chat_attachment_name(&att.filename));
-            if clean_name.is_empty() || clean_name.starts_with('.') {
-                clean_name = format!("file{clean_name}");
+        context_files: Vec<ContextFile>,
+        files: HashMap<String, Vec<u8>>,
+        input_images: &[vesper_harness::core::ImageAttachment],
+    ) -> Result<(Vec<AttachmentDigest>, Vec<TurnFileSpec>), AppError> {
+        let mut digests = Vec::new();
+        let mut out = Vec::new();
+        let mut files: BTreeMap<String, Vec<u8>> = files.into_iter().collect();
+        for f in context_files {
+            if f.content_type.is_empty() {
+                out.extend(self.turn_file(f.path, f.body).await?);
+            } else {
+                digests.extend(self.digest_for(&f.path, &f.body, &f.content_type).await?);
             }
-            let disk_path = format!(
-                ".vesper-run/attachments/turn-{seq}/{}-{clean_name}",
-                idx + 1
-            );
-            let fallback_size = u64::try_from(att.size_bytes).unwrap_or(0);
-
-            let (sha256, size_bytes, content_type, download_url) = self
-                .attachment_source(&att.blob_key, &att.content_type, fallback_size)
-                .await?;
-
-            if download_url.is_none() || sha256.is_empty() {
-                // Never emit an empty digest: the node would fail the whole
-                // turn trying to fetch it.
-                tracing::warn!(
-                    attachment_id = %att.id,
-                    blob_key = %att.blob_key,
-                    "skipping chat attachment whose blob is unavailable"
-                );
-                note.push_str(&format!(
-                    "- {:?}: attachment unavailable (the stored file is missing)\n",
-                    att.filename
-                ));
+        }
+        for img in input_images {
+            let (Some(path), Some(inline)) = (img.path.as_deref(), img.inline.as_ref()) else {
                 continue;
-            }
-            note.push_str(&format!(
-                "- `{disk_path}`: {:?} ({content_type})\n",
-                att.filename
-            ));
-            digests.push(AttachmentDigest {
-                attachment_id: att.id.to_string(),
-                filename: att.filename.clone(),
-                disk_path,
-                content_type,
-                size_bytes,
-                sha256,
-                download_url,
-            });
+            };
+            files.remove(path);
+            digests.extend(
+                self.digest_for(path, &inline.data, &inline.media_type)
+                    .await?,
+            );
         }
+        for (path, body) in files {
+            out.extend(self.turn_file(path, body).await?);
+        }
+        Ok((digests, out))
+    }
 
-        Ok((digests, note))
+    /// One generated file: inline when it is small text, else a CAS blob.
+    async fn turn_file(
+        &self,
+        path: String,
+        body: Vec<u8>,
+    ) -> Result<Option<TurnFileSpec>, AppError> {
+        if body.len() <= MAX_INLINE_TURN_FILE_BYTES
+            && let Ok(text) = std::str::from_utf8(&body)
+            && !text.contains('\0')
+        {
+            return Ok(Some(TurnFileSpec {
+                path,
+                content: text.to_owned(),
+                ..TurnFileSpec::default()
+            }));
+        }
+        let Some((sha256, download_url)) = self.cas_blob(&body, "").await? else {
+            tracing::warn!(path = %path, "no blob store to deliver a turn file");
+            return Ok(None);
+        };
+        Ok(Some(TurnFileSpec {
+            path,
+            content: String::new(),
+            sha256,
+            size_bytes: body.len() as u64,
+            download_url: Some(download_url),
+        }))
+    }
+
+    /// An attachment-like file delivered from CAS at `path`.
+    async fn digest_for(
+        &self,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> Result<Option<AttachmentDigest>, AppError> {
+        let Some((sha256, download_url)) = self.cas_blob(body, content_type).await? else {
+            tracing::warn!(path = %path, "no blob store to deliver an attachment");
+            return Ok(None);
+        };
+        let filename = path.rsplit('/').next().unwrap_or(path).to_owned();
+        Ok(Some(AttachmentDigest {
+            attachment_id: String::new(),
+            filename,
+            disk_path: path.to_owned(),
+            content_type: content_type.to_owned(),
+            size_bytes: body.len() as u64,
+            sha256,
+            download_url: Some(download_url),
+        }))
+    }
+
+    /// Makes `body` fetchable from `/api/v1/runner-nodes/blobs/{sha256}`:
+    /// bytes already in CAS (a stored attachment) are not written again,
+    /// others are stored once under `turn-files/<sha256>`. `None` without a
+    /// blob store.
+    async fn cas_blob(
+        &self,
+        body: &[u8],
+        content_type: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        use sha2::{Digest as _, Sha256};
+        let Some(blobs) = &self.blobs else {
+            return Ok(None);
+        };
+        let sha = hex::encode(Sha256::digest(body));
+        match blobs.head_cas(&sha).await {
+            Ok(_) => {}
+            Err(blob::BlobError::NotFound) => {
+                let ct = if content_type.trim().is_empty() {
+                    "application/octet-stream"
+                } else {
+                    content_type
+                };
+                blobs
+                    .put_returning_sha256(
+                        &self.artifact_bucket,
+                        &format!("turn-files/{sha}"),
+                        body,
+                        body.len() as u64,
+                        ct,
+                    )
+                    .await
+                    .map_err(AppError::internal)?;
+            }
+            Err(err) => return Err(AppError::internal(err)),
+        }
+        let base_url = self.public_url.trim().trim_end_matches('/');
+        let url = format!("{base_url}/api/v1/runner-nodes/blobs/{sha}");
+        Ok(Some((sha, url)))
     }
 
     /// Where a node downloads a stored attachment from: its SHA-256, size,
@@ -1272,41 +1472,6 @@ impl TurnCompiler {
         }
         Some((user.name, user.email))
     }
-
-    async fn build_instructions_markdown(
-        &self,
-        purpose: &str,
-        spec: &Resolved,
-        chat: Option<&ChatSession>,
-        run_id: Uuid,
-    ) -> Result<String, AppError> {
-        if let Some(chat) = chat
-            && is_chat_purpose(purpose)
-        {
-            let mut chat_spec = spec.clone();
-            let mut conn = self.pool.acquire().await.map_err(db)?;
-            if let Ok(repo_note) = chat_repository_note(&mut conn, None, chat).await {
-                chat_spec.instructions.push_str(&repo_note);
-            }
-            return Ok(chat_agents_md_in_space(
-                &chat_spec,
-                &[],
-                "",
-                "",
-                None,
-                "",
-                "",
-                chat.temporary,
-            ));
-        }
-        if matches!(purpose, "research" | "workflow" | "learning")
-            && !spec.instructions.trim().is_empty()
-        {
-            return Ok(spec.instructions.clone());
-        }
-        let label = format!("run-{}", short_id(run_id));
-        Ok(persona_agents_md("", spec, &[], &label, false, None, 0))
-    }
 }
 
 #[cfg(test)]
@@ -1346,6 +1511,8 @@ mod legacy_tests_shim {
                 dispatched_by_user_id: v.dispatched_by_user_id,
                 seq: v.seq,
                 prompt: v.prompt,
+                trigger: String::new(),
+                turn_started_at: None,
                 harness: v.harness,
                 model: v.model,
                 effort: v.effort,
@@ -1523,6 +1690,13 @@ mod locality_and_hydration_tests {
 
         // 3. Switching to a loopback `127.0.0.1` Ollama provider succeeds, and
         // `hydrate_from_checkpoint_override` controls `hydrate_from_checkpoint`.
+        // (A compiled turn reads its chat through the run, as production's do.)
+        sqlx::query("UPDATE chat_sessions SET current_run_id = $1 WHERE id = $2")
+            .bind(local_run.id)
+            .bind(chat.id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
         lm.delete_provider(user.workspace_id, remote_prov_id)
             .await
             .unwrap();
@@ -1638,6 +1812,12 @@ mod locality_and_hydration_tests {
         .await
         .unwrap()
         .unwrap();
+        sqlx::query("UPDATE chat_sessions SET current_run_id = $1 WHERE id = $2")
+            .bind(mesh_opt_in_run.id)
+            .bind(chat.id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
 
         compiler
             .compile(CompileTurnInput {
@@ -1723,3 +1903,7 @@ mod execution_tests {
         assert!(!contained.contains("runs directly on"));
     }
 }
+
+#[cfg(test)]
+#[path = "turn_compiler_inputs_tests.rs"]
+mod inputs_tests;

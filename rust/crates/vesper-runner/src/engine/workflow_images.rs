@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, OPTION_IMAGE_MODEL, caps_of};
+use vesper_harness::agentdef::{OPTION_IMAGE_MODEL, caps_of};
 use vesper_harness::core::{ImageAttachment, InlineImage, TurnResult, Usage};
 
 use super::chat::GeneratedImage;
@@ -17,10 +17,8 @@ use super::chat_images::{
     GenerateFailure, IMAGE_FAIL_MODERATION, MediaErrorKind, MediaImageReference, MediaImageRequest,
     classify_image_failure, clip_reason, generate_bounded, generated_image_ext, or,
 };
-use super::chat_references::reference_ext;
 use super::execution::{Ctx, db, one};
 use super::outbox::collect_antigravity_images;
-use super::prepare::MAX_CHAT_ATTACHMENT_TURN_BYTES;
 use super::runner_lifecycle::{RunCtx, Runner, short_id};
 use super::runner_start::ws_id;
 use crate::runs::VERB_RUN_FAILED;
@@ -29,7 +27,7 @@ use crate::runs::attachments::{
     generated_image_type,
 };
 use crate::runs::image_engine::ENGINE_GEMINI;
-use crate::runs::workflow_images::{MAX_WORKFLOW_IMAGES_PER_STEP, workflow_step_input_images};
+use crate::runs::workflow_images::MAX_WORKFLOW_IMAGES_PER_STEP;
 use crate::store::chat as qc;
 use crate::store::models::RunTurn;
 use crate::store::runner as qr;
@@ -49,72 +47,17 @@ const STORAGE_FULL: &str = "Your generated image storage is full: delete some im
 const NO_STORAGE: &str = "Generated images can't be stored: no attachment storage is configured.";
 
 impl Runner {
-    /// Prepares a workflow step's workspace: the images from earlier steps,
-    /// as real image inputs, and the outbox of a step that makes them. An
-    /// `Err` ends the step with its message: one asked to judge an image
-    /// must not carry on without seeing it.
+    /// Prepares a workflow step's workspace; see
+    /// [`TurnInputBuilder::workflow_turn_images`](super::turn_inputs::TurnInputBuilder::workflow_turn_images).
     pub async fn workflow_turn_images(
         &self,
         _ctx: &Ctx,
         c: &RunCtx,
     ) -> Result<(HashMap<String, Vec<u8>>, Vec<ImageAttachment>), AppError> {
-        let mut files = HashMap::new();
-        if c.spec.option(OPTION_IMAGE_GENERATION) == "true" {
-            // The directory the step may write to; dot files are never
-            // harvested.
-            files.insert(".vesper-run/outbox/.keep".to_string(), Vec::new());
-        }
-        let images = async {
-            let mut conn = self.pool.acquire().await.map_err(db)?;
-            workflow_step_input_images(&mut conn, c.run.id).await
-        }
-        .await;
-        let images = match images {
-            Ok(i) => i,
-            Err(err) => {
-                tracing::warn!(run = %c.run.id, %err, "workflow input images");
-                return Err(failure("Couldn't load the images from earlier steps."));
-            }
-        };
-        if !images.is_empty() && self.attachments.is_none() {
-            return Err(failure(
-                "Couldn't load the images from earlier steps: no attachment storage is configured.",
-            ));
-        }
-        let mut attachments = Vec::new();
-        let mut total: i64 = 0;
-        for (i, im) in images.iter().enumerate() {
-            let body = match self.read_attachment(&im.blob_key).await {
-                Ok(b) if !b.is_empty() => b,
-                r => {
-                    let err = r.err().map(|e| e.to_string()).unwrap_or_default();
-                    tracing::warn!(run = %c.run.id, image = %im.id, err, "read workflow image");
-                    return Err(failure("Couldn't load the images from earlier steps."));
-                }
-            };
-            total += body.len() as i64;
-            if total > MAX_CHAT_ATTACHMENT_TURN_BYTES {
-                return Err(failure(
-                    "The images from earlier steps are too large to attach.",
-                ));
-            }
-            let ext = reference_ext(&im.content_type);
-            if ext.is_empty() {
-                return Err(failure(
-                    "An image from an earlier step has an unsupported type.",
-                ));
-            }
-            let p = format!("{WORKFLOW_IMAGE_DIR}{}{ext}", i + 1);
-            files.insert(p.clone(), body.clone());
-            attachments.push(ImageAttachment::with_inline(
-                p,
-                InlineImage {
-                    media_type: im.content_type.clone(),
-                    data: body,
-                },
-            ));
-        }
-        Ok((files, attachments))
+        let refs = crate::runs::chatrefs::ChatRefs::default();
+        self.turn_inputs(&refs)
+            .workflow_turn_images(&c.run, &c.spec)
+            .await
     }
 
     /// Stores what an image step left in its outbox. An `Err` is why the

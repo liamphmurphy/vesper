@@ -713,12 +713,14 @@ async fn delivered_pages_count_as_reads_just_before_the_turn() {
             path: "chat-turn-1-ref-0.md".into(),
             body: b"# Spec".to_vec(),
             artifact_id: artifact,
+            content_type: String::new(),
         },
         // An attachment isn't a page: nothing to record.
         ContextFile {
             path: "turn-1/0-notes.txt".into(),
             body: b"notes".to_vec(),
             artifact_id: Uuid::nil(),
+            content_type: "text/plain".into(),
         },
     ];
 

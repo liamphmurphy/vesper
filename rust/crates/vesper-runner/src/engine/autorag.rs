@@ -8,20 +8,13 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
+use serde_json::Value;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::HARNESS_LOCAL;
 
-use super::execution::{Ctx, db};
+use super::execution::Ctx;
+use super::prepare::turn_ref;
 use super::runner_lifecycle::{RunCtx, Runner};
-use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
-use crate::runs::chat_personas::{chat_request_text, chat_speaker_id};
-use crate::runs::is_chat_purpose;
-use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
-use crate::runs::spaces::chat_memory_space;
-use crate::store::chat as qc;
 use crate::store::models::RunTurn;
 
 /// Bounds the local semantic pre-pass so a cold-mmap or busy embedder can
@@ -77,111 +70,32 @@ pub trait TurnRecall: Send + Sync {
 }
 
 impl Runner {
-    /// Runs a local on-device semantic recall pre-pass for a non-temporary
-    /// chat turn, emits a `context_recalled` lifecycle event so the UI
-    /// renders clickable provenance pills, and returns the compact per-turn
-    /// `<relevant_context>` suffix to append to the turn's prompt (`None`
-    /// is the empty suffix).
+    /// Runs Auto-RAG's recall for a chat turn
+    /// ([`TurnInputBuilder::chat_auto_rag`](super::turn_inputs::TurnInputBuilder::chat_auto_rag)),
+    /// emits its `context_recalled` lifecycle event so the UI renders
+    /// clickable provenance pills, and returns the prompt suffix (`None` is
+    /// the empty suffix).
     pub async fn chat_auto_rag_prompt(
         &self,
         ctx: &Ctx,
         c: &RunCtx,
         turn: &RunTurn,
     ) -> Option<String> {
-        let recall = self.recall.as_ref()?;
-        if !is_chat_purpose(&c.run.purpose)
-            || turn.trigger == TRIGGER_IMAGE_FOLLOWUP
-            || turn.trigger == TRIGGER_PR_GATE_REMEDIATION
-        {
-            return None;
-        }
-        let mut conn = self.pool.acquire().await.ok()?;
-        let chat = qc::chat_session_for_run(&mut *conn, Some(c.run.id))
-            .await
-            .ok()
-            .flatten()?;
-        if chat.temporary {
-            return None;
-        }
+        let refs = crate::runs::chatrefs::ChatRefs::default();
+        let (prompt, payload) = self
+            .turn_inputs(&refs)
+            .chat_auto_rag(&c.run, turn_ref(turn))
+            .await?;
+        self.emit_recalled(ctx, c, &payload).await;
+        Some(prompt)
+    }
 
-        let deadline = Instant::now() + AUTO_RAG_TIMEOUT;
-        let space = match timeout_at(deadline, chat_memory_space(&mut conn, &chat)).await {
-            Ok(Ok(s)) => s,
-            _ => None,
-        };
-        // Collect IDs already present in the 50-item always-loaded index so
-        // Auto-RAG prioritizes long-tail memories beyond the static cap.
-        let owner = MemoryOwner {
-            workspace_id: chat.workspace_id,
-            user_id: chat.created_by,
-            space_id: space,
-        };
-        let indexed_ids = match timeout_at(deadline, recall.indexed_memory_ids(owner)).await {
-            Ok(Ok(ids)) if !ids.is_empty() => Some(ids.into_iter().collect::<HashSet<_>>()),
-            _ => None,
-        };
-
-        // Embed only the clean human-authored chat message for this turn —
-        // never turn.input_message, which includes Vesper scaffolding
-        // (first-turn notes, capability/tool notices, interrupt quotes,
-        // compacted handoff transcripts, or dock context markers).
-        // System-generated turns without a user message (persona relays,
-        // intros, ticket news, approval resumes) pass an empty prompt so
-        // explicit pins still apply without triggering semantic recall.
-        let prompt = match timeout_at(
-            deadline,
-            qc::chat_message_for_turn(&mut *conn, Some(turn.id)),
-        )
-        .await
-        {
-            Ok(Ok(Some(msg))) => chat_request_text(&msg.body_md).trim().to_string(),
-            Ok(Ok(None)) => String::new(),
-            Ok(Err(err)) => {
-                tracing::debug!(run = %c.run.id, turn = %turn.id, err = %db(err), "auto-rag message lookup failed");
-                return None;
-            }
-            Err(_) => {
-                tracing::debug!(run = %c.run.id, turn = %turn.id, "auto-rag message lookup failed: context deadline exceeded");
-                return None;
-            }
-        };
-        drop(conn);
-
-        let q = RecallQuery {
-            workspace_id: chat.workspace_id,
-            user_id: chat.created_by,
-            chat_id: chat.id,
-            persona_id: chat_speaker_id(&chat),
-            space_id: space,
-            prompt,
-            already_indexed_memory_ids: indexed_ids,
-            is_local_model: c.run.harness == HARNESS_LOCAL,
-        };
-        let res = match timeout_at(deadline, recall.recall_for_turn(q)).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(err)) => {
-                tracing::debug!(run = %c.run.id, %err, "auto-rag recall skipped");
-                return None;
-            }
-            Err(_) => {
-                tracing::debug!(run = %c.run.id, "auto-rag recall skipped: context deadline exceeded");
-                return None;
-            }
-        };
-        if res.items.is_empty() {
-            return None;
-        }
-        let payload = json!({
-            "state": "context_recalled",
-            "items": res.items,
-            "elapsed_ms": res.elapsed_ms,
-            "model": res.model,
-        });
-        if let Ok(b) = serde_json::to_vec(&payload) {
+    /// Records and publishes Auto-RAG's `context_recalled` lifecycle event.
+    pub(crate) async fn emit_recalled(&self, ctx: &Ctx, c: &RunCtx, payload: &Value) {
+        if let Ok(b) = serde_json::to_vec(payload) {
             self.event_json(ctx, c.run.id, "lifecycle", &b).await;
             self.publish_run_event(c, "lifecycle", &b);
         }
-        Some(res.prompt)
     }
 }
 

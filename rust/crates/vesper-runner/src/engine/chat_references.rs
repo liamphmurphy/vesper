@@ -11,15 +11,12 @@ use std::collections::HashMap;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, caps_of};
 use vesper_harness::gocompat::go_quote;
 
 use super::execution::{Ctx, db};
 use super::runner_lifecycle::{AttachmentStore, RunCtx, Runner};
 use crate::runs::attachments::MAX_CHAT_ATTACHMENT_BYTES;
-use crate::runs::chat_images::{
-    REFERENCE_PERSON, REFERENCE_PERSONA, chat_images_on, chat_references,
-};
+use crate::runs::chat_images::{REFERENCE_PERSON, REFERENCE_PERSONA, chat_references};
 use crate::store::chat as qc;
 use crate::store::models::{LibraryItem, Run};
 
@@ -228,45 +225,16 @@ impl Runner {
         .await
     }
 
-    /// What a chat turn gets of the reference images when its persona can
-    /// make images: a Codex chat has them delivered, with a note naming the
-    /// files; any other chat is told which references generate_image can
-    /// use. Failures only leave the references out (`None` is no files
-    /// and an empty prompt).
+    /// See [`TurnInputBuilder::chat_turn_references`](super::turn_inputs::TurnInputBuilder::chat_turn_references).
     pub async fn chat_turn_references(
         &self,
         _ctx: &Ctx,
         c: &RunCtx,
     ) -> Option<(HashMap<String, Vec<u8>>, String)> {
-        if caps_of(&c.spec.harness).chat_inline_image_gen {
-            if c.spec.option(OPTION_IMAGE_GENERATION) != "true" {
-                return None;
-            }
-            let refs = self.load_chat_references(&c.run, None).await;
-            let prompt = codex_chat_reference_prompt(&refs);
-            return Some((refs.files, prompt));
-        }
-        let r: Result<Option<String>, AppError> = async {
-            let mut conn = self.pool.acquire().await.map_err(db)?;
-            let chat = qc::chat_session_for_run(&mut *conn, Some(c.run.id))
-                .await
-                .map_err(db)?
-                .ok_or_else(|| db(sqlx::Error::RowNotFound))?;
-            if !chat_images_on(&mut conn, &chat).await.unwrap_or(false) {
-                return Ok(None);
-            }
-            let refs = chat_references(&mut conn, &chat).await?;
-            Ok(Some(via_engine_reference_prompt(&refs)))
-        }
-        .await;
-        match r {
-            Ok(Some(prompt)) => Some((HashMap::new(), prompt)),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::warn!(run = %c.run.id, %err, "chat references");
-                None
-            }
-        }
+        let refs = crate::runs::chatrefs::ChatRefs::default();
+        self.turn_inputs(&refs)
+            .chat_turn_references(&c.run, &c.spec)
+            .await
     }
 }
 

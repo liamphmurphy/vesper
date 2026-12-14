@@ -571,6 +571,7 @@ impl Runner {
             path: REPO_MAP_PATH.into(),
             body: m.into_bytes(),
             artifact_id: uuid::Uuid::nil(),
+            content_type: String::new(),
         };
         if let Some(m) = self.repo_maps.get(&key) {
             return Ok(Some(file(m)));

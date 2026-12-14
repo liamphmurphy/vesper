@@ -1005,6 +1005,7 @@ impl Runner {
                 path: p.clone(),
                 body,
                 artifact_id: Uuid::nil(),
+                content_type: String::new(),
             });
             push_image_followup_entry(&mut b, n, j, Some(&p));
         }

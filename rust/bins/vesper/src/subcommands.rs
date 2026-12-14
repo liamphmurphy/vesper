@@ -1198,7 +1198,7 @@ impl MicroVmNodeTurnExecutor {
     ) -> vesper_node::BoxTurnFuture<'a> {
         Box::pin(async move {
             use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-            use vesper_harness::agentdef::{HarnessKind, Mode, Resolved, ResolvedScope, Source};
+            use vesper_harness::agentdef::HarnessKind;
             use vesper_harness::core::{
                 ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
             };
@@ -1358,6 +1358,19 @@ impl MicroVmNodeTurnExecutor {
                 }
                 files.insert(disk_rel, bytes);
             }
+            // Context, unpacked zips, Space sources, reference images (all
+            // under `.vesper-run/`, kept out of git).
+            match vesper_node::turn_workspace_files(&ctx.spec, Some(self.blobs.as_ref())).await {
+                Ok(extra) => {
+                    for (rel, body) in extra {
+                        files.insert(rel.to_string_lossy().into_owned(), body);
+                    }
+                }
+                Err(err) => {
+                    vesper_node::zeroize_bundle(&mut cred_bundle);
+                    return Err(err);
+                }
+            }
             vesper_node::zeroize_bundle(&mut cred_bundle);
 
             let _ = ctx.event_tx.send(RunnerTurnEvent::Lifecycle {
@@ -1401,44 +1414,17 @@ impl MicroVmNodeTurnExecutor {
                 policy_hook_command: Vec::new(),
                 policy_wait_secs: ctx.spec.approval_wait_secs,
             };
-            let resolved_scopes = ctx
-                .spec
-                .scopes
-                .iter()
-                .map(|s| ResolvedScope {
-                    scope: s.clone(),
-                    mode: Mode::Allowed,
-                    source: Source::Agent,
-                })
-                .collect();
-            let model_str = ctx.spec.model.clone().unwrap_or_default();
-            let mut harness_options = std::collections::BTreeMap::new();
-            if let Some(effort) = ctx
-                .spec
-                .effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                harness_options.insert("effort".to_string(), effort.to_string());
-            }
             let resolved = match sub.as_ref().and_then(|s| s.resolved.clone()) {
                 // The isolated spec the server resolved for the job: no MCP,
                 // no nested subagents, read-only for explorers.
                 Some(mut r) => {
                     r.harness = kind.as_str().to_string();
                     if r.model.trim().is_empty() {
-                        r.model = model_str.clone();
+                        r.model = ctx.spec.model.clone().unwrap_or_default();
                     }
                     r
                 }
-                None => Resolved {
-                    harness: kind.as_str().to_string(),
-                    model: model_str.clone(),
-                    scopes: resolved_scopes,
-                    harness_options,
-                    ..Resolved::default()
-                },
+                None => vesper_node::main_turn_resolved(&ctx.spec, kind),
             };
             let model_str = resolved.model.clone();
             // Keep `config_tag` empty on main turns so Antigravity writes into
@@ -1465,9 +1451,9 @@ impl MicroVmNodeTurnExecutor {
                     "harness invocation returned empty argv".into(),
                 ));
             }
-            for (rel, content) in inv.files {
-                files.insert(rel, content);
-            }
+            // Its skills' exclude list joins the rule files' (the turn
+            // wrapper adds it to `info/exclude`) rather than replacing it.
+            vesper_node::add_invocation_files(&mut files, inv.files);
             for (k, v) in inv.env {
                 launch_env.insert(k, v);
             }

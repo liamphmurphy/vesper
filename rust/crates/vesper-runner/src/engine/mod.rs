@@ -73,6 +73,7 @@ pub(crate) mod test_support;
 pub mod testenv;
 pub mod turn_checkpoint;
 pub mod turn_compiler;
+pub mod turn_inputs;
 pub mod usage_checks;
 pub mod videos;
 pub mod vm_deps;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use uuid::Uuid;
-use vesper_harness::agentdef::OPTION_IMAGE_ENGINE;
+use vesper_harness::agentdef::{OPTION_IMAGE_ENGINE, OPTION_IMAGE_GENERATION};
 
 use super::*;
 use crate::engine::chat_images::tests::{

@@ -11,8 +11,15 @@
 use std::collections::BTreeMap;
 
 use tokio::sync::mpsc;
+use vesper_harness::agentdef::{HarnessKind, Mode, Resolved, ResolvedScope, Source};
 use vesper_harness::core::{Event, EventBody, Parser, TurnResult};
-use vesper_proto::runner_node::{PreparedCredentialBundle, RunnerTurnEvent, RunnerTurnUsage};
+use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
+use vesper_proto::runner_node::{
+    PreparedCredentialBundle, PreparedTurnSpec, RunnerTurnEvent, RunnerTurnUsage,
+};
+
+use crate::credentials::validate_safe_relative_path;
+use crate::error::NodeError;
 
 use crate::blobs::NodeCasBlobClient;
 use crate::executor::{ContextTracker, stored_run_event};
@@ -377,9 +384,226 @@ pub fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {
     }
 }
 
+/// The harness spec a main turn runs with: the server's [`Resolved`] from
+/// `harness_spec` (the run's frozen spec with this turn's skills and harness
+/// options), else (an older server) one built from `scopes`. Either way the
+/// harness is `kind` and the turn's own `model` and `effort` win; scopes the
+/// server's spec lacks come from `scopes`, allowed.
+#[must_use]
+pub fn main_turn_resolved(spec: &PreparedTurnSpec, kind: HarnessKind) -> Resolved {
+    let mut resolved = spec
+        .harness_spec
+        .as_ref()
+        .and_then(|v| {
+            serde_json::from_value::<Resolved>(v.clone())
+                .inspect_err(|err| tracing::warn!(%err, "ignoring an unreadable harness_spec"))
+                .ok()
+        })
+        .unwrap_or_default();
+    resolved.harness = kind.as_str().to_string();
+    if let Some(model) = spec.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        resolved.model = model.to_string();
+    }
+    if let Some(effort) = spec
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        resolved
+            .harness_options
+            .insert("effort".to_string(), effort.to_string());
+    }
+    if resolved.scopes.is_empty() {
+        resolved.scopes = spec
+            .scopes
+            .iter()
+            .map(|s| ResolvedScope {
+                scope: s.clone(),
+                mode: Mode::Allowed,
+                source: Source::Agent,
+            })
+            .collect();
+    }
+    resolved
+}
+
+/// The turn's generated workspace files (`PreparedTurnSpec::workspace_files`)
+/// with their bytes: inline text as is, CAS blobs fetched through `blobs`.
+/// Paths are checked to stay inside the workspace. Each executor writes them
+/// where its workspace is (they live under `.vesper-run/`, which the node
+/// keeps out of git).
+pub async fn turn_workspace_files(
+    spec: &PreparedTurnSpec,
+    blobs: Option<&NodeCasBlobClient>,
+) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, NodeError> {
+    let mut out = Vec::with_capacity(spec.workspace_files.len());
+    for f in &spec.workspace_files {
+        let rel = validate_safe_relative_path(&f.path)?;
+        let body = if f.sha256.trim().is_empty() {
+            f.content.clone().into_bytes()
+        } else {
+            let Some(blobs) = blobs else {
+                return Err(NodeError::InvalidInput(
+                    "turn requires workspace_files blobs but NodeCasBlobClient is not configured"
+                        .into(),
+                ));
+            };
+            blobs.get_bytes(&f.sha256).await?
+        };
+        out.push((rel, body));
+    }
+    Ok(out)
+}
+
+/// Merges two `.vesper-run/skills-exclude.txt` lists (the rule files the
+/// server generated and the skill folders a harness invocation writes),
+/// keeping each pattern once, so neither overwrites the other.
+#[must_use]
+pub fn merge_exclude_lists(existing: &[u8], add: &[u8]) -> Vec<u8> {
+    let mut out = String::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in String::from_utf8_lossy(existing)
+        .lines()
+        .chain(String::from_utf8_lossy(add).lines())
+    {
+        let line = line.trim();
+        if !line.is_empty() && seen.insert(line.to_string()) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
+}
+
+/// A turn's files with a harness invocation's added: its
+/// [`SKILLS_EXCLUDE_FILE`] is merged into the one already there
+/// ([`merge_exclude_lists`]), every other file replaces its path.
+pub fn add_invocation_files(
+    files: &mut std::collections::HashMap<String, Vec<u8>>,
+    invocation: impl IntoIterator<Item = (String, Vec<u8>)>,
+) {
+    for (path, body) in invocation {
+        if path == SKILLS_EXCLUDE_FILE
+            && let Some(existing) = files.get(&path)
+        {
+            let merged = merge_exclude_lists(existing, &body);
+            files.insert(path, merged);
+        } else {
+            files.insert(path, body);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_turn_resolved_uses_the_servers_spec_with_the_turns_model_and_effort() {
+        // An older server: a minimal spec from scopes, model and effort.
+        let old = PreparedTurnSpec {
+            model: Some("m1".into()),
+            effort: Some("high".into()),
+            scopes: vec!["chat".into()],
+            ..PreparedTurnSpec::default()
+        };
+        let r = main_turn_resolved(&old, HarnessKind::ClaudeCode);
+        assert_eq!(r.harness, HarnessKind::ClaudeCode.as_str());
+        assert_eq!(r.model, "m1");
+        assert_eq!(r.option("effort"), "high");
+        assert_eq!(r.scopes.len(), 1);
+        assert!(matches!(r.scopes[0].mode, Mode::Allowed));
+        assert!(r.skills.is_empty());
+
+        // A current server: its skills, options and scope modes reach the
+        // harness; the node still picks the harness, model and effort.
+        let spec = PreparedTurnSpec {
+            model: Some("m2".into()),
+            effort: Some("low".into()),
+            scopes: vec!["chat".into()],
+            harness_spec: Some(serde_json::json!({
+                "harness": "codex",
+                "model": "stale",
+                "skills": [{"name": "canvas", "description": "d", "body": "b"}],
+                "harness_options": {"image_generation": "true", "effort": "max"},
+                "scopes": [{"scope": "repo:write", "mode": "requires_approval", "source": "agent"}]
+            })),
+            ..PreparedTurnSpec::default()
+        };
+        let r = main_turn_resolved(&spec, HarnessKind::ClaudeCode);
+        assert_eq!(r.harness, HarnessKind::ClaudeCode.as_str());
+        assert_eq!(r.model, "m2");
+        assert_eq!(r.option("effort"), "low");
+        assert_eq!(r.option("image_generation"), "true");
+        assert_eq!(r.skills.len(), 1);
+        assert_eq!(r.scopes.len(), 1);
+        assert_eq!(r.scopes[0].scope, "repo:write");
+        assert!(matches!(r.scopes[0].mode, Mode::RequiresApproval));
+    }
+
+    #[test]
+    fn invocation_skill_excludes_join_the_rule_excludes() {
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            SKILLS_EXCLUDE_FILE.to_string(),
+            b"/.agents/rules/vesper-01.md\n".to_vec(),
+        );
+        add_invocation_files(
+            &mut files,
+            vec![
+                (
+                    SKILLS_EXCLUDE_FILE.to_string(),
+                    b"/.claude/skills/canvas/\n/.agents/rules/vesper-01.md\n".to_vec(),
+                ),
+                (".claude/skills/canvas/SKILL.md".to_string(), b"x".to_vec()),
+            ],
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&files[SKILLS_EXCLUDE_FILE]),
+            "/.agents/rules/vesper-01.md\n/.claude/skills/canvas/\n"
+        );
+        assert!(files.contains_key(".claude/skills/canvas/SKILL.md"));
+    }
+
+    #[tokio::test]
+    async fn workspace_files_inline_text_and_refuse_escaping_paths() {
+        use vesper_proto::runner_node::TurnFileSpec;
+        let spec = PreparedTurnSpec {
+            workspace_files: vec![TurnFileSpec {
+                path: ".vesper-run/context/a.md".into(),
+                content: "# A".into(),
+                ..TurnFileSpec::default()
+            }],
+            ..PreparedTurnSpec::default()
+        };
+        let files = turn_workspace_files(&spec, None).await.unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, std::path::Path::new(".vesper-run/context/a.md"));
+        assert_eq!(files[0].1, b"# A");
+
+        let escaping = PreparedTurnSpec {
+            workspace_files: vec![TurnFileSpec {
+                path: "../outside.md".into(),
+                content: "x".into(),
+                ..TurnFileSpec::default()
+            }],
+            ..PreparedTurnSpec::default()
+        };
+        assert!(turn_workspace_files(&escaping, None).await.is_err());
+
+        // A CAS file needs a blob client.
+        let cas = PreparedTurnSpec {
+            workspace_files: vec![TurnFileSpec {
+                path: ".vesper-run/references/persona.png".into(),
+                sha256: "ab".repeat(32),
+                size_bytes: 3,
+                ..TurnFileSpec::default()
+            }],
+            ..PreparedTurnSpec::default()
+        };
+        assert!(turn_workspace_files(&cas, None).await.is_err());
+    }
 
     #[test]
     fn git_author_falls_back_for_blank_values() {

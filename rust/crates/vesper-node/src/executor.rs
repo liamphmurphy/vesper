@@ -2,7 +2,7 @@
 //! (`NodeSandboxMode`), mid-turn `TurnJobRequest` handlers, and built-in
 //! `ProcessTurnExecutor` for Zero-DB Plane 2 compute nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -16,11 +16,12 @@ use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vesper_harness::agentdef::{HarnessKind, Mode, Resolved, ResolvedScope, Source};
+use vesper_harness::agentdef::{HarnessKind, Resolved};
 use vesper_harness::core::{
     Event, EventBody, ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
 };
 use vesper_harness::registry;
+use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::{
     ISOLATION_CONTAINED, PreparedCredentialBundle, PreparedTurnSpec, RulesFileSpec, TurnJobKind,
     TurnJobRequest, TurnJobResult, normalize_isolation,
@@ -33,7 +34,7 @@ use crate::credentials::{
 };
 use crate::error::NodeError;
 use crate::git::{
-    capture_and_push_shadow_checkpoint, check_git_clean_worktree,
+    add_local_exclude_patterns, capture_and_push_shadow_checkpoint, check_git_clean_worktree,
     cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns,
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
     resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
@@ -47,8 +48,8 @@ use crate::sandbox::{
 };
 use crate::timing::TurnTimer;
 use crate::turn_common::{
-    GitAuthor, HarnessOutputPump, TurnRedactor, harness_usage, settled_session_id, steered_event,
-    upload_transcript,
+    GitAuthor, HarnessOutputPump, TurnRedactor, add_invocation_files, harness_usage,
+    main_turn_resolved, settled_session_id, steered_event, turn_workspace_files, upload_transcript,
 };
 
 /// Maximum combined stdout/stderr bytes retained per PR gate check receipt.
@@ -638,37 +639,12 @@ impl ProcessTurnExecutor {
                 policy_wait_secs: spec.approval_wait_secs,
             };
 
-            let resolved_scopes = spec
-                .scopes
-                .iter()
-                .map(|s| ResolvedScope {
-                    scope: s.clone(),
-                    mode: Mode::Allowed,
-                    source: Source::Agent,
-                })
-                .collect();
-            let model_str = spec.model.clone().unwrap_or_default();
-            let mut harness_options = BTreeMap::new();
-            if let Some(effort) = spec
-                .effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                harness_options.insert("effort".to_string(), effort.to_string());
-            }
             let resolved = match subagent.as_ref().and_then(|s| s.resolved) {
                 Some(sub_spec) => Resolved {
                     harness: kind.as_str().to_string(),
                     ..sub_spec.clone()
                 },
-                None => Resolved {
-                    harness: kind.as_str().to_string(),
-                    model: model_str.clone(),
-                    scopes: resolved_scopes,
-                    harness_options,
-                    ..Resolved::default()
-                },
+                None => main_turn_resolved(spec, kind),
             };
             let model_str = resolved.model.clone();
             // Keep `config_tag` empty on main turns (seq > 0) so harnesses like
@@ -699,9 +675,30 @@ impl ProcessTurnExecutor {
             }
             // Harness config (`.vesper-run/mcp.json` carries the MCP bearer
             // token): 0600 files in 0700 dirs, never through a link.
-            for (rel_raw, content) in inv.files {
-                let rel = validate_safe_relative_path(&rel_raw)?;
-                safe_fs::write_file_in_root(workspace_dir, &rel, &content, 0o600)?;
+            // Its skills' exclude list joins the rule files' (written
+            // earlier) rather than replacing it.
+            let mut harness_files: HashMap<String, Vec<u8>> = spec
+                .rules_files
+                .iter()
+                .filter(|r| r.path == SKILLS_EXCLUDE_FILE)
+                .map(|r| (r.path.clone(), r.content.clone().into_bytes()))
+                .collect();
+            add_invocation_files(&mut harness_files, inv.files);
+            for (rel_raw, content) in &harness_files {
+                let rel = validate_safe_relative_path(rel_raw)?;
+                safe_fs::write_file_in_root(workspace_dir, &rel, content, 0o600)?;
+            }
+            // What the legacy turn wrapper did with that list: keep the
+            // generated skills and rules out of the agent's `git add -A` and
+            // the `clean_worktree` gate.
+            if let Some(list) = harness_files.get(SKILLS_EXCLUDE_FILE)
+                && fs::metadata(workspace_dir.join(".git")).await.is_ok()
+            {
+                let patterns: Vec<String> = String::from_utf8_lossy(list)
+                    .lines()
+                    .map(str::to_string)
+                    .collect();
+                add_local_exclude_patterns(workspace_dir, &patterns);
             }
             for (k, v) in inv.env {
                 redactor.add_env(&k, &v);
@@ -2178,6 +2175,11 @@ impl TurnExecutor for ProcessTurnExecutor {
             }
 
             materialize_rules_files(&workspace_dir, &ctx.spec.rules_files).await?;
+            // Context, unpacked zips, Space sources, reference images: under
+            // `.vesper-run/`, never through a link the repository placed.
+            for (rel, body) in turn_workspace_files(&ctx.spec, self.blobs.as_deref()).await? {
+                safe_fs::write_file_in_root(&workspace_dir, &rel, &body, 0o644)?;
+            }
 
             // The checkout the turn works in (and checkpoints). Keep the login files
             // just materialized out of the agent's own `git add -A`.

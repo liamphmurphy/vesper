@@ -32,7 +32,7 @@ use super::chat::ChatTurnCode;
 use super::chat_images::ChatImages;
 use super::execution::{Ctx, control, db};
 use super::pr_gates::PrGateTier2Cache;
-use super::prepare::ContextFile;
+use super::prepare::{ContextFile, turn_ref};
 use super::process::CONTROL_TIMEOUT;
 use super::rollover::plan_step_prompt;
 use super::runner_lifecycle::{PURPOSE_WORKFLOW, RunCtx, Runner, TOKEN_ENV, redact, short_id};
@@ -41,6 +41,7 @@ use super::runner_start::{allowed_scope, child_dir, ws_id};
 use super::skill_telemetry::SkillReadTracker;
 use super::stream::ChatDeltaStreamer;
 use super::testenv::take_test_files;
+use super::turn_inputs::{TurnInputError, TurnInputs};
 use super::warm_session::{
     WarmSession, drain_stderr, harness_start_failure, tail_string, warm_session_eligible,
     warm_session_fingerprint,
@@ -50,10 +51,9 @@ use crate::localmodel::Service as LocalModels;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::image_engine::ENGINE_GEMINI;
-use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::{PURPOSE_CHAT, VERB_RUN_CANCELLED, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::RunTurn;
-use crate::store::{artifacts as qa, chat as qc, runner as qr, runs as qs};
+use crate::store::{chat as qc, runner as qr, runs as qs};
 
 /// Stops a turn's background worker. Some stops
 /// wait for their worker, so stopping is async.
@@ -501,7 +501,6 @@ impl Runner {
             self.record_recovered_chat_checkpoints(ctx, c.run.id, &output)
                 .await;
         }
-        let mut ctx_files = Vec::new();
         let mut prompt = turn.input_message.clone();
         if !handoff.is_empty() {
             prompt = handoff.clone();
@@ -512,111 +511,66 @@ impl Runner {
             }
             self.take_plan_step_rollover(ctx, &c).await;
         }
-        // A zip's files: delivered, but not listed in ## Context.
-        let mut unpacked_files = HashMap::new();
-        if chat {
-            // The files this turn's message attached, listed in its prompt.
-            let Ok((ref_files, ref_prompt)) = self.chat_turn_context(ctx, &c.run, turn).await
-            else {
-                self.fail_chat(ctx, &c, "Could not load the message's attached context.")
-                    .await;
-                return false;
-            };
-            ctx_files.extend(ref_files);
-            prompt.push_str(&ref_prompt);
-            let (att_files, unpacked, att_prompt) =
-                match self.chat_turn_attachments(ctx, turn).await {
-                    Ok(r) => r,
-                    Err(err) => {
-                        tracing::warn!(run = %c.run.id, %err, "chat attachments");
-                        self.fail_chat(ctx, &c, "Could not load the message's attached files.")
-                            .await;
-                        return false;
-                    }
-                };
-            ctx_files.extend(att_files);
-            unpacked_files = unpacked;
-            prompt.push_str(&att_prompt);
-            if let Some(rag) = self.chat_auto_rag_prompt(ctx, &c, turn).await {
-                prompt.push_str(&rag);
-            }
-            if turn.trigger == TRIGGER_IMAGE_FOLLOWUP {
-                // The images (and failures) the previous turn's
-                // generate_image calls made.
-                match self.image_followup(ctx, turn).await {
-                    Ok((img_files, img_prompt)) => {
-                        ctx_files.extend(img_files);
-                        prompt.push_str(&img_prompt);
-                    }
-                    Err(err) => {
-                        tracing::warn!(run = %c.run.id, %err, "image follow-up");
-                        self.fail_chat(ctx, &c, "Could not load the generated images.")
-                            .await;
-                        return false;
-                    }
-                }
-            }
-        }
-        // Reference images aren't context files: they stay out of the
-        // AGENTS.md list.
-        let mut files: HashMap<String, Vec<u8>> = HashMap::new();
-        if chat && let Some((ref_files, ref_prompt)) = self.chat_turn_references(ctx, &c).await {
-            // Automatic follow-ups can't make images, so they don't need
-            // reference hints.
-            if turn.trigger != TRIGGER_IMAGE_FOLLOWUP && turn.trigger != TRIGGER_PR_GATE_REMEDIATION
-            {
-                prompt.push_str(&ref_prompt);
-            }
-            files.extend(ref_files);
-        }
-        files.extend(unpacked_files);
-        if chat {
-            // The space's sources; its instructions list them, not
-            // ## Context.
-            match self.space_source_files(ctx, &c.run).await {
-                Ok(space_files) => files.extend(space_files),
+        // The images (and failures) the previous turn's generate_image
+        // calls made.
+        let mut image_followup = None;
+        if chat && turn.trigger == TRIGGER_IMAGE_FOLLOWUP {
+            match self.image_followup(ctx, turn).await {
+                Ok(r) => image_followup = Some(r),
                 Err(err) => {
-                    tracing::warn!(run = %c.run.id, %err, "space sources");
-                    self.fail_chat(ctx, &c, "Could not load the space's sources.")
+                    tracing::warn!(run = %c.run.id, %err, "image follow-up");
+                    self.fail_chat(ctx, &c, "Could not load the generated images.")
                         .await;
                     return false;
                 }
             }
         }
-        let mut paths = Vec::with_capacity(ctx_files.len());
-        for f in &ctx_files {
-            paths.push(f.path.clone());
-            files.insert(f.path.clone(), f.body.clone());
+        // The one copy of the turn-input steps, shared with Node Link's
+        // TurnCompiler.
+        let chat_refs = self.runs_service().chat_refs;
+        let built = self
+            .turn_inputs(&chat_refs)
+            .build(
+                &c.run,
+                &c.spec,
+                &c.label,
+                turn_ref(turn),
+                prompt,
+                image_followup,
+            )
+            .await;
+        let inputs = match built {
+            Ok(i) => i,
+            Err(TurnInputError::Chat(fail_msg, err)) => {
+                tracing::warn!(run = %c.run.id, %err, "turn inputs");
+                self.fail_chat(ctx, &c, &fail_msg).await;
+                return false;
+            }
+            Err(TurnInputError::Run(failure)) => {
+                self.finish_turn_empty(turn).await;
+                self.end(ctx, &c, "failed", &failure, VERB_RUN_FAILED).await;
+                return false;
+            }
+        };
+        if let Some(payload) = &inputs.recalled {
+            self.emit_recalled(ctx, &c, payload).await;
         }
+        let mut files = inputs.all_files();
+        let TurnInputs {
+            prompt,
+            section,
+            skills,
+            input_images,
+            context_files: ctx_files,
+            ..
+        } = inputs;
+        let section = section.into_bytes();
         let session = c.run.harness_session_id.clone().unwrap_or_default();
-        let mut input_images = Vec::new();
-        if c.run.purpose == PURPOSE_WORKFLOW {
-            match self.workflow_turn_images(ctx, &c).await {
-                Ok((img_files, attachments)) => {
-                    files.extend(img_files);
-                    input_images = attachments;
-                }
-                Err(failure) => {
-                    self.finish_turn_empty(turn).await;
-                    self.end(ctx, &c, "failed", &failure.to_string(), VERB_RUN_FAILED)
-                        .await;
-                    return false;
-                }
-            }
-        }
         let dir = child_dir(&c.run);
         let mut ws_dir = self.backend.workspace_dir(&ws_id(&c.run));
         if !dir.is_empty() {
             ws_dir = format!("{}/{dir}", ws_dir.trim_end_matches('/'));
         }
-        let (section, skills) = match self.agents_section_with_pool(ctx, &c, &paths).await {
-            Ok(r) => r,
-            Err((fail_msg, err)) => {
-                tracing::warn!(run = %c.run.id, %err, "agents section");
-                self.fail_chat(ctx, &c, &fail_msg).await;
-                return false;
-            }
-        };
         c.skill_reads = Some(Arc::new(SkillReadTracker::default()));
         // A chat's feature playbooks and learned active_skills reach the
         // harness for this turn only; the run's stored spec keeps the
@@ -956,7 +910,7 @@ impl Runner {
                 };
                 // The first turn delivers context files: each counts as one
                 // read (§6.5).
-                if turn.trigger == "start" || (chat && turn.seq == 1) {
+                if super::turn_inputs::first_turn(&c.run, turn_ref(turn)) {
                     self.record_context_reads(&c, turn, &ctx_files).await;
                 }
                 let started = Instant::now();
@@ -1364,44 +1318,14 @@ impl Runner {
 }
 
 impl Runner {
-    /// Records each delivered context file that came from a page as one read by the run's agent. A
-    /// chat's delivered context sits just before the turn, so it isn't cited as something the
-    /// assistant looked up (see `runs.ChatCitations`). A page that can't be read or
-    /// recorded is skipped.
+    /// See [`record_context_reads`](super::turn_inputs::record_context_reads).
     pub(super) async fn record_context_reads(
         &self,
         c: &RunCtx,
         turn: &RunTurn,
         files: &[ContextFile],
     ) {
-        let at = if is_chat_purpose(&c.run.purpose) {
-            turn.started_at - chrono::Duration::milliseconds(1)
-        } else {
-            Utc::now()
-        };
-        let viewer = crate::pageview::from().user_id;
-        for f in files.iter().filter(|f| !f.artifact_id.is_nil()) {
-            let artifact =
-                qa::get_artifact(&self.pool, f.artifact_id, c.run.workspace_id, viewer).await;
-            let Ok(Some(artifact)) = artifact else {
-                continue;
-            };
-            let Some(version) = artifact.current_version_id else {
-                continue;
-            };
-            if let Err(err) = qa::insert_artifact_read(
-                &self.pool,
-                version,
-                None,
-                c.agent.id,
-                Some(c.run.id),
-                Some(at),
-            )
-            .await
-            {
-                tracing::debug!(run = %c.run.id, artifact = %artifact.id, %err, "record context read");
-            }
-        }
+        super::turn_inputs::record_context_reads(&self.pool, &c.run, turn.started_at, files).await;
     }
 }
 
