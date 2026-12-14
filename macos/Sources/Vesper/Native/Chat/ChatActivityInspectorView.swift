@@ -400,7 +400,7 @@ private struct ChatActivityGraphPane: View {
     ) -> String? {
         switch node {
         case .turn(let t):
-            return RunGraphLogic.finalMessage(detail.events.filter { turnMap[$0.seq] == t.turn })
+            return RunGraphLogic.finalMessage(detail.events.filter { turnMap[$0.seq] == Int(t.turn) })
         case .subagentRun:
             return nil
         case .subagentJob(let j):

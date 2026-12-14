@@ -32,48 +32,9 @@ public enum RunGraphLogic {
     public typealias EdgeKind = NgEdgeKind
     public typealias GraphEdge = NgRunGraphEdge
 
-    /// Kept as a thin Swift shim over `NgTurnNode` because `ChatActivityInspectorView` compares
-    /// `turnMap[$0.seq] == t.turn` with `turnMap: [Int: Int]` while `NgTurnNode.turn` is `Int64`.
-    public struct TurnNode: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var turn: Int
-        public var trigger: String
-        public var status: NodeStatus
-        public var startedAt: String
-        public var endedAt: String?
-        public var durationMs: Double?
-        public var costUsd: Double?
-    }
-
-    public enum GraphNode: Sendable, Equatable, Identifiable {
-        case turn(TurnNode)
-        case subagentRun(SubagentNode)
-        case subagentJob(SubagentJobNode)
-        case gate(GateNode)
-        case error(ErrorNode)
-        case outcome(OutcomeNode)
-
-        public var id: String {
-            switch self {
-            case .turn(let n): n.id
-            case .subagentRun(let n): n.id
-            case .subagentJob(let n): n.id
-            case .gate(let n): n.id
-            case .error(let n): n.id
-            case .outcome(let n): n.id
-            }
-        }
-    }
-
-    public struct RunGraph: Sendable, Equatable {
-        public var nodes: [GraphNode]
-        public var edges: [GraphEdge]
-
-        public init(nodes: [GraphNode] = [], edges: [GraphEdge] = []) {
-            self.nodes = nodes
-            self.edges = edges
-        }
-    }
+    public typealias TurnNode = NgTurnNode
+    public typealias GraphNode = NgRunGraphNode
+    public typealias RunGraph = NgRunGraph
 
     public enum NodeID {
         public static func turn(_ n: Int) -> String { "turn:\(n)" }
@@ -246,13 +207,13 @@ public enum RunGraphLogic {
                 )
             }
         )
-        return RunGraph(ngBuildRunGraph(detail: input))
+        return ngBuildRunGraph(detail: input)
     }
 
     // MARK: - Column & Branch Layout
 
     public static func groupStatus(_ turns: [TurnNode]) -> NodeStatus {
-        ngGroupStatus(turns: turns.map(\.ngValue))
+        ngGroupStatus(turns: turns)
     }
 
     public static func layoutRunGraph(
@@ -262,7 +223,7 @@ public enum RunGraphLogic {
         threshold: Int = groupThreshold
     ) -> GraphLayout {
         ngLayoutRunGraph(
-            graph: graph.ngValue,
+            graph: graph,
             expanded: Array(expanded),
             keep: Array(keep),
             threshold: Int64(threshold)
@@ -278,7 +239,7 @@ public enum RunGraphLogic {
     }
 
     public static func labels(for node: GraphNode) -> ItemLabels {
-        ngRunGraphNodeLabels(node: node.ngValue)
+        ngRunGraphNodeLabels(node: node)
     }
 
     /// Builds a `NodeGraphDocument` using deterministic lane positions matching the web's RunGraphView.
@@ -353,6 +314,7 @@ extension NgSubagentFlag {
     }
 }
 
+extension NgTurnNode: Identifiable {}
 extension NgSubagentNode: Identifiable {}
 extension NgSubagentJobNode: Identifiable {}
 extension NgGateNode: Identifiable {}
@@ -371,6 +333,12 @@ extension NgRunGraphNode: Identifiable {
         case .error(let n): n.id
         case .outcome(let n): n.id
         }
+    }
+}
+
+extension NgRunGraph {
+    public init() {
+        self.init(nodes: [], edges: [])
     }
 }
 
@@ -396,57 +364,5 @@ extension NgBranchItem: Identifiable {
         case .node(_, let d): Int(d)
         case .more(_, _, _, let d): Int(d)
         }
-    }
-}
-
-// MARK: - TurnNode / GraphNode / RunGraph Shim Adapters
-
-private extension RunGraphLogic.TurnNode {
-    var ngValue: NgTurnNode {
-        NgTurnNode(
-            id: id, turn: Int64(turn), trigger: trigger, status: status,
-            startedAt: startedAt, endedAt: endedAt, durationMs: durationMs, costUsd: costUsd
-        )
-    }
-
-    init(_ ng: NgTurnNode) {
-        self.init(
-            id: ng.id, turn: Int(ng.turn), trigger: ng.trigger, status: ng.status,
-            startedAt: ng.startedAt, endedAt: ng.endedAt, durationMs: ng.durationMs, costUsd: ng.costUsd
-        )
-    }
-}
-
-private extension RunGraphLogic.GraphNode {
-    var ngValue: NgRunGraphNode {
-        switch self {
-        case .turn(let n): .turn(node: n.ngValue)
-        case .subagentRun(let n): .subagentRun(node: n)
-        case .subagentJob(let n): .subagentJob(node: n)
-        case .gate(let n): .gate(node: n)
-        case .error(let n): .error(node: n)
-        case .outcome(let n): .outcome(node: n)
-        }
-    }
-
-    init(_ ng: NgRunGraphNode) {
-        switch ng {
-        case .turn(let n): self = .turn(.init(n))
-        case .subagentRun(let n): self = .subagentRun(n)
-        case .subagentJob(let n): self = .subagentJob(n)
-        case .gate(let n): self = .gate(n)
-        case .error(let n): self = .error(n)
-        case .outcome(let n): self = .outcome(n)
-        }
-    }
-}
-
-private extension RunGraphLogic.RunGraph {
-    var ngValue: NgRunGraph {
-        NgRunGraph(nodes: nodes.map(\.ngValue), edges: edges)
-    }
-
-    init(_ ng: NgRunGraph) {
-        self.init(nodes: ng.nodes.map(RunGraphLogic.GraphNode.init), edges: ng.edges)
     }
 }
