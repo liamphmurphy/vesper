@@ -111,16 +111,6 @@ public enum InboxLogic {
         shWsInboxStep(ids: ids, selected: selected, by: Int64(by))
     }
 
-    /// A pull request's GitHub URL is external; app routes are not.
-    public static func isExternalHref(_ href: String) -> Bool {
-        shWsInboxIsExternalHref(href: href)
-    }
-
-    /// The approval's id from its inbox id ("approval:<uuid>"), for /approvals/{id}/{decision}.
-    public static func approvalId(_ itemId: String) -> String? {
-        shWsInboxApprovalId(itemId: itemId)
-    }
-
     /// The connector approval's id from its inbox id ("connector_approval:<uuid>").
     public static func connectorApprovalId(_ itemId: String) -> String? {
         shWsInboxPrefixedNonEmptyId(itemId: itemId, prefix: "connector_approval:")
@@ -134,31 +124,6 @@ public enum InboxLogic {
     /// The VM dependency/capability approval's id from its inbox id ("vm_dep_approval:<uuid>").
     public static func vmDepApprovalId(_ itemId: String) -> String? {
         shWsInboxPrefixedNonEmptyId(itemId: itemId, prefix: "vm_dep_approval:")
-    }
-
-    /// Extracts the chat session id from a chat inbox href ("/chat/<id>" with optional query/fragment).
-    public static func chatId(fromHref href: String) -> String? {
-        shWsInboxChatIdFromHref(href: href)
-    }
-
-    /// The push request id of a PR feedback item raised on a chat's push ("pr_ci_failed:push:<id>").
-    public static func pushRequestId(_ itemId: String) -> String? {
-        shWsInboxPushRequestId(itemId: itemId)
-    }
-
-    /// The detail pane's headline (detail-pane.tsx HEADLINE), or nil to use the item's title.
-    public static func headline(kind: String, agent: String) -> String? {
-        shWsInboxHeadline(kind: kind, agent: agent)
-    }
-
-    /// The info pane's link label (detail-pane.tsx OPEN_LABEL).
-    public static func openLabel(kind: String) -> String {
-        shWsInboxOpenLabel(kind: kind)
-    }
-
-    /// Prefixes `@handle ` unless the text already mentions that handle (web lib/run-question.ts `withMention`).
-    public static func withMention(_ body: String, handle: String) -> String {
-        shWsInboxWithMention(body: body, handle: handle)
     }
 
     // MARK: - Sidebar NavModel
@@ -292,10 +257,4 @@ public enum WorkPersona {
 
     /// How a persona is drawn.
     public typealias Face = ShWsWorkPersonaFace
-
-    /// A persona's photo wins over its animated character everywhere except in a chat, where
-    /// the character acts out what the persona is doing (`preferCharacter`).
-    public static func face(avatarUrl: String?, characterSvg: String?, preferCharacter: Bool) -> Face {
-        shWsWorkPersonaFace(avatarUrl: avatarUrl, characterSvg: characterSvg, preferCharacter: preferCharacter)
-    }
 }

@@ -30,7 +30,7 @@ struct MockupCardView: View {
     private static let minStageHeight: Double = 220
 
     var body: some View {
-        if let card = ChatMockupCard.parse(source) {
+        if let card = emMockupParse(body: source) {
             loaded(card)
         } else {
             EmbedFrame(icon: "rectangle.dashed", label: "Mockup", view: .constant("")) {
@@ -188,7 +188,7 @@ struct MockupCardView: View {
         // Only zoom is taken: a plain scroll over the card keeps scrolling the transcript.
         .onCanvasScrollWheel { action in
             guard case .zoom(let factor, let x, let y) = action else { return false }
-            camera = ArtifactDetailLogic.zoomAt(cam, factor: factor, px: x, py: y)
+            camera = shWsArtifactZoomAt(camera: cam, factor: factor, px: x, py: y)
             return true
         }
         .onTapGesture(count: 2) { camera = nil }
@@ -197,8 +197,8 @@ struct MockupCardView: View {
                 .onChanged { value in
                     let base = magnifyStart ?? cam
                     if magnifyStart == nil { magnifyStart = base }
-                    camera = ArtifactDetailLogic.zoomAt(base, factor: Double(value.magnification),
-                                                        px: Double(value.startLocation.x), py: Double(value.startLocation.y))
+                    camera = shWsArtifactZoomAt(camera: base, factor: Double(value.magnification),
+                                                px: Double(value.startLocation.x), py: Double(value.startLocation.y))
                 }
                 .onEnded { _ in magnifyStart = nil }
         )
@@ -207,7 +207,7 @@ struct MockupCardView: View {
                 .onChanged { value in
                     let base = dragStart ?? cam
                     if dragStart == nil { dragStart = base }
-                    camera = ArtifactDetailLogic.panBy(base, dx: Double(value.translation.width), dy: Double(value.translation.height))
+                    camera = shWsArtifactPanBy(camera: base, dx: Double(value.translation.width), dy: Double(value.translation.height))
                 }
                 .onEnded { _ in dragStart = nil }
         )
@@ -287,7 +287,7 @@ struct MockupCardView: View {
                 }
                 Button("Request changes") { Task { await decide(card, .changesRequested) } }
                     .buttonStyle(.vesper(.outline))
-                    .disabled(deciding || !ChatMockupCard.canSend(changesRequested: true, note: note))
+                    .disabled(deciding || !emMockupCanSend(changesRequested: true, note: note))
                     .help("Say what should change in the note")
                 Button("Approve") { Task { await decide(card, .approved) } }
                     .buttonStyle(.vesper(.approve))

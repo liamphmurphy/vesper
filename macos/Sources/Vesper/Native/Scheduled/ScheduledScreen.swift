@@ -295,7 +295,7 @@ struct ScheduledScreen: View {
             } else if draft.frequency == .monthly {
                 Stepper("Day of month: \(draft.monthDay)", value: $draft.monthDay, in: 1...31)
             } else if draft.frequency == .cron {
-                let check = ScheduledLogic.validateCron(draft.cron)
+                let check = shWsScheduledValidateCron(expression: draft.cron)
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("0 8 * * 1-5", text: $draft.cron)
                         .font(.system(size: theme.pointSize(.mono), design: .monospaced))
@@ -381,7 +381,7 @@ struct ScheduledScreen: View {
                                 HStack(spacing: 6) {
                                     Text(ScheduledLogic.runTimestampLabel(run.startedAt, separator: " · "))
                                         .font(.callout.weight(.medium))
-                                    Text(ScheduledLogic.triggerLabel(run.trigger.rawValue))
+                                    Text(shWsScheduledTriggerLabel(rawTrigger: run.trigger.rawValue))
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(p.secondaryText)
                                         .padding(.horizontal, 6)

@@ -29,9 +29,6 @@ extension VizPalette {
 
     /// Whether the surface is dark (mermaid-fence.tsx's `darkMode`: white reads better on it than black).
     public var isDark: Bool { emVizPaletteIsDark(palette: self) }
-
-    /// lib/palettes.ts `contrast` (WCAG relative luminance ratio).
-    public static func contrast(_ a: String, _ b: String) -> Double { emVizContrast(a: a, b: b) }
 }
 
 /// Ports of lib/chat-svg.ts: svg-image and svg-steps fences, themed and split into frames. Keep the
@@ -40,38 +37,6 @@ public enum ChatSVG {
     public static let namespace = "http://www.w3.org/2000/svg"
     /// lib/chat-svg.ts `MAX_STEPS`.
     public static let maxSteps = 12
-
-    /// The document to draw: an image needs the namespace to parse at all, so a root element without
-    /// one gets it (`svgDocument`).
-    public static func document(_ source: String) -> String {
-        emSvgDocument(source: source)
-    }
-
-    /// The `data:` URL an image shows the source through (`svgDataUrl`). Images render SVG with scripts
-    /// off and no external loads, so the agent's markup can't run or reach the network.
-    public static func dataURL(_ source: String) -> String {
-        emSvgDataUrl(source: source)
-    }
-
-    /// JavaScript's `encodeURIComponent`: everything but `A–Z a–z 0–9 - _ . ! ~ * ' ( )` is escaped.
-    public static func encodeURIComponent(_ s: String) -> String {
-        emSvgEncodeUriComponent(s: s)
-    }
-
-    /// What an SVG's `<title>` says, for its alt text.
-    public static func title(_ source: String) -> String? {
-        emSvgTitle(source: source)
-    }
-
-    /// Whether a source draws with the shared palette; one that doesn't keeps its white background.
-    public static func isThemed(_ source: String) -> Bool {
-        emSvgIsThemed(source: source)
-    }
-
-    /// `var(--viz-NAME)` swapped for the palette's colour; unknown names stay as written.
-    public static func theme(_ source: String, palette: VizPalette) -> String {
-        emSvgTheme(source: source, palette: palette)
-    }
 
     /// A self-contained copy for downloads and the Library, readable wherever it ends up (`exportSvg`).
     public static func export(_ source: String, palette: VizPalette = .light) -> String {

@@ -24,7 +24,7 @@ extension ChatComposerView {
                 let name = url.lastPathComponent
                 incoming.append(ChatComposerIncomingFile(
                     filename: name,
-                    contentType: ChatAttachmentRules.mimeType(for: name),
+                    contentType: ccChatComposerAttachmentMimeType(filename: name),
                     data: data,
                     localURL: url
                 ))
@@ -126,7 +126,7 @@ extension ChatComposerView {
     /// Runs after `loadDraft` on appear, so a saved draft can't overwrite the prefill.
     func applyPrefill() {
         guard let prefill else { return }
-        setDraftProgrammatically(ChatComposerPrefill.merge(prefill.text, into: editor.text), save: false)
+        setDraftProgrammatically(ccChatComposerMergePrefill(prefill: prefill.text, draft: editor.text), save: false)
         saveDraftImmediately(for: chatId)
         onPrefillApplied?(prefill.token)
         // The text view may not be in a window yet on first appear.
@@ -168,7 +168,7 @@ extension ChatComposerView {
     }
 
     func editFollowupInComposer(_ body: String) {
-        let merged = ChatFollowupLogic.mergeIntoDraft(body, existingDraft: editor.text)
+        let merged = ccChatFollowupMergeIntoDraft(body: body, existingDraft: editor.text)
         setDraftProgrammatically(merged, save: false)
         saveDraftImmediately(for: chatId)
         sendModeWhileRunning = .queue

@@ -173,14 +173,14 @@ struct ChatScreen: View {
     var chatsRequest: APIRequest<API.ListChatsResponse> {
         API.listChats(
             archived: model.viewMode == .archived ? true : nil,
-            personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
+            personaId: shNavChatListPersonaQuery(selectedPersonaId: model.selectedPersonaId),
             space: model.selectedSpaceId.isEmpty ? nil : model.selectedSpaceId
         )
     }
 
     var scheduledChatsRequest: APIRequest<API.ListChatsResponse> {
         API.listChats(
-            personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
+            personaId: shNavChatListPersonaQuery(selectedPersonaId: model.selectedPersonaId),
             space: model.selectedSpaceId.isEmpty ? "all" : model.selectedSpaceId,
             scheduled: true
         )
@@ -883,16 +883,16 @@ struct ChatScreen: View {
                 let hostName = activePersona?.name ?? session?.persona?.name
                 switch action {
                 case .quote:
-                    let text = ChatSelectionLogic.quotePrompt(selection: excerpt, speakerName: speaker, hostName: hostName)
+                    let text = ccChatSelectionQuotePrompt(selection: excerpt, speakerName: speaker, hostName: hostName)
                     model.prefillToken += 1
                     model.composerPrefill = ChatComposerPrefill(token: model.prefillToken, text: text)
                 case .thread:
                     model.threadMessageId = msg.id
-                    model.threadInitialDraft = ChatSelectionLogic.threadPrefill(selection: excerpt)
+                    model.threadInitialDraft = ccChatSelectionThreadPrefill(selection: excerpt)
                     model.inspectorTabId = ChatInspectorLogic.threadTabId
                     model.inspectorOpen = true
                 case .explain:
-                    let text = ChatSelectionLogic.explainPrompt(selection: excerpt)
+                    let text = ccChatSelectionExplainPrompt(selection: excerpt)
                     model.prefillToken += 1
                     model.composerPrefill = ChatComposerPrefill(token: model.prefillToken, text: text)
                 case .clipToKnowledge:

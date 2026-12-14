@@ -66,7 +66,7 @@ private struct SpaceRow: View {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(spaceAccentColor(space.color).opacity(0.18))
                     .frame(width: 34, height: 34)
-                Text(SpacesLogic.initial(for: space.name))
+                Text(shWsSpacesInitial(name: space.name))
                     .font(.subheadline.bold())
                     .foregroundStyle(spaceAccentColor(space.color))
             }

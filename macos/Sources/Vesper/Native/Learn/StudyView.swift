@@ -1058,7 +1058,7 @@ struct TutorPanelView: View {
     }
 
     private func tutorMessageBody(_ markdown: String) -> some View {
-        let blocks = LearnLogic.splitTutorMarkdown(markdown)
+        let blocks = klLearnSplitTutorMarkdown(markdown: markdown)
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {

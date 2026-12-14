@@ -25,14 +25,14 @@ struct ChatChromeBridge: View {
     private var chatsRequest: APIRequest<API.ListChatsResponse> {
         API.listChats(
             archived: model.viewMode == .archived ? true : nil,
-            personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
+            personaId: shNavChatListPersonaQuery(selectedPersonaId: model.selectedPersonaId),
             space: model.selectedSpaceId.isEmpty ? nil : model.selectedSpaceId
         )
     }
 
     private var scheduledChatsRequest: APIRequest<API.ListChatsResponse> {
         API.listChats(
-            personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
+            personaId: shNavChatListPersonaQuery(selectedPersonaId: model.selectedPersonaId),
             space: model.selectedSpaceId.isEmpty ? "all" : model.selectedSpaceId,
             scheduled: true
         )
@@ -231,7 +231,7 @@ struct ChatChromeBridge: View {
         )
 
         return NativeChrome(
-            title: session.map { ChatNav.chatTitle($0.title) } ?? "Chat",
+            title: session.map { shNavChatTitle(raw: $0.title) } ?? "Chat",
             inspector: inspector,
             navigator: navigator,
             areaOverride: areaOverride,
@@ -307,7 +307,7 @@ struct ChatHeaderTitleView: View {
                 }
         } else {
             HStack(spacing: 5) {
-                Text(ChatNav.chatTitle(session.title))
+                Text(shNavChatTitle(raw: session.title))
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)

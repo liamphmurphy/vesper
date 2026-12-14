@@ -62,7 +62,7 @@ struct SlidePreviewCanvas: View {
                     ctx.setLineWidth(6)
                     ctx.setLineDash(phase: 0, lengths: [24, 14])
                     for id in laid.overflow {
-                        if let el = SlideArrangeLogic.flatten(slide.elements).first(where: { $0.id == id }) {
+                        if let el = slFlatten(elements: slide.elements).first(where: { $0.id == id }) {
                             ctx.stroke(el.frame.cgRect)
                         }
                     }
@@ -203,9 +203,9 @@ struct InteractiveSlideCanvas: View {
                     // Inline text editor
                     if !readOnly,
                        let editId = editingTextId,
-                       let el = SlideArrangeLogic.flatten(activeSlide.elements).first(where: { $0.id == editId }),
+                       let el = slFlatten(elements: activeSlide.elements).first(where: { $0.id == editId }),
                        el.textBox != nil {
-                        let tf = SlideLayoutEngine.textFrame(for: el)
+                        let tf = slTextFrame(element: el)
                         TextEditor(text: $inlineDraftText)
                             .font(.system(size: max(11, (el.textBox?.paragraphs.first?.runs.first?.size ?? 44) * scale)))
                             .scrollContentBackground(.hidden)
@@ -314,7 +314,7 @@ struct InteractiveSlideCanvas: View {
                     commitInlineEdit(for: oldId)
                 }
             } else if let newId,
-                      let el = SlideArrangeLogic.flatten(activeSlide.elements).first(where: { $0.id == newId }) {
+                      let el = slFlatten(elements: activeSlide.elements).first(where: { $0.id == newId }) {
                 inlineEditingSlideId = slide.id
                 inlineDraftText = el.plainText
                 inlineFocused = true
@@ -325,7 +325,7 @@ struct InteractiveSlideCanvas: View {
     @ViewBuilder
     private func selectionOverlay(scale: Double) -> some View {
         let selected = activeSlide.elements.filter { selectedIds.contains($0.id) }
-        if let union = SlideArrangeLogic.unionBox(selected.map(\.frame)) {
+        if let union = slUnionBox(frames: selected.map(\.frame)) {
             let x = union.l * scale
             let y = union.t * scale
             let w = max(8, (union.r - union.l) * scale)
@@ -366,7 +366,7 @@ struct InteractiveSlideCanvas: View {
 
     private func hitElement(atX x: Double, y: Double) -> SlideElement? {
         for el in activeSlide.elements.reversed() {
-            let b = SlideArrangeLogic.boxOf(el.frame)
+            let b = slBoxOf(frame: el.frame)
             let slop = 10.0
             if x >= b.l - slop && x <= b.r + slop && y >= b.t - slop && y <= b.b + slop {
                 return el
@@ -421,7 +421,7 @@ struct InteractiveSlideCanvas: View {
                 let others = slide.elements.filter { !selectedIds.contains($0.id) }.map(\.frame)
                 var snapDx = 0.0
                 var snapDy = 0.0
-                if let u = SlideArrangeLogic.unionBox(movingBoxes) {
+                if let u = slUnionBox(frames: movingBoxes) {
                     let snapped = SlideArrangeLogic.snapMove(box: u, slideWidth: deck.size.w, slideHeight: deck.size.h, others: others)
                     snapDx = snapped.dx
                     snapDy = snapped.dy
@@ -437,7 +437,7 @@ struct InteractiveSlideCanvas: View {
                         w: orig.w,
                         h: orig.h
                     )
-                    return SlideArrangeLogic.withFrame(el, frame: nextFrame)
+                    return slWithFrame(element: el, frame: nextFrame)
                 }
                 draftSlide = updated
             }
@@ -451,7 +451,7 @@ struct InteractiveSlideCanvas: View {
                     )
                     if rect.r - rect.l > 6 || rect.b - rect.t > 6 {
                         selectedIds = Set(activeSlide.elements.compactMap { el in
-                            let eb = SlideArrangeLogic.boxOf(el.frame)
+                            let eb = slBoxOf(frame: el.frame)
                             let hits = eb.r >= rect.l && eb.l <= rect.r && eb.b >= rect.t && eb.t <= rect.b
                             return hits ? el.id : nil
                         })
@@ -490,7 +490,7 @@ struct InteractiveSlideCanvas: View {
                 if h < 24 { h = 24 }
                 var updated = slide
                 let nextFrame = SlideFrame(x: x.rounded(), y: y.rounded(), w: w.rounded(), h: h.rounded())
-                updated.elements = slide.elements.map { $0.id == element.id ? SlideArrangeLogic.withFrame($0, frame: nextFrame) : $0 }
+                updated.elements = slide.elements.map { $0.id == element.id ? slWithFrame(element: $0, frame: nextFrame) : $0 }
                 draftSlide = updated
             }
             .onEnded { _ in
@@ -548,9 +548,9 @@ struct InteractiveSlideCanvas: View {
     }
 
     private func commitInlineEdit(for id: String) {
-        guard let existing = SlideArrangeLogic.flatten(slide.elements).first(where: { $0.id == id }),
+        guard let existing = slFlatten(elements: slide.elements).first(where: { $0.id == id }),
               let tb = existing.textBox else { return }
-        let nextParas = SlideArrangeLogic.applyingPlainText(inlineDraftText, to: tb)
+        let nextParas = slApplyingPlainText(text: inlineDraftText, textBox: tb)
         var updated = slide
         updated.elements = SlideArrangeLogic.mapDeep(slide.elements, ids: [id]) { $0.withText(nextParas) }
         if updated != slide {

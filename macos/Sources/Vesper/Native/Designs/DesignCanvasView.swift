@@ -174,7 +174,7 @@ struct InteractiveDesignCanvas: View {
 
     var body: some View {
         let curLaid = shownLaid
-        let backdrop = CanvasBackdropLogic.resolveDesignBackdrop(pageBackgroundHex: curLaid.background)
+        let backdrop = klCanvasResolveDesignBackdrop(pageBackgroundHex: curLaid.background)
         let bgColor: Color = switch backdrop {
         case .explicitHex(let hex): Color(cgColor: SlideCGDrawer.cgColor(hex))
         case .themeSurfaceSunken: theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface)
@@ -323,8 +323,8 @@ struct InteractiveDesignCanvas: View {
                             setDraft(DesignEditLogic.mapTree(design) { n in
                                 guard let orig = dragStartPositions[n.id] else { return n }
                                 var m = n
-                                m.x = DesignSchema.round2(orig.x + dx)
-                                m.y = DesignSchema.round2(orig.y + dy)
+                                m.x = dsRound2(v: orig.x + dx)
+                                m.y = dsRound2(v: orig.y + dy)
                                 return m
                             })
                         }
@@ -377,7 +377,7 @@ struct InteractiveDesignCanvas: View {
                     let bx = min(wStart.x, wEnd.x), by = min(wStart.y, wEnd.y)
                     let bw = max(abs(wEnd.x - wStart.x), tool == .frame ? 393 : 160)
                     let bh = max(abs(wEnd.y - wStart.y), tool == .frame ? 852 : 120)
-                    let box = DesignBox(x: DesignSchema.round2(bx), y: DesignSchema.round2(by), w: DesignSchema.round2(bw), h: DesignSchema.round2(bh))
+                    let box = DesignBox(x: dsRound2(v: bx), y: dsRound2(v: by), w: dsRound2(v: bw), h: dsRound2(v: bh))
                     let node: DesignNode = switch tool {
                     case .frame: DesignEditLogic.newFrame(box)
                     case .ellipse: DesignEditLogic.newShape("ellipse", box)
@@ -401,7 +401,7 @@ struct InteractiveDesignCanvas: View {
                     }
                     tool = .select
                 case .text:
-                    let node = DesignEditLogic.newText(x: DesignSchema.round2(wEnd.x), y: DesignSchema.round2(wEnd.y))
+                    let node = DesignEditLogic.newText(x: dsRound2(v: wEnd.x), y: dsRound2(v: wEnd.y))
                     onCommitDesign(DesignLayoutEngine.settle(DesignEditLogic.insertNodes(design, parent: page.id, nodes: [node])))
                     selectedIds = [node.id]
                     inlineText = "Text"
@@ -409,7 +409,7 @@ struct InteractiveDesignCanvas: View {
                     inlineFocused = true
                     tool = .select
                 case .sticky:
-                    let node = DesignEditLogic.newSticky(x: DesignSchema.round2(wEnd.x - 100), y: DesignSchema.round2(wEnd.y - 100), text: "Note")
+                    let node = DesignEditLogic.newSticky(x: dsRound2(v: wEnd.x - 100), y: dsRound2(v: wEnd.y - 100), text: "Note")
                     onCommitDesign(DesignLayoutEngine.settle(DesignEditLogic.insertNodes(design, parent: page.id, nodes: [node])))
                     selectedIds = [node.id]
                     inlineText = "Note"
@@ -531,7 +531,7 @@ private struct DesignVectorCanvasLayer: View {
     private func drawDotGrid(in ctx: CGContext, size: CGSize, camera: DesignCamera, backdrop: CanvasBackdropColor) {
         let dotColor: CGColor = switch backdrop {
         case .explicitHex(let hex):
-            CanvasBackdropLogic.isHexDark(hex) ? CGColor(gray: 1, alpha: 0.14) : CGColor(gray: 0, alpha: 0.10)
+            klCanvasIsHexDark(hex: hex) ? CGColor(gray: 1, alpha: 0.14) : CGColor(gray: 0, alpha: 0.10)
         case .themeSurfaceSunken:
             if let c = theme.color("text-tertiary") {
                 CGColor(red: c.red, green: c.green, blue: c.blue, alpha: 0.35)

@@ -11,10 +11,6 @@ public enum CompanionKnowledgeLogic {
         /// Where `POST /knowledge/capture` files a capture (server `Inbox/<title> <id>`).
         public static let inboxFolder = "Inbox"
 
-        public static func isInboxCapture(_ path: String) -> Bool {
-            ccCompKnowledgeIsInboxCapture(path: path)
-        }
-
         public static func inboxCaptures(_ rows: [KnowledgePageRow]) -> [KnowledgePageRow] {
             ccCompKnowledgeInboxCaptureIndices(rows: rustRows(rows)).map { rows[Int($0)] }
         }
@@ -33,11 +29,6 @@ public enum CompanionKnowledgeLogic {
             ccCompKnowledgeFileTargets(
                 folderPaths: KnowledgeShellLogic.folderPaths(in: KnowledgeShellLogic.buildTree(from: rows))
             )
-        }
-
-        /// The folder typed or picked for "File into folder", or nil when it would leave the page in the Inbox.
-        public static func fileFolder(_ raw: String) -> String? {
-            ccCompKnowledgeFileFolder(raw: raw)
         }
 
         /// Today's daily-note date on the phone's calendar; the server would otherwise use UTC's date.
@@ -89,12 +80,6 @@ public enum CompanionKnowledgeLogic {
     public enum Wikilinks {
         /// The scheme the reader's link handler intercepts to open a page instead of a browser.
         public static let scheme = "vesper-wikilink"
-
-        /// Rewrites `[[Target]]`, `[[Target|Alias]]` and `![[Target]]` as markdown links the reader can
-        /// tap, leaving code fences and inline code untouched.
-        public static func linkified(_ markdown: String) -> String {
-            ccCompKnowledgeLinkified(markdown: markdown)
-        }
 
         /// The link target a tapped reader link carries, or nil for an ordinary URL.
         public static func target(from url: URL) -> String? {

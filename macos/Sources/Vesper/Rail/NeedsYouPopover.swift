@@ -69,7 +69,7 @@ final class NeedsYouPopover: NSObject, NSPopoverDelegate {
 
     /// An app route navigates in the window; an external URL routes through the window's external link handler.
     private func go(_ href: String) {
-        if InboxTray.isExternalHref(href), let url = URL(string: href) { openExternal(url) } else { navigate(href) }
+        if shBrInboxIsExternalHref(href: href), let url = URL(string: href) { openExternal(url) } else { navigate(href) }
     }
 
     func close() {

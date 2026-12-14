@@ -47,7 +47,7 @@ struct KnowledgeInboxFilingBar: View {
                     .disabled(busy)
                     .onSubmit {
                         if mode == .file {
-                            let folder = KnowledgeInboxLogic.sanitizedFolder(inputText)
+                            let folder = knInboxSanitizedFolder(raw: inputText)
                             if !folder.isEmpty {
                                 submitFile(folder: folder, merge: nil)
                             }
@@ -64,14 +64,14 @@ struct KnowledgeInboxFilingBar: View {
 
                     if mode == .file {
                         Button("File") {
-                            let folder = KnowledgeInboxLogic.sanitizedFolder(inputText)
+                            let folder = knInboxSanitizedFolder(raw: inputText)
                             if !folder.isEmpty {
                                 submitFile(folder: folder, merge: nil)
                             }
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(busy || KnowledgeInboxLogic.sanitizedFolder(inputText).isEmpty)
+                        .disabled(busy || knInboxSanitizedFolder(raw: inputText).isEmpty)
                     }
 
                     Button("Cancel") {

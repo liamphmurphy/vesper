@@ -18,7 +18,7 @@ final class CompanionAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        let hex = CompanionPushLogic.hexToken(from: deviceToken)
+        let hex = ccCompPushHexToken(bytes: deviceToken)
         Task { @MainActor in
             PushNotificationManager.shared.didReceiveDeviceToken(hex)
         }

@@ -69,11 +69,6 @@ extension CcCompPushPayload {
 /// Pure APNs token, action-routing, and deep-link logic shared between the iPhone
 /// companion app and unit tests.
 public enum CompanionPushLogic {
-    /// Lowercase hex encoding of raw APNs device token bytes.
-    public static func hexToken(from data: Data) -> String {
-        ccCompPushHexToken(bytes: data)
-    }
-
     /// API call to register this paired device's APNs token on the Mac.
     public static func registerTokenRequest(token: String, environment: String) -> APICall {
         ccCompPushRegisterTokenRequest(token: token, environment: environment).apiCall

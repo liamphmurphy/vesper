@@ -293,7 +293,7 @@ struct ShellAndRailPolishTests {
         #expect(tab.state.theme?.mode == .dark)
         #expect(tab.state.theme?.colors["bg"] == "#1e1e1e")
         #expect(tab.state.theme?.colors["accent"] == PaletteTokens.withSystemAccent(
-            PaletteTokens.palette(id: "macos")!.dark,
+            shSetPaletteById(id: "macos")!.dark,
             accent: "#ff9500",
             mode: .dark
         )["accent"])

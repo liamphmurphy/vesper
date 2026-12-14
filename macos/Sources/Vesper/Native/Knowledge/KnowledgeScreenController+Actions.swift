@@ -12,7 +12,7 @@ extension KnowledgeShellController {
     ) {
         guard !isWorking else { return }
         isWorking = true
-        let cleanFolder = KnowledgeShellLogic.normalizeFolderPath(folder)
+        let cleanFolder = knShellNormalizeFolderPath(path: folder)
         let existing = Set(rows(in: context).map(\.path))
         let path = cleanFolder.isEmpty && title == "Untitled"
             ? nil
@@ -99,7 +99,7 @@ extension KnowledgeShellController {
     }
 
     func createFolder(parent: String, name: String, in context: NativeScreenContext) async throws {
-        let folder = KnowledgeShellLogic.joinPath(parent, name)
+        let folder = knShellJoinPath(folder: parent, name: name)
         let page = try await context.store.mutate(
             KnowledgeAPI.createPage(KnowledgePageInput(title: "Untitled", path: "\(folder)/Untitled", bodyMd: "")),
             invalidating: KnowledgeAPI.invalidation
@@ -126,7 +126,7 @@ extension KnowledgeShellController {
         inlineRenameRowId = nil
         inlineRenameText = ""
 
-        if let err = KnowledgeShellLogic.nameError(nextName) {
+        if let err = knShellNameError(name: nextName) {
             context.showToast(ToastItemModel(id: "knowledge.rename.invalid", title: err, tone: .error))
             return
         }
@@ -193,7 +193,7 @@ extension KnowledgeShellController {
                     KnowledgeAPI.createPage(input),
                     invalidating: KnowledgeAPI.invalidation
                 )
-                reveal(folder: KnowledgeShellLogic.parentOf(created.path ?? ""))
+                reveal(folder: knShellParentOf(path: created.path ?? ""))
                 context.navigate(KnowledgeShellLogic.pageHref(id: created.id, title: created.title))
             } catch {
                 showErrorToast(id: "knowledge.duplicate", title: "Couldn\u{2019}t duplicate page", error: error, in: context)
@@ -202,7 +202,7 @@ extension KnowledgeShellController {
     }
 
     func movePage(_ row: KnowledgePageRow, toFolder folder: String, in context: NativeScreenContext) async throws {
-        let dest = KnowledgeShellLogic.joinPath(folder, KnowledgeShellLogic.nameOf(row.path.isEmpty ? row.title : row.path))
+        let dest = knShellJoinPath(folder: folder, name: knShellNameOf(path: row.path.isEmpty ? row.title : row.path))
         _ = try await context.store.mutate(
             KnowledgeAPI.movePage(id: row.id, path: dest),
             invalidating: KnowledgeAPI.invalidation
@@ -211,18 +211,18 @@ extension KnowledgeShellController {
     }
 
     func moveFolder(_ path: String, toFolder folder: String, in context: NativeScreenContext) async throws {
-        let to = KnowledgeShellLogic.joinPath(folder, KnowledgeShellLogic.nameOf(path))
+        let to = knShellJoinPath(folder: folder, name: knShellNameOf(path: path))
         _ = try await context.store.mutate(
             KnowledgeAPI.moveFolder(from: path, to: to, agent: viewMode == .agent),
             invalidating: KnowledgeAPI.invalidation
         )
-        var next = Set(expandedFolders.map { KnowledgeShellLogic.movedPath($0, from: path, to: to) })
-        next.formUnion(KnowledgeShellLogic.ancestors(of: to))
+        var next = Set(expandedFolders.map { knShellMovedPath(path: $0, from: path, to: to) })
+        next.formUnion(knShellAncestors(path: to))
         expandedFolders = next
     }
 
     func handleDrop(_ payload: String, ontoFolder destinationFolder: String, in context: NativeScreenContext) -> Bool {
-        guard let item = KnowledgeDragItem.decodeDragPayload(payload),
+        guard let item = knShellDragDecode(raw: payload),
               let plan = KnowledgeShellLogic.planDrop(item: item, ontoFolder: destinationFolder, expanded: expandedFolders)
         else { return false }
 
@@ -308,7 +308,7 @@ extension KnowledgeShellController {
                 KnowledgeAPI.moveFolder(from: item.from, to: item.to, agent: viewMode == .agent),
                 invalidating: KnowledgeAPI.invalidation
             )
-            expandedFolders = Set(expandedFolders.map { KnowledgeShellLogic.movedPath($0, from: item.from, to: item.to) })
+            expandedFolders = Set(expandedFolders.map { knShellMovedPath(path: $0, from: item.from, to: item.to) })
         }
         for item in plan.pages {
             _ = try await context.store.mutate(

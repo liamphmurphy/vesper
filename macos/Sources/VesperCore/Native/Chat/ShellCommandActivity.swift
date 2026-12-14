@@ -8,9 +8,4 @@ enum ShellCommandActivity {
     static func status(of command: String) -> ChatStatusInfo {
         ChatStatusInfo(taShellCommandStatus(command: command))
     }
-
-    /// The command a harness wrapped in a shell: `bash -lc 'make test'` is `make test`.
-    static func unwrapped(_ command: String) -> String {
-        taShellCommandUnwrapped(command: command)
-    }
 }

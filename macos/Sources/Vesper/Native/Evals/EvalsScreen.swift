@@ -484,7 +484,7 @@ struct EvalsScreen: View {
     }
 
     private func assertionChip(_ assertion: EvalAssertion) -> some View {
-        let label = EvalsLogic.assertionKindLabel(assertion.kind)
+        let label = peEvalAssertionKindLabel(kind: assertion.kind)
         let detail: String = {
             if !assertion.path.isEmpty && !assertion.value.isEmpty {
                 return "\(assertion.path) = \(assertion.value)"
@@ -606,7 +606,7 @@ struct EvalsScreen: View {
                             .foregroundStyle(theme.palette.text)
 
                         evalBadge(
-                            label: "\(EvalsLogic.formatPercent(run.summary.passRate)) (\(run.summary.passedCases)/\(run.summary.totalCases))",
+                            label: "\(peEvalFormatPercent(ratio: run.summary.passRate)) (\(run.summary.passedCases)/\(run.summary.totalCases))",
                             tone: passTone
                         )
 
@@ -629,13 +629,13 @@ struct EvalsScreen: View {
                     }
 
                     HStack(spacing: 14) {
-                        metricInline("Score", EvalsLogic.formatPercent(run.summary.avgScore))
-                        metricInline("Latency", EvalsLogic.formatLatency(ms: Int64(run.summary.avgLatencyMs.rounded())))
+                        metricInline("Score", peEvalFormatPercent(ratio: run.summary.avgScore))
+                        metricInline("Latency", peEvalFormatLatency(ms: Int64(run.summary.avgLatencyMs.rounded())))
                         metricInline("Tokens", "\(run.summary.totalTokens)")
-                        metricInline("Cache Hit", EvalsLogic.formatPercent(run.summary.cacheHitRate))
+                        metricInline("Cache Hit", peEvalFormatPercent(ratio: run.summary.cacheHitRate))
                         metricInline(
                             "Cost",
-                            isLocalFree ? "$0.00 (local)" : EvalsLogic.formatCostUSD(run.summary.totalEstCostUsd),
+                            isLocalFree ? "$0.00 (local)" : peEvalFormatCostUsd(cost: run.summary.totalEstCostUsd),
                             highlightDone: isLocalFree
                         )
                         if !run.createdAt.isEmpty {
@@ -748,16 +748,16 @@ struct EvalsScreen: View {
                 Text(result.caseName.isEmpty ? result.caseId : result.caseName)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                 Spacer()
-                Text("Score \(EvalsLogic.formatPercent(result.score))")
+                Text("Score \(peEvalFormatPercent(ratio: result.score))")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.palette.secondaryText)
-                Text(EvalsLogic.formatLatency(ms: result.latencyMs))
+                Text(peEvalFormatLatency(ms: result.latencyMs))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
                 Text("\(result.inputTokens + result.outputTokens) tok")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
-                Text(EvalsLogic.formatCostUSD(result.estCostUsd))
+                Text(peEvalFormatCostUsd(cost: result.estCostUsd))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
             }
@@ -792,7 +792,7 @@ struct EvalsScreen: View {
                                             ? theme.swiftUIColor("pill-done-fg", fallback: .green)
                                             : theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                                 )
-                            Text(EvalsLogic.assertionKindLabel(ar.kind))
+                            Text(peEvalAssertionKindLabel(kind: ar.kind))
                                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                             if !ar.detail.isEmpty {
                                 Text(ar.detail)
@@ -801,7 +801,7 @@ struct EvalsScreen: View {
                                     .lineLimit(2)
                             }
                             Spacer()
-                            Text(ar.skipped ? "skipped" : EvalsLogic.formatPercent(ar.score))
+                            Text(ar.skipped ? "skipped" : peEvalFormatPercent(ratio: ar.score))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(theme.palette.tertiaryText)
                         }
@@ -929,20 +929,20 @@ struct EvalsScreen: View {
         return LazyVGrid(columns: columns, spacing: 12) {
             deltaKpiCard(
                 label: "Pass Rate Δ",
-                delta: EvalsLogic.formatDeltaPercent(comp.passRateDelta),
-                detail: "\(EvalsLogic.formatPercent(comp.baselineSummary.passRate)) → \(EvalsLogic.formatPercent(comp.candidateSummary.passRate))",
+                delta: peEvalFormatDeltaPercent(delta: comp.passRateDelta),
+                detail: "\(peEvalFormatPercent(ratio: comp.baselineSummary.passRate)) → \(peEvalFormatPercent(ratio: comp.candidateSummary.passRate))",
                 tone: comp.passRateDelta > 0.0005 ? "done" : (comp.passRateDelta < -0.0005 ? "blocked" : "muted")
             )
             deltaKpiCard(
                 label: "Avg Score Δ",
-                delta: EvalsLogic.formatDeltaPercent(comp.avgScoreDelta),
-                detail: "\(EvalsLogic.formatPercent(comp.baselineSummary.avgScore)) → \(EvalsLogic.formatPercent(comp.candidateSummary.avgScore))",
+                delta: peEvalFormatDeltaPercent(delta: comp.avgScoreDelta),
+                detail: "\(peEvalFormatPercent(ratio: comp.baselineSummary.avgScore)) → \(peEvalFormatPercent(ratio: comp.candidateSummary.avgScore))",
                 tone: comp.avgScoreDelta > 0.0005 ? "done" : (comp.avgScoreDelta < -0.0005 ? "blocked" : "muted")
             )
             deltaKpiCard(
                 label: "Latency Δ",
-                delta: EvalsLogic.formatDeltaLatency(ms: latencyDeltaMs),
-                detail: "\(EvalsLogic.formatLatency(ms: Int64(comp.baselineSummary.avgLatencyMs.rounded()))) → \(EvalsLogic.formatLatency(ms: Int64(comp.candidateSummary.avgLatencyMs.rounded())))",
+                delta: peEvalFormatDeltaLatency(ms: latencyDeltaMs),
+                detail: "\(peEvalFormatLatency(ms: Int64(comp.baselineSummary.avgLatencyMs.rounded()))) → \(peEvalFormatLatency(ms: Int64(comp.candidateSummary.avgLatencyMs.rounded())))",
                 tone: latencyDeltaMs < 0 ? "done" : (latencyDeltaMs > 0 ? "blocked" : "muted")
             )
             deltaKpiCard(
@@ -953,8 +953,8 @@ struct EvalsScreen: View {
             )
             deltaKpiCard(
                 label: "Cost Δ",
-                delta: EvalsLogic.formatDeltaCostUSD(comp.estCostUsdDelta),
-                detail: "\(EvalsLogic.formatCostUSD(comp.baselineSummary.totalEstCostUsd)) → \(EvalsLogic.formatCostUSD(comp.candidateSummary.totalEstCostUsd))",
+                delta: peEvalFormatDeltaCostUsd(delta: comp.estCostUsdDelta),
+                detail: "\(peEvalFormatCostUsd(cost: comp.baselineSummary.totalEstCostUsd)) → \(peEvalFormatCostUsd(cost: comp.candidateSummary.totalEstCostUsd))",
                 tone: comp.estCostUsdDelta < -0.00005 ? "done" : (comp.estCostUsdDelta > 0.00005 ? "blocked" : "muted")
             )
         }
@@ -1000,7 +1000,7 @@ struct EvalsScreen: View {
         baselineOutput: String?,
         candidateOutput: String?
     ) -> some View {
-        let tone = EvalsLogic.comparisonTone(for: item.status)
+        let tone = peEvalComparisonTone(status: item.status)
         let borderColor: Color = {
             switch tone {
             case "done": return theme.swiftUIColor("pill-done-fg", fallback: .green).opacity(0.45)
@@ -1016,13 +1016,13 @@ struct EvalsScreen: View {
                 Text(item.caseName.isEmpty ? item.caseId : item.caseName)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                 Spacer()
-                Text("Score \(EvalsLogic.formatPercent(item.baselineScore)) → \(EvalsLogic.formatPercent(item.candidateScore)) (\(EvalsLogic.formatDeltaPercent(item.scoreDelta)))")
+                Text("Score \(peEvalFormatPercent(ratio: item.baselineScore)) → \(peEvalFormatPercent(ratio: item.candidateScore)) (\(peEvalFormatDeltaPercent(delta: item.scoreDelta)))")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(toneForeground(tone))
-                Text(EvalsLogic.formatDeltaLatency(ms: item.latencyDeltaMs))
+                Text(peEvalFormatDeltaLatency(ms: item.latencyDeltaMs))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
-                Text(EvalsLogic.formatDeltaCostUSD(item.estCostDeltaUsd))
+                Text(peEvalFormatDeltaCostUsd(delta: item.estCostDeltaUsd))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
             }
@@ -1298,7 +1298,7 @@ struct EvalsScreen: View {
     }
 
     private func runPickerLabel(_ run: EvalRun) -> String {
-        "\(runDisplayTitle(run)) — \(EvalsLogic.formatPercent(run.summary.passRate))"
+        "\(runDisplayTitle(run)) — \(peEvalFormatPercent(ratio: run.summary.passRate))"
     }
 
     private func comparisonStatusLabel(_ status: String) -> String {
@@ -1519,7 +1519,7 @@ private struct AddEvalCaseSheet: View {
                         HStack(spacing: 8) {
                             Picker("Kind", selection: $draftKind) {
                                 ForEach(EvalsLogic.assertionKinds, id: \.self) { kind in
-                                    Text(EvalsLogic.assertionKindLabel(kind)).tag(kind)
+                                    Text(peEvalAssertionKindLabel(kind: kind)).tag(kind)
                                 }
                             }
                             .labelsHidden()
@@ -1558,7 +1558,7 @@ private struct AddEvalCaseSheet: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(Array(assertions.enumerated()), id: \.offset) { idx, a in
                                     HStack(spacing: 8) {
-                                        Text(EvalsLogic.assertionKindLabel(a.kind))
+                                        Text(peEvalAssertionKindLabel(kind: a.kind))
                                             .font(.system(size: theme.pointSize(.small), weight: .semibold))
                                             .foregroundStyle(theme.palette.accent)
                                         Text(assertionSummary(a))
@@ -1893,7 +1893,7 @@ private struct ExecuteEvalRunSheet: View {
                 context.showToast(
                     ToastItemModel(
                         id: "evals.run.done.\(detail.run.id)",
-                        title: "Benchmark complete · \(EvalsLogic.formatPercent(detail.run.summary.passRate)) passed",
+                        title: "Benchmark complete · \(peEvalFormatPercent(ratio: detail.run.summary.passRate)) passed",
                         tone: detail.run.summary.failedCases == 0 ? .success : .neutral
                     )
                 )

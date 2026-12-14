@@ -518,7 +518,7 @@ final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManage
         guard range.length > 0 else { return nil }
         let ns = string as NSString
         guard range.location >= 0, range.location + range.length <= ns.length else { return nil }
-        return ChatSelectionLogic.cleanSelection(ns.substring(with: range))
+        return ccChatSelectionClean(raw: ns.substring(with: range))
     }
 
     private func selectionAnchor(for range: NSRange) -> MarkdownLinkAnchor? {

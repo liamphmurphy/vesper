@@ -54,11 +54,7 @@ extension NgViewport {
     public static let maxScale: Double = 2.5
 
     public init(offset: GraphPoint = .zero, scale: Double = 1.0) {
-        self.init(offset: offset, scale: Self.clampScale(scale), velocity: .zero)
-    }
-
-    public static func clampScale(_ value: Double) -> Double {
-        ngViewportClampScale(value: value)
+        self.init(offset: offset, scale: ngViewportClampScale(value: scale), velocity: .zero)
     }
 
     public func graphToScreen(_ point: GraphPoint) -> GraphPoint {
@@ -80,7 +76,7 @@ extension NgViewport {
     }
 
     public mutating func setZoom(_ newScale: Double, around screenAnchor: GraphPoint) {
-        let target = Self.clampScale(newScale)
+        let target = ngViewportClampScale(value: newScale)
         zoom(factor: target / scale, around: screenAnchor)
     }
 
@@ -259,13 +255,5 @@ extension NgDocument {
                 edges[idx].points = section.polyline.map { GraphPoint(x: $0.x, y: $0.y) }
             }
         }
-    }
-
-    public static func distanceToPolyline(point: GraphPoint, polyline: [GraphPoint]) -> Double {
-        ngDistanceToPolyline(point: point, polyline: polyline)
-    }
-
-    public static func distanceToSegment(point: GraphPoint, a: GraphPoint, b: GraphPoint) -> Double {
-        ngDistanceToSegment(point: point, a: a, b: b)
     }
 }

@@ -22,12 +22,6 @@ public enum ChatInspectorLogic {
     /// Sub-modes inside the consolidated Live Turn Workbench (`turnTabId`).
     public typealias WorkbenchMode = CcChatWorkbenchMode
 
-    /// Maps legacy panel identifiers (`code`, `playground`, `activity`) onto the
-    /// consolidated Live Turn Workbench mode so deep links keep working.
-    public static func workbenchMode(forLegacyPanel panel: String) -> WorkbenchMode? {
-        ccChatInspectorWorkbenchMode(panel: panel)
-    }
-
     /// Pending mid-turn steers still waiting for runner delivery, oldest first.
     public static func pendingSteers(from steers: [API.ChatSteer]) -> [API.ChatSteer] {
         let byId = Dictionary(steers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -137,17 +131,8 @@ public enum ChatInspectorLogic {
         ccChatInspectorEffortLabel(effortRaw: effort.rawValue)
     }
 
-    public static func shortRepoName(_ repoUrl: String) -> String {
-        ccChatInspectorShortRepoName(repoUrl: repoUrl)
-    }
-
     public static func strippedPromptPreview(_ bodyMd: String, limit: Int = 90) -> String {
         ccChatInspectorStrippedPromptPreview(bodyMd: bodyMd, limit: Int64(limit))
-    }
-
-    /// Parses a `review` panel event payload (`{"on": true|false}`) emitted by `chat.design`.
-    public static func parseDesignReviewToggle(from payloadJson: String?) -> Bool? {
-        ccChatInspectorParseDesignReviewToggle(payloadJson: payloadJson)
     }
 
     public static func buildActivitySections(
@@ -178,7 +163,7 @@ public enum ChatInspectorLogic {
                     id: "repo",
                     kind: .fact,
                     label: "Repository",
-                    value: shortRepoName(repoUrl),
+                    value: ccChatInspectorShortRepoName(repoUrl: repoUrl),
                     mono: true
                 ))
             }
@@ -254,7 +239,7 @@ public enum ChatInspectorLogic {
                     let noun = changed.count == 1 ? "file" : "files"
                     metaParts.append("\(changed.count) \(noun)")
                 }
-                if let cost = ChatTurnActivity.replyCost(message.costUsd) {
+                if let cost = taReplyCost(cost: message.costUsd) {
                     metaParts.append(cost)
                 }
                 let title = lastUserPrompt.isEmpty ? "Reply" : lastUserPrompt

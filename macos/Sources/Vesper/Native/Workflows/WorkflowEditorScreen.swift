@@ -213,7 +213,7 @@ struct WorkflowEditorScreen: View {
                 }
                 .buttonStyle(.vesper(.outline))
 
-                Button(WorkflowsLogic.publishButtonLabel(publishing: publishing)) {
+                Button(ngWorkflowPublishButtonLabel(publishing: publishing)) {
                     Task { await publishWorkflow(workflow) }
                 }
                 .buttonStyle(.vesper(.primary))
@@ -1206,7 +1206,7 @@ struct WorkflowEditorScreen: View {
             toolbarItems: [
                 ShellToolbarItem(
                     id: "workflow.publish",
-                    label: WorkflowsLogic.publishButtonLabel(publishing: publishing),
+                    label: ngWorkflowPublishButtonLabel(publishing: publishing),
                     icon: "upload",
                     kind: .button,
                     disabled: !WorkflowsLogic.canPublish(workflow: workflow, publishing: publishing, preview: preview),

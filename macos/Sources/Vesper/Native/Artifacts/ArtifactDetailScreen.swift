@@ -115,7 +115,7 @@ struct ArtifactDetailScreen: View {
             context.chrome = NativeChrome(title: "Artifact", navigator: nav)
             return
         }
-        let title = LibraryLogic.artifactTitle(title: artifact.title, displayId: artifact.displayId)
+        let title = klLibraryArtifactTitle(title: artifact.title, displayId: artifact.displayId)
         if artifact.type == .mockup && wantsEdit {
             context.chrome = NativeChrome(
                 title: title,
@@ -176,7 +176,7 @@ struct ArtifactDetailScreen: View {
             case "artifact.newVersion":
                 showingNewVersionSheet = true
             case "artifact.download":
-                let filename = viewing.content.filename ?? "\(LibraryLogic.artifactTitle(title: artifact.title, displayId: artifact.displayId)).md"
+                let filename = viewing.content.filename ?? "\(klLibraryArtifactTitle(title: artifact.title, displayId: artifact.displayId)).md"
                 LibraryFiles.saveCopy(
                     path: ArtifactDetailLogic.contentPath(artifactId: artifact.id, versionId: viewing.id, download: true),
                     filename: filename,
@@ -202,8 +202,8 @@ struct ArtifactDetailScreen: View {
         do {
             let chat = try await client.send(API.createChat(body: API.NewChat()))
             let kind = artifact.type == .note ? "page" : "artifact"
-            let title = LibraryLogic.artifactTitle(title: artifact.title, displayId: artifact.displayId)
-            let q = CommandPaletteLogic.attachQuery(project: nil, kind: kind, idOrKey: artifact.id, title: title)
+            let title = klLibraryArtifactTitle(title: artifact.title, displayId: artifact.displayId)
+            let q = shWsCpAttachQuery(project: nil, kind: kind, idOrKey: artifact.id, title: title)
             context.navigate("/chat/\(chat.id)?\(q)")
         } catch {
             context.showToast(ToastItemModel(
@@ -251,7 +251,7 @@ struct ArtifactDetailScreen: View {
                                 .font(.system(size: theme.pointSize(.small), design: .monospaced))
                                 .foregroundStyle(theme.palette.tertiaryText)
                         }
-                        Text(LibraryLogic.artifactTitle(title: artifact.title, displayId: artifact.displayId))
+                        Text(klLibraryArtifactTitle(title: artifact.title, displayId: artifact.displayId))
                             .vesperText(.display, theme)
                             .textSelection(.enabled)
 
@@ -562,7 +562,7 @@ private struct ArtifactFileBodyView: View {
     private var quickLookItem: QuickLookItem {
         QuickLookItem(
             url: contentPath,
-            title: LibraryLogic.artifactTitle(title: artifact.title, displayId: artifact.displayId),
+            title: klLibraryArtifactTitle(title: artifact.title, displayId: artifact.displayId),
             filename: version.content.filename ?? artifact.title,
             contentType: version.content.contentType
         )
@@ -581,13 +581,13 @@ private struct ArtifactFileBodyView: View {
                 .buttonStyle(.vesper(.outline))
             }
 
-            if ArtifactDetailLogic.isImage(contentType: content.contentType) {
+            if shWsArtifactIsImage(contentType: content.contentType) {
                 LibraryImageView(path: contentPath, maxPixel: nil, fill: false)
                     .frame(maxWidth: .infinity, minHeight: 260, maxHeight: 560)
                     .background(theme.palette.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
-            } else if ArtifactDetailLogic.isInlineVideo(contentType: content.contentType) {
+            } else if shWsArtifactIsInlineVideo(contentType: content.contentType) {
                 ZStack {
                     if let videoPlayer {
                         VideoPlayer(player: videoPlayer)
@@ -625,7 +625,7 @@ private struct ArtifactFileBodyView: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(content.filename ?? artifact.title).vesperText(.heading, theme)
-                    Text("\(LibraryLogic.fileKind(contentType: content.contentType, filename: content.filename)) \u{00B7} \(LibraryLogic.formatBytes(content.sizeBytes)). This file type can\u{2019}t be previewed inline.")
+                    Text("\(klLibraryFileKind(contentType: content.contentType, filename: content.filename)) \u{00B7} \(LibraryLogic.formatBytes(content.sizeBytes)). This file type can\u{2019}t be previewed inline.")
                         .foregroundStyle(theme.palette.secondaryText)
                     Button("Download") {
                         LibraryFiles.saveCopy(
@@ -856,7 +856,7 @@ struct MockupDetailViewer: View {
             return
         }
         failed = false
-        let parsed = ArtifactDetailLogic.svgSize(source)
+        let parsed = shWsArtifactSvgSize(source: source)
         intrinsicSize = CGSize(width: parsed.width, height: parsed.height)
         if let drawing = MockupRendering.draw(source: source) {
             intrinsicSize = CGSize(width: drawing.size.width, height: drawing.size.height)

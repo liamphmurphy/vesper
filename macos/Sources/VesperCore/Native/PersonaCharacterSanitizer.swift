@@ -114,10 +114,6 @@ public enum PersonaCharacterSanitizer {
         return parsePersonaCharacterDelay(raw: raw)
     }
 
-    public static func isValidCharacterShow(_ raw: String) -> Bool {
-        isValidPersonaCharacterShow(raw: raw)
-    }
-
     public static func resolveCharacterNodeStyle(
         _ attrs: [String: String],
         state: CharacterState

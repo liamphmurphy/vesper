@@ -99,7 +99,7 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
                     id: p.id,
                     displayTitle: KnowledgeShellLogic.displayTitle(for: p),
                     path: p.path,
-                    folderDisplay: KnowledgeShellLogic.folderDisplay(of: p.path),
+                    folderDisplay: knShellFolderDisplay(path: p.path),
                     tags: KnowledgeShellLogic.tags(of: p.properties),
                     summary: p.summary,
                     kind: kindStr
@@ -121,7 +121,7 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
                     pageId: $0.pageId,
                     pageTitle: $0.pageTitle,
                     pagePath: $0.pagePath,
-                    pageNameFallback: KnowledgeShellLogic.nameOf($0.pagePath),
+                    pageNameFallback: knShellNameOf(path: $0.pagePath),
                     level: Int64($0.level),
                     heading: $0.heading
                 )

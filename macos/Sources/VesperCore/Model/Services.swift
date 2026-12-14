@@ -13,31 +13,6 @@ public enum QuickActions {
 
     public typealias Spec = ShSetQuickActionSpec
 
-    /// Single-quotes for a POSIX shell.
-    public static func shQuote(_ s: String) -> String {
-        shSetServicesShQuote(s: s)
-    }
-
-    public static func filesScript(appPath: String) -> String {
-        shSetServicesFilesScript(appPath: appPath)
-    }
-
-    public static func textScript(appPath: String) -> String {
-        shSetServicesTextScript(appPath: appPath)
-    }
-
-    public static func specs(appPath: String) -> [Spec] {
-        shSetServicesSpecs(appPath: appPath)
-    }
-
-    public static func infoPlist(_ spec: Spec) -> String {
-        shSetServicesInfoPlist(spec: spec)
-    }
-
-    public static func documentWflow(_ spec: Spec) -> String {
-        shSetServicesDocumentWflow(spec: spec)
-    }
-
     /// ~/Library/Services
     public static func servicesDirectory(home: String = NSHomeDirectory()) -> URL {
         URL(fileURLWithPath: home).appendingPathComponent("Library/Services", isDirectory: true)
@@ -48,13 +23,13 @@ public enum QuickActions {
     public static func install(appPath: String, into directory: URL) throws -> [URL] {
         let fm = FileManager.default
         var written: [URL] = []
-        for spec in specs(appPath: appPath) {
+        for spec in shSetServicesSpecs(appPath: appPath) {
             let bundle = directory.appendingPathComponent("\(spec.name).workflow", isDirectory: true)
             let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
             try? fm.removeItem(at: bundle)
             try fm.createDirectory(at: contents, withIntermediateDirectories: true)
-            try infoPlist(spec).write(to: contents.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
-            try documentWflow(spec).write(to: contents.appendingPathComponent("document.wflow"), atomically: true, encoding: .utf8)
+            try shSetServicesInfoPlist(spec: spec).write(to: contents.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
+            try shSetServicesDocumentWflow(spec: spec).write(to: contents.appendingPathComponent("document.wflow"), atomically: true, encoding: .utf8)
             written.append(bundle)
         }
         return written
@@ -70,11 +45,5 @@ public enum QuickActions {
         [filesName, textName].allSatisfy {
             FileManager.default.fileExists(atPath: directory.appendingPathComponent("\($0).workflow/Contents/document.wflow").path)
         }
-    }
-
-    /// The .app bundle containing an executable (/Applications/Vesper.app/Contents/MacOS/Vesper →
-    /// /Applications/Vesper.app), or nil when it isn't inside one (a dev build).
-    public static func appBundlePath(executablePath: String) -> String? {
-        shSetServicesAppBundlePath(executablePath: executablePath)
     }
 }

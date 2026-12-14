@@ -333,7 +333,7 @@ struct ChatComposerTextView: NSViewRepresentable {
                     if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { continue }
                     guard let data = try? Data(contentsOf: url) else { continue }
                     let filename = url.lastPathComponent
-                    let mime = ChatAttachmentRules.mimeType(for: filename)
+                    let mime = ccChatComposerAttachmentMimeType(filename: filename)
                     result.append(ChatComposerIncomingFile(
                         filename: filename,
                         contentType: mime,
@@ -348,7 +348,7 @@ struct ChatComposerTextView: NSViewRepresentable {
             for typeId in ChatAttachmentRules.pastedImageTypeIdentifiers {
                 let pbType = NSPasteboard.PasteboardType(typeId)
                 guard let rawData = pb.data(forType: pbType), !rawData.isEmpty else { continue }
-                if let mime = ChatAttachmentRules.directMimeType(forImageTypeIdentifier: typeId) {
+                if let mime = ccChatComposerDirectImageMimeType(uti: typeId) {
                     pastedImageCounter += 1
                     let name = ChatAttachmentRules.pastedImageName(contentType: mime, index: pastedImageCounter)
                     result.append(ChatComposerIncomingFile(filename: name, contentType: mime, data: rawData, localURL: nil))

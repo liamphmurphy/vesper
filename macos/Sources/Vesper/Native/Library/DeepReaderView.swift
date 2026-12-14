@@ -132,7 +132,7 @@ struct DeepReaderSheet: View {
                     } else if let channel = transcript?.channel, !channel.isEmpty {
                         Text(channel)
                     } else if !sourceURL.isEmpty {
-                        Text(LibraryLogic.host(sourceURL))
+                        Text(klLibraryHost(url: sourceURL))
                     }
                     if let article, article.wordCount > 0 {
                         Text("\(article.wordCount) words \u{00B7} \(max(1, article.readingMinutes)) min read")
@@ -874,7 +874,7 @@ struct DeepReaderSheet: View {
     }
 
     private func askPersona(quote: String, note: String?) {
-        let prompt = ReaderRetentionLogic.askPersonaPrompt(sourceTitle: displayTitle, quote: quote, note: note)
+        let prompt = klReaderAskPersonaPrompt(sourceTitle: displayTitle, quote: quote, note: note)
         context.copyToClipboard(prompt)
         if let win = context.window() {
             win.openCompanionChat(win.companionChatId)

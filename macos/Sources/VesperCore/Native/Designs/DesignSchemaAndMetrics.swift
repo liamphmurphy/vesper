@@ -46,11 +46,11 @@ public enum DesignPaint: Codable, Sendable, Equatable, Hashable {
     public func encode(to encoder: any Encoder) throws {
         var single = encoder.singleValueContainer()
         switch self {
-        case .color(let s): try single.encode(DesignSchema.upperHex(s))
+        case .color(let s): try single.encode(dsUpperHex(s: s))
         case .gradient(let g):
             try single.encode(DesignGradientPaint(
-                angle: DesignSchema.round2(g.angle),
-                stops: g.stops.map(DesignSchema.upperHex)
+                angle: dsRound2(v: g.angle),
+                stops: g.stops.map(dsUpperHex)
             ))
         }
     }
@@ -106,14 +106,14 @@ public struct DesignRun: Codable, Sendable, Equatable, Hashable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(text, forKey: .text)
-        try c.encode(DesignSchema.round2(size), forKey: .size)
+        try c.encode(dsRound2(v: size), forKey: .size)
         let w = effectiveWeight
         if w != 400 { try c.encode(w, forKey: .weight) }
         if italic == true { try c.encode(true, forKey: .italic) }
         if underline == true { try c.encode(true, forKey: .underline) }
         if strike == true { try c.encode(true, forKey: .strike) }
-        if let color { try c.encode(DesignSchema.upperHex(color), forKey: .color) }
-        if let highlight { try c.encode(DesignSchema.upperHex(highlight), forKey: .highlight) }
+        if let color { try c.encode(dsUpperHex(s: color), forKey: .color) }
+        if let highlight { try c.encode(dsUpperHex(s: highlight), forKey: .highlight) }
     }
 }
 
@@ -151,8 +151,8 @@ public struct DesignParagraph: Codable, Sendable, Equatable, Hashable {
         if let align { try c.encode(align, forKey: .align) }
         if let bullet { try c.encode(bullet, forKey: .bullet) }
         if let level, level != 0 { try c.encode(level, forKey: .level) }
-        if let spaceBefore, spaceBefore != 0 { try c.encode(DesignSchema.round2(spaceBefore), forKey: .spaceBefore) }
-        if let lineSpacing, lineSpacing != 1 { try c.encode(DesignSchema.round2(lineSpacing), forKey: .lineSpacing) }
+        if let spaceBefore, spaceBefore != 0 { try c.encode(dsRound2(v: spaceBefore), forKey: .spaceBefore) }
+        if let lineSpacing, lineSpacing != 1 { try c.encode(dsRound2(v: lineSpacing), forKey: .lineSpacing) }
     }
 }
 
@@ -428,24 +428,24 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
             if let to { try c.encode(to, forKey: .to) }
             if let route { try c.encode(route, forKey: .route) }
             if let label { try c.encode(label, forKey: .label) }
-            if let stroke { try c.encode(DesignSchema.upperHex(stroke), forKey: .stroke) }
-            if let strokeWidth { try c.encode(DesignSchema.round2(strokeWidth), forKey: .strokeWidth) }
+            if let stroke { try c.encode(dsUpperHex(s: stroke), forKey: .stroke) }
+            if let strokeWidth { try c.encode(dsRound2(v: strokeWidth), forKey: .strokeWidth) }
             if let dash { try c.encode(dash, forKey: .dash) }
             if let startArrow { try c.encode(startArrow, forKey: .startArrow) }
             if let endArrow { try c.encode(endArrow, forKey: .endArrow) }
             if let points {
-                try c.encode(points.map { $0.map(DesignSchema.round2) }, forKey: .points)
+                try c.encode(points.map { $0.map(dsRound2) }, forKey: .points)
             }
             return
         }
 
         // Common box fields
-        try c.encode(DesignSchema.round2(x), forKey: .x)
-        try c.encode(DesignSchema.round2(y), forKey: .y)
-        try c.encode(DesignSchema.round2(max(0, w)), forKey: .w)
-        try c.encode(DesignSchema.round2(max(0, h)), forKey: .h)
-        if let rotation, rotation != 0 { try c.encode(DesignSchema.round2(rotation), forKey: .rotation) }
-        if let opacity, opacity != 1 { try c.encode(DesignSchema.round2(opacity), forKey: .opacity) }
+        try c.encode(dsRound2(v: x), forKey: .x)
+        try c.encode(dsRound2(v: y), forKey: .y)
+        try c.encode(dsRound2(v: max(0, w)), forKey: .w)
+        try c.encode(dsRound2(v: max(0, h)), forKey: .h)
+        if let rotation, rotation != 0 { try c.encode(dsRound2(v: rotation), forKey: .rotation) }
+        if let opacity, opacity != 1 { try c.encode(dsRound2(v: opacity), forKey: .opacity) }
         if locked == true { try c.encode(true, forKey: .locked) }
         if let sizing, sizing.w != nil || sizing.h != nil { try c.encode(sizing, forKey: .sizing) }
         if absolute == true { try c.encode(true, forKey: .absolute) }
@@ -454,11 +454,11 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
         switch type {
         case .frame, .component:
             if let fill { try c.encode(fill, forKey: .fill) }
-            if let stroke { try c.encode(DesignSchema.upperHex(stroke), forKey: .stroke) }
-            if let strokeWidth { try c.encode(DesignSchema.round2(strokeWidth), forKey: .strokeWidth) }
+            if let stroke { try c.encode(dsUpperHex(s: stroke), forKey: .stroke) }
+            if let strokeWidth { try c.encode(dsRound2(v: strokeWidth), forKey: .strokeWidth) }
             if let dash { try c.encode(dash, forKey: .dash) }
             try c.encode(children ?? [], forKey: .children)
-            if let radius { try c.encode(DesignSchema.round2(radius), forKey: .radius) }
+            if let radius { try c.encode(dsRound2(v: radius), forKey: .radius) }
             if let clip { try c.encode(clip, forKey: .clip) }
             if let mode { try c.encode(mode, forKey: .mode) }
             if let autoLayout { try c.encode(autoLayout, forKey: .autoLayout) }
@@ -468,20 +468,20 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
         case .group:
             try c.encode(children ?? [], forKey: .children)
         case .section:
-            if case .color(let hex) = fill { try c.encode(DesignSchema.upperHex(hex), forKey: .fill) }
+            if case .color(let hex) = fill { try c.encode(dsUpperHex(s: hex), forKey: .fill) }
             try c.encode(children ?? [], forKey: .children)
         case .shape:
             if let fill { try c.encode(fill, forKey: .fill) }
-            if let stroke { try c.encode(DesignSchema.upperHex(stroke), forKey: .stroke) }
-            if let strokeWidth { try c.encode(DesignSchema.round2(strokeWidth), forKey: .strokeWidth) }
+            if let stroke { try c.encode(dsUpperHex(s: stroke), forKey: .stroke) }
+            if let strokeWidth { try c.encode(dsRound2(v: strokeWidth), forKey: .strokeWidth) }
             if let dash { try c.encode(dash, forKey: .dash) }
             try c.encode(shape ?? "rect", forKey: .shape)
-            if let radius { try c.encode(DesignSchema.round2(radius), forKey: .radius) }
+            if let radius { try c.encode(dsRound2(v: radius), forKey: .radius) }
             if let shapeText { try c.encode(shapeText, forKey: .text) }
         case .path:
             if let fill { try c.encode(fill, forKey: .fill) }
-            if let stroke { try c.encode(DesignSchema.upperHex(stroke), forKey: .stroke) }
-            if let strokeWidth { try c.encode(DesignSchema.round2(strokeWidth), forKey: .strokeWidth) }
+            if let stroke { try c.encode(dsUpperHex(s: stroke), forKey: .stroke) }
+            if let strokeWidth { try c.encode(dsRound2(v: strokeWidth), forKey: .strokeWidth) }
             if let dash { try c.encode(dash, forKey: .dash) }
             try c.encode(d ?? "M0 0 L10 10", forKey: .d)
             if let cap { try c.encode(cap, forKey: .cap) }
@@ -493,7 +493,7 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
             try c.encode(asset ?? "", forKey: .asset)
             if let fit { try c.encode(fit, forKey: .fit) }
             if let crop { try c.encode(crop, forKey: .crop) }
-            if let radius { try c.encode(DesignSchema.round2(radius), forKey: .radius) }
+            if let radius { try c.encode(dsRound2(v: radius), forKey: .radius) }
             if let alt { try c.encode(alt, forKey: .alt) }
         case .instance:
             try c.encode(component ?? "", forKey: .component)
@@ -556,14 +556,6 @@ public struct DesignDocument: Codable, Sendable, Equatable, Hashable {
 }
 
 public enum DesignSchema: Sendable {
-    public static func round2(_ v: Double) -> Double {
-        dsRound2(v: v)
-    }
-
-    public static func upperHex(_ s: String) -> String {
-        dsUpperHex(s: s)
-    }
-
     public static func parse(_ json: String) throws -> DesignDocument {
         try JSONDecoder().decode(DesignDocument.self, from: Data(json.utf8))
     }
@@ -572,10 +564,6 @@ public enum DesignSchema: Sendable {
         let data = try JSONEncoder().encode(doc)
         let raw = String(decoding: data, as: UTF8.self)
         return try dsCanonicalizeDocument(json: raw)
-    }
-
-    public static func newId(prefix: String) -> String {
-        dsNewId(prefix: prefix)
     }
 }
 

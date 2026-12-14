@@ -21,11 +21,6 @@ public enum VMDepsDisplay {
         return formatHitRate(hits: hits, misses: misses)
     }
 
-    /// Bucket display name for Settings -> Runners storage bar & legend.
-    public static func bucketLabel(_ kind: String) -> String {
-        enTlVmBucketLabel(kind: kind)
-    }
-
     /// Friendly display title for a microVM runtime capability key.
     public static func capabilityLabel(_ capability: String) -> String {
         enTlVmCapabilityInfo(capability: capability).label
@@ -44,16 +39,6 @@ public enum VMDepsDisplay {
     /// Short description of a runtime capability's security boundary.
     public static func capabilityDescription(_ capability: String) -> String {
         enTlVmCapabilityInfo(capability: capability).description
-    }
-
-    /// Strips optional `nixpkgs#` prefix, trims whitespace, and validates a safe Nix attribute path.
-    public static func normalizeNixAttr(_ raw: String) -> String? {
-        enTlVmNormalizeNixAttr(raw: raw)
-    }
-
-    /// Extracts the short commit hash from a `github:NixOS/nixpkgs/<rev>` flake reference.
-    public static func shortFlakeRev(_ flakeRef: String) -> String {
-        enTlVmShortFlakeRev(flakeRef: flakeRef)
     }
 
     /// Human-readable cadence label for a workspace nixpkgs refresh interval.
@@ -77,16 +62,6 @@ public enum VMDepsDisplay {
         )
     }
 
-    /// Friendly display label for a runner cache job row (supports single or comma-batched pre-warms).
-    public static func jobDisplayTitle(op: String, target: String) -> String {
-        enTlVmJobDisplayTitle(op: op, target: target)
-    }
-
-    /// Human-readable label for a decision scope on a settled card or grant.
-    public static func scopeBadge(_ scope: String) -> String {
-        enTlVmScopeBadge(scope: scope)
-    }
-
     /// Formats duration in ms for install receipts ("0.4s", "12ms", "1m 14s").
     public static func formatDuration(ms: Int?) -> String? {
         enTlVmFormatDuration(ms: ms.map(Int64.init))
@@ -103,11 +78,6 @@ public enum VMDepsDisplay {
 
     /// UserDefaults key storing dismissed inline VM dependency receipt request IDs.
     public static let dismissedReceiptsDefaultsKey = "VesperDismissedVMDepReceipts"
-
-    /// Parses a stored JSON array of dismissed VM dependency request IDs (oldest first).
-    public static func parseDismissedReceiptIds(_ raw: String?) -> [String] {
-        enTlVmParseDismissedReceiptIds(raw: raw)
-    }
 
     /// Encodes dismissed VM dependency request IDs as a bounded JSON array (most recent kept).
     public static func encodeDismissedReceiptIds(_ ids: [String], limit: Int = 500) -> String {
@@ -207,11 +177,6 @@ public enum VMDepsDisplay {
         placed.live = out.live.compactMap { reqById[$0] }
         placed.trailing = out.trailing.compactMap { reqById[$0] }
         return placed
-    }
-
-    /// Maps a package's cache state string to a compact badge ("cached" or "fetch"), omitting unknown states.
-    public static func cacheStateLabel(_ raw: String?) -> String? {
-        enTlVmCacheStateLabel(raw: raw)
     }
 
     /// Short leading verb for an inline settled receipt chip.

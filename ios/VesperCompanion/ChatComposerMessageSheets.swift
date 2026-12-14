@@ -49,14 +49,14 @@ struct ChatEditMessageSheet: View {
                     Button(saving ? "Saving…" : "Save") {
                         Task { await save() }
                     }
-                    .disabled(saving || CompanionChatActionsLogic.editedBody(draft: text, original: message.bodyMd) == nil)
+                    .disabled(saving || ccChatCompanionEditedBody(draft: text, original: message.bodyMd) == nil)
                 }
             }
         }
     }
 
     private func save() async {
-        guard let body = CompanionChatActionsLogic.editedBody(draft: text, original: message.bodyMd) else { return }
+        guard let body = ccChatCompanionEditedBody(draft: text, original: message.bodyMd) else { return }
         guard let client = connection.apiClient else {
             errorMessage = APIError.unreachable.userMessage
             return
@@ -130,9 +130,9 @@ struct ChatForkSheet: View {
         branchOffered = option.offered
         _branchRepo = State(initialValue: option.defaultOn)
         if let asideTitle {
-            _title = State(initialValue: CompanionChatActionsLogic.asideForkDefaultTitle(asideTitle: asideTitle))
+            _title = State(initialValue: ccChatAsideForkDefaultTitle(asideTitle: asideTitle))
         } else {
-            _title = State(initialValue: CompanionChatActionsLogic.forkDefaultTitle(chatTitle: session?.title ?? ""))
+            _title = State(initialValue: ccChatCompanionForkDefaultTitle(chatTitle: session?.title ?? ""))
         }
     }
 

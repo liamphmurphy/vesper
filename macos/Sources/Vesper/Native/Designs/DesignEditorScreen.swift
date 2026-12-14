@@ -366,7 +366,7 @@ struct DesignEditorView: View {
                 Menu {
                     ForEach(DesignEditLogic.presets) { preset in
                         Button("\(preset.label) (\(Int(preset.w))×\(Int(preset.h)))") {
-                            let b = DesignBox(x: DesignSchema.round2(laid.box.x + laid.box.w + 80), y: DesignSchema.round2(laid.box.y), w: preset.w, h: preset.h)
+                            let b = DesignBox(x: dsRound2(v: laid.box.x + laid.box.w + 80), y: dsRound2(v: laid.box.y), w: preset.w, h: preset.h)
                             let frame = DesignEditLogic.newFrame(b, preset: preset.id, name: preset.label)
                             commitDesign(DesignLayoutEngine.settle(DesignEditLogic.insertNodes(design, parent: page.id, nodes: [frame])))
                             selectedIds = [frame.id]
@@ -763,7 +763,7 @@ struct DesignEditorView: View {
 
     private func addPage() {
         guard var d = design else { return }
-        let page = DesignPage(id: DesignSchema.newId(prefix: "p"), name: "Page \(d.pages.count + 1)")
+        let page = DesignPage(id: dsNewId(prefix: "p"), name: "Page \(d.pages.count + 1)")
         d.pages.append(page)
         commitDesign(d)
         activePageId = page.id
@@ -815,7 +815,7 @@ struct DesignEditorView: View {
                 let w = min(Double(asset.w), 480)
                 let h = w * Double(asset.h) / max(1, Double(asset.w))
                 let center = cameraState.camera.screenToWorld(CGPoint(x: cameraState.viewportSize.width / 2, y: cameraState.viewportSize.height / 2))
-                let img = DesignNode(id: DesignSchema.newId(prefix: "n"), type: .image, name: url.deletingPathExtension().lastPathComponent, x: DesignSchema.round2(center.x - w / 2), y: DesignSchema.round2(center.y - h / 2), w: DesignSchema.round2(w), h: DesignSchema.round2(h), asset: asset.id, fit: "cover")
+                let img = DesignNode(id: dsNewId(prefix: "n"), type: .image, name: url.deletingPathExtension().lastPathComponent, x: dsRound2(v: center.x - w / 2), y: dsRound2(v: center.y - h / 2), w: dsRound2(v: w), h: dsRound2(v: h), asset: asset.id, fit: "cover")
                 commitDesign(DesignLayoutEngine.settle(DesignEditLogic.insertNodes(d, parent: pageId, nodes: [img])))
                 selectedIds = [img.id]
             } catch {
@@ -852,7 +852,7 @@ struct DesignEditorView: View {
         do {
             let png = try await client.send(API.renderDesign(canvasId: canvasId, node: selectedIds.first, page: selectedIds.isEmpty ? page.id : nil, scale: scale))
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = DocEditorLogic.sanitizedFileName(title, ext: "png")
+            panel.nameFieldStringValue = klDocSanitizedFileName(title: title, ext: "png")
             panel.allowedContentTypes = [.png]
             guard panel.runModal() == .OK, let url = panel.url else { return }
             try png.write(to: url, options: .atomic)
@@ -863,9 +863,9 @@ struct DesignEditorView: View {
     }
 
     private func exportSVG(laid: DesignLaidPage, title: String) {
-        let svg = DesignExporters.exportSVG(box: laid.box, ops: laid.allOps, background: laid.background)
+        let svg = dsExportSvg(b: laid.box, ops: laid.allOps, background: laid.background)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = DocEditorLogic.sanitizedFileName(title, ext: "svg")
+        panel.nameFieldStringValue = klDocSanitizedFileName(title: title, ext: "svg")
         panel.allowedContentTypes = [.svg]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? Data(svg.utf8).write(to: url, options: .atomic)
@@ -875,7 +875,7 @@ struct DesignEditorView: View {
     private func exportPDF(laid: DesignLaidPage, title: String) {
         let data = DesignExporters.exportPDF(items: [(laid.box, laid.allOps, laid.background)], images: assetCache.images)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = DocEditorLogic.sanitizedFileName(title, ext: "pdf")
+        panel.nameFieldStringValue = klDocSanitizedFileName(title: title, ext: "pdf")
         panel.allowedContentTypes = [.pdf]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? data.write(to: url, options: .atomic)
@@ -886,7 +886,7 @@ struct DesignEditorView: View {
         await saveNow()
         guard let client = context.store.client else { return }
         let pdf = DesignExporters.exportPDF(items: [(laid.box, laid.allOps, laid.background)], images: assetCache.images)
-        let name = DocEditorLogic.sanitizedFileName(title, ext: "pdf")
+        let name = klDocSanitizedFileName(title: title, ext: "pdf")
         var form = APIMultipartForm()
         form.addFile("file", filename: name, contentType: "application/pdf", data: pdf)
         do {

@@ -79,7 +79,7 @@ struct WarRoomDecisionLedgerView: View {
                                     .tracking(0.5)
                                     .foregroundStyle(theme.palette.tertiaryText)
                                 HStack(spacing: 8) {
-                                    Text(WarRoomLogic.brierScoreText(calibration?.brierScore))
+                                    Text(peWrBrierScoreText(score: calibration?.brierScore))
                                         .font(.system(size: 22, weight: .bold, design: .rounded))
                                         .foregroundStyle(theme.palette.accent)
                                     if let stats = calibration {
@@ -360,7 +360,7 @@ struct WarRoomCalibrationView: View {
                                 .tracking(0.5)
                                 .foregroundStyle(theme.palette.tertiaryText)
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(WarRoomLogic.brierScoreText(s.brierScore))
+                                Text(peWrBrierScoreText(score: s.brierScore))
                                     .font(.system(size: 34, weight: .bold, design: .rounded))
                                     .foregroundStyle(theme.palette.accent)
                                 TonePill(
@@ -384,7 +384,7 @@ struct WarRoomCalibrationView: View {
                                 .foregroundStyle(theme.palette.tertiaryText)
                             HStack(spacing: 24) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(s.reviewedCount > 0 ? WarRoomLogic.percentText(s.avgConfidencePct) : "\u{2014}")
+                                    Text(s.reviewedCount > 0 ? peWrPercentText(value: s.avgConfidencePct) : "\u{2014}")
                                         .font(.system(size: 26, weight: .bold, design: .rounded))
                                         .foregroundStyle(theme.palette.text)
                                     Text("Avg Stated Confidence")
@@ -392,7 +392,7 @@ struct WarRoomCalibrationView: View {
                                         .foregroundStyle(theme.palette.secondaryText)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(s.reviewedCount > 0 ? WarRoomLogic.percentText(s.avgOutcomeRate) : "\u{2014}")
+                                    Text(s.reviewedCount > 0 ? peWrPercentText(value: s.avgOutcomeRate) : "\u{2014}")
                                         .font(.system(size: 26, weight: .bold, design: .rounded))
                                         .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
                                     Text("Actual Outcome Rate")
@@ -474,10 +474,10 @@ struct WarRoomCalibrationView: View {
                                                 .font(.system(size: theme.pointSize(.small), design: .monospaced))
                                                 .foregroundStyle(theme.palette.secondaryText)
                                                 .frame(width: 28, alignment: .trailing)
-                                            Text(bucket.count > 0 ? WarRoomLogic.percentText(bucket.avgConfidencePct) : "\u{2014}")
+                                            Text(bucket.count > 0 ? peWrPercentText(value: bucket.avgConfidencePct) : "\u{2014}")
                                                 .font(.system(size: theme.pointSize(.small), design: .monospaced))
                                                 .frame(maxWidth: .infinity, alignment: .trailing)
-                                            Text(bucket.count > 0 ? WarRoomLogic.percentText(bucket.actualSuccessPct) : "\u{2014}")
+                                            Text(bucket.count > 0 ? peWrPercentText(value: bucket.actualSuccessPct) : "\u{2014}")
                                                 .font(.system(size: theme.pointSize(.small), weight: .semibold, design: .monospaced))
                                                 .foregroundStyle(bucket.count > 0 ? theme.palette.accent : theme.palette.tertiaryText)
                                                 .frame(maxWidth: .infinity, alignment: .trailing)

@@ -4,13 +4,13 @@ import VesperClient
 
 final class ChatExecutionDisplayTests: XCTestCase {
     func testMarkerPrefixes() {
-        XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Switched to host · This Mac"), .host)
-        XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Switched to microVM"), .microvm)
-        XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Following the Space default (microVM)"), .microvm)
-        XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Host request refused · Space is locked"), .refused)
-        XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Ran in microVM instead · Mac offline"), .microvm)
-        XCTAssertNil(ChatExecutionDisplay.marker(forSystemBody: "Run cancelled"))
-        XCTAssertNil(ChatExecutionDisplay.marker(forSystemBody: "Handoff: Switched to host"))
+        XCTAssertEqual(ccChatExecMarker(body: "Switched to host · This Mac"), .host)
+        XCTAssertEqual(ccChatExecMarker(body: "Switched to microVM"), .microvm)
+        XCTAssertEqual(ccChatExecMarker(body: "Following the Space default (microVM)"), .microvm)
+        XCTAssertEqual(ccChatExecMarker(body: "Host request refused · Space is locked"), .refused)
+        XCTAssertEqual(ccChatExecMarker(body: "Ran in microVM instead · Mac offline"), .microvm)
+        XCTAssertNil(ccChatExecMarker(body: "Run cancelled"))
+        XCTAssertNil(ccChatExecMarker(body: "Handoff: Switched to host"))
     }
 
     func testNames() {
@@ -58,7 +58,7 @@ final class ChatExecutionDisplayTests: XCTestCase {
     }
 
     func testContained() {
-        XCTAssertEqual(ChatExecutionDisplay.marker(forSystemBody: "Switched to sandboxed host · This Mac"), .contained)
+        XCTAssertEqual(ccChatExecMarker(body: "Switched to sandboxed host · This Mac"), .contained)
         let mac = API.HostNode(hostname: "m", id: "1", name: "This Mac", online: true, os: "darwin")
         XCTAssertEqual(ChatExecutionDisplay.labels(mac).containedProposalTitle, "Switch this chat to run sandboxed on your Mac?")
         XCTAssertEqual(ChatExecutionDisplay.labels(mac).runContainedButton, "Run sandboxed on this Mac")
@@ -78,8 +78,8 @@ final class ChatExecutionDisplayTests: XCTestCase {
     }
 
     func testHostRun() {
-        XCTAssertTrue(ChatExecutionDisplay.isHostRun(runId: "ABC", hostRunIds: ["abc"]))
-        XCTAssertFalse(ChatExecutionDisplay.isHostRun(runId: nil, hostRunIds: ["abc"]))
+        XCTAssertTrue(ccChatExecIsHostRun(runId: "ABC", hostRunIds: ["abc"]))
+        XCTAssertFalse(ccChatExecIsHostRun(runId: nil, hostRunIds: ["abc"]))
     }
 
     func testHostApprovalCardsAndRows() {

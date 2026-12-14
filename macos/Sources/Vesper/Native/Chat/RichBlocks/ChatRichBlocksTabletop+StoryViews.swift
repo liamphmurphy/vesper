@@ -235,7 +235,7 @@ private struct TabHandoutSurface: View {
 
     private var newspaper: some View {
         let ink = Color(red: 0.08, green: 0.08, blue: 0.08)
-        let blocks = TabMarkdownBlock.parse(spec.body)
+        let blocks = ccChatTabParseMarkdownBlocks(markdown: spec.body)
         let half = TabHandoutSurface.split(blocks)
         let bodyFont = tabFont("TimesNewRomanPSMT", size: 14)
         return VStack(spacing: 8) {
@@ -434,7 +434,7 @@ private struct TabHandoutBody: View {
     var alignment: TextAlignment = .leading
 
     init(markdown: String, font: Font, color: Color, alignment: TextAlignment = .leading) {
-        self.init(blocks: TabMarkdownBlock.parse(markdown), font: font, color: color, alignment: alignment)
+        self.init(blocks: ccChatTabParseMarkdownBlocks(markdown: markdown), font: font, color: color, alignment: alignment)
     }
 
     init(blocks: [TabMarkdownBlock], font: Font, color: Color, alignment: TextAlignment = .leading) {

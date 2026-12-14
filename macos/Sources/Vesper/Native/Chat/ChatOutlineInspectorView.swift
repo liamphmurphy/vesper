@@ -27,7 +27,7 @@ struct ChatOutlineInspectorView: View {
         let canvases = context.store.entry(canvasesRequest).data?.canvases ?? []
         let allItems = ChatOutlineLogic.build(messages: messages, canvases: canvases)
         let counts = ChatOutlineLogic.counts(allItems)
-        let visible = ChatOutlineLogic.filter(allItems, category: selectedCategory, query: query)
+        let visible = ccChatOutlineFilter(items: allItems, category: selectedCategory, query: query)
 
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {

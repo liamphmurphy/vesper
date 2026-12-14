@@ -60,7 +60,7 @@ final class NativeFindModel: FindTarget {
 
     /// True when `text` contains the query (every match is marked, the current one more strongly).
     func matches(_ text: String) -> Bool {
-        guard FindLogic.shouldSearch(query: query) else { return false }
+        guard shNavFindShouldSearch(query: query) else { return false }
         return text.range(of: query, options: caseSensitive ? [] : [.caseInsensitive, .diacriticInsensitive]) != nil
     }
 }

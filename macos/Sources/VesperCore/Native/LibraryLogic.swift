@@ -86,11 +86,6 @@ public enum LibraryLogic {
             selectedId: type)
     }
 
-    /// `/library?source=projects` with the filters that are set (type "all" and empty values are left out).
-    public static func projectDocsHref(type: String?, q: String?, project: String?, id: String?) -> String {
-        klLibraryProjectDocsHref(docType: type, q: q, project: project, id: id)
-    }
-
     // MARK: Uploads
 
     /// The server's Library upload limit.
@@ -181,11 +176,6 @@ public enum LibraryLogic {
         return (res.title, body)
     }
 
-    /// "PY", "ZIP", "CSV": a file's type as the badge on its tile.
-    public static func typeBadge(_ filename: String) -> String {
-        klLibraryTypeBadge(filename: filename)
-    }
-
     /// The one line under a file's name: "112 lines · 4 KB".
     public static func fileMeta(_ item: API.LibraryItem) -> String {
         klLibraryFileMeta(detail: item.detail, sizeBytes: Int64(item.sizeBytes))
@@ -216,18 +206,9 @@ public enum LibraryLogic {
         klLibraryExportSourceNote(status: status.rawValue)
     }
 
-    public static func isPDF(_ contentType: String?) -> Bool {
-        klLibraryIsPdf(contentType: contentType)
-    }
-
     /// Whether a Library item can be embedded inline in a Knowledge page via `![[library:...]]`.
     public static func isKnowledgeEmbeddable(_ item: API.LibraryItem) -> Bool {
         klLibraryIsKnowledgeEmbeddable(kind: item.kind.rawValue, contentType: item.contentType)
-    }
-
-    /// Strips wikilink-breaking characters from a Library item's display name for `library:<id>/<label>`.
-    public static func sanitizedEmbedLabel(_ raw: String) -> String {
-        klLibrarySanitizedEmbedLabel(raw: raw)
     }
 
     /// The target inside `![[...]]` for a Library item, e.g. `library:<uuid>/Harbour map`.
@@ -267,19 +248,9 @@ public enum LibraryLogic {
         )
     }
 
-    /// Extracts a Library item UUID from a copied Vesper Library URL, such as
-    /// `http://localhost:8000/api/v1/library/<uuid>/content` or `/library?tab=images&item=<uuid>`.
-    public static func libraryItemID(fromURL raw: String) -> String? {
-        klLibraryItemIdFromUrl(raw: raw)
-    }
-
     /// The item's content and its download, as API paths.
     public static func contentPath(_ id: String, download: Bool = false) -> String {
         klLibraryContentPath(id: id, download: download)
-    }
-
-    public static func posterPath(_ id: String) -> String {
-        klLibraryPosterPath(id: id)
     }
 
     // MARK: Formatting
@@ -294,11 +265,6 @@ public enum LibraryLogic {
         klLibraryClock(ms: Int64(ms))
     }
 
-    /// "MP3", "WAV": the file's extension, else its MIME subtype (web lib/chat-audio.ts `audioFormat`).
-    public static func audioFormat(contentType: String, filename: String) -> String {
-        klLibraryAudioFormat(contentType: contentType, filename: filename)
-    }
-
     /// The bars a waveform draws, 0.08…1: the server's peaks resampled to `count`, or a flat line for a
     /// format it can't decode (web lib/chat-audio.ts `waveBars`).
     public static func waveBars(_ peaks: [Int]?, count: Int = 64) -> [Double] {
@@ -306,11 +272,6 @@ public enum LibraryLogic {
     }
 
     public static let speeds: [Double] = [0.75, 1, 1.25, 1.5, 2]
-
-    /// The next playback speed after `rate`, wrapping around.
-    public static func nextSpeed(_ rate: Double) -> Double {
-        klLibraryNextSpeed(rate: rate)
-    }
 
     // MARK: Links
 
@@ -330,27 +291,7 @@ public enum LibraryLogic {
         items.filter { (queue == .done) == isDone($0) }.count
     }
 
-    /// A saved summary as it reads on the card: without its trailing "Sources:" list or `[1]` markers.
-    public static func summaryText(_ markdown: String) -> String {
-        klLibrarySummaryText(markdown: markdown)
-    }
-
-    /// "youtube.com" from a URL, without "www." (web lib/web-search.ts `hostOf`).
-    public static func host(_ url: String) -> String {
-        klLibraryHost(url: url)
-    }
-
     // MARK: Artifacts ("From spaces")
-
-    /// "ADR-012 · Postgres partitioning" for numbered types (web `artifactTitle`).
-    public static func artifactTitle(title: String, displayId: String?) -> String {
-        klLibraryArtifactTitle(title: title, displayId: displayId)
-    }
-
-    /// "PDF", "PNG" from a content type or filename (web lib/files.ts `fileKind`).
-    public static func fileKind(contentType: String, filename: String?) -> String {
-        klLibraryFileKind(contentType: contentType, filename: filename)
-    }
 
     /// A list row's second line: "v3 · 9 sections", "Generated · 5 sections", "PNG · 17 KB" (web `artifactMeta`).
     public static func artifactMeta(_ a: API.ArtifactSummary) -> String {
@@ -382,14 +323,5 @@ public enum LibraryLogic {
     /// The best guess of an artifact's type from its filename; people can change it before uploading.
     public static func guessType(name: String, mime: String) -> API.ArtifactType {
         API.ArtifactType(rawValue: klLibraryGuessType(name: name, mime: mime))
-    }
-
-    public static func isSVGFile(name: String, mime: String) -> Bool {
-        klLibraryIsSvgFile(name: name, mime: mime)
-    }
-
-    /// A new mockup's starting SVG: a 1280×800 wireframe titled `title` (web lib/mockup.ts `blankWireframe`).
-    public static func blankWireframe(title: String) -> String {
-        klLibraryBlankWireframe(title: title)
     }
 }

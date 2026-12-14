@@ -102,12 +102,6 @@ extension RbMapCanvasOverlayRoute: Identifiable {}
 public typealias MapCanvasOverlaySpec = RbMapCanvasOverlaySpec
 
 extension RbMapCanvasOverlaySpec {
-    /// Parses a single `map` JSON block via the Rust core (`rich_blocks/charts/map.rs`),
-    /// accepting coordinate pins/waypoints as well as `query`/`address` strings for MapKit geocoding.
-    public static func parse(_ code: String) -> MapCanvasOverlaySpec? {
-        parseRbMapCanvasOverlay(source: code)
-    }
-
     /// Scans a markdown reply for fenced ` ```map ` blocks and returns the last valid overlay spec.
     public static func extractLatest(from markdown: String) -> MapCanvasOverlaySpec? {
         let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -138,7 +132,7 @@ extension RbMapCanvasOverlaySpec {
                         bodyLines.append(lines[i])
                         i += 1
                     }
-                    if let parsed = parse(bodyLines.joined(separator: "\n")) {
+                    if let parsed = parseRbMapCanvasOverlay(source: bodyLines.joined(separator: "\n")) {
                         latest = parsed
                     }
                 }

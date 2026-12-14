@@ -57,14 +57,6 @@ public enum ArtifactDetailLogic {
         shWsArtifactContentPath(artifactId: artifactId, versionId: versionId, download: download)
     }
 
-    public static func isImage(contentType: String) -> Bool {
-        shWsArtifactIsImage(contentType: contentType)
-    }
-
-    public static func isInlineVideo(contentType: String) -> Bool {
-        shWsArtifactIsInlineVideo(contentType: contentType)
-    }
-
     public static func isPDF(contentType: String, filename: String? = nil) -> Bool {
         shWsArtifactIsPdf(contentType: contentType, filename: filename)
     }
@@ -88,15 +80,6 @@ public enum ArtifactDetailLogic {
 
     // MARK: Mockup SVG geometry
 
-    /// Extracts intrinsic dimensions from root `<svg>` width/height or `viewBox`, falling back to 1280×800.
-    public static func svgSize(_ source: String) -> MockupSize {
-        shWsArtifactSvgSize(source: source)
-    }
-
-    public static func clampScale(_ scale: Double) -> Double {
-        shWsArtifactClampScale(scale: scale)
-    }
-
     public static func fitView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
         shWsArtifactFitView(drawing: drawing, viewport: viewport, pad: pad)
     }
@@ -105,25 +88,9 @@ public enum ArtifactDetailLogic {
         shWsArtifactActualView(drawing: drawing, viewport: viewport, pad: pad)
     }
 
-    public static func zoomAt(_ camera: MockupCamera, factor: Double, px: Double, py: Double) -> MockupCamera {
-        shWsArtifactZoomAt(camera: camera, factor: factor, px: px, py: py)
-    }
-
-    public static func panBy(_ camera: MockupCamera, dx: Double, dy: Double) -> MockupCamera {
-        shWsArtifactPanBy(camera: camera, dx: dx, dy: dy)
-    }
-
-    public static func toFraction(camera: MockupCamera, drawing: MockupSize, px: Double, py: Double) -> MockupFraction? {
-        shWsArtifactToFraction(camera: camera, drawing: drawing, px: px, py: py)
-    }
-
     public static func fromFraction(camera: MockupCamera, drawing: MockupSize, fraction: MockupFraction) -> (x: Double, y: Double) {
         let pt = shWsArtifactFromFraction(camera: camera, drawing: drawing, fraction: fraction)
         return (x: pt.x, y: pt.y)
-    }
-
-    public static func round4(_ n: Double) -> Double {
-        shWsArtifactRound4(n: n)
     }
 
     // MARK: - Sidebar NavModel
@@ -138,7 +105,7 @@ public enum ArtifactDetailLogic {
         selectedVersionId: String?,
         backlinks: API.Backlinks? = nil
     ) -> NavModel {
-        let title = artifact.map { LibraryLogic.artifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Artifact"
+        let title = artifact.map { klLibraryArtifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Artifact"
         let versionInputs: [ShWsArtifactNavVersionInput] = artifact?.versions.map { v in
             ShWsArtifactNavVersionInput(
                 id: v.id,

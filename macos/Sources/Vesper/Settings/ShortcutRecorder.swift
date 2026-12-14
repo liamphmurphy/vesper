@@ -15,7 +15,7 @@ struct ShortcutRecorder: View {
         Button {
             recording ? stop() : start()
         } label: {
-            Text(recording ? "Type the shortcut…" : Capture.formatAccelerator(accelerator))
+            Text(recording ? "Type the shortcut…" : shBrCaptureFormatAccelerator(accelerator: accelerator))
                 .frame(minWidth: 140)
                 .monospacedDigit()
         }
@@ -32,9 +32,12 @@ struct ShortcutRecorder: View {
                 MainActor.assumeIsolated { stop() }
                 return nil
             }
-            guard let acc = GlobalShortcut.accelerator(
-                keyCode: UInt32(event.keyCode), command: flags.contains(.command), shift: flags.contains(.shift),
-                option: flags.contains(.option), control: flags.contains(.control)
+            guard let acc = shNavGlobalShortcutAccelerator(
+                keyCode: UInt32(event.keyCode),
+                command: flags.contains(.command),
+                shift: flags.contains(.shift),
+                option: flags.contains(.option),
+                control: flags.contains(.control)
             ) else { return nil }
             MainActor.assumeIsolated {
                 stop()

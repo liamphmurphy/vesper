@@ -185,7 +185,7 @@ struct LibraryView: View {
                 filename: item.filename,
                 contentType: item.contentType
             )
-            let kind = CompanionChatCardsLogic.mediaKind(contentType: item.contentType, filename: item.filename)
+            let kind = ccCompChatCardsMediaKind(contentType: item.contentType, filename: item.filename)
             preview = ChatMediaPreview(url: url, title: item.title.isEmpty ? item.filename : item.title, kind: kind)
             errorMessage = nil
         } catch {
@@ -292,7 +292,7 @@ private struct LibraryItemRow: View {
 
     private var subtitle: String {
         if item.kind == .link {
-            return [item.site ?? item.url.map(LibraryLogic.host) ?? "", item.personaName ?? ""]
+            return [item.site ?? item.url.map(klLibraryHost) ?? "", item.personaName ?? ""]
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
         }
@@ -313,7 +313,7 @@ private struct LibraryItemRow: View {
         } else if item.kind == .video, item.hasPoster == true {
             AuthenticatedRemoteImage(
                 client: client,
-                path: LibraryLogic.posterPath(item.id),
+                path: klLibraryPosterPath(id: item.id),
                 contentMode: .fill,
                 maxHeight: 52,
                 allowFullscreen: false
@@ -325,7 +325,7 @@ private struct LibraryItemRow: View {
                     Image(systemName: item.videoId == nil ? "link" : "play.rectangle")
                         .foregroundStyle(Color.accentColor)
                 } else {
-                    Text(LibraryLogic.typeBadge(item.filename))
+                    Text(klLibraryTypeBadge(filename: item.filename))
                         .font(.caption2.weight(.bold).monospaced())
                         .foregroundStyle(Color.accentColor)
                 }

@@ -356,7 +356,7 @@ struct ChatStatblockCardView: View {
                     TabFlowLayout(spacing: 5) {
                         ForEach(w.properties, id: \.self) { property in
                             TabTag(text: property, color: ink.muted)
-                                .help(TabRules.weaponPropertyHelp(property) ?? property)
+                                .help(ccChatTabWeaponPropertyHelp(property: property) ?? property)
                         }
                         if let m = w.mastery {
                             let known = TabRules.mastery(m)

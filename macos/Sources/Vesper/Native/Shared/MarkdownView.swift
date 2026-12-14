@@ -258,7 +258,7 @@ struct MarkdownView: View {
                     invalidating: QueryInvalidation(resources: ["wiki", "knowledge", "artifacts", "bootstrap", "inbox"])
                 )
                 let path = page.path ?? target
-                context.navigate("/wiki/" + path.components(separatedBy: "/").map(MarkdownSource.encodeURIComponent).joined(separator: "/") + "?edit=1")
+                context.navigate("/wiki/" + path.components(separatedBy: "/").map { keMarkdownSourceEncodeUriComponent(text: $0) }.joined(separator: "/") + "?edit=1")
             } catch {
                 context.showToast(ToastItemModel(id: "markdown.create.\(target)", title: "Couldn\u{2019}t create \u{201C}\(target)\u{201D}", description: (error as? APIError)?.userMessage, tone: .error))
             }
@@ -507,7 +507,7 @@ private struct MarkdownCodeBlockCard: View {
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(MarkdownSource.fenceLabel(info))
+                Text(keMarkdownSourceFenceLabel(info: info))
                     .font(.system(size: theme.contentPointSize(.small), design: .monospaced))
                     .foregroundStyle(p.tertiaryText)
                     .lineLimit(1)

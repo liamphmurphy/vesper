@@ -63,11 +63,6 @@ extension RbChoicesCard {
         ChatFenceParsers.firstWord(of: info) == "choices"
     }
 
-    /// Parsed by the Rust core (`rich_blocks/cards/choices.rs`).
-    public static func parse(_ code: String) -> ChatChoicesCard? {
-        parseRbChoices(source: code)
-    }
-
     public static func choicePrompt(_ label: String) -> String {
         let forbidden = CharacterSet(charactersIn: "[]`@\n")
         let cleaned = label.unicodeScalars.filter { !forbidden.contains($0) }
@@ -102,11 +97,6 @@ extension RbRecommendCard {
 
     public static func isRecommendFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "recommend"
-    }
-
-    /// Parsed by the Rust core (`rich_blocks/cards/recommend.rs`).
-    public static func parse(_ code: String) -> ChatRecommendCard? {
-        parseRbRecommend(source: code)
     }
 
     public static func isYouTubeID(_ id: String) -> Bool {
@@ -212,11 +202,6 @@ extension RbWorkflowRunCard {
     public static func isWorkflowRunFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "workflow-run"
     }
-
-    /// Parsed by the Rust core (`rich_blocks/cards/workflow_run.rs`).
-    public static func parse(_ code: String) -> ChatWorkflowRunCard? {
-        parseRbWorkflowRun(source: code)
-    }
 }
 
 public typealias ChatResearchPlanCard = RbResearchPlanCard
@@ -273,11 +258,6 @@ extension RbResearchPlanCard {
 
     public static func isResearchPlanFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "research-plan"
-    }
-
-    /// Parsed by the Rust core (`rich_blocks/cards/research_plan.rs`).
-    public static func parse(_ code: String) -> ChatResearchPlanCard? {
-        parseRbResearchPlan(source: code)
     }
 
     public func isReady(sources: Int, minutes: Int) -> Bool {

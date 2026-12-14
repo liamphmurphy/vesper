@@ -75,7 +75,7 @@ struct SettingsPersonasPane: View {
                         HStack(spacing: 10) {
                             SettingsAvatarView(
                                 avatarURL: persona.avatarUrl,
-                                initials: PersonaUIHelpers.initial(for: persona.name),
+                                initials: shSetPersonaInitial(name: persona.name),
                                 colorHex: persona.color,
                                 size: 30
                             )
@@ -238,7 +238,7 @@ private struct PersonaDetailView: View {
     // Persona-level PR Quality Gates checklist
     @State private var gatePreset: API.PRGatePreset = .off
     @State private var gatePRContract = false
-    @State private var gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(nil)
+    @State private var gateRequiredSectionsText = ccChatPrGateFormatRequiredSections(sections: nil)
     @State private var gateMaxTitleLength = 72
     @State private var gateCleanWorktree = false
     @State private var gateDiffBudget = false
@@ -349,7 +349,7 @@ private struct PersonaDetailView: View {
         HStack(spacing: 12) {
             SettingsAvatarView(
                 avatarURL: persona.avatarUrl,
-                initials: PersonaUIHelpers.initial(for: persona.name),
+                initials: shSetPersonaInitial(name: persona.name),
                 colorHex: persona.color,
                 size: 48
             )
@@ -463,7 +463,7 @@ private struct PersonaDetailView: View {
                 Spacer()
                 Button(busy ? "Saving…" : "Save Profile") {
                     patchPersona(API.PersonaPatch(
-                        color: PersonaUIHelpers.parseHex(colorHex) ?? persona.color,
+                        color: shSetPersonaParseHex(input: colorHex) ?? persona.color,
                         customInstructions: String(instructions.prefix(PersonaUIHelpers.instructionsMax)),
                         inChatList: inChatList,
                         name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(PersonaUIHelpers.nameMax)),
@@ -798,7 +798,7 @@ private struct PersonaDetailView: View {
     }
 
     private func addPreinstalledPkg() {
-        guard let clean = VMDepsDisplay.normalizeNixAttr(newPreinstalledPkg) else {
+        guard let clean = enTlVmNormalizeNixAttr(raw: newPreinstalledPkg) else {
             errorMessage = "Invalid nixpkgs attribute name."
             return
         }
@@ -953,7 +953,7 @@ private struct PersonaDetailView: View {
     private func applyGatePreset(_ preset: API.PRGatePreset) {
         gatePreset = preset
         if preset != .off && preset != .custom {
-            gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(nil)
+            gateRequiredSectionsText = ccChatPrGateFormatRequiredSections(sections: nil)
             gateDraftExempt = true
             gateAutoRemediate = true
             gateMaxRemediationAttempts = PRGateConfigDisplay.defaultMaxRemediationAttempts
@@ -1042,7 +1042,7 @@ private struct PersonaDetailView: View {
             prContract: gatePRContract,
             preset: includePreset ? detectedGatePreset() : nil,
             requireOverride: gateRequireOverride,
-            requiredSections: PRGateConfigDisplay.parseRequiredSections(gateRequiredSectionsText),
+            requiredSections: ccChatPrGateParseRequiredSections(raw: gateRequiredSectionsText),
             runMode: gateAskBeforeRunning ? .ask : .always,
             testPaired: gateTestPaired,
             tests: gateTests
@@ -1152,7 +1152,7 @@ private struct PersonaDetailView: View {
         let g = p.prGates
         gatePreset = g?.preset ?? .off
         gatePRContract = g?.prContract ?? false
-        gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(g?.requiredSections)
+        gateRequiredSectionsText = ccChatPrGateFormatRequiredSections(sections: g?.requiredSections)
         gateMaxTitleLength = g?.maxTitleLength ?? 72
         gateCleanWorktree = g?.cleanWorktree ?? false
         gateDiffBudget = g?.diffBudget ?? false

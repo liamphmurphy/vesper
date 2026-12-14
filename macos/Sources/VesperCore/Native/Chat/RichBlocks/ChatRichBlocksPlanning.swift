@@ -275,7 +275,7 @@ extension RbDecision: ChatRichBlockSpec {
     /// The Knowledge page path: `path` as given (a trailing slash means a folder to put the
     /// title in), else `Decisions/<title>`, made safe for the server.
     public var knowledgePath: String {
-        ChatRichBlockKnowledgePath.path(explicit: path, defaultFolder: "Decisions", name: recordTitle)
+        ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: "Decisions", name: recordTitle)
     }
 
     /// The day the decision should be reviewed, counted from `savedOn`.

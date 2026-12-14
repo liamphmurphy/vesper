@@ -160,14 +160,6 @@ public enum CustomAppOSPolicy {
         shBrCustomAppOsEvaluate(slug: slug, capabilities: capabilities.mapValues(\.rawValue), request: request)
     }
 
-    public static func approvalSummary(for request: CustomAppOSRequest) -> String {
-        shBrCustomAppOsApprovalSummary(request: request)
-    }
-
-    public static func sanitizeExtensions(_ raw: [String]) -> [String] {
-        shBrCustomAppOsSanitizeExtensions(raw: raw)
-    }
-
     /// Serializes one picked file with bounded inline UTF-8 text (never exposing host filesystem paths).
     public static func encodePickedFile(name: String, data: Data, contentType: String) -> JSONValue {
         let json = shBrCustomAppOsEncodePickedFile(name: name, data: data, contentType: contentType)

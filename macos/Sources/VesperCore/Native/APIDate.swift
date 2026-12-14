@@ -23,7 +23,7 @@ public enum APIDate {
     public static func parse(_ string: String?) -> Date? {
         guard let string, !string.isEmpty else { return nil }
         if let fast = parseRFC3339(string) { return fast }
-        let trimmed = trimFraction(string)
+        let trimmed = shNavTrimFraction(input: string)
         return lock.withLock { fractional.date(from: trimmed) ?? whole.date(from: trimmed) }
     }
 
@@ -35,10 +35,6 @@ public enum APIDate {
     /// Seconds since 1970, or 0 for an unparsable time (sorts first, like the web's Date.parse NaN guard).
     public static func epoch(_ string: String?) -> TimeInterval {
         parse(string)?.timeIntervalSince1970 ?? 0
-    }
-
-    static func trimFraction(_ s: String) -> String {
-        shNavTrimFraction(input: s)
     }
 
     /// "42m", "1h 5m", "3d": how long since `iso` (web lib/inbox.ts `waited`).

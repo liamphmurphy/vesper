@@ -76,11 +76,6 @@ public enum InboxTray {
         shBrInboxDefaultTab(needsEmpty: tray.needs.isEmpty, unreadEmpty: tray.unread.isEmpty)
     }
 
-    /// An item's href is an app route, except a GitHub pull request's, which is a full URL.
-    public static func isExternalHref(_ href: String) -> Bool {
-        shBrInboxIsExternalHref(href: href)
-    }
-
     private static func decodeAPICall(_ call: ShBrApiCall) -> APICall {
         let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
         return APICall(method: call.method, path: call.path, body: body)

@@ -52,21 +52,6 @@ public enum CompanionShareLogic {
         }
     }
 
-    /// Sanitizes a user-supplied upload filename while preserving the original file extension
-    /// from `originalFileName` (falling back to `mime`). Returns `originalFileName` unchanged
-    /// when `preferredName` is empty or contains only whitespace/dots.
-    public static func sanitizedUploadFileName(
-        preferredName: String,
-        originalFileName: String,
-        mime: String
-    ) -> String {
-        ccCompShareSanitizedUploadFilename(
-            preferredName: preferredName,
-            originalFileName: originalFileName,
-            mime: mime
-        )
-    }
-
     private static func rustContent(_ content: CompanionSharedContent) -> CcCompSharedContent {
         CcCompSharedContent(
             urls: content.urls.map(\.absoluteString),
@@ -121,7 +106,7 @@ public enum CompanionImageDownscaler {
         guard CGImageDestinationFinalize(dest) else { return nil }
         return Prepared(
             data: out as Data,
-            fileName: jpegFileName(baseName),
+            fileName: ccCompShareJpegFilename(baseName: baseName),
             mime: "image/jpeg",
             pixelWidth: image.width,
             pixelHeight: image.height
@@ -138,9 +123,5 @@ public enum CompanionImageDownscaler {
             kCGImageSourceThumbnailMaxPixelSize: maxDimension,
         ] as CFDictionary
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
-    }
-
-    static func jpegFileName(_ baseName: String) -> String {
-        ccCompShareJpegFilename(baseName: baseName)
     }
 }

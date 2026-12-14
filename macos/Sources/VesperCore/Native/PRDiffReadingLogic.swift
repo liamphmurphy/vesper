@@ -171,11 +171,6 @@ public enum PRDiffReadingLogic: Sendable {
 
     // MARK: - Hunks
 
-    /// The enclosing function or type GitHub prints after a hunk header's second `@@`.
-    public static func hunkContext(_ header: String) -> String {
-        enPrDiffHunkContext(header: header)
-    }
-
     /// Unchanged lines the diff leaves out above each hunk, by hunk id: before the first hunk,
     /// the lines from the top of the file; before the others, the gap after the previous hunk.
     public static func hiddenLinesBefore(_ hunks: [RunFilesLogic.DiffHunk]) -> [Int: Int] {
@@ -191,21 +186,8 @@ public enum PRDiffReadingLogic: Sendable {
     /// Width of the notes lane beside the diff.
     public static let notesLaneWidth = 300.0
 
-    /// Whether notes get their own lane beside the diff at this width, leaving the code
-    /// room to read: 680pt for one unified column, 1000pt for two split ones. Narrower
-    /// than that, notes go inline under their lines.
-    public static func notesFitInMargin(width: Double, split: Bool) -> Bool {
-        enPrDiffNotesFitInMargin(width: width, split: split)
-    }
-
     /// The key a diff row reports its position under, and a margin note looks it up by.
     public static func anchorKey(side: String, line: Int) -> String {
         enPrDiffAnchorKey(side: side, line: Int64(line))
-    }
-
-    /// Tops for margin notes: each as close to its line as it can be without overlapping the
-    /// note above it. A note whose line isn't on screen yet (`nil`) follows the one before it.
-    public static func stackNotes(desired: [Double?], heights: [Double], spacing: Double) -> [Double] {
-        enPrDiffStackNotes(desired: desired, heights: heights, spacing: spacing)
     }
 }

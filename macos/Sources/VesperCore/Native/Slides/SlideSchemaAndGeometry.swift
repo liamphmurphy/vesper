@@ -650,10 +650,6 @@ public enum SlideSchema: Sendable {
 
     public static let builtInThemes: [String: SlideTheme] = slBuiltInThemes()
 
-    public static func newId(prefix: String) -> String {
-        slNewId(prefix: prefix)
-    }
-
     public static func parseDeck(_ json: String) throws -> SlideDeck {
         try slParseDeck(json: json)
     }
@@ -670,10 +666,6 @@ public enum SlideSchema: Sendable {
         slResolvePaint(theme: theme, fill: fill, fallback: fallback)
     }
 
-    public static func slotOf(_ theme: SlideTheme, font: String?) -> SlideFontSlot {
-        slSlotOf(theme: theme, font: font)
-    }
-
     public static func gradientLine(angle: Double, x: Double, y: Double, w: Double, h: Double) -> (x1: Double, y1: Double, x2: Double, y2: Double) {
         let g = slGradientLine(angle: angle, x: x, y: y, w: w, h: h)
         return (g.x1, g.y1, g.x2, g.y2)
@@ -681,22 +673,6 @@ public enum SlideSchema: Sendable {
 
     public static func placeholders(for layout: SlideLayoutKind, title: String = "") -> [SlideElement] {
         slPlaceholders(layout: layout, title: title)
-    }
-
-    public static func newSlide(layout: SlideLayoutKind) -> Slide {
-        slNewSlide(layout: layout)
-    }
-
-    public static func relayout(_ slide: Slide, to layout: SlideLayoutKind) -> Slide {
-        slRelayout(slide: slide, layout: layout)
-    }
-
-    public static func slideTitle(_ slide: Slide) -> String {
-        slSlideTitle(slide: slide)
-    }
-
-    public static func contrastRatio(_ a: String, _ b: String) -> Double {
-        slContrastRatio(a: a, b: b)
     }
 
     public static func contrastIssues(in theme: SlideTheme) -> [(fg: SlideThemeColorKey, bg: SlideThemeColorKey, ratio: Double)] {
@@ -732,9 +708,5 @@ public enum SlideShapeGeometry: Sendable {
             }
         }
         return path
-    }
-
-    public static func svgPath(from segs: [SlidePathSeg]) -> String {
-        slSvgPath(segs: segs)
     }
 }

@@ -297,14 +297,14 @@ struct PRWorkbenchScreen: View {
             Button("Cancel", role: .cancel) {
                 pendingSubmitConfirm = nil
             }
-            Button("Submit \(PRWorkbenchLogic.reviewEventLabel(confirm.event))") {
+            Button("Submit \(enPrWbReviewEventLabel(event: confirm.event))") {
                 Task {
                     await executeReviewSubmit(confirm)
                 }
             }
         } message: { confirm in
             Text(
-                "This will post a \(PRWorkbenchLogic.reviewEventLabel(confirm.event)) review with \(confirm.commentCount) inline \(confirm.commentCount == 1 ? "comment" : "comments") to GitHub."
+                "This will post a \(enPrWbReviewEventLabel(event: confirm.event)) review with \(confirm.commentCount) inline \(confirm.commentCount == 1 ? "comment" : "comments") to GitHub."
             )
         }
     }
@@ -661,7 +661,7 @@ struct PRWorkbenchScreen: View {
                                 Text("Persona Proposed Review")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(p.text)
-                                TonePill(label: PRWorkbenchLogic.reviewEventLabel(rev.draftEvent), tone: "human")
+                                TonePill(label: enPrWbReviewEventLabel(event: rev.draftEvent), tone: "human")
                                 Text("\(revComments.count) inline \(revComments.count == 1 ? "comment" : "comments")")
                                     .font(.system(size: 11))
                                     .foregroundStyle(p.secondaryText)
@@ -717,7 +717,7 @@ struct PRWorkbenchScreen: View {
                                     jumpTo(path: c.path, line: c.line)
                                 } label: {
                                     HStack(alignment: .top, spacing: 8) {
-                                        Text("\(ChatCodeReviewLogic.baseName(c.path)):\(c.line)")
+                                        Text("\(enPrCrBaseName(path: c.path)):\(c.line)")
                                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(p.accent)
                                         Text(c.body)

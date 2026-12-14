@@ -67,20 +67,6 @@ public enum Capture {
             return .failure(CaptureError(error.localizedDescription))
         }
     }
-
-    /// Renders an accelerator with macOS symbols for display (⌥⇧Space).
-    public static func formatAccelerator(_ accelerator: String) -> String {
-        shBrCaptureFormatAccelerator(accelerator: accelerator)
-    }
-
-    public static func canonicalModifier(_ m: String) -> String {
-        shBrCaptureCanonicalModifier(modifier: m)
-    }
-
-    /// The system feature that owns this shortcut, or nil.
-    public static func systemShortcutConflict(_ accelerator: String) -> String? {
-        shBrCaptureSystemShortcutConflict(accelerator: accelerator)
-    }
 }
 
 public struct CaptureError: Error, Equatable, Sendable {

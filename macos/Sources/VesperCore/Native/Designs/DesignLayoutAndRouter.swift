@@ -34,28 +34,8 @@ public enum DesignConnectorRouter: Sendable {
     public static let clearance: Double = 14
     public static let bendPenalty: Double = 36
 
-    public static func anchorPoint(_ b: DesignBox, _ anchor: String) -> DesignPt {
-        dsAnchorPoint(b: b, anchor: anchor)
-    }
-
-    public static func autoAnchor(from: DesignBox, to: DesignBox) -> String {
-        dsAutoAnchor(from: from, to: to)
-    }
-
-    public static func simplify(_ pts: [DesignPt]) -> [DesignPt] {
-        dsSimplifyPoints(pts: pts)
-    }
-
-    public static func simpleRoute(fb: DesignBox, fa: String, tb: DesignBox, ta: String) -> [DesignPt] {
-        dsSimpleRoute(fb: fb, fa: fa, tb: tb, ta: ta)
-    }
-
     public static func routeOrthogonal(fb: DesignBox, fa: String, tb: DesignBox, ta: String, obstacles: [DesignBox] = []) -> [DesignPt] {
         dsRouteOrthogonal(fb: fb, fa: fa, tb: tb, ta: ta, obstacles: obstacles)
-    }
-
-    public static func clipEnd(_ end: DesignPt, prev: DesignPt, box: DesignBox, outline: String) -> DesignPt {
-        dsClipEnd(end: end, prev: prev, b: box, outline: outline)
     }
 
     public static func connectorPath(
@@ -141,10 +121,6 @@ public final class DesignLayoutEngine {
     public func resolvePaint(_ p: DesignPaint?, mode: DesignMode) -> DesignResolvedPaint? {
         guard let p, let pj = dsEncodeJSON(p) else { return nil }
         return dsResolvePaint(designJson: designJSON, paintJson: pj, mode: mode.rawValue)
-    }
-
-    public static func dashLengths(_ dash: String?, sw: Double) -> [Double] {
-        dsDashLengths(dash: dash, sw: sw)
     }
 
     public static func lineHeight(_ p: DesignParagraph) -> Double {
@@ -356,11 +332,6 @@ public enum DesignCGDrawer {
         case .clip, .unclip, .rotate, .unrotate:
             return nil
         }
-    }
-
-    /// Computes a world-space bounding box covering all ops (including rotated subtrees and overflowing children).
-    public static func renderBounds(of ops: [DesignDrawOp], fallback: DesignBox) -> DesignBox {
-        dsRenderBounds(ops: ops, fallback: fallback)
     }
 
     /// Draws a laid-out page directly without allocating a flattened `allOps` array.

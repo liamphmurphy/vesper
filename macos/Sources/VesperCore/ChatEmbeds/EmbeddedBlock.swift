@@ -32,12 +32,6 @@ extension EmBlockKind: RawRepresentable {
 }
 
 extension EmbeddedBlockKind {
-    /// The kind for a fence's info string, nil for a fence that stays a code block. Like the web, only
-    /// the first word counts and case doesn't.
-    public static func classify(info: String?) -> EmbeddedBlockKind? {
-        emBlockClassify(info: info)
-    }
-
     /// Whether the block is drawn once into a vector image (everything but apps, which stay live, and
     /// mockup cards, which load their version from the server).
     public var isRenderedOnce: Bool { emBlockIsRenderedOnce(kind: self) }
@@ -61,14 +55,9 @@ public struct EmbedCacheKey: Sendable, Hashable, CustomStringConvertible {
         self.kind = kind
         self.messageID = messageID
         self.theme = theme
-        self.sourceHash = Self.hash(source)
+        self.sourceHash = emSha256Hex(source: source)
         self.variant = variant
     }
 
     public var description: String { "\(kind.rawValue)|\(messageID)|\(theme)|\(sourceHash)|\(variant)" }
-
-    /// Hex SHA-256 of the UTF-8 source.
-    public static func hash(_ source: String) -> String {
-        emSha256Hex(source: source)
-    }
 }

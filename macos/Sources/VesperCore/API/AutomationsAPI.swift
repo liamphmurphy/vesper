@@ -193,18 +193,10 @@ public enum AutomationsCatalog {
 
     public static var conditionOps: [ConditionOpMeta] { loadedCatalog.conditions }
 
-    public static func conditionOpLabel(_ op: String?) -> String {
-        peAutoConditionOpLabel(op: op)
-    }
-
     public static var toolScopes: [ToolScopeMeta] { loadedCatalog.scopes }
 
     public static func eventStatusMeta(_ status: String) -> (label: String, tone: String, icon: String) {
         let meta = peAutoEventStatusMeta(status: status)
         return (meta.label, meta.tone, meta.icon)
-    }
-
-    public static func defaultSamplePayloadJSON(for kind: String) -> String {
-        peAutoSamplePayloadJson(kind: kind)
     }
 }

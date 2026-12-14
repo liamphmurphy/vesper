@@ -36,7 +36,7 @@ extension RbStatblockCreature {
     public var experience: Int? { xp.map(Int.init) ?? cr.flatMap(TabRules.experience(cr:)) }
 
     /// The hit dice as an expression, for rolling hit points.
-    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(TabDiceExpression.parse) }
+    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(ccChatTabParseDice(raw:)) }
 
     /// "Medium Undead, Neutral Evil".
     public var descriptor: String? {
@@ -242,7 +242,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
         case .spell: "Spells"
         case .item: "Items"
         }
-        return ChatRichBlockKnowledgePath.path(explicit: path, defaultFolder: folder, name: name)
+        return ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: folder, name: name)
     }
 
     /// The page "Save to Knowledge" creates at `knowledgePath`.

@@ -402,7 +402,7 @@ final class CommandPaletteModel {
     }
 
     var pageContext: CommandPalettePageContext? {
-        CommandPaletteLogic.pageContext(path: hostPath)
+        shWsCpPageContext(rawPath: hostPath)
     }
 
     var currentKnowledgePage: KnowledgePage? {
@@ -461,12 +461,12 @@ final class CommandPaletteModel {
 
     var activeFacets: [CommandPaletteFacet] {
         if isKnowledgeMode {
-            let values = knowledgePages.map { CommandPaletteLogic.knowledgeFolder($0.path) }
-            return CommandPaletteLogic.facets(values)
+            let values = knowledgePages.map { shWsCpKnowledgeFolder(path: $0.path) }
+            return shWsCpFacets(values: values)
         }
         guard mode == .root, !searchText.isEmpty, let oneType else { return [] }
         let rows = searchRowsByType[oneType] ?? []
-        return CommandPaletteLogic.facets(rows.map(\.facet))
+        return shWsCpFacets(values: rows.map(\.facet))
     }
 
     var showFacets: Bool {
@@ -634,7 +634,7 @@ final class CommandPaletteModel {
             ))
         }
         for p in store?.entry(Self.localPagesRequest).data?.rows ?? [] {
-            let folder = CommandPaletteLogic.knowledgeFolder(p.path)
+            let folder = shWsCpKnowledgeFolder(path: p.path)
             items.append(PaletteLocalItem(
                 type: .page, id: p.id, title: p.title.isEmpty ? "Untitled" : p.title,
                 subtitle: folder.isEmpty ? nil : folder,
@@ -725,7 +725,7 @@ final class CommandPaletteModel {
             let href = item.href
             let rowId = type.map { "\($0.rawValue)-\(item.id)" } ?? "recent-\(href ?? item.id)"
             let customAppSlug: String?
-            if let href, case .customApp(let slug) = CommandPaletteLogic.pageContext(path: href) {
+            if let href, case .customApp(let slug) = shWsCpPageContext(rawPath: href) {
                 customAppSlug = slug
             } else {
                 customAppSlug = nil
@@ -1025,7 +1025,7 @@ final class CommandPaletteModel {
 
     func pickType(_ next: CommandPaletteType?) {
         if mode != .root { mode = .root }
-        let cleaned = CommandPaletteLogic.stripTypeFilters(from: query)
+        let cleaned = shWsCpStripTypeFilters(query: query)
         if cleaned != query { query = cleaned }
         chip = next
         facet = nil
@@ -1082,7 +1082,7 @@ final class CommandPaletteModel {
     }
 
     func removeFilterToken(_ token: String) {
-        query = CommandPaletteLogic.removeToken(query, token: token)
+        query = shWsCpRemoveToken(query: query, token: token)
         activeIndex = 0
         focusTick &+= 1
     }
@@ -1327,7 +1327,7 @@ final class CommandPaletteModel {
         Task { @MainActor [weak self] in
             do {
                 let chat = try await client.send(API.createChat(body: API.NewChat()))
-                let q = CommandPaletteLogic.attachQuery(project: nil, kind: attach.kind, idOrKey: attach.idOrKey, title: attach.label)
+                let q = shWsCpAttachQuery(project: nil, kind: attach.kind, idOrKey: attach.idOrKey, title: attach.label)
                 self?.onNavigate?("/chat/\(chat.id)?\(q)", false)
             } catch {
                 self?.onToast?("Couldn’t start a chat with that attached.", .error)
@@ -1454,7 +1454,7 @@ final class CommandPaletteModel {
                     preview = .item(label: item.kind, title: item.title, detail: item.meta, updatedAt: nil)
                 }
                 let customAppSlug: String?
-                if case .customApp(let slug) = CommandPaletteLogic.pageContext(path: item.href) {
+                if case .customApp(let slug) = shWsCpPageContext(rawPath: item.href) {
                     customAppSlug = slug
                 } else {
                     customAppSlug = nil
@@ -1517,7 +1517,7 @@ final class CommandPaletteModel {
                 href: "/apps/\(app.slug)",
                 aliases: "\(app.slug) standalone",
                 kind: "custom app",
-                sfSymbol: SidebarIcons.symbolName(AppsHomeLogic.resolveIcon(app.icon)),
+                sfSymbol: SidebarIcons.symbolName(shWsAppsResolveIcon(icon: app.icon)),
                 customAppSlug: app.slug
             ))
         }
@@ -1821,7 +1821,7 @@ final class CommandPaletteModel {
 
         var rows = knowledgePages.map { row -> PaletteRow in
             let title = row.title.isEmpty ? "Untitled" : row.title
-            let folder = CommandPaletteLogic.knowledgeFolder(row.path)
+            let folder = shWsCpKnowledgeFolder(path: row.path)
             let kindLabel: String? = switch row.kind {
             case .sheet: "Sheet"
             case .deck: "Deck"
@@ -1874,7 +1874,7 @@ final class CommandPaletteModel {
             let matchingAtts = KnowledgeShellLogic.filterAttachments(allAttachments, matching: parsed.text)
             if !matchingAtts.isEmpty {
                 let attRows = matchingAtts.prefix(12).map { att -> PaletteRow in
-                    let href = KnowledgeShellLogic.attachmentRoute(id: att.id)
+                    let href = knShellAttachmentRoute(id: att.id)
                     let subtitle = "\(att.path) \u{00B7} \(att.usageSummary)"
                     return PaletteRow(
                         id: "katt-\(att.id)",
@@ -2170,10 +2170,10 @@ final class CommandPaletteModel {
         }
 
         if !q.isEmpty {
-            createRows = createRows.filter { CommandPaletteLogic.matchesWords("\($0.title) \($0.subtitle ?? "")", query: q) }
-            contextRows = contextRows.filter { CommandPaletteLogic.matchesWords("\($0.title) \($0.subtitle ?? "")", query: q) }
-            workspaceRows = workspaceRows.filter { CommandPaletteLogic.matchesWords("\($0.title) \($0.subtitle ?? "")", query: q) }
-            goToRows = goToRows.filter { CommandPaletteLogic.matchesWords("\($0.title) \($0.subtitle ?? "")", query: q) }
+            createRows = createRows.filter { shWsCpMatchesWords(text: "\($0.title) \($0.subtitle ?? "")", query: q) }
+            contextRows = contextRows.filter { shWsCpMatchesWords(text: "\($0.title) \($0.subtitle ?? "")", query: q) }
+            workspaceRows = workspaceRows.filter { shWsCpMatchesWords(text: "\($0.title) \($0.subtitle ?? "")", query: q) }
+            goToRows = goToRows.filter { shWsCpMatchesWords(text: "\($0.title) \($0.subtitle ?? "")", query: q) }
         }
 
         var result: [PaletteSection] = []
@@ -2190,7 +2190,7 @@ final class CommandPaletteModel {
         guard !spaces.isEmpty else { return [] }
         let activeSid = activeSpaceIdFromHost
         let matchedSpaces = spaces.filter { sp in
-            q.isEmpty || CommandPaletteLogic.matchesWords("\(sp.name) \(sp.description)", query: q)
+            q.isEmpty || shWsCpMatchesWords(text: "\(sp.name) \(sp.description)", query: q)
         }
         let openRows = matchedSpaces.map { sp -> PaletteRow in
             let isCurrent = sp.id == activeSid
@@ -2278,8 +2278,8 @@ final class CommandPaletteModel {
         switch type {
         case .page:
             let folder = hit.detail ?? ""
-            let bodyMatch = CommandPaletteLogic.foundInBody(snippet: hit.snippet, title: t.title)
-            let snippet = bodyMatch ? CommandPaletteLogic.snippetParts(hit.snippet) : nil
+            let bodyMatch = shWsCpFoundInBody(snippet: hit.snippet, title: t.title)
+            let snippet = bodyMatch ? shWsCpSnippetParts(snippet: hit.snippet) : nil
             let sub = bodyMatch ? (folder.isEmpty ? nil : "\(folder) · ") : [folder.isEmpty ? nil : folder, "page"].compactMap { $0 }.joined(separator: " · ")
             let isKnowledge = link.href.hasPrefix("/knowledge/")
             return PaletteRow(
@@ -2366,7 +2366,7 @@ final class CommandPaletteModel {
                 return PaletteRow(
                     id: "msg-\(chat.id)-\(msg.id)",
                     title: title,
-                    subtitleSnippet: CommandPaletteLogic.snippetParts(msg.snippet),
+                    subtitleSnippet: shWsCpSnippetParts(snippet: msg.snippet),
                     sfSymbol: "text.bubble",
                     href: msg.href,
                     type: .chat,

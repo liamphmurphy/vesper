@@ -220,7 +220,7 @@ struct KnowledgeConnectView: View {
                             .foregroundStyle(p.tertiaryText)
                         Button(creatingTarget == target.name ? "Creating\u{2026}" : "Create page") {
                             creatingTarget = target.name
-                            let pageTitle = KnowledgeShellLogic.nameOf(target.name)
+                            let pageTitle = knShellNameOf(path: target.name)
                             Task {
                                 defer { creatingTarget = nil }
                                 do {
@@ -276,7 +276,7 @@ struct KnowledgeConnectView: View {
                                 .vesperText(.body, theme)
                                 .foregroundStyle(p.text)
                             Spacer()
-                            Text(KnowledgeShellLogic.folderDisplay(of: row.path))
+                            Text(knShellFolderDisplay(path: row.path))
                                 .vesperText(.small, theme)
                                 .foregroundStyle(p.tertiaryText)
                         }

@@ -582,7 +582,7 @@ struct TriggerTestSheet: View {
                                 .foregroundStyle(p.secondaryText)
                             Spacer()
                             Button("Reset Sample") {
-                                payloadText = AutomationsCatalog.defaultSamplePayloadJSON(for: trigger.kind)
+                                payloadText = peAutoSamplePayloadJson(kind: trigger.kind)
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: theme.pointSize(.micro), weight: .medium))
@@ -648,7 +648,7 @@ struct TriggerTestSheet: View {
         .frame(width: 640, height: 560)
         .background(p.background)
         .onAppear {
-            payloadText = AutomationsCatalog.defaultSamplePayloadJSON(for: trigger.kind)
+            payloadText = peAutoSamplePayloadJson(kind: trigger.kind)
         }
     }
 

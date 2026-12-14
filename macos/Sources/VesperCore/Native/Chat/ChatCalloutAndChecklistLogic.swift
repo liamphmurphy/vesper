@@ -75,12 +75,6 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
             defaultCollapsed: header.defaultCollapsed
         )
     }
-
-    /// Strips a leading `>` (with optional single following space) from a blockquote line.
-    /// Implemented in the Rust core (`rich_blocks/cards/callout_checklist.rs`).
-    public static func stripBlockquotePrefix(_ line: String) -> String? {
-        rbStripBlockquotePrefix(line: line)
-    }
 }
 
 // MARK: - Interactive Checklists (LAZYAGENTS-324)

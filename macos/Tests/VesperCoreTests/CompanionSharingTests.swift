@@ -213,7 +213,7 @@ final class CompanionSharingTests: XCTestCase {
     func testSanitizedUploadFileNamePreservesExtensionAndSanitizesSlashes() {
         // Appends extension from original file name when user omits it.
         XCTAssertEqual(
-            CompanionShareLogic.sanitizedUploadFileName(
+            ccCompShareSanitizedUploadFilename(
                 preferredName: " whiteboard/notes ",
                 originalFileName: "photo-20261206-120000.jpg",
                 mime: "image/jpeg"
@@ -222,7 +222,7 @@ final class CompanionSharingTests: XCTestCase {
         )
         // Preserves non-JPEG extension from original file name.
         XCTAssertEqual(
-            CompanionShareLogic.sanitizedUploadFileName(
+            ccCompShareSanitizedUploadFilename(
                 preferredName: "diagram\\v2",
                 originalFileName: "capture.png",
                 mime: "image/png"
@@ -231,7 +231,7 @@ final class CompanionSharingTests: XCTestCase {
         )
         // Does not double-append extension when already present.
         XCTAssertEqual(
-            CompanionShareLogic.sanitizedUploadFileName(
+            ccCompShareSanitizedUploadFilename(
                 preferredName: "receipt.jpeg",
                 originalFileName: "photo.jpg",
                 mime: "image/jpeg"
@@ -240,7 +240,7 @@ final class CompanionSharingTests: XCTestCase {
         )
         // Falls back to MIME type when original file name has no extension.
         XCTAssertEqual(
-            CompanionShareLogic.sanitizedUploadFileName(
+            ccCompShareSanitizedUploadFilename(
                 preferredName: "sketch",
                 originalFileName: "untitled",
                 mime: "image/heic"
@@ -249,7 +249,7 @@ final class CompanionSharingTests: XCTestCase {
         )
         // Keeps original filename when preferred name is blank or dots-only.
         XCTAssertEqual(
-            CompanionShareLogic.sanitizedUploadFileName(
+            ccCompShareSanitizedUploadFilename(
                 preferredName: "   ",
                 originalFileName: "photo-1.jpg",
                 mime: "image/jpeg"
@@ -257,7 +257,7 @@ final class CompanionSharingTests: XCTestCase {
             "photo-1.jpg"
         )
         XCTAssertEqual(
-            CompanionShareLogic.sanitizedUploadFileName(
+            ccCompShareSanitizedUploadFilename(
                 preferredName: "...",
                 originalFileName: "photo-1.jpg",
                 mime: "image/jpeg"

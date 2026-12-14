@@ -18,14 +18,6 @@ public struct BackupImportError: Error, Equatable, Sendable, LocalizedError {
 }
 
 public enum BackupImport {
-    public static func inspectArguments(archive: String) -> [String] {
-        shSetBackupImportInspectArgs(archive: archive)
-    }
-
-    public static func importArguments(dataDirectory: String, archive: String, dropSecrets: Bool) -> [String] {
-        shSetBackupImportArgs(dataDirectory: dataDirectory, archive: archive, dropSecrets: dropSecrets)
-    }
-
     /// The environment for `inspect`: SECRETS_KEY is the current key (so it can report a match), or "".
     public static func inspectEnvironment(base: [String: String], currentKey: String?, backupPassword: String? = nil) -> [String: String] {
         shSetBackupImportInspectEnv(base: base, currentKey: currentKey, backupPassword: backupPassword)
@@ -44,11 +36,6 @@ public enum BackupImport {
         )
     }
 
-    /// The error message `vesper` printed: a JSON log line with `err` or `error`, else stderr, else `fallback`.
-    public static func extractCLIError(stdout: String, stderr: String, fallback: String) -> String {
-        shSetBackupImportExtractCliError(stdout: stdout, stderr: stderr, fallback: fallback)
-    }
-
     // MARK: Running
 
     typealias Output = ProcessRunner.Output
@@ -63,11 +50,11 @@ public enum BackupImport {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) async throws -> BackupInspection {
         let out = try await run(
-            executable: vesperBin, arguments: inspectArguments(archive: archive),
+            executable: vesperBin, arguments: shSetBackupImportInspectArgs(archive: archive),
             environment: inspectEnvironment(base: environment, currentKey: currentKey, backupPassword: backupPassword), timeout: 30
         )
         guard out.status == 0 else {
-            throw BackupImportError(extractCLIError(stdout: out.stdout, stderr: out.stderr, fallback: "Vesper couldn't read that archive."))
+            throw BackupImportError(shSetBackupImportExtractCliError(stdout: out.stdout, stderr: out.stderr, fallback: "Vesper couldn't read that archive."))
         }
         guard let insp = try? JSONDecoder().decode(BackupInspection.self, from: Data(out.stdout.utf8)) else {
             throw BackupImportError("Vesper couldn't read that archive.")
@@ -82,7 +69,7 @@ public enum BackupImport {
     ) async throws {
         let out = try await run(
             executable: vesperBin,
-            arguments: importArguments(dataDirectory: dataDirectory, archive: archive, dropSecrets: dropSecrets),
+            arguments: shSetBackupImportArgs(dataDirectory: dataDirectory, archive: archive, dropSecrets: dropSecrets),
             environment: importEnvironment(
                 base: environment, postgresBinDir: postgresBinDir.path, secretsKey: secretsKey, dropSecrets: dropSecrets,
                 backupPassword: backupPassword
@@ -90,7 +77,7 @@ public enum BackupImport {
             timeout: 15 * 60
         )
         guard out.status == 0 else {
-            throw BackupImportError(extractCLIError(stdout: out.stdout, stderr: out.stderr, fallback: "The import failed (exit \(out.status))."))
+            throw BackupImportError(shSetBackupImportExtractCliError(stdout: out.stdout, stderr: out.stderr, fallback: "The import failed (exit \(out.status))."))
         }
     }
 }

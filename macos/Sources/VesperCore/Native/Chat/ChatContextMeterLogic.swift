@@ -148,10 +148,6 @@ public enum ChatReplyFoldingLogic {
         Int(ccChatReplyFoldingLineCount(bodyMd: bodyMd))
     }
 
-    public static func isFoldableReply(_ bodyMd: String) -> Bool {
-        ccChatReplyFoldingIsFoldable(bodyMd: bodyMd)
-    }
-
     public static func collapsedPreview(_ bodyMd: String, maxLines: Int = 5, maxChars: Int = 420) -> String {
         ccChatReplyFoldingCollapsedPreview(
             bodyMd: bodyMd,

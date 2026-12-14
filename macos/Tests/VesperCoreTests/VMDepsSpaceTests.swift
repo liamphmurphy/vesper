@@ -4,7 +4,7 @@ import XCTest
 
 final class VMDepsSpaceTests: XCTestCase {
     func testSpaceScopeBadgeAndReceiptFormatting() {
-        XCTAssertEqual(VMDepsDisplay.scopeBadge("space"), "Space toolchain")
+        XCTAssertEqual(enTlVmScopeBadge(scope: "space"), "Space toolchain")
 
         let saved = API.VMDependencyRequest(
             capability: "",

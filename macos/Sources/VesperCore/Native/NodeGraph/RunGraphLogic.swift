@@ -58,14 +58,6 @@ public enum RunGraphLogic {
 
     // MARK: - Helpers
 
-    public static func runStatus(_ state: String) -> NodeStatus {
-        ngRunStatus(state: state)
-    }
-
-    public static func subagentJobStatus(_ status: String) -> NodeStatus {
-        ngSubagentJobStatus(status: status)
-    }
-
     public static func subagentFlags(
         requestedTier: String,
         tier: String,
@@ -211,10 +203,6 @@ public enum RunGraphLogic {
     }
 
     // MARK: - Column & Branch Layout
-
-    public static func groupStatus(_ turns: [TurnNode]) -> NodeStatus {
-        ngGroupStatus(turns: turns)
-    }
 
     public static func layoutRunGraph(
         _ graph: RunGraph,

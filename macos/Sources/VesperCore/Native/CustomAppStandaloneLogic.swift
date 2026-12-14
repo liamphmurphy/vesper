@@ -9,18 +9,6 @@ public enum CustomAppStandaloneLogic {
     public static let minWindowWidth: Double = 480
     public static let minWindowHeight: Double = 360
 
-    public static func standalonePath(slug: String) -> String {
-        shWsCustomAppStandalonePath(slug: slug)
-    }
-
-    public static func workbenchPath(slug: String) -> String {
-        shWsCustomAppWorkbenchPath(slug: slug)
-    }
-
-    public static func frameAutosaveName(slug: String) -> String {
-        shWsCustomAppFrameAutosaveName(slug: slug)
-    }
-
     /// True when a navigation inside a standalone Custom App window belongs to this app itself.
     /// Any other Vesper route redirects to the main Vesper workbench window.
     public static func shouldStayInStandaloneWindow(url: URL, baseURL: URL, slug: String) -> Bool {

@@ -25,7 +25,7 @@ public enum CompanionChatFilterLogic {
     ) -> APIRequest<API.ListChatsResponse> {
         API.listChats(
             archived: archived,
-            personaId: ChatNav.listPersonaQuery(personaId),
+            personaId: shNavChatListPersonaQuery(selectedPersonaId: personaId),
             space: spaceId.isEmpty ? nil : spaceId
         )
     }
@@ -46,11 +46,6 @@ public enum CompanionChatFilterLogic {
             query: query
         ))
         return chats.filter { matching.contains($0.id) }
-    }
-
-    /// Strips server highlight sentinel markers (`\u{E000}` / `\u{E001}`) from search hit snippets.
-    public static func cleanSearchSnippet(_ raw: String) -> String {
-        ccChatCompanionCleanSearchSnippet(raw: raw)
     }
 }
 

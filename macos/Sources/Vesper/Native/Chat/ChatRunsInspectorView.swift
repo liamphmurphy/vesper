@@ -324,7 +324,7 @@ struct ChatRunsInspectorView: View {
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(ScheduledLogic.triggerLabel(run.trigger.rawValue))
+                    Text(shWsScheduledTriggerLabel(rawTrigger: run.trigger.rawValue))
                         .font(.system(size: theme.pointSize(.micro), weight: .medium))
                         .foregroundStyle(p.secondaryText)
                         .padding(.horizontal, 6)

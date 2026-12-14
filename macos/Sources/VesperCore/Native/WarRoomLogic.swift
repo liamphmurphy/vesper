@@ -203,11 +203,6 @@ public enum WarRoomLogic: Sendable {
 
     // MARK: - Model Selection Specs
 
-    /// Formats a `(harness, model)` pair as `"harness:model"`.
-    public static func formatModelSpec(harness: String, model: String) -> String {
-        peWrFormatModelSpec(harness: harness, model: model)
-    }
-
     /// Splits a `"harness:model"` spec into its harness and model IDs.
     public static func parseModelSpec(_ spec: String) -> (harness: String, model: String)? {
         guard let parsed = peWrParseModelSpec(spec: spec) else { return nil }
@@ -259,14 +254,6 @@ public enum WarRoomLogic: Sendable {
     }
 
     // MARK: - Calibration & Brier Formatting
-
-    public static func brierScoreText(_ score: Double?) -> String {
-        peWrBrierScoreText(score: score)
-    }
-
-    public static func percentText(_ value: Double) -> String {
-        peWrPercentText(value: value)
-    }
 
     /// Computes a human-readable calibration grade if the server did not return one.
     public static func calibrationGrade(for stats: WarRoomCalibrationStats) -> String {

@@ -157,7 +157,7 @@ struct KnowledgeSidePanelsView: View {
                 emptyCaption("No other pages link here yet.")
             } else {
                 ForEach(backlinks) { item in
-                    linkRow(title: item.title, subtitle: KnowledgeShellLogic.folderDisplay(of: item.path)) {
+                    linkRow(title: item.title, subtitle: knShellFolderDisplay(path: item.path)) {
                         context.navigate(KnowledgeShellLogic.pageHref(id: item.id, title: item.title))
                     }
                 }
@@ -168,7 +168,7 @@ struct KnowledgeSidePanelsView: View {
                 emptyCaption("No outgoing wikilinks on this page.")
             } else {
                 ForEach(outgoing.resolved) { item in
-                    linkRow(title: item.title, subtitle: KnowledgeShellLogic.folderDisplay(of: item.path)) {
+                    linkRow(title: item.title, subtitle: knShellFolderDisplay(path: item.path)) {
                         context.navigate(KnowledgeShellLogic.pageHref(id: item.id, title: item.title))
                     }
                 }
@@ -646,10 +646,10 @@ struct KnowledgeSidePanelsView: View {
             do {
                 let sourcePage = try await client.send(KnowledgeAPI.getPage(id: mention.pageId))
                 guard let body = sourcePage.bodyMd,
-                      let patched = KnowledgePanelsLogic.linkFirstMention(
-                        in: body,
-                        term: mention.matchedTerm,
-                        targetTitle: page.title
+                      let patched = klPanelsLinkFirstMention(
+                          markdown: body,
+                          term: mention.matchedTerm,
+                          targetTitle: page.title
                       )
                 else {
                     panelError = "Could not find an unlinked occurrence of \"\(mention.matchedTerm)\" in \(mention.pageTitle)."

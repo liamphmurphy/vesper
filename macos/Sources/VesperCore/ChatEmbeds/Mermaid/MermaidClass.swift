@@ -27,10 +27,6 @@ struct MermaidClass {
         )
     }
 
-    static func member(_ raw: String) -> Member {
-        emMermaidClassMember(raw: raw)
-    }
-
     static func cardinalityCandidates(_ text: String, at pts: [CGPoint], atEnd: Bool) -> (lines: [String], rects: [CGRect]) {
         let emPts = pts.map { EmMermaidPoint(x: $0.x, y: $0.y) }
         let res = emMermaidClassCardinalityCandidates(text: text, pts: emPts, atEnd: atEnd)

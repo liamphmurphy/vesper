@@ -12,9 +12,9 @@ final class LocalModelsTests: XCTestCase {
         XCTAssertEqual(LocalModelsLogic.kindLabel(.mlx), "MLX Server")
         XCTAssertEqual(LocalModelsLogic.kindLabel(.openaiCompat), "OpenAI-Compatible")
         XCTAssertEqual(LocalModelsLogic.kindLabel(.appleFoundation), "Apple Foundation Models")
-        XCTAssertEqual(LocalModelsLogic.kindLabel(rawKind: "mlx"), "MLX Server")
-        XCTAssertEqual(LocalModelsLogic.kindLabel(rawKind: "custom_runtime"), "custom_runtime")
-        XCTAssertEqual(LocalModelsLogic.kindLabel(rawKind: ""), "Local")
+        XCTAssertEqual(peLlmKindLabel(rawKind: "mlx"), "MLX Server")
+        XCTAssertEqual(peLlmKindLabel(rawKind: "custom_runtime"), "custom_runtime")
+        XCTAssertEqual(peLlmKindLabel(rawKind: ""), "Local")
 
         let okProvider = LocalModelProvider(id: "p1", name: "Ollama", enabled: true, lastStatus: "ok")
         let errProvider = LocalModelProvider(id: "p2", name: "MLX", enabled: true, lastStatus: "error")

@@ -48,10 +48,6 @@ public enum PRMergeLogic {
         }
     }
 
-    public static func methodLabel(_ method: String) -> String {
-        enPrMergeMethodLabel(method: method)
-    }
-
     /// The header's CI button: a short label, an SF Symbol and a pill tone.
     public static func ciHeadline(_ ci: PRCISummary) -> (label: String, symbol: String, tone: String) {
         let out = enPrMergeCiHeadline(ci: EnPrCiSummary(

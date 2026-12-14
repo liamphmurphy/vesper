@@ -146,10 +146,6 @@ public enum RailLogic {
 
     // MARK: - GitHub review requests
 
-    public static func dismissMarker(_ updatedAt: String) -> String {
-        shNavRailDismissMarker(updatedAt: updatedAt)
-    }
-
     public static func parseReviewFilterPrefs(_ raw: String?) -> ReviewFilterPrefs {
         let parsed = shNavRailParseReviewFilterPrefs(raw: raw)
         return ReviewFilterPrefs(direct: parsed.direct, team: parsed.team)
@@ -157,14 +153,6 @@ public enum RailLogic {
 
     public static func encodeReviewFilterPrefs(_ prefs: ReviewFilterPrefs) -> String? {
         shNavRailEncodeReviewFilterPrefs(prefs: ShNavReviewFilterPrefs(direct: prefs.direct, team: prefs.team))
-    }
-
-    public static func parseDismissedReviews(_ raw: String?) -> [String: String] {
-        shNavRailParseDismissedReviews(raw: raw)
-    }
-
-    public static func encodeDismissedReviews(_ dismissed: [String: String]) -> String? {
-        shNavRailEncodeDismissedReviews(dismissed: dismissed)
     }
 
     public static func isDismissed(_ item: API.GitHubReviewRequest, in dismissed: [String: String]) -> Bool {
@@ -185,7 +173,7 @@ public enum RailLogic {
         guard !items.isEmpty else { return dismissed }
         var next = dismissed
         for item in items {
-            next[item.id] = dismissMarker(item.updatedAt)
+            next[item.id] = shNavRailDismissMarker(updatedAt: item.updatedAt)
         }
         return next
     }

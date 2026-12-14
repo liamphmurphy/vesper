@@ -332,7 +332,7 @@ struct InboxScreen: View {
         let items = context.store.entry(request).data?.items ?? []
         let chosen = items.filter { targets.contains($0.id) }
         Button("Open") { open(item) }
-        if !InboxLogic.isExternalHref(item.href) {
+        if !shWsInboxIsExternalHref(href: item.href) {
             Button("Open in New Tab") { context.openInNewTab(item.href) }
         }
         Button("Copy Link") { copyLink(item) }
@@ -420,11 +420,11 @@ struct InboxScreen: View {
     }
 
     private func open(_ item: API.InboxItem) {
-        if InboxLogic.isExternalHref(item.href) { context.openExternal(item.href) } else { context.navigate(item.href) }
+        if shWsInboxIsExternalHref(href: item.href) { context.openExternal(item.href) } else { context.navigate(item.href) }
     }
 
     private func copyLink(_ item: API.InboxItem) {
-        let link = InboxLogic.isExternalHref(item.href) ? item.href : (DeepLinks.hrefToVesperLink(item.href) ?? item.href)
+        let link = shWsInboxIsExternalHref(href: item.href) ? item.href : (shBrDeepLinkHrefToVesper(href: item.href) ?? item.href)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(link, forType: .string)
     }

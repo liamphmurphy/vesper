@@ -39,11 +39,11 @@ struct ChatStreamingRichBlockPlaceholderView: View {
     }
 
     private var category: StreamingRichBlockVisualCategory {
-        ChatStreamingMarkdownLogic.visualCategory(for: pending.kind)
+        rbStreamingVisualCategory(kind: pending.kind)
     }
 
     private var bodyHeight: CGFloat {
-        let total = CGFloat(ChatStreamingMarkdownLogic.preferredPlaceholderHeight(for: pending.kind))
+        let total = CGFloat(rbStreamingPreferredPlaceholderHeight(kind: pending.kind))
         // Reserve ~94pt for header, chips strip, and footer so total card height stays stable.
         return max(68, total - 94)
     }
@@ -86,7 +86,7 @@ struct ChatStreamingRichBlockPlaceholderView: View {
                 .stroke(p.accent.opacity(0.32), lineWidth: 1)
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(pending.title ?? ChatStreamingMarkdownLogic.placeholderLabel(for: pending.kind))
+        .accessibilityLabel(pending.title ?? rbStreamingPlaceholderLabel(kind: pending.kind))
     }
 
     // MARK: - Header
@@ -94,7 +94,7 @@ struct ChatStreamingRichBlockPlaceholderView: View {
     private func headerBar(accentSoft: Color) -> some View {
         let p = theme.palette
         return HStack(spacing: 8) {
-            Text(ChatStreamingMarkdownLogic.badgeLabel(for: pending.kind))
+            Text(rbStreamingBadgeLabel(kind: pending.kind))
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(p.accent)
                 .padding(.horizontal, 7)
@@ -112,7 +112,7 @@ struct ChatStreamingRichBlockPlaceholderView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             } else {
-                Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pending.kind))
+                Text(rbStreamingPlaceholderLabel(kind: pending.kind))
                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                     .foregroundStyle(p.secondaryText)
                     .lineLimit(1)

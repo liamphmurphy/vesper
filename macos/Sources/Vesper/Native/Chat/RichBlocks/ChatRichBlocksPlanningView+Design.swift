@@ -349,7 +349,7 @@ struct PlanMarkTag: View {
 
     private var textColor: Color {
         let hex = theme.colors["accent"] ?? (theme.mode == .dark ? "#0a84ff" : "#007aff")
-        return CommandPaletteLogic.prefersLightText(onAccentHex: hex) ? .white : Color(red: 0.08, green: 0.08, blue: 0.10)
+        return shWsCpPrefersLightText(hex: hex) ? .white : Color(red: 0.08, green: 0.08, blue: 0.10)
     }
 
     var body: some View {

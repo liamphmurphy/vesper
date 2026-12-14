@@ -340,7 +340,7 @@ struct SettingsSecretsPane: View {
                 await store.refetch(API.listSecrets())
                 editingSecretName = nil
                 secretValueInput = ""
-                statusMessage = ProviderSecretsHelpers.savedMessage(name: name)
+                statusMessage = shSetProviderSavedMessage(name: name)
             } catch {
                 errorMessage = settingsErrorText(error)
             }
@@ -632,7 +632,7 @@ private struct NewAPISecretSheet: View {
     @State private var error: String?
 
     var body: some View {
-        let handle = APISecretsHelpers.handleFor(name: name)
+        let handle = shSetApiSecretHandleFor(name: name)
         let expiry = kind == .static ? APISecretsHelpers.jwtExpiry(valueText) : nil
 
         VStack(alignment: .leading, spacing: 14) {
@@ -726,7 +726,7 @@ private struct NewAPISecretSheet: View {
         guard let store = aux.store else { return }
         let hosts = hostsText
             .split(separator: ",")
-            .compactMap { APISecretsHelpers.hostOf(String($0)) }
+            .compactMap { shSetApiSecretHostOf(raw: String($0)) }
         guard !hosts.isEmpty else {
             error = "Enter at least one valid hostname (e.g. api.example.com)."
             return
@@ -738,7 +738,7 @@ private struct NewAPISecretSheet: View {
                 authorizeUrl: authorizeUrl.trimmingCharacters(in: .whitespacesAndNewlines),
                 clientId: clientId.trimmingCharacters(in: .whitespacesAndNewlines),
                 clientSecret: clientSecret.isEmpty ? nil : clientSecret,
-                scopes: APISecretsHelpers.splitScopes(scopesText),
+                scopes: shSetApiSecretSplitScopes(raw: scopesText),
                 tokenUrl: tokenUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             )
             : nil

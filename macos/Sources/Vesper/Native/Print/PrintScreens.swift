@@ -154,7 +154,7 @@ struct PrintArtifactScreen: View {
         let isOld = artifact != nil && viewing != nil && viewing?.id != artifact?.currentVersion.id
         let printable = artifact?.type != .mockup && viewing?.content.kind.rawValue == "markdown"
         let bodyMarkdown = isOld ? oldVersionBody : artifact?.bodyMd
-        let title = artifact.map { LibraryLogic.artifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Artifact"
+        let title = artifact.map { klLibraryArtifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Artifact"
         let document = artifact.flatMap { artifact -> PrintDocument? in
             guard printable, let viewing, let bodyMarkdown else { return nil }
             var document = PrintDocumentBuilder.artifactDocument(

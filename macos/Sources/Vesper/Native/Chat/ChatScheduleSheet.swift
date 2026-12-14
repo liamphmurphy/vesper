@@ -227,7 +227,7 @@ struct ChatScheduleSheet: View {
                             Stepper("Day of month: \(draft.monthDay)", value: $draft.monthDay, in: 1...31)
                                 .font(.system(size: theme.pointSize(.small)))
                         } else if draft.frequency == .cron {
-                            let check = ScheduledLogic.validateCron(draft.cron)
+                            let check = shWsScheduledValidateCron(expression: draft.cron)
                             VStack(alignment: .leading, spacing: 4) {
                                 TextField("0 8 * * 1-5", text: $draft.cron)
                                     .font(.system(size: theme.pointSize(.mono), design: .monospaced))

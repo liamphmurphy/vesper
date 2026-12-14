@@ -222,12 +222,12 @@ final class MonitorTests: XCTestCase {
     }
 
     func testSSEParserReadsEventTypes() {
-        XCTAssertEqual(SSE.eventType(fromLine: #"data: {"type":"run.updated","id":"x"}"#), "run.updated")
-        XCTAssertEqual(SSE.eventType(fromLine: #"data:{"type":"reset"}"#), "reset")
-        XCTAssertNil(SSE.eventType(fromLine: ": keepalive"))
-        XCTAssertNil(SSE.eventType(fromLine: "event: ping"))
-        XCTAssertNil(SSE.eventType(fromLine: "data: not json"))
-        XCTAssertNil(SSE.eventType(fromLine: #"data: {"nope":1}"#))
+        XCTAssertEqual(seParseSseEventType(line: #"data: {"type":"run.updated","id":"x"}"#), "run.updated")
+        XCTAssertEqual(seParseSseEventType(line: #"data:{"type":"reset"}"#), "reset")
+        XCTAssertNil(seParseSseEventType(line: ": keepalive"))
+        XCTAssertNil(seParseSseEventType(line: "event: ping"))
+        XCTAssertNil(seParseSseEventType(line: "data: not json"))
+        XCTAssertNil(seParseSseEventType(line: #"data: {"nope":1}"#))
     }
 
     func testEventStreamDeliversEventsAndReconnects() async throws {

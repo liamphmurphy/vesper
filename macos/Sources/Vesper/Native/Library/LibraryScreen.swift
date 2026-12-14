@@ -321,7 +321,7 @@ struct KeepsakesScreen: View {
             findHit: findHit,
             onTap: {
                 let flags = NSEvent.modifierFlags
-                let modifier = LibrarySelection.tapModifier(
+                let modifier = klSelectionTapModifier(
                     selecting: model.selecting,
                     command: flags.contains(.command),
                     shift: flags.contains(.shift)

@@ -39,10 +39,6 @@ extension RunLogic {
     /// Run state and the inbox change through `run.updated` and friends, never through this hint,
     /// so the app-wide monitors ignore it; only the run's own event queries refetch (`LiveUpdates`).
     public static let streamedEventsHint = "run.events"
-
-    public static func shouldRefreshRuns(forEvent type: String) -> Bool {
-        seRunMonitorShouldRefresh(eventType: type)
-    }
 }
 
 /// Polls GET /api/v1/runs?state=live&include_chat=true (every 20 s while runs are live, backed off
@@ -109,7 +105,7 @@ public final class RunMonitor {
     }
 
     public func handleServerEvent(_ type: String) {
-        if RunLogic.shouldRefreshRuns(forEvent: type) { Task { await refreshNow() } }
+        if seRunMonitorShouldRefresh(eventType: type) { Task { await refreshNow() } }
     }
 
     public func refreshNow() async {

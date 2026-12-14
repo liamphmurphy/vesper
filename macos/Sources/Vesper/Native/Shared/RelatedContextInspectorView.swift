@@ -45,7 +45,7 @@ struct RelatedContextInspectorView: View {
                         Image(systemName: "lock.shield")
                             .font(.system(size: 10))
                             .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
-                        Text("100% local · \(RelatedContextLogic.modelDisplayName(status?.model ?? entry.data?.model ?? ""))")
+                        Text("100% local · \(peSrchModelDisplayName(model: status?.model ?? entry.data?.model ?? ""))")
                             .font(.system(size: theme.pointSize(.micro) + 1))
                             .foregroundStyle(p.tertiaryText)
                         if status?.throttled == true {
@@ -198,7 +198,7 @@ struct RelatedContextInspectorView: View {
         let accent = kindAccent(item.kind, p: p)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: RelatedContextLogic.kindIcon(item.kind))
+                Image(systemName: peSrchKindIcon(kind: item.kind))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accent)
                 Text(item.title.isEmpty ? "Untitled" : item.title)
@@ -218,7 +218,7 @@ struct RelatedContextInspectorView: View {
                         .help("External email content — treated strictly as untrusted data.")
                 }
                 Spacer(minLength: 4)
-                Text(RelatedContextLogic.similarityBadge(item.score))
+                Text(peSrchSimilarityBadge(score: item.score))
                     .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
                     .foregroundStyle(accent)
                     .padding(.horizontal, 5)

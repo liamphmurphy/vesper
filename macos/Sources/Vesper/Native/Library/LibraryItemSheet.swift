@@ -85,7 +85,7 @@ struct LibraryItemSheet: View {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                     GridRow {
                         Text("Format").foregroundStyle(theme.palette.tertiaryText)
-                        Text(LibraryLogic.audioFormat(contentType: item.contentType, filename: item.filename))
+                        Text(klLibraryAudioFormat(contentType: item.contentType, filename: item.filename))
                     }
                     if let method = item.method {
                         GridRow {
@@ -110,7 +110,7 @@ struct LibraryItemSheet: View {
                     .font(.system(size: theme.pointSize(.reading)))
                     .foregroundStyle(theme.palette.secondaryText)
                 ExportSourceLine(item: item)
-                if LibraryLogic.isPDF(item.contentType) { LibraryPDFPane(item: item) } else { Spacer(minLength: 0) }
+                if klLibraryIsPdf(contentType: item.contentType) { LibraryPDFPane(item: item) } else { Spacer(minLength: 0) }
             }
         default:
             LibraryImageView(path: LibraryLogic.contentPath(item.id), maxPixel: nil, fill: false)
@@ -243,7 +243,7 @@ private struct LibraryFilePreview: View {
     private var request: APIRequest<API.LibraryFilePreview> { API.getLibraryFilePreview(itemId: item.id) }
 
     var body: some View {
-        if LibraryLogic.isPDF(item.contentType) {
+        if klLibraryIsPdf(contentType: item.contentType) {
             LibraryPDFPane(item: item)
         } else {
             let entry = context.store.entry(request)
@@ -464,7 +464,7 @@ private struct LibraryAudioPlayer: View {
                     Text(error).font(.system(size: theme.pointSize(.small))).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                 }
                 Button("\(rate.formatted())\u{00D7}") {
-                    rate = LibraryLogic.nextSpeed(rate)
+                    rate = klLibraryNextSpeed(rate: rate)
                     if playing { player?.rate = Float(rate) }
                 }
                 .buttonStyle(.vesper())

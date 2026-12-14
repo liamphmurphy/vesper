@@ -11,12 +11,6 @@ public enum OpenTarget: String, Sendable, CaseIterable { case finder, terminal, 
 public typealias OpenCommand = ShNavOpenCommand
 
 public enum WorkspaceOpen {
-    /// Whether `realDir` (already realpath'd) is strictly inside one of the (realpath'd) workspace
-    /// roots. The roots themselves don't count.
-    public static func isInsideRoots(_ realDir: String, roots: [String]) -> Bool {
-        shNavWorkspaceIsInsideRoots(realDir: realDir, roots: roots)
-    }
-
     /// `realpath(3)` of a folder that exists, or nil.
     public static func realPath(_ path: String) -> String? {
         guard let p = realpath(path, nil) else { return nil }
@@ -30,16 +24,7 @@ public enum WorkspaceOpen {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: real, isDirectory: &isDir), isDir.boolValue else { return nil }
         let roots = rootDirs.filter { $0.hasPrefix("/") }.compactMap(realPath)
-        return isInsideRoots(real, roots: roots) ? real : nil
-    }
-
-    /// Escapes a string for an AppleScript double-quoted literal.
-    public static func appleScriptString(_ s: String) -> String {
-        shNavAppleScriptString(input: s)
-    }
-
-    public static func shQuote(_ s: String) -> String {
-        shNavShQuote(input: s)
+        return shNavWorkspaceIsInsideRoots(realDir: real, roots: roots) ? real : nil
     }
 
     /// The process to run for a target. Finder is nil (the caller opens the folder with NSWorkspace).

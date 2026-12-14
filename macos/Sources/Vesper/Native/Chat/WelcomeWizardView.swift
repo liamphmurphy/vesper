@@ -343,8 +343,8 @@ private struct WelcomeAboutYouStep: View {
     var body: some View {
         let p = theme.palette
         let me = context.store.entry(Self.bootRequest).data?.me
-        let roleTooLong = !OnboardingLogic.isValidRole(role)
-        let nameValid = OnboardingLogic.isValidName(name)
+        let roleTooLong = !shWsOnboardingIsValidRole(role: role)
+        let nameValid = shWsOnboardingIsValidName(name: name)
 
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 16) {
@@ -454,7 +454,7 @@ private struct WelcomeAboutYouStep: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    Text(OnboardingLogic.initialOf(name))
+                    Text(shWsOnboardingInitialOf(name: name))
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(Color(hex: 0xFFF6DD))
 
@@ -505,9 +505,9 @@ private struct WelcomeAboutYouStep: View {
     private func hydrate(from me: API.User?) {
         guard !hydrated, let me else { return }
         hydrated = true
-        name = OnboardingLogic.prefillName(me.name)
+        name = shWsOnboardingPrefillName(name: me.name)
         role = me.roleTitle
-        email = OnboardingLogic.prefillEmail(me.email)
+        email = shWsOnboardingPrefillEmail(email: me.email)
     }
 
     private func pickPhoto() {
@@ -553,7 +553,7 @@ private struct WelcomeAboutYouStep: View {
             email: email,
             existingEmails: me?.emails
         )
-        let saveWork = OnboardingLogic.shouldSaveWorkMemory(role: role, previousRole: me?.roleTitle)
+        let saveWork = shWsOnboardingShouldSaveWorkMemory(role: role, previousRole: me?.roleTitle)
         let trimmedRole = role.trimmingCharacters(in: .whitespacesAndNewlines)
         let photoToUpload = stagedPhoto
 
@@ -1464,8 +1464,8 @@ private struct WelcomeFirstPersonaStep: View {
                 }
 
                 let prompt = existingDraft != nil
-                    ? OnboardingLogic.refinePrompt(words)
-                    : OnboardingLogic.draftPrompt(words)
+                    ? shWsOnboardingRefinePrompt(change: words)
+                    : shWsOnboardingDraftPrompt(description: words)
 
                 _ = try await client.send(
                     API.postChatMessage(
@@ -1587,7 +1587,7 @@ private struct WizardPersonaDraftCard: View {
     var body: some View {
         let p = theme.palette
         if let draft {
-            let bullets = OnboardingLogic.draftBullets(draft.customInstructions)
+            let bullets = shWsOnboardingDraftBullets(instructions: draft.customInstructions)
             let avatarPath: String? = (draft.avatarState == .ready && draft.avatarAttachmentId != nil)
                 ? "/api/v1/chat-attachments/\(APIPath.escape(draft.avatarAttachmentId!))/content"
                 : nil
@@ -1670,14 +1670,14 @@ private struct WizardPersonaDraftCard: View {
             } placeholder: {
                 ZStack {
                     Circle().fill(color)
-                    Text(OnboardingLogic.initialOf(draft.name))
+                    Text(shWsOnboardingInitialOf(name: draft.name))
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white)
                 }
             } failure: {
                 ZStack {
                     Circle().fill(color)
-                    Text(OnboardingLogic.initialOf(draft.name))
+                    Text(shWsOnboardingInitialOf(name: draft.name))
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white)
                 }
@@ -1687,7 +1687,7 @@ private struct WizardPersonaDraftCard: View {
         } else {
             ZStack {
                 Circle().fill(color)
-                Text(OnboardingLogic.initialOf(draft.name))
+                Text(shWsOnboardingInitialOf(name: draft.name))
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.white)
             }

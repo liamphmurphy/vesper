@@ -113,7 +113,7 @@ struct KnowledgeEmbedPreviewCard: View {
                         .accessibilityLabel("Remove from Note")
                     }
                 }
-                Text(KnowledgePanelsLogic.unlinkWikiText(md))
+                Text(klPanelsUnlinkWikiText(text: md))
                     .vesperText(.small, theme)
                     .foregroundStyle(p.secondaryText)
                     .lineLimit(4)
@@ -520,7 +520,7 @@ struct KnowledgeInlineDrawerView: View {
                                 .font(.system(size: theme.pointSize(.small), weight: .medium))
                                 .foregroundStyle(p.accent)
                                 .lineLimit(1)
-                            Text(KnowledgeShellLogic.folderDisplay(of: item.path))
+                            Text(knShellFolderDisplay(path: item.path))
                                 .font(.system(size: theme.pointSize(.micro)))
                                 .foregroundStyle(p.tertiaryText)
                                 .lineLimit(1)

@@ -327,7 +327,7 @@ struct KnowledgeScreen: View {
             KnowledgeNewFolderSheet(controller: controller, parent: parent)
         case .newBase(let folder):
             KnowledgeBaseFormSheet(
-                initialName: folder.isEmpty ? "" : "\(KnowledgeShellLogic.nameOf(folder)) Base",
+                initialName: folder.isEmpty ? "" : "\(knShellNameOf(path: folder)) Base",
                 initialFolder: folder,
                 initialViewType: .table,
                 initialGroupBy: "",
@@ -416,7 +416,7 @@ private struct KnowledgePageView: View {
         Group {
             if let page = entry.data {
                 VStack(spacing: 0) {
-                    if KnowledgeInboxLogic.isInboxPage(path: page.path) {
+                    if knInboxIsInboxPage(path: page.path) {
                         KnowledgeInboxFilingBar(page: page)
                             .id("inbox-bar:\(page.id)")
                         Divider().overlay(theme.palette.border)

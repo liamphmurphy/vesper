@@ -61,11 +61,6 @@ public enum TabRules {
         min(max(n, range.lowerBound), range.upperBound)
     }
 
-    /// A Challenge Rating's value: "1/2" → 0.5, "3" → 3.
-    public static func crValue(_ cr: String) -> Double? {
-        ccChatTabCrValue(cr: cr)
-    }
-
     /// The Proficiency Bonus a Challenge Rating implies, nil for one outside 0–30.
     public static func proficiencyBonus(cr: String) -> Int? {
         ccChatTabProficiencyBonus(cr: cr).map(Int.init)
@@ -79,11 +74,6 @@ public enum TabRules {
     /// The leading signed whole number of text like "+5", "-1", "+2 (12)" or "45 (6d8 + 18)".
     public static func leadingInt(_ text: String) -> Int? {
         ccChatTabLeadingInt(text: text).map(Int.init)
-    }
-
-    /// Typographic minus and en dash read as "-", as printed stat blocks use them.
-    public static func normalizeMinus(_ text: String) -> String {
-        ccChatTabNormalizeMinus(text: text)
     }
 
     // MARK: Weapons
@@ -114,11 +104,6 @@ public enum TabRules {
         "Versatile": "Can be used one- or two-handed; two-handed uses the larger damage die.",
     ]
 
-    /// The tooltip for a property chip like "Versatile (1d10)" or "Thrown (Range 20/60)".
-    public static func weaponPropertyHelp(_ property: String) -> String? {
-        ccChatTabWeaponPropertyHelp(property: property)
-    }
-
     /// The mastery's canonical name and paraphrase, nil for an unknown one.
     public static func mastery(_ name: String) -> (name: String, help: String)? {
         ccChatTabMastery(name: name).map { ($0.name, $0.help) }
@@ -131,11 +116,6 @@ public enum TabRules {
         "Blinded", "Charmed", "Deafened", "Exhaustion", "Frightened", "Grappled", "Incapacitated", "Invisible",
         "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious",
     ]
-
-    /// A condition in its canonical spelling, or the text as written for anything else ("Exhaustion 2").
-    public static func condition(_ name: String) -> String {
-        ccChatTabCondition(name: name)
-    }
 }
 
 // MARK: - Dice
@@ -199,10 +179,6 @@ extension CcChatTabDiceExpression {
     /// A d20 test with this bonus.
     public static func d20(_ bonus: Int) -> TabDiceExpression {
         TabDiceExpression(terms: [TabDiceTerm(count: 1, sides: 20)], modifier: bonus)
-    }
-
-    public static func parse(_ raw: String) -> TabDiceExpression? {
-        ccChatTabParseDice(raw: raw)
     }
 
     /// Whether this is a single d20 test, the only roll Advantage and Disadvantage apply to.
@@ -285,7 +261,7 @@ public enum TabRollText {
     public static func markdown(_ segments: [TabRollSegment]) -> String {
         segments.enumerated().map { i, segment in
             switch segment {
-            case .text(let s): boldDCs(s)
+            case .text(let s): ccChatTabBoldDcs(text: s)
             case .roll(let display, _): "[\(display)](\(linkScheme):\(i))"
             }
         }.joined()
@@ -306,11 +282,6 @@ public enum TabRollText {
         guard url.scheme == linkScheme else { return nil }
         return Int(url.absoluteString.dropFirst(linkScheme.count + 1))
     }
-
-    /// "DC 13" in bold, unless emphasis already wraps it.
-    public static func boldDCs(_ text: String) -> String {
-        ccChatTabBoldDcs(text: text)
-    }
 }
 
 // MARK: - Simple markdown blocks
@@ -318,12 +289,6 @@ public enum TabRollText {
 /// A block of the small markdown subset handouts draw in their own type: they can't use the chat's
 /// markdown view, whose colors follow the app theme and which doesn't render into an image.
 public typealias TabMarkdownBlock = CcChatTabMarkdownBlock
-
-extension CcChatTabMarkdownBlock {
-    public static func parse(_ markdown: String) -> [TabMarkdownBlock] {
-        ccChatTabParseMarkdownBlocks(markdown: markdown)
-    }
-}
 
 // MARK: - Interactive state coding
 
@@ -611,7 +576,7 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     public mutating func addCondition(_ id: String, _ condition: String) {
         var list = conditions[id] ?? []
         guard !list.contains(where: { $0.caseInsensitiveCompare(condition) == .orderedSame }) else { return }
-        list.append(TabRules.condition(condition))
+        list.append(ccChatTabCondition(name: condition))
         conditions[id] = list
     }
 

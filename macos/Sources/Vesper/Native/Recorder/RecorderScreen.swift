@@ -206,7 +206,7 @@ struct RecorderScreen: View {
         return NativeChrome(
             title: "Meeting Co-Pilot",
             subtitle: engine.isRecording
-                ? "Recording locally \u{00B7} \(RecordingsLogic.formatDuration(ms: engine.elapsedMs))"
+                ? "Recording locally \u{00B7} \(peRecFormatDuration(ms: engine.elapsedMs))"
                 : "Private scratchpad, on-device diarization & live context",
             toolbarItems: toolbar,
             navigator: RecorderNav.navModel(
@@ -531,7 +531,7 @@ struct RecorderScreen: View {
                     pill(text: "Calendar Linked", icon: "calendar.badge.checkmark", accent: true)
                 }
                 if engine.isRecording {
-                    Text(RecordingsLogic.formatDuration(ms: engine.elapsedMs))
+                    Text(peRecFormatDuration(ms: engine.elapsedMs))
                         .font(.system(size: theme.pointSize(.body), weight: .semibold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(Color.red)

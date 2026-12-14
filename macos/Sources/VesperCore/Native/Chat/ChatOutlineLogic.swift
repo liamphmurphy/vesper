@@ -226,14 +226,6 @@ public enum ChatOutlineLogic {
         return items
     }
 
-    public static func filter(
-        _ items: [ChatOutlineItem],
-        category: ChatOutlineCategory,
-        query: String
-    ) -> [ChatOutlineItem] {
-        ccChatOutlineFilter(items: items, category: category, query: query)
-    }
-
     public static func counts(_ items: [ChatOutlineItem]) -> [ChatOutlineCategory: Int] {
         let rustCounts = ccChatOutlineCounts(items: items)
         var out: [ChatOutlineCategory: Int] = [:]

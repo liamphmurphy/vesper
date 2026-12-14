@@ -392,7 +392,7 @@ private struct Builder {
         let tertiary = color("text-tertiary", .tertiaryLabelColor)
 
         // Header: `px-3 py-1 text-12 text-fg-tertiary`, `border-b border-border-row`.
-        let header = NSMutableAttributedString(string: MarkdownSource.fenceLabel(info), attributes: [.font: NSFont.monospacedSystemFont(ofSize: theme.contentPointSize(.small), weight: .regular), .foregroundColor: tertiary])
+        let header = NSMutableAttributedString(string: keMarkdownSourceFenceLabel(info: info), attributes: [.font: NSFont.monospacedSystemFont(ofSize: theme.contentPointSize(.small), weight: .regular), .foregroundColor: tertiary])
         header.append(NSAttributedString(string: "\t" + (options.copiedCodeBlock == index ? "Copied" : "Copy"), attributes: [.font: small, .foregroundColor: tertiary, .link: MarkdownLinkTarget.action("copy", index)]))
         let headerStyle = paragraphStyle(context, spaceBefore: spaceBefore + 4, textStyle: .small)
         headerStyle.firstLineHeadIndent = context.indent + 12
@@ -639,7 +639,7 @@ private struct Builder {
                 let s = NSMutableAttributedString(attributedString: inlineText(children, font: font, color: self.color("text-tertiary", .tertiaryLabelColor), link: URL(string: url)))
                 let range = NSRange(location: 0, length: s.length)
                 s.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDash.rawValue, range: range)
-                s.addAttribute(.toolTip, value: "“\(MarkdownSource.wikiRefs("[[\(ref)]]").first?.target ?? ref)” doesn't exist yet. Click to create it.", range: range)
+                s.addAttribute(.toolTip, value: "“\(keMarkdownSourceWikiRefs(md: "[[\(ref)]]").first?.target ?? ref)” doesn't exist yet. Click to create it.", range: range)
                 return s
             case nil:
                 // Still resolving: accent text that goes nowhere yet.

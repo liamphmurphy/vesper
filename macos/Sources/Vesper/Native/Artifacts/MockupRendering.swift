@@ -6,7 +6,7 @@ import VesperCore
 ///
 /// A version that conforms to mockup SVG profile v1 (docs/dev/mockup-svg-profile.md) is drawn by
 /// the native renderer, the same code the editor uses, so what's approved is what was edited.
-/// Older versions that don't conform are "legacy": `MockupSVGSimplifier` converts their CSS and
+/// Older versions that don't conform are "legacy": `msSimplifySvg` converts their CSS and
 /// drops what the profile can't draw (filters, animation), the native renderer draws the result,
 /// and the UI says what was left out. The snapshot a review sends is that picture.
 enum MockupRendering {

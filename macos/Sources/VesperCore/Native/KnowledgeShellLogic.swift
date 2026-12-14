@@ -166,10 +166,6 @@ extension KnDragItem {
     public func encodeDragPayload() -> String {
         knShellDragEncode(item: self)
     }
-
-    public static func decodeDragPayload(_ raw: String) -> KnowledgeDragItem? {
-        knShellDragDecode(raw: raw)
-    }
 }
 
 public enum KnowledgeMovePlan: Sendable, Equatable {
@@ -710,22 +706,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static let attachmentsFolderName = "attachments"
 
-    public static func attachmentRoute(id: String) -> String {
-        knShellAttachmentRoute(id: id)
-    }
-
-    public static func baseRoute(id: String) -> String {
-        knShellBaseRoute(id: id)
-    }
-
-    public static func folderBaseRoute(folder: String) -> String {
-        knShellFolderBaseRoute(folder: folder)
-    }
-
-    public static func markdownEmbedBlock(for refs: [String]) -> String {
-        knShellMarkdownEmbedBlock(refs: refs)
-    }
-
     /// Formats a sidebar drag item dropped into a Knowledge markdown editor:
     /// - `.page` -> `[[path]]` (or `![[path]]` when `optionHeld` is true)
     /// - `.attachment` -> `![[ref]]`
@@ -788,14 +768,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Explorer Row Decor
 
-    public static func sharedTitlePrefix(of titles: [String]) -> String? {
-        knShellSharedTitlePrefix(titles: titles)
-    }
-
-    public static func explorerTitle(_ title: String, droppingPrefix prefix: String?) -> String {
-        knShellExplorerTitle(title: title, droppingPrefix: prefix)
-    }
-
     public static func explorerDecor(for root: KnowledgeTreeFolder) -> KnowledgeExplorerDecor {
         knShellExplorerDecor(rootNodes: KnShellAdapters.fromTree(root))
     }
@@ -817,10 +789,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Paths, Slugs, Rename, Duplicate & Drag-to-Move
 
-    public static func slug(_ title: String) -> String {
-        knShellSlug(title: title)
-    }
-
     public static func pageHref(id: String, title: String = "") -> String {
         knShellPageHref(id: id, title: title)
     }
@@ -829,37 +797,8 @@ public enum KnowledgeShellLogic: Sendable {
         knShellPageHrefForRow(row: KnShellAdapters.fromPageRow(row))
     }
 
-    public static func normalizeFolderPath(_ path: String) -> String {
-        knShellNormalizeFolderPath(path: path)
-    }
-
-    public static func parentOf(_ path: String) -> String {
-        knShellParentOf(path: path)
-    }
-
-    public static func nameOf(_ path: String) -> String {
-        knShellNameOf(path: path)
-    }
-
-    public static func joinPath(_ folder: String, _ name: String) -> String {
-        knShellJoinPath(folder: folder, name: name)
-    }
-
-    public static func ancestors(of path: String?) -> [String] {
-        knShellAncestors(path: path)
-    }
-
     public static func folderPaths(in root: KnowledgeTreeFolder) -> [String] {
         knShellFolderPaths(rootNodes: KnShellAdapters.fromTree(root))
-    }
-
-    public static func nameError(_ name: String) -> String? {
-        knShellNameError(name: name)
-    }
-
-    /// Rewrites `path` when folder `from` moves to `to`; sibling paths with matching prefix (`NPCs2`) stay put.
-    public static func movedPath(_ path: String, from: String, to: String) -> String {
-        knShellMovedPath(path: path, from: from, to: to)
     }
 
     public static func moveTargets(
@@ -1002,20 +941,12 @@ public enum KnowledgeShellLogic: Sendable {
         knShellGreeting(hour: Int32(calendar.component(.hour, from: date)))
     }
 
-    public static func firstName(from fullName: String?) -> String? {
-        knShellFirstName(fullName: fullName)
-    }
-
     public static func isoDay(_ date: Date, calendar: Calendar = .current) -> String {
         knShellIsoDay(
             year: Int32(calendar.component(.year, from: date)),
             month: Int32(calendar.component(.month, from: date)),
             day: Int32(calendar.component(.day, from: date))
         )
-    }
-
-    public static func isISODate(_ value: String) -> Bool {
-        knShellIsIsoDate(value: value)
     }
 
     public static func relativeAgo(
@@ -1046,16 +977,8 @@ public enum KnowledgeShellLogic: Sendable {
         )
     }
 
-    public static func isUntitled(_ title: String) -> Bool {
-        knShellIsUntitled(title: title)
-    }
-
     public static func displayTitle(for row: KnowledgePageRow) -> String {
         knShellDisplayTitle(row: KnShellAdapters.fromPageRow(row))
-    }
-
-    public static func folderDisplay(of path: String) -> String {
-        knShellFolderDisplay(path: path)
     }
 
     public static func pageSymbol(for row: KnowledgePageRow) -> String {
@@ -1099,10 +1022,6 @@ public enum KnowledgeShellLogic: Sendable {
         )
     }
 
-    static func isDefaultKindTitle(_ title: String) -> Bool {
-        knShellIsDefaultKindTitle(title: title)
-    }
-
     public static func isResumable(_ row: KnowledgePageRow) -> Bool {
         knShellIsResumable(row: KnShellAdapters.fromPageRow(row))
     }
@@ -1135,25 +1054,9 @@ public enum KnowledgeShellLogic: Sendable {
 
     // MARK: Start & Capture Helpers
 
-    public static func isDeckBrief(_ s: String) -> Bool {
-        knShellIsDeckBrief(s: s)
-    }
-
-    public static func isDesignBrief(_ s: String) -> Bool {
-        knShellIsDesignBrief(s: s)
-    }
-
-    public static func designBriefTitle(_ s: String) -> String {
-        knShellDesignBriefTitle(s: s)
-    }
-
     public static func splitOutline(_ outline: String, title: String) -> (title: String, slides: String) {
         let resp = knShellSplitOutline(outline: outline, title: title)
         return (title: resp.title, slides: resp.slides)
-    }
-
-    public static func namedTemplates(from templates: [String: String]) -> [String] {
-        knShellNamedTemplates(templates: templates)
     }
 
     public static func captureInput(from rawText: String) -> KnowledgePageInput? {
@@ -1179,10 +1082,6 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     // MARK: Obsidian Vault Import Helpers
-
-    public static func normalizeImportFolder(_ raw: String) -> String {
-        knShellNormalizeImportFolder(raw: raw)
-    }
 
     public static func importStep(for job: KnowledgeImportJob?) -> KnowledgeImportStep {
         knShellImportStep(state: job?.state)
@@ -1231,9 +1130,5 @@ public enum KnowledgeShellLogic: Sendable {
             skippedOrFailed: Int(resp.skippedOrFailed),
             failures: resp.failures.map { KnowledgeImportResult(source: $0.source, status: $0.status, reason: $0.reason) }
         )
-    }
-
-    public static func formatByteCount(_ bytes: Int64) -> String {
-        knShellFormatByteCount(bytes: bytes)
     }
 }

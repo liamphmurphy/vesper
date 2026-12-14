@@ -28,7 +28,7 @@ public enum ChatSVGNative {
 
     /// The source a frame compiles from: namespaced, themed when it uses the palette, then stepped.
     public static func frameSource(_ svg: String, palette: VizPalette, themed: Bool, step: Int?) -> String {
-        let doc = ChatSVG.document(themed ? ChatSVG.theme(svg, palette: palette) : svg)
+        let doc = emSvgDocument(source: themed ? emSvgTheme(source: svg, palette: palette) : svg)
         return step.map { stepFrame(doc, step: $0) } ?? doc
     }
 

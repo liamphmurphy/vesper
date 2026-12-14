@@ -192,8 +192,8 @@ final class MarkdownRendererTests: XCTestCase {
         let r = render("# Notes\n\ntext\n\n## Notes", options: MarkdownRenderOptions(anchors: true))
         XCTAssertEqual(r.anchors["notes"], 0)
         XCTAssertNotNil(r.anchors["notes-2"])
-        XCTAssertEqual(MarkdownAnchors.slug("Hello, World 2!"), "hello-world-2")
-        XCTAssertEqual(MarkdownAnchors.slug("¿?"), "section")
+        XCTAssertEqual(keMarkdownLinksSlug(text: "Hello, World 2!"), "hello-world-2")
+        XCTAssertEqual(keMarkdownLinksSlug(text: "¿?"), "section")
     }
 
     func testImagesShowTheirAltTextUntilLoaded() {

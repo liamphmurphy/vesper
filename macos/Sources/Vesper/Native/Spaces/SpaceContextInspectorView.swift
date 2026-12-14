@@ -728,7 +728,7 @@ struct SpaceContextInspectorView: View {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
                         .font(.system(size: 10.5))
                         .foregroundStyle(p.secondaryText)
-                    Text(ChatCodeReviewLogic.repoName(repo.repoUrl))
+                    Text(enPrCrRepoName(url: repo.repoUrl))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
@@ -1342,8 +1342,8 @@ struct SpaceContextInspectorView: View {
                     pages: catalogPages,
                     existingLinks: links
                 )
-                let trimmedPath = KnowledgeShellLogic.normalizeFolderPath(
-                    newKnowledgePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedPath = knShellNormalizeFolderPath(
+                    path: newKnowledgePath.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
                 let showSuggestions = !suggestionsDismissed && !suggestions.isEmpty
                 let activeIdx = suggestions.isEmpty ? 0 : min(max(0, selectedSuggestionIndex), suggestions.count - 1)
@@ -1579,7 +1579,7 @@ struct SpaceContextInspectorView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(available, id: \.id) { connector in
                         Button {
-                            let next = SpacesLogic.toggledConnectorIds(space.connectorIds, toggling: connector.id)
+                            let next = shWsSpacesToggledConnectorIds(current: space.connectorIds, connectorId: connector.id)
                             patchSpace(API.ChatSpacePatch(connectorIds: next))
                             if available.count == 1 {
                                 addingConnector = false
@@ -1720,7 +1720,7 @@ struct SpaceContextInspectorView: View {
 
     private func detachConnector(_ connector: API.Connector, from space: API.ChatSpace) {
         if space.connectorIds.contains(connector.id) {
-            let next = SpacesLogic.toggledConnectorIds(space.connectorIds, toggling: connector.id)
+            let next = shWsSpacesToggledConnectorIds(current: space.connectorIds, connectorId: connector.id)
             patchSpace(API.ChatSpacePatch(connectorIds: next))
         }
         if let boundSpaces = connector.spaceIds, boundSpaces.contains(space.id) {
@@ -1891,7 +1891,7 @@ struct SpaceContextInspectorView: View {
                 }
             }
             HStack(spacing: 6) {
-                Text(ChatCodeReviewLogic.repoName(b.repoUrl))
+                Text(enPrCrRepoName(url: b.repoUrl))
                     .font(.system(size: 10.5))
                     .foregroundStyle(p.tertiaryText)
                 Text("\u{00B7} \(SpacesLogic.branchStatusLabel(for: b))")
@@ -1958,7 +1958,7 @@ struct SpaceContextInspectorView: View {
         var next = space.vmDeps?.nixPackages ?? []
         var invalid: [String] = []
         for raw in tokens {
-            guard let clean = VMDepsDisplay.normalizeNixAttr(raw) else {
+            guard let clean = enTlVmNormalizeNixAttr(raw: raw) else {
                 invalid.append(raw)
                 continue
             }
@@ -2066,7 +2066,7 @@ struct SpaceContextInspectorView: View {
     private func loadPRGatesDraft(from raw: API.PersonaPRGates?) {
         let g = raw ?? PRGateConfigDisplay.presetPolicy(.off)
         gatePRContract = g.prContract == true
-        gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(g.requiredSections)
+        gateRequiredSectionsText = ccChatPrGateFormatRequiredSections(sections: g.requiredSections)
         gateMaxTitleLength = g.maxTitleLength ?? 72
         gateCleanWorktree = g.cleanWorktree == true
         gateDiffBudget = g.diffBudget == true
@@ -2106,7 +2106,7 @@ struct SpaceContextInspectorView: View {
             prContract: gatePRContract,
             preset: nil,
             requireOverride: gateRequireOverride,
-            requiredSections: PRGateConfigDisplay.parseRequiredSections(gateRequiredSectionsText),
+            requiredSections: ccChatPrGateParseRequiredSections(raw: gateRequiredSectionsText),
             runMode: gateAskBeforeRunning ? .ask : .always,
             testPaired: gateTestPaired,
             tests: gateTests

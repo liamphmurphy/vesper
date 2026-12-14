@@ -269,7 +269,7 @@ struct ChatContextPickerPopover: View {
                                     onToggleChip(chip)
                                 } label: {
                                     HStack(alignment: .top, spacing: 8) {
-                                        Image(systemName: RelatedContextLogic.kindIcon(item.kind))
+                                        Image(systemName: peSrchKindIcon(kind: item.kind))
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundStyle(tint(for: item.kind, p: p))
                                             .frame(width: 22, height: 22)
@@ -281,7 +281,7 @@ struct ChatContextPickerPopover: View {
                                                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                                                     .foregroundStyle(p.text)
                                                     .lineLimit(1)
-                                                Text(RelatedContextLogic.kindDisplayName(item.kind))
+                                                Text(peSrchKindDisplayName(kind: item.kind))
                                                     .font(.system(size: 9.5, weight: .medium))
                                                     .foregroundStyle(p.tertiaryText)
                                                     .padding(.horizontal, 5)

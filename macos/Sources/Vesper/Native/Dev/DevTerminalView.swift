@@ -161,8 +161,11 @@ final class DevTerminalNSView: TerminalView {
     }
 
     private func updateSecureInput() {
-        let wanted = DevTerminalLogic.wantsSecureInput(enabled: DevSecureKeyboardEntry.isEnabled, terminalFocused: focused && window != nil,
-                                                       windowIsKey: window?.isKeyWindow ?? false)
+        let wanted = enTlTermWantsSecureInput(
+            enabled: DevSecureKeyboardEntry.isEnabled,
+            terminalFocused: focused && window != nil,
+            windowIsKey: window?.isKeyWindow ?? false
+        )
         switch secureInput.update(wanted: wanted) {
         case .enable?: EnableSecureEventInput()
         case .disable?: DisableSecureEventInput()
@@ -187,9 +190,13 @@ final class DevTerminalNSView: TerminalView {
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags
-            guard DevTerminalLogic.isFullscreenShortcut(key: event.charactersIgnoringModifiers ?? "",
-                                                       command: flags.contains(.command), control: flags.contains(.control),
-                                                       option: flags.contains(.option), shift: flags.contains(.shift))
+            guard enTlTermIsFullscreenShortcut(
+                key: event.charactersIgnoringModifiers ?? "",
+                command: flags.contains(.command),
+                control: flags.contains(.control),
+                option: flags.contains(.option),
+                shift: flags.contains(.shift)
+            )
             else { return event }
             let windowNumber = event.windowNumber
             let handled = MainActor.assumeIsolated { () -> Bool in

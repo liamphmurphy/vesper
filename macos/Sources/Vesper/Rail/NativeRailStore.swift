@@ -32,7 +32,7 @@ final class NativeRailStore {
         self.store = store
         self.railInbox = railInbox
         self.reviewPrefs = RailLogic.parseReviewFilterPrefs(UserDefaults.standard.string(forKey: Self.prefsKey))
-        self.dismissedReviews = RailLogic.parseDismissedReviews(UserDefaults.standard.string(forKey: Self.dismissedKey))
+        self.dismissedReviews = shNavRailParseDismissedReviews(raw: UserDefaults.standard.string(forKey: Self.dismissedKey))
     }
 
     func start() {
@@ -177,7 +177,7 @@ final class NativeRailStore {
     private func saveDismissed(_ next: [String: String]) {
         guard next != dismissedReviews else { return }
         dismissedReviews = next
-        if let encoded = RailLogic.encodeDismissedReviews(next) {
+        if let encoded = shNavRailEncodeDismissedReviews(dismissed: next) {
             UserDefaults.standard.set(encoded, forKey: Self.dismissedKey)
         }
     }

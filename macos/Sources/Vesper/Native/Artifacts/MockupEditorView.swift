@@ -41,7 +41,7 @@ struct MockupEditorView: View {
         let initial = artifact.bodyMd ?? ""
         _baseline = State(initialValue: initial)
         _history = State(initialValue: MockupEditorLogic.SourceHistory(initial: initial))
-        _mode = State(initialValue: MockupSVGProfile.conforms(initial) ? .visual : .source)
+        _mode = State(initialValue: msProfileConforms(source: initial) ? .visual : .source)
     }
 
     private var source: String { history.current }
@@ -220,7 +220,7 @@ struct MockupEditorView: View {
     private var violationSummary: String {
         let shown = violations.prefix(3).map(\.message)
         let more = violations.count > 3 ? " (and \(violations.count - 3) more)" : ""
-        let lead = source == baseline && !MockupSVGProfile.conforms(baseline)
+        let lead = source == baseline && !msProfileConforms(source: baseline)
             ? "This is a legacy mockup: it uses SVG the native renderer doesn\u{2019}t draw. "
             : ""
         return lead + shown.joined(separator: " · ") + more

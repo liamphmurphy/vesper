@@ -24,14 +24,4 @@ public enum DeepLinks {
             return .rejected(reason)
         }
     }
-
-    /// Turns an in-app href into a vesper:// link when it has a supported shape, else nil.
-    public static func hrefToVesperLink(_ href: String) -> String? {
-        shBrDeepLinkHrefToVesper(href: href)
-    }
-
-    /// A vesper:// link out of an argument list, if any.
-    public static func findLink(in arguments: [String]) -> String? {
-        shBrDeepLinkFindInArgs(arguments: arguments)
-    }
 }

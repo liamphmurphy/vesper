@@ -28,7 +28,7 @@ struct KnowledgeBaseView: View {
     private var effectiveTitle: String {
         if let saved = savedBase, !saved.name.isEmpty { return saved.name }
         if let name = result?.name, !name.isEmpty { return name }
-        if let folderPath, !folderPath.isEmpty { return KnowledgeShellLogic.nameOf(folderPath) }
+        if let folderPath, !folderPath.isEmpty { return knShellNameOf(path: folderPath) }
         return "All Notes"
     }
 
@@ -1669,7 +1669,7 @@ struct KnowledgeBaseFormSheet: View {
         errorMessage = nil
         defer { isSubmitting = false }
 
-        let cleanFolder = KnowledgeShellLogic.normalizeFolderPath(folder)
+        let cleanFolder = knShellNormalizeFolderPath(path: folder)
         var spec = initialSpec ?? KnowledgeBaseSpec()
         spec.folder = cleanFolder.isEmpty ? nil : cleanFolder
         spec.view = viewType

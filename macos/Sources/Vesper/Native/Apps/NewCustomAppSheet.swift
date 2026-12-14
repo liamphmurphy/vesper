@@ -30,7 +30,7 @@ struct NewCustomAppSheet: View {
     var body: some View {
         let p = theme.palette
         let effectiveSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
-        let slugError = effectiveSlug.isEmpty ? nil : AppsHomeLogic.validateSlug(effectiveSlug)
+        let slugError = effectiveSlug.isEmpty ? nil : shWsAppsValidateSlug(slug: effectiveSlug)
         let canSubmit = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !effectiveSlug.isEmpty
             && slugError == nil
@@ -73,7 +73,7 @@ struct NewCustomAppSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: name) { _, next in
                     if !slugTouched {
-                        slug = AppsHomeLogic.slugify(next)
+                        slug = shWsAppsSlugify(name: next)
                     }
                 }
             }

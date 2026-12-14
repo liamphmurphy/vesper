@@ -1034,16 +1034,16 @@ struct KnowledgeEditorView: View {
 
     private func exportMarkdown() {
         let data = Data(document.serialize().utf8)
-        saveExportPanel(data: data, defaultName: DocEditorLogic.sanitizedFileName(page.title, ext: "md"), contentType: UTType(filenameExtension: "md") ?? .plainText)
+        saveExportPanel(data: data, defaultName: klDocSanitizedFileName(title: page.title, ext: "md"), contentType: UTType(filenameExtension: "md") ?? .plainText)
     }
 
     private func exportDocx() {
-        let data = DocEditorLogic.exportDocx(markdown: document.serialize(), title: page.title)
-        saveExportPanel(data: data, defaultName: DocEditorLogic.sanitizedFileName(page.title, ext: "docx"), contentType: UTType(filenameExtension: "docx") ?? .data)
+        let data = klDocExportDocx(markdown: document.serialize(), title: page.title)
+        saveExportPanel(data: data, defaultName: klDocSanitizedFileName(title: page.title, ext: "docx"), contentType: UTType(filenameExtension: "docx") ?? .data)
     }
 
     private func copyRichText() {
-        let html = DocEditorLogic.renderHTML(markdown: document.serialize(), title: page.title)
+        let html = klDocRenderHtml(markdown: document.serialize(), title: page.title)
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(html, forType: .html)
@@ -1340,7 +1340,7 @@ struct KnowledgeEditorView: View {
         if let first = textProviders.first {
             Task { @MainActor in
                 if let raw = await loadPlainString(from: first),
-                   let item = KnowledgeDragItem.decodeDragPayload(raw) {
+                   let item = knShellDragDecode(raw: raw) {
                     handleDroppedKnowledgeItem(item, segmentIndex: nil, utf16Offset: nil, optionHeld: optionHeld)
                 }
             }
@@ -1472,7 +1472,7 @@ struct KnowledgeEditorView: View {
                 if !resolvedEmbeds.contains(where: { $0.ref == embed.ref }) {
                     resolvedEmbeds.append(embed)
                 }
-                let block = KnowledgeShellLogic.markdownEmbedBlock(for: [uploaded.ref])
+                let block = knShellMarkdownEmbedBlock(refs: [uploaded.ref])
                 insertDroppedEmbedBlock(
                     block,
                     preferredSegmentIndex: segmentIndex,
@@ -1695,10 +1695,10 @@ struct KnowledgeEditorView: View {
             do {
                 let sourcePage = try await client.send(KnowledgeAPI.getPage(id: mention.pageId))
                 guard let body = sourcePage.bodyMd,
-                      let patched = KnowledgePanelsLogic.linkFirstMention(
-                        in: body,
-                        term: mention.matchedTerm,
-                        targetTitle: page.title
+                      let patched = klPanelsLinkFirstMention(
+                          markdown: body,
+                          term: mention.matchedTerm,
+                          targetTitle: page.title
                       ) else {
                     context.showToast(ToastItemModel(
                         id: "knowledge.mention.miss",
@@ -1809,7 +1809,7 @@ struct KnowledgeEditorView: View {
                 resolvedEmbeds.append(embed)
             }
 
-            let block = KnowledgeShellLogic.markdownEmbedBlock(for: uploadedRefs)
+            let block = knShellMarkdownEmbedBlock(refs: uploadedRefs)
             insertDroppedEmbedBlock(
                 block,
                 preferredSegmentIndex: segmentIndex,

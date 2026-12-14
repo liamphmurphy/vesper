@@ -3,12 +3,6 @@ import VesperClient
 
 /// Pure logic for reusable prompt templates / custom `/` and `#` commands.
 public enum ChatPromptTemplateLogic {
-    /// Normalizes a user-provided label or slug into a valid lowercase command trigger
-    /// (letters, digits, hyphens, starting with a letter, max 48 characters).
-    public static func normalizeSlug(_ raw: String) -> String {
-        ccChatPromptTemplateNormalizeSlug(raw: raw)
-    }
-
     /// Suggests a short title and slug from an existing chat message body.
     public static func suggestFromMessage(_ body: String) -> (title: String, slug: String) {
         let rust = ccChatPromptTemplateSuggestFromMessage(body: body)
@@ -51,21 +45,6 @@ public enum ChatPromptTemplateLogic {
     /// Parses a `#slug [arg]` single-line prompt template invocation (in addition to `/slug [arg]`).
     public static func parseHashTrigger(_ text: String) -> ChatParsedCommand? {
         ccChatPromptTemplateParseHashTrigger(text: text).map { ChatParsedCommand(name: $0.name, arg: $0.arg) }
-    }
-
-    /// Detects an active `#query` menu at the start of a single-line composer draft.
-    public static func hashMenuQuery(for text: String) -> String? {
-        ccChatPromptTemplateHashMenuQuery(text: text)
-    }
-
-    /// True if the template body references `{{input}}` (with optional whitespace inside braces).
-    public static func hasInputPlaceholder(_ body: String) -> Bool {
-        ccChatPromptTemplateHasInputPlaceholder(body: body)
-    }
-
-    /// Expands `{{input}}` and `{{clipboard}}` placeholders in a template body.
-    public static func expand(body: String, input: String, clipboard: String?) -> String {
-        ccChatPromptTemplateExpand(body: body, input: input, clipboard: clipboard)
     }
 
     /// Human-readable scope badge for a template in the composer completion menu and Settings.

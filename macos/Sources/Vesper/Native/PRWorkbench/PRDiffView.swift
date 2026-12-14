@@ -161,7 +161,7 @@ struct PRDiffView: View {
             draftComments: comments,
             ghThreads: threads
         )
-        let patchKey = "\(file.filename):\(ChatCodeReviewLogic.contentFingerprint(file.patch))"
+        let patchKey = "\(file.filename):\(enPrCrContentFingerprint(text: file.patch))"
 
         Group {
             if file.patch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -292,7 +292,7 @@ struct PRDiffView: View {
     }
 
     private func hunkHeader(_ hunk: RunFilesLogic.DiffHunk, hidden: Int, p: NativePalette) -> some View {
-        let enclosing = PRDiffReadingLogic.hunkContext(hunk.header)
+        let enclosing = enPrDiffHunkContext(header: hunk.header)
         return HStack(spacing: 10) {
             if hidden > 0 {
                 Label("\(hidden) unchanged \(hidden == 1 ? "line" : "lines")", systemImage: "arrow.up.and.down")
@@ -687,8 +687,8 @@ struct PRDiffView: View {
     // MARK: AI suggestion
 
     private func suggestionCard(_ suggestion: PRReviewCommentRecord, p: NativePalette) -> some View {
-        let angle = PRWorkbenchLogic.angleMeta(suggestion.angle)
-        let severity = PRWorkbenchLogic.severityMeta(suggestion.severity)
+        let angle = enPrWbAngleMeta(angle: suggestion.angle)
+        let severity = enPrWbSeverityMeta(severity: suggestion.severity)
         let collapsed = collapsedSuggestionIds.contains(suggestion.id)
         let editing = promotingSuggestionId == suggestion.id
         let busy = busyIds.contains(suggestion.id)
@@ -1017,7 +1017,7 @@ struct PRDiffView: View {
 
     private func newCommentComposer(line: Int, side: String, p: NativePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("New comment on \(ChatCodeReviewLogic.baseName(file.filename)):\(line)\(side == "LEFT" ? " (removed line)" : "")")
+            Text("New comment on \(enPrCrBaseName(path: file.filename)):\(line)\(side == "LEFT" ? " (removed line)" : "")")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(p.secondaryText)
 
@@ -1110,7 +1110,7 @@ struct PRDiffView: View {
         if highlightedKey == key && !highlightedLines.isEmpty { return }
         highlightedKey = key
         highlightedLines = [:]
-        guard let language = RunFilesLogic.language(forPath: file.filename) else { return }
+        guard let language = enTlRfLanguageForPath(path: file.filename) else { return }
 
         let hunks = parseCache.parse(key: key, patch: file.patch).hunks
         var collected: [String: [[CodeToken]]] = [:]
@@ -1196,7 +1196,7 @@ struct PRMarginNotesLayout: Layout {
     private func stack(_ subviews: Subviews, width: CGFloat) -> (tops: [Double], heights: [Double]) {
         let heights = subviews.map { Double($0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height) }
         let desired = subviews.map { $0[PRNoteDesiredTop.self] }
-        return (PRDiffReadingLogic.stackNotes(desired: desired, heights: heights, spacing: spacing), heights)
+        return (enPrDiffStackNotes(desired: desired, heights: heights, spacing: spacing), heights)
     }
 }
 

@@ -3,8 +3,8 @@ import XCTest
 
 final class SettingsHelpersTests: XCTestCase {
     func testMemoryTagsImportAndExportMarkdown() {
-        XCTAssertEqual(MemoryUIHelpers.parseTags(" a, #B ,a,,c , #Foo "), ["a", "b", "c", "foo"])
-        XCTAssertEqual(MemoryUIHelpers.parseTags((1...20).map { "t\($0)" }.joined(separator: ",")).count, 12)
+        XCTAssertEqual(shSetMemoryParseTags(text: " a, #B ,a,,c , #Foo "), ["a", "b", "c", "foo"])
+        XCTAssertEqual(shSetMemoryParseTags(text: (1...20).map { "t\($0)" }.joined(separator: ",")).count, 12)
 
         let raw = """
         Here is what I remember:
@@ -33,8 +33,8 @@ final class SettingsHelpersTests: XCTestCase {
     }
 
     func testPersonaHelpersValidateReposAndColors() {
-        XCTAssertEqual(PersonaUIHelpers.parseHex("AABBCC"), "#aabbcc")
-        XCTAssertNil(PersonaUIHelpers.parseHex("#xyz123"))
+        XCTAssertEqual(shSetPersonaParseHex(input: "AABBCC"), "#aabbcc")
+        XCTAssertNil(shSetPersonaParseHex(input: "#xyz123"))
 
         XCTAssertEqual(PersonaUIHelpers.checkRepoURL("https://github.com/org/repo.git"), .ok("https://github.com/org/repo.git"))
         XCTAssertEqual(PersonaUIHelpers.checkRepoURL("git@github.com:org/repo.git"), .ok("git@github.com:org/repo.git"))
@@ -44,16 +44,16 @@ final class SettingsHelpersTests: XCTestCase {
             XCTFail("expected credential rejection")
         }
 
-        XCTAssertEqual(PersonaUIHelpers.chatBg, PaletteTokens.palette(id: "macos")?.dark["bg"])
+        XCTAssertEqual(PersonaUIHelpers.chatBg, shSetPaletteById(id: "macos")?.dark["bg"])
         XCTAssertNil(PersonaUIHelpers.contrastWarning(hex: "#ffffff", against: "#1e1e1e"))
         XCTAssertNotNil(PersonaUIHelpers.contrastWarning(hex: "#222222", against: "#1e1e1e"))
     }
 
     func testAPISecretAndProviderHelpers() {
-        XCTAssertEqual(APISecretsHelpers.handleFor(name: "99 Bottles API!"), "s-99-bottles-api")
-        XCTAssertEqual(APISecretsHelpers.hostOf("https://API.GitHub.com:443/users"), "api.github.com")
-        XCTAssertNil(APISecretsHelpers.hostOf("not a host!"))
-        XCTAssertEqual(APISecretsHelpers.splitScopes("read, write\nread profile"), ["read", "write", "profile"])
+        XCTAssertEqual(shSetApiSecretHandleFor(name: "99 Bottles API!"), "s-99-bottles-api")
+        XCTAssertEqual(shSetApiSecretHostOf(raw: "https://API.GitHub.com:443/users"), "api.github.com")
+        XCTAssertNil(shSetApiSecretHostOf(raw: "not a host!"))
+        XCTAssertEqual(shSetApiSecretSplitScopes(raw: "read, write\nread profile"), ["read", "write", "profile"])
 
         // Header: {"alg":"none"}, Payload: {"exp":1893456000} -> base64url eyJleHAiOjE4OTM0NTYwMDB9
         let jwt = "eyJhbGciOiJub25lIn0.eyJleHAiOjE4OTM0NTYwMDB9.sig"
@@ -65,7 +65,7 @@ final class SettingsHelpersTests: XCTestCase {
         ]
         let missing = ProviderSecretsHelpers.missingConnections(anthropicOnly)
         XCTAssertEqual(missing.map(\.name), ["harness:openai"])
-        XCTAssertEqual(ProviderSecretsHelpers.savedMessage(name: "harness:anthropic"), "harness:anthropic saved. Claude Code is now available.")
+        XCTAssertEqual(shSetProviderSavedMessage(name: "harness:anthropic"), "harness:anthropic saved. Claude Code is now available.")
     }
 
     func testOwnerAuthAPIParsesFieldAndRateLimitErrors() async throws {

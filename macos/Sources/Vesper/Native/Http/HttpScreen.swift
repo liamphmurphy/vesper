@@ -955,7 +955,7 @@ struct HttpScreen: View {
 
         switch itemId {
         case HttpClientChrome.workspaceMenuId:
-            if let menuItemId, let wsId = HttpClientChrome.parseWorkspaceItemId(menuItemId) {
+            if let menuItemId, let wsId = shNavHttpParseWorkspaceItemId(raw: menuItemId) {
                 model.switchWorkspace(wsId)
             }
         case HttpClientChrome.newWorkspaceId:

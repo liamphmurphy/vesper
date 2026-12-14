@@ -129,7 +129,7 @@ private struct VideoThumb: View {
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
                 if item.hasPoster == true {
-                    LibraryImageView(path: LibraryLogic.posterPath(item.id))
+                    LibraryImageView(path: klLibraryPosterPath(id: item.id))
                 } else {
                     Image(systemName: "film").font(.system(size: 22)).foregroundStyle(.secondary)
                 }
@@ -178,7 +178,7 @@ private struct AudioThumb: View {
                 if let ms = item.durationMs, ms > 0 {
                     Text(LibraryLogic.clock(ms)).font(.system(size: theme.pointSize(.small) - 1, design: .monospaced))
                 } else {
-                    Text(LibraryLogic.audioFormat(contentType: item.contentType, filename: item.filename))
+                    Text(klLibraryAudioFormat(contentType: item.contentType, filename: item.filename))
                 }
             }
             .font(.system(size: theme.pointSize(.small) - 1))
@@ -220,7 +220,7 @@ private struct FileThumb: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(LibraryLogic.typeBadge(item.filename))
+            Text(klLibraryTypeBadge(filename: item.filename))
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(theme.palette.accent)
             Spacer(minLength: 4)
@@ -276,7 +276,7 @@ private struct ExportCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             let app = item.exportSource.map { " · from \(LibraryLogic.exportApp($0.kind).label)" } ?? ""
-            Text(LibraryLogic.typeBadge(item.filename) + app)
+            Text(klLibraryTypeBadge(filename: item.filename) + app)
                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                 .foregroundStyle(theme.palette.accent)
             Button(action: open) {

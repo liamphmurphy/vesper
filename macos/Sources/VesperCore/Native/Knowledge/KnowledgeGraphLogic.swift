@@ -175,15 +175,6 @@ extension KlGraphViewport {
         )
         return (pt.x, pt.y)
     }
-
-    public static func pixelsPerWorldUnit(
-        bounds: KnowledgeGraphBounds,
-        canvasWidth: Double,
-        canvasHeight: Double,
-        scale: Double
-    ) -> Double {
-        klGraphViewportPpu(bounds: bounds, canvasWidth: canvasWidth, canvasHeight: canvasHeight, scale: scale)
-    }
 }
 
 public typealias KnowledgeGraphRenderNode = KlGraphRenderNode
@@ -237,10 +228,6 @@ public enum KnowledgeGraphLogic: Sendable {
 
     public static func bounds(of placed: [KnowledgeGraphPlacedNode], margin: Double = 60) -> KnowledgeGraphBounds {
         klGraphBounds(placed: placed, margin: margin)
-    }
-
-    public static func groupName(for path: String) -> String {
-        klGraphGroupName(path: path)
     }
 
     /// Breadth-first neighborhood of `nodeId` within `hops` undirected steps.

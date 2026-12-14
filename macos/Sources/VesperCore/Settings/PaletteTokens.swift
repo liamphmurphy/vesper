@@ -67,7 +67,7 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         self.mode = mode
         self.palette = palette
         self.textSize = textSize
-        self.contentTextScale = Self.clampContentTextScale(contentTextScale)
+        self.contentTextScale = shSetClampContentTextScale(value: contentTextScale)
         self.chatAvatarSize = chatAvatarSize
         self.custom = custom
     }
@@ -77,7 +77,7 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         mode = try c.decodeIfPresent(AppearanceMode.self, forKey: .mode) ?? .system
         palette = try c.decodeIfPresent(String.self, forKey: .palette) ?? "macos"
         textSize = try c.decodeIfPresent(AppearanceTextSize.self, forKey: .textSize) ?? .default
-        contentTextScale = Self.clampContentTextScale(try c.decodeIfPresent(Double.self, forKey: .contentTextScale) ?? 1.0)
+        contentTextScale = shSetClampContentTextScale(value: try c.decodeIfPresent(Double.self, forKey: .contentTextScale) ?? 1.0)
         chatAvatarSize = try c.decodeIfPresent(AppearanceChatAvatarSize.self, forKey: .chatAvatarSize) ?? .medium
         custom = try c.decodeIfPresent(CustomPaletteOverrides.self, forKey: .custom) ?? CustomPaletteOverrides()
     }
@@ -97,13 +97,9 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         self.mode = AppearanceMode(rawValue: ffi.mode) ?? .system
         self.palette = ffi.palette
         self.textSize = AppearanceTextSize(rawValue: ffi.textSize) ?? .default
-        self.contentTextScale = Self.clampContentTextScale(ffi.contentTextScale)
+        self.contentTextScale = shSetClampContentTextScale(value: ffi.contentTextScale)
         self.chatAvatarSize = AppearanceChatAvatarSize(rawValue: ffi.chatAvatarSize) ?? .medium
         self.custom = CustomPaletteOverrides(ffi: ffi.custom)
-    }
-
-    public static func clampContentTextScale(_ value: Double) -> Double {
-        shSetClampContentTextScale(value: value)
     }
 
     /// Percentage label for `contentTextScale` (e.g. "100%", "125%").
@@ -190,43 +186,11 @@ public enum PaletteTokens {
 
     public static let advancedColorKeys: [String] = shSetPaletteAdvancedColorKeys()
 
-    public static func tokenTitle(_ key: String) -> String {
-        shSetPaletteTokenTitle(key: key)
-    }
-
-    public static func isHex(_ value: String) -> Bool {
-        shSetPaletteIsHex(value: value)
-    }
-
-    public static func isOpaqueHex(_ value: String) -> Bool {
-        shSetPaletteIsOpaqueHex(value: value)
-    }
-
-    public static func colorTokens(_ tokens: [String: String]) -> [String: String] {
-        shSetPaletteColorTokens(tokens: tokens)
-    }
-
-    public static func mix(_ a: String, _ b: String, weight: Double) -> String {
-        shSetPaletteMix(a: a, b: b, weight: weight)
-    }
-
-    public static func luminance(_ hex: String) -> Double {
-        shSetPaletteLuminance(hex: hex)
-    }
-
-    public static func contrast(_ a: String, _ b: String) -> Double {
-        shSetPaletteContrast(a: a, b: b)
-    }
-
     public static func readable(_ color: String, against backgrounds: [String], minimum: Double = 4.5) -> String {
         shSetPaletteReadable(color: color, backgrounds: backgrounds, minimum: minimum)
     }
 
     public static let presets: [PalettePreset] = shSetPalettePresets()
-
-    public static func palette(id: String) -> PalettePreset? {
-        shSetPaletteById(id: id)
-    }
 
     public static func withSystemAccent(_ tokens: [String: String], accent: String, mode: ColorMode) -> [String: String] {
         shSetPaletteWithSystemAccent(tokens: tokens, accent: accent, mode: mode == .dark ? "dark" : "light")
@@ -253,14 +217,10 @@ public enum PaletteTokens {
         let raw = resolvedRawTokens(for: preference, mode: mode, systemAccent: systemAccent)
         return ThemeTokens(
             mode: mode,
-            colors: colorTokens(raw),
+            colors: shSetPaletteColorTokens(tokens: raw),
             textSize: preference.textSize.rawValue,
             contentTextScale: preference.contentTextScale,
             chatAvatarSize: preference.chatAvatarSize
         )
-    }
-
-    public static func contrastWarnings(for tokens: [String: String]) -> [ContrastWarning] {
-        shSetPaletteContrastWarnings(tokens: tokens)
     }
 }

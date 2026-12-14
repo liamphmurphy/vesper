@@ -18,24 +18,6 @@ public enum ChatApp {
     public static let minHeight: Double = 120
     public static let maxHeight: Double = 720
 
-    /// A reported content height clamped to the frame's bounds (`appHeight`).
-    public static func height(_ h: Double?) -> Double {
-        emAppHeight(h: h)
-    }
-
-    /// The document for an app's source (`appDocument`). The CSP meta comes first, before any of the
-    /// app's own markup, so it applies to every script the app runs (a later policy the app adds can
-    /// only narrow it). A leading doctype is dropped and re-added ahead of it, so the document stays in
-    /// standards mode. Unlike the web there's no resize script in the page: the shell measures the
-    /// height from an isolated content world the app's scripts can't reach.
-    public static func document(_ source: String) -> String {
-        emAppDocument(source: source)
-    }
-
-    static func escapeAttribute(_ s: String) -> String {
-        emAppEscapeAttribute(s: s)
-    }
-
     /// A WebKit content rule list (JSON) that blocks every load except the CDNs and inline `data:`,
     /// `blob:` and `about:` URLs: a second wall behind the CSP, which a page can't loosen and which also
     /// covers what CSP doesn't (prefetches, pings, a navigation the policy below somehow misses).
@@ -49,16 +31,5 @@ public enum ChatApp {
     /// web's sandboxed iframe can't navigate the page out from under the chat for the same reason.
     public static func allowsNavigation(to url: URL?, isMainFrame: Bool, isUserInitiatedLink: Bool) -> Bool {
         emAppAllowsNavigation(url: url?.absoluteString, isMainFrame: isMainFrame, isUserInitiatedLink: isUserInitiatedLink)
-    }
-
-    /// A script for an isolated content world: it reports the document's height to the shell whenever
-    /// it changes (the web's RESIZE_SCRIPT). The app's own scripts run in the page world, where the
-    /// message handler doesn't exist.
-    public static func resizeScript(handler: String) -> String {
-        emAppResizeScript(handler: handler)
-    }
-
-    static func jsonString(_ s: String) -> String {
-        emAppJsonString(s: s)
     }
 }

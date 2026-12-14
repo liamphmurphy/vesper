@@ -95,14 +95,4 @@ public enum SpaceCoordinatorLogic {
     public static func budgetFraction(used: Int, cap: Int?) -> Double? {
         shWsSpaceCoordBudgetFraction(used: Int64(used), cap: cap.map(Int64.init))
     }
-
-    /// Extracts the child chat UUID from a `budget_paused:<uuid>` inbox item id.
-    public static func budgetPausedChatId(fromInboxItemId id: String) -> String? {
-        shWsSpaceCoordBudgetPausedChatId(inboxItemId: id)
-    }
-
-    /// Extracts the proposal UUID from a `space_memory_proposal:<uuid>` inbox item id.
-    public static func memoryProposalId(fromInboxItemId id: String) -> String? {
-        shWsSpaceCoordMemoryProposalId(inboxItemId: id)
-    }
 }

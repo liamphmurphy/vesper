@@ -13,11 +13,6 @@ extension RbGallerySpec {
         }
         return first.lowercased() == "gallery"
     }
-
-    /// Parsed by the Rust core (`rich_blocks/cards/media.rs`).
-    public static func parse(_ code: String) -> ChatGallerySpec? {
-        parseRbGallery(source: code)
-    }
 }
 
 public typealias ChatProductItem = RbProductItem
@@ -29,11 +24,6 @@ extension RbProductSpec {
             return false
         }
         return first.lowercased() == "product"
-    }
-
-    /// Parsed by the Rust core (`rich_blocks/cards/media.rs`).
-    public static func parse(_ code: String) -> ChatProductSpec? {
-        parseRbProduct(source: code)
     }
 }
 

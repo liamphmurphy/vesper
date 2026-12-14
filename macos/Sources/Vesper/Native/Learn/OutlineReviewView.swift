@@ -450,7 +450,7 @@ struct OutlineReviewView: View {
         approvePending = true
         approveError = nil
         let body = API.CourseApprove(
-            maxCostUsd: LearnLogic.parsedSpendLimit(spendText),
+            maxCostUsd: klLearnParsedSpendLimit(spendText: spendText),
             maxMinutes: parsedMinutes,
             maxSources: parsedSources
         )

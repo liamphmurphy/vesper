@@ -19,9 +19,4 @@ public enum GlobalShortcut {
         guard case .success(let valid) = Capture.validateGlobalShortcut(accelerator) else { return nil }
         return shNavGlobalShortcutBinding(validatedAccelerator: valid)
     }
-
-    /// An accelerator string from a key press, for the recorder. nil when the key isn't one a shortcut can use.
-    public static func accelerator(keyCode: UInt32, command: Bool, shift s: Bool, option o: Bool, control c: Bool) -> String? {
-        shNavGlobalShortcutAccelerator(keyCode: keyCode, command: command, shift: s, option: o, control: c)
-    }
 }

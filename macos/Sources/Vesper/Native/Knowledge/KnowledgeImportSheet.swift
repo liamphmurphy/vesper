@@ -135,7 +135,7 @@ struct KnowledgeImportSheet: View {
                         .vesperText(.heading, theme)
                         .foregroundStyle(p.text)
                     Text(selectedURL != nil
-                         ? KnowledgeShellLogic.formatByteCount(selectedByteCount)
+                         ? knShellFormatByteCount(bytes: selectedByteCount)
                          : ".zip up to 2 GB \u{00B7} .obsidian settings and .trash are ignored")
                         .vesperText(.small, theme)
                         .foregroundStyle(p.secondaryText)
@@ -493,7 +493,7 @@ struct KnowledgeImportSheet: View {
         guard let url = selectedURL, let client = context.store.client else { return }
         isUploading = true
         uploadError = nil
-        let targetFolder = KnowledgeShellLogic.normalizeImportFolder(folder)
+        let targetFolder = knShellNormalizeImportFolder(raw: folder)
 
         Task {
             defer { isUploading = false }

@@ -25,10 +25,6 @@ public enum WorkflowsLogic {
         ngWorkflowIsOutput(nodeType: type.rawValue)
     }
 
-    public static func imageEngineName(_ engine: String?) -> String {
-        ngWorkflowImageEngineName(engine: engine)
-    }
-
     private static func configFingerprint<T: Encodable>(_ config: T) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -558,10 +554,6 @@ public enum WorkflowsLogic {
             preview: preview,
             unpublishedChanges: workflow.unpublishedChanges
         )
-    }
-
-    public static func publishButtonLabel(publishing: Bool) -> String {
-        ngWorkflowPublishButtonLabel(publishing: publishing)
     }
 
     public static func publishHelpText(workflow: API.Workflow, publishing: Bool, preview: Bool) -> String {

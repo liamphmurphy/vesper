@@ -22,28 +22,8 @@ extension CcChatEntityRef: Identifiable {
 public enum ChatEntityRefExtractor {
     public static let maxRefsPerMessage = 12
 
-    /// Extracts Knowledge page entity refs (`[[page:Path]]`, `[[Wiki Page]]`) outside fenced code blocks
-    /// and inline code spans. Preserves first-seen order and deduplicates.
-    public static func extract(from markdown: String) -> [ChatEntityRef] {
-        ccChatEntityRefExtract(markdown: markdown)
-    }
-
-    public static func parseBracketRef(_ inner: String) -> ChatEntityRef? {
-        ccChatEntityRefParseBracket(inner: inner)
-    }
-
     /// Formats total token count compactly (e.g. `14.2k tok`).
     public static func compactTokens(_ total: Int) -> String {
         ccChatEntityRefCompactTokens(total: Int64(total))
-    }
-
-    /// Formats a USD cost cleanly (`$0.04`, `<$0.01`).
-    public static func compactCost(_ cost: Double) -> String? {
-        ccChatEntityRefCompactCost(cost: cost)
-    }
-
-    /// Extracts folder prefix from a wiki page path (`Architecture/ADR/Chat` -> `Architecture/ADR`).
-    public static func folderPath(from pagePath: String?) -> String? {
-        ccChatEntityRefFolderPath(pagePath: pagePath)
     }
 }

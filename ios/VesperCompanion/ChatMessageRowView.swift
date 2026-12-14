@@ -142,7 +142,7 @@ struct MessageRowView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                if let cost = ChatTurnActivity.replyCost(message.costUsd) {
+                if let cost = taReplyCost(cost: message.costUsd) {
                     Text(cost)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)

@@ -322,8 +322,8 @@ struct MockupSVGCompiler {
         case "image":
             let vp = CGRect(x: len(n, "x", \.width), y: len(n, "y", \.height), width: len(n, "width", \.width), height: len(n, "height", \.height))
             if let raw = n.attribute("href") ?? n.attributes.first(where: { $0.name.hasSuffix(":href") })?.value,
-               let data = MockupSVGValues.imageData(raw), let img = MockupSVGImages.decode(data), vp.width > 0, vp.height > 0 {
-                shape = .image(img, viewport: vp, aspect: n.attribute("preserveAspectRatio").flatMap(MockupSVGValues.aspectRatio) ?? .default)
+               let data = msParseImageData(raw: raw), let img = MockupSVGImages.decode(data), vp.width > 0, vp.height > 0 {
+                shape = .image(img, viewport: vp, aspect: n.attribute("preserveAspectRatio").flatMap(msParseAspectRatio) ?? .default)
             }
         case "text":
             shape = .text(MockupSVGTextLayout(n, style: style, viewBox: viewBox))
@@ -339,16 +339,16 @@ struct MockupSVGCompiler {
             let useCTM = transform.concatenating(parentCTM)
             if depth < Self.maxUseDepth,
                let raw = n.attribute("href") ?? n.attributes.first(where: { $0.name.hasSuffix(":href") })?.value,
-               let id = MockupSVGValues.fragment(raw), let ref = definitions[id] {
+               let id = msParseFragment(raw: raw), let ref = definitions[id] {
                 let refSource = definitionPaths[id]
                 if ref.localName == "symbol" {
-                    let w = n.attribute("width").flatMap { MockupSVGValues.length($0, percent: true) }?.resolve(viewBox.width) ?? viewBox.width
-                    let h = n.attribute("height").flatMap { MockupSVGValues.length($0, percent: true) }?.resolve(viewBox.height) ?? viewBox.height
+                    let w = n.attribute("width").flatMap { msParseLength(raw: $0, percent: true) }?.resolve(viewBox.width) ?? viewBox.width
+                    let h = n.attribute("height").flatMap { msParseLength(raw: $0, percent: true) }?.resolve(viewBox.height) ?? viewBox.height
                     var symStyle = style.inherited()
                     Self.apply(ref, to: &symStyle, viewBox: viewBox)
                     var mapping = CGAffineTransform.identity
                     if let vb = ref.attribute("viewBox").flatMap(MockupSVGValues.viewBox), vb.width > 0, vb.height > 0 {
-                        let ar = ref.attribute("preserveAspectRatio").flatMap(MockupSVGValues.aspectRatio) ?? .default
+                        let ar = ref.attribute("preserveAspectRatio").flatMap(msParseAspectRatio) ?? .default
                         mapping = ar.transform(viewBox: vb, into: CGRect(x: 0, y: 0, width: w, height: h))
                     }
                     clipRect = CGRect(x: 0, y: 0, width: w, height: h)
@@ -399,12 +399,12 @@ struct MockupSVGCompiler {
     }
 
     private func len(_ n: MockupSVGNode, _ name: String, _ axis: KeyPath<CGSize, CGFloat>) -> Double {
-        guard let raw = n.attribute(name), let l = MockupSVGValues.length(raw, percent: true) else { return 0 }
+        guard let raw = n.attribute(name), let l = msParseLength(raw: raw, percent: true) else { return 0 }
         return l.resolve(viewBox.size[keyPath: axis])
     }
 
     static func ref(_ n: MockupSVGNode, _ name: String) -> String? {
-        guard let raw = n.attribute(name), let id = MockupSVGValues.reference(raw), !id.isEmpty else { return nil }
+        guard let raw = n.attribute(name), let id = msParseReference(raw: raw), !id.isEmpty else { return nil }
         return id
     }
 
@@ -413,17 +413,17 @@ struct MockupSVGCompiler {
         let diag = (viewBox.width * viewBox.width + viewBox.height * viewBox.height).squareRoot() / 2.squareRoot()
         func a(_ name: String) -> String? { n.attribute(name)?.trimmingCharacters(in: .whitespaces) }
         func unit(_ name: String) -> Double? {
-            a(name).flatMap { MockupSVGValues.length($0, percent: true) }.map { min(max($0.fraction, 0), 1) }
+            a(name).flatMap { msParseLength(raw: $0, percent: true) }.map { min(max($0.fraction, 0), 1) }
         }
-        if let v = a("color").flatMap(MockupSVGValues.color), case .rgba(let c) = v { s.color = c }
-        if let v = a("fill").flatMap(MockupSVGValues.paint) { s.fill = v }
+        if let v = a("color").flatMap(msParseColor), case .rgba(let c) = v { s.color = c }
+        if let v = a("fill").flatMap(msParsePaint) { s.fill = v }
         if let v = unit("fill-opacity") { s.fillOpacity = v }
         if let v = a("fill-rule") { s.fillRule = v == "evenodd" ? .evenOdd : .winding }
-        if let v = a("stroke").flatMap(MockupSVGValues.paint) { s.stroke = v }
-        if let v = a("stroke-width").flatMap({ MockupSVGValues.length($0, percent: true) }) { s.strokeWidth = max(v.resolve(diag), 0) }
+        if let v = a("stroke").flatMap(msParsePaint) { s.stroke = v }
+        if let v = a("stroke-width").flatMap({ msParseLength(raw: $0, percent: true) }) { s.strokeWidth = max(v.resolve(diag), 0) }
         if let v = unit("stroke-opacity") { s.strokeOpacity = v }
-        if let v = a("stroke-dasharray").flatMap(MockupSVGValues.dashArray) { s.dashArray = v }
-        if let v = a("stroke-dashoffset").flatMap({ MockupSVGValues.length($0, percent: false) }) { s.dashOffset = v.resolve(diag) }
+        if let v = a("stroke-dasharray").flatMap(msParseDashArray) { s.dashArray = v }
+        if let v = a("stroke-dashoffset").flatMap({ msParseLength(raw: $0, percent: false) }) { s.dashOffset = v.resolve(diag) }
         switch a("stroke-linecap") {
         case "round": s.lineCap = .round
         case "square": s.lineCap = .square
@@ -436,15 +436,15 @@ struct MockupSVGCompiler {
         case "miter": s.lineJoin = .miter
         default: break
         }
-        if let v = a("stroke-miterlimit").flatMap(MockupSVGValues.number) { s.miterLimit = max(v, 1) }
+        if let v = a("stroke-miterlimit").flatMap(msParseNumber) { s.miterLimit = max(v, 1) }
         if let v = a("visibility") { s.visible = v == "visible" }
         if let v = a("clip-rule") { s.clipRule = v == "evenodd" ? .evenOdd : .winding }
-        if let v = a("marker-start").flatMap(MockupSVGValues.reference) { s.markerStart = v }
-        if let v = a("marker-mid").flatMap(MockupSVGValues.reference) { s.markerMid = v }
-        if let v = a("marker-end").flatMap(MockupSVGValues.reference) { s.markerEnd = v }
+        if let v = a("marker-start").flatMap(msParseReference) { s.markerStart = v }
+        if let v = a("marker-mid").flatMap(msParseReference) { s.markerMid = v }
+        if let v = a("marker-end").flatMap(msParseReference) { s.markerEnd = v }
         if let v = a("font-family"), !v.isEmpty { s.fontFamily = v }
-        if let v = a("font-size").flatMap({ MockupSVGValues.length($0, percent: false) }) { s.fontSize = max(v.resolve(0), 0) }
-        if let v = a("font-weight").flatMap(MockupSVGValues.fontWeight) {
+        if let v = a("font-size").flatMap({ msParseLength(raw: $0, percent: false) }) { s.fontSize = max(v.resolve(0), 0) }
+        if let v = a("font-weight").flatMap(msParseFontWeight) {
             switch v {
             case "normal": s.fontWeight = 400
             case "bold": s.fontWeight = 700
@@ -456,7 +456,7 @@ struct MockupSVGCompiler {
         if let v = a("font-style") { s.italic = v != "normal" }
         if let v = a("text-anchor") { s.textAnchor = v }
         if let v = a("dominant-baseline") { s.baseline = v }
-        if let v = a("letter-spacing") { s.letterSpacing = v == "normal" ? 0 : MockupSVGValues.length(v, percent: false)?.resolve(0) ?? 0 }
+        if let v = a("letter-spacing") { s.letterSpacing = v == "normal" ? 0 : msParseLength(raw: v, percent: false)?.resolve(0) ?? 0 }
         if let v = a("text-decoration") {
             s.underline = v == "underline"
             s.lineThrough = v == "line-through"
@@ -469,7 +469,7 @@ struct MockupSVGCompiler {
     static func shapePath(_ n: MockupSVGNode, viewBox vb: CGRect) -> CGPath {
         let diag = (vb.width * vb.width + vb.height * vb.height).squareRoot() / 2.squareRoot()
         func l(_ name: String, _ base: Double) -> Double? {
-            n.attribute(name).flatMap { MockupSVGValues.length($0, percent: true) }?.resolve(base)
+            n.attribute(name).flatMap { msParseLength(raw: $0, percent: true) }?.resolve(base)
         }
         let p = CGMutablePath()
         switch n.localName {

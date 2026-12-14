@@ -335,7 +335,7 @@ enum ChatCompanions {
 /// list, which the transcript shows as chips.
 @MainActor
 func companionRevealText(_ bodyMd: String) -> String {
-    ChatTranscriptLogic.splitSourceList(ChatTranscriptLogic.stripContext(bodyMd).typedBody).body
+    ChatTranscriptLogic.splitSourceList(csStripContext(body: bodyMd).typedBody).body
 }
 
 /// Mutes every persona voice; stops one speaking now.

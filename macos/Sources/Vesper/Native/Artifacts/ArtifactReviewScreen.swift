@@ -108,7 +108,7 @@ struct ArtifactReviewScreen: View {
     }
 
     private func syncChrome(artifact: API.Artifact?) {
-        let title = artifact.map { LibraryLogic.artifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Mockup"
+        let title = artifact.map { klLibraryArtifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Mockup"
         context.chrome = NativeChrome(
             title: title,
             subtitle: "Review",
@@ -442,11 +442,11 @@ struct ArtifactReviewScreen: View {
             switch action {
             case .zoom(let factor, let ax, let ay):
                 let current = resolveCamera(drawing: drawingSize, pane: paneSize)
-                cameraMode = .free(ArtifactDetailLogic.zoomAt(current, factor: factor, px: ax, py: ay))
+                cameraMode = .free(shWsArtifactZoomAt(camera: current, factor: factor, px: ax, py: ay))
                 return true
             case .pan(let dx, let dy):
                 let current = resolveCamera(drawing: drawingSize, pane: paneSize)
-                cameraMode = .free(ArtifactDetailLogic.panBy(current, dx: dx, dy: dy))
+                cameraMode = .free(shWsArtifactPanBy(camera: current, dx: dx, dy: dy))
                 return true
             case .ignore:
                 return false
@@ -458,8 +458,8 @@ struct ArtifactReviewScreen: View {
                     let base = magnifyStartCamera ?? resolveCamera(drawing: drawingSize, pane: paneSize)
                     if magnifyStartCamera == nil { magnifyStartCamera = base }
                     cameraMode = .free(
-                        ArtifactDetailLogic.zoomAt(
-                            base,
+                        shWsArtifactZoomAt(
+                            camera: base,
                             factor: Double(value.magnification),
                             px: Double(value.startLocation.x),
                             py: Double(value.startLocation.y)
@@ -474,15 +474,15 @@ struct ArtifactReviewScreen: View {
             SpatialTapGesture()
                 .onEnded { value in
                     guard activeTool == .pin, canPin else { return }
-                    if let frac = ArtifactDetailLogic.toFraction(
+                    if let frac = shWsArtifactToFraction(
                         camera: camera,
                         drawing: drawingSize,
                         px: Double(value.location.x),
                         py: Double(value.location.y)
                     ) {
                         composingPinAt = ArtifactDetailLogic.MockupFraction(
-                            x: ArtifactDetailLogic.round4(frac.x),
-                            y: ArtifactDetailLogic.round4(frac.y)
+                            x: shWsArtifactRound4(n: frac.x),
+                            y: shWsArtifactRound4(n: frac.y)
                         )
                         composingPinText = ""
                     }
@@ -494,7 +494,7 @@ struct ArtifactReviewScreen: View {
                     guard activeTool == .pan else { return }
                     if dragStartCamera == nil { dragStartCamera = camera }
                     if let start = dragStartCamera {
-                        cameraMode = .free(ArtifactDetailLogic.panBy(start, dx: Double(value.translation.width), dy: Double(value.translation.height)))
+                        cameraMode = .free(shWsArtifactPanBy(camera: start, dx: Double(value.translation.width), dy: Double(value.translation.height)))
                     }
                 }
                 .onEnded { _ in
@@ -522,7 +522,7 @@ struct ArtifactReviewScreen: View {
         HStack(spacing: 4) {
             Button("\u{2212}") {
                 let current = resolveCamera(drawing: drawing, pane: pane)
-                cameraMode = .free(ArtifactDetailLogic.zoomAt(current, factor: 1 / ArtifactDetailLogic.zoomStep, px: pane.width / 2, py: pane.height / 2))
+                cameraMode = .free(shWsArtifactZoomAt(camera: current, factor: 1 / ArtifactDetailLogic.zoomStep, px: pane.width / 2, py: pane.height / 2))
             }
             .buttonStyle(.vesper(.outline))
             .help("Zoom out")
@@ -533,7 +533,7 @@ struct ArtifactReviewScreen: View {
 
             Button("+") {
                 let current = resolveCamera(drawing: drawing, pane: pane)
-                cameraMode = .free(ArtifactDetailLogic.zoomAt(current, factor: ArtifactDetailLogic.zoomStep, px: pane.width / 2, py: pane.height / 2))
+                cameraMode = .free(shWsArtifactZoomAt(camera: current, factor: ArtifactDetailLogic.zoomStep, px: pane.width / 2, py: pane.height / 2))
             }
             .buttonStyle(.vesper(.outline))
             .help("Zoom in")
@@ -747,7 +747,7 @@ struct ArtifactReviewScreen: View {
             source = nil
         }
         guard let source, !source.isEmpty else { return nil }
-        let parsed = ArtifactDetailLogic.svgSize(source)
+        let parsed = shWsArtifactSvgSize(source: source)
         if let drawing = MockupRendering.draw(source: source) {
             return RenderedMockup(image: drawing.image, size: drawing.size, label: version.label, versionId: version.id,
                                   drawing: drawing, source: source)

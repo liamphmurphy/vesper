@@ -317,7 +317,7 @@ private struct ChatCanvasSheet: View {
             }
         case .svg:
             let palette: VizPalette = colorScheme == .dark ? .dark : .light
-            let themed = ChatSVG.isThemed(canvas.body)
+            let themed = emSvgIsThemed(source: canvas.body)
             if let frame = ChatSVGNative.compile(ChatSVGNative.frameSource(canvas.body, palette: palette, themed: themed, step: nil)) {
                 ScrollView {
                     NativeSVGView(document: frame.document, background: .white)
@@ -373,7 +373,7 @@ struct ChatMockupReviewCardView: View {
     @State private var showFullscreen = false
 
     var body: some View {
-        if let card = ChatMockupCard.parse(source) {
+        if let card = emMockupParse(body: source) {
             loaded(card)
         } else {
             VStack(alignment: .leading, spacing: 6) {
@@ -520,7 +520,7 @@ struct ChatMockupReviewCardView: View {
                     Spacer(minLength: 6)
                     Button("Request Changes") { Task { await decide(card, .changesRequested) } }
                         .buttonStyle(.bordered)
-                        .disabled(deciding || !ChatMockupCard.canSend(changesRequested: true, note: note))
+                        .disabled(deciding || !emMockupCanSend(changesRequested: true, note: note))
                     Button("Approve") { Task { await decide(card, .approved) } }
                         .buttonStyle(.borderedProminent)
                         .tint(.green)

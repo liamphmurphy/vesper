@@ -142,7 +142,7 @@ struct CustomAppPermissionsPopoverView: View {
     private func header(app: API.CustomAppDetail?, p: NativePalette) -> some View {
         let snapshot = app.map(CustomAppStandaloneLogic.buildPermissions)
         return HStack(spacing: 10) {
-            Image(systemName: SidebarIcons.symbolName(AppsHomeLogic.resolveIcon(app?.icon)))
+            Image(systemName: SidebarIcons.symbolName(shWsAppsResolveIcon(icon: app?.icon)))
                 .font(.system(size: 14))
                 .foregroundStyle(p.text)
                 .frame(width: 28, height: 28)
