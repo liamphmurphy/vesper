@@ -29,8 +29,8 @@ use super::chat_images::{
     ChatImages, DirectChatImage, IMAGE_FAIL_ERROR, IMAGE_FOLLOWUP_PROMPT, image_failure_message,
 };
 use super::execution::{Ctx, db, is_no_rows, one, verify_execution};
-use super::outbox::OutboxFile;
 use super::goals::advance_goal_after_turn;
+use super::outbox::OutboxFile;
 use super::pr_gates::plan_pr_gate_remediation;
 use super::prepare::{KEEP_OUR_FILES_OUT_OF_GIT, chat_commit_author, ssh_setup};
 use super::presynth::pre_synthesize_reply;

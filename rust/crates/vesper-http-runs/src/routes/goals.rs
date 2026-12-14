@@ -51,7 +51,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/goals/{goal_id}/pause", post(pause_goal))
         .route("/api/v1/goals/{goal_id}/continue", post(continue_goal))
         .route("/api/v1/goals/{goal_id}/stop", post(stop_goal))
-        .route("/api/v1/goals/{goal_id}/accept-done", post(accept_goal_done))
+        .route(
+            "/api/v1/goals/{goal_id}/accept-done",
+            post(accept_goal_done),
+        )
         .route("/api/v1/goals/{goal_id}/steer", post(steer_goal))
         .route(
             "/api/v1/goals/{goal_id}/resolve-pause",

@@ -147,8 +147,8 @@ async fn handle_worker_turn_settled(
     let add_tokens = total_tokens(res);
     let add_spend = res.usage.cost_usd.max(0.0);
     let elapsed_sec = elapsed_since_start(goal.started_at);
-    let turn_dur_sec = i32::try_from((Utc::now() - turn.started_at).num_seconds().max(0))
-        .unwrap_or(i32::MAX);
+    let turn_dur_sec =
+        i32::try_from((Utc::now() - turn.started_at).num_seconds().max(0)).unwrap_or(i32::MAX);
 
     let changed_paths = extract_changed_paths(raw_code_changes);
     let flags = scan_integrity_flags(
@@ -426,14 +426,11 @@ async fn handle_verifier_turn_settled(
                  `done` (bool), and `next_brief` for iteration {} of Goal **{}**.",
                 iter.iteration_num, goal.title
             );
-            let retry_turn = one(qs::start_turn(
-                &mut *conn,
-                run.id,
-                TRIGGER_GOAL_VERIFIER,
-                &reminder,
-                None,
-            )
-            .await)?;
+            let retry_turn =
+                one(
+                    qs::start_turn(&mut *conn, run.id, TRIGGER_GOAL_VERIFIER, &reminder, None)
+                        .await,
+                )?;
             qg::set_goal_iteration_verifier_turn(&mut *conn, iter.id, retry_turn.id)
                 .await
                 .map_err(db)?;
@@ -482,7 +479,8 @@ async fn handle_verifier_turn_settled(
     let criteria_json = serde_json::to_value(&updated_criteria).map_err(AppError::internal)?;
 
     let has_unapproved_blocker = flags.iter().any(|f| !f.approved);
-    let all_met = submission.done && total_count > 0 && met_count == total_count && !has_unapproved_blocker;
+    let all_met =
+        submission.done && total_count > 0 && met_count == total_count && !has_unapproved_blocker;
 
     if all_met {
         qg::record_verdict_applied(
@@ -669,7 +667,12 @@ mod tests {
 
     async fn seed_run_and_chat(
         pool: &sqlx::PgPool,
-    ) -> (ChatSession, Run, RunTurn, vesper_runner_base::store::models::GoalRun) {
+    ) -> (
+        ChatSession,
+        Run,
+        RunTurn,
+        vesper_runner_base::store::models::GoalRun,
+    ) {
         let ws_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO workspaces (name, slug) VALUES ('Goal Engine', 'goal-eng-' || substr(md5(random()::text), 1, 8)) RETURNING id",
         )
@@ -879,9 +882,16 @@ mod tests {
         let _ = start_goal_iteration_on_run(&mut *conn, goal.id, 2)
             .await
             .unwrap();
-        let _ = create_goal_iteration(&mut *conn, goal.id, 2, Some(worker_turn.id), "Fix clippy", 2)
-            .await
-            .unwrap();
+        let _ = create_goal_iteration(
+            &mut *conn,
+            goal.id,
+            2,
+            Some(worker_turn.id),
+            "Fix clippy",
+            2,
+        )
+        .await
+        .unwrap();
         let _ = advance_goal_after_turn(
             &mut conn,
             &chat,

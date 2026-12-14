@@ -1106,15 +1106,21 @@ mod tests {
         };
         let (ws_id, chat_id) = seed_chat(&db.pool).await;
 
-        assert!(!get_goal_chat_suppress_suggestions(&db.pool, chat_id)
-            .await
-            .unwrap());
-        assert!(set_goal_chat_suppress_suggestions(&db.pool, chat_id, true)
-            .await
-            .unwrap());
-        assert!(get_goal_chat_suppress_suggestions(&db.pool, chat_id)
-            .await
-            .unwrap());
+        assert!(
+            !get_goal_chat_suppress_suggestions(&db.pool, chat_id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            set_goal_chat_suppress_suggestions(&db.pool, chat_id, true)
+                .await
+                .unwrap()
+        );
+        assert!(
+            get_goal_chat_suppress_suggestions(&db.pool, chat_id)
+                .await
+                .unwrap()
+        );
 
         let prop = create_goal_proposal(
             &db.pool,

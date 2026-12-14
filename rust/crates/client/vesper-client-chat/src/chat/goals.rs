@@ -194,7 +194,10 @@ pub fn gl_composer_pill_state(input: GlComposerPillInput) -> GlComposerPillState
             "paused_needs_you" | "awaiting_approval" => ("Goal · Needs you".to_string(), "warning"),
             "running_verifier" => (
                 if input.criteria_total > 0 {
-                    format!("Verifying · {}/{}", input.criteria_met, input.criteria_total)
+                    format!(
+                        "Verifying · {}/{}",
+                        input.criteria_met, input.criteria_total
+                    )
                 } else {
                     "Verifying".to_string()
                 },
@@ -328,7 +331,11 @@ fn format_iteration_entry(it: &GlIterationSummaryInput) -> GlThreadIterationEntr
     let title = if it.checkpoint_note.trim().is_empty() {
         format!("Iteration {}", it.iteration_num)
     } else {
-        format!("Iteration {} · {}", it.iteration_num, it.checkpoint_note.trim())
+        format!(
+            "Iteration {} · {}",
+            it.iteration_num,
+            it.checkpoint_note.trim()
+        )
     };
     let mut parts = Vec::new();
     if it.files_changed_count > 0 {
@@ -473,7 +480,11 @@ pub fn gl_build_budget_gauges(input: GlBudgetInput) -> Vec<GlBudgetGauge> {
 }
 
 #[uniffi::export]
-pub fn gl_inspector_badge(status: String, criteria_met: i32, criteria_total: i32) -> GlInspectorBadge {
+pub fn gl_inspector_badge(
+    status: String,
+    criteria_met: i32,
+    criteria_total: i32,
+) -> GlInspectorBadge {
     let busy = matches!(status.as_str(), "running_worker" | "running_verifier");
     match status.as_str() {
         "paused_needs_you" | "awaiting_approval" => GlInspectorBadge {

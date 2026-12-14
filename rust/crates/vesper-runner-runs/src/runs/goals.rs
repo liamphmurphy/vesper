@@ -520,7 +520,9 @@ pub fn scan_integrity_flags(
                 flags.push(GoalIntegrityFlag {
                     kind: "test_ignored".to_owned(),
                     path: current_file.clone(),
-                    detail: format!("Added test skip/ignore marker in `{current_file}`: `{trimmed}`"),
+                    detail: format!(
+                        "Added test skip/ignore marker in `{current_file}`: `{trimmed}`"
+                    ),
                     approved: false,
                 });
             }
@@ -625,7 +627,10 @@ pub fn check_budget_exceeded(
     if total_tokens >= goal.max_tokens {
         return Some((
             "budget_tokens",
-            format!("Reached token budget ({total_tokens} / {}).", goal.max_tokens),
+            format!(
+                "Reached token budget ({total_tokens} / {}).",
+                goal.max_tokens
+            ),
         ));
     }
     if goal.max_spend_usd > 0.0 && total_spend >= goal.max_spend_usd {
@@ -835,13 +840,7 @@ pub fn build_worker_prompt(
             "unmet" => "×",
             _ => "○",
         };
-        out.push_str(&format!(
-            "{}. [{}] `{}` — {}",
-            idx + 1,
-            mark,
-            c.id,
-            c.text
-        ));
+        out.push_str(&format!("{}. [{}] `{}` — {}", idx + 1, mark, c.id, c.text));
         if !c.evidence.is_empty() {
             out.push_str(&format!(" *(last verifier note: {})*", c.evidence));
         }
@@ -858,10 +857,10 @@ pub fn build_worker_prompt(
         ));
     }
 
-    let remaining_tokens = (goal.max_tokens - (goal.tokens_used_worker + goal.tokens_used_verifier))
-        .max(0);
-    let remaining_spend = (goal.max_spend_usd - (goal.spend_usd_worker + goal.spend_usd_verifier))
-        .max(0.0);
+    let remaining_tokens =
+        (goal.max_tokens - (goal.tokens_used_worker + goal.tokens_used_verifier)).max(0);
+    let remaining_spend =
+        (goal.max_spend_usd - (goal.spend_usd_worker + goal.spend_usd_verifier)).max(0.0);
     out.push_str(&format!(
         "\n### Guardrails & Budget\n\
          - Remaining budget: ~{remaining_tokens} tokens, ${remaining_spend:.2}, {} iterations left.\n\
@@ -885,11 +884,7 @@ pub fn build_worker_prompt(
     out
 }
 
-pub fn build_verifier_prompt(
-    goal: &GoalRun,
-    iter: &GoalIteration,
-    worker_reply: &str,
-) -> String {
+pub fn build_verifier_prompt(goal: &GoalRun, iter: &GoalIteration, worker_reply: &str) -> String {
     let criteria: Vec<GoalCriterion> =
         serde_json::from_value(goal.criteria_json.clone()).unwrap_or_default();
     let flags: Vec<GoalIntegrityFlag> =
@@ -904,7 +899,10 @@ pub fn build_verifier_prompt(
         iter.iteration_num, goal.max_iterations, goal.title
     );
     for c in &criteria {
-        out.push_str(&format!("- `{}`: {} *(source: {})*\n", c.id, c.text, c.source));
+        out.push_str(&format!(
+            "- `{}`: {} *(source: {})*\n",
+            c.id, c.text, c.source
+        ));
     }
 
     if !iter.checkpoint_sha.is_empty() {
@@ -940,11 +938,16 @@ pub fn build_verifier_prompt(
 
     out.push_str("\n### Deterministic Integrity Scan\n");
     if flags.is_empty() {
-        out.push_str("- Clean: no unapproved protected-path edits or test-skip markers detected.\n");
+        out.push_str(
+            "- Clean: no unapproved protected-path edits or test-skip markers detected.\n",
+        );
     } else {
         for f in &flags {
             let tag = if f.approved { "APPROVED" } else { "FLAG" };
-            out.push_str(&format!("- [{tag}] ({}) {}: {}\n", f.kind, f.path, f.detail));
+            out.push_str(&format!(
+                "- [{tag}] ({}) {}: {}\n",
+                f.kind, f.path, f.detail
+            ));
         }
     }
 
@@ -1086,7 +1089,8 @@ impl Service {
         }
 
         let personas = owner_personas(&mut tx, &chat).await?;
-        let default_verifier = choose_default_verifier(&personas, chat_speaker_id(&chat), &chat.harness);
+        let default_verifier =
+            choose_default_verifier(&personas, chat_speaker_id(&chat), &chat.harness);
         let chosen_verifier = input
             .verifier_persona
             .as_deref()
@@ -1685,7 +1689,11 @@ impl Service {
                 return Ok(GoalRunView::from(stopped));
             }
             "retry_now" | "custom_reply" => {
-                if let Some(msg) = input.message.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                if let Some(msg) = input
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                 {
                     goal = qg::set_goal_steer_note(&mut *tx, goal.id, msg)
                         .await
@@ -1943,18 +1951,22 @@ mod tests {
         let approved = vec!["tests/support/pool.rs".to_owned()];
 
         let flags = scan_integrity_flags(&changed, diff, &protected, &approved);
-        assert!(flags
-            .iter()
-            .any(|f| f.kind == "protected_path" && f.path == "tests/sync_roundtrip.rs" && !f.approved));
-        assert!(flags
-            .iter()
-            .any(|f| f.kind == "protected_path" && f.path == "tests/support/pool.rs" && f.approved));
-        assert!(flags
-            .iter()
-            .any(|f| f.kind == "test_ignored" && f.path == "tests/sync_roundtrip.rs"));
-        assert!(flags
-            .iter()
-            .any(|f| f.kind == "test_deleted" && f.path == "tests/sync_roundtrip.rs"));
+        assert!(flags.iter().any(|f| f.kind == "protected_path"
+            && f.path == "tests/sync_roundtrip.rs"
+            && !f.approved));
+        assert!(flags.iter().any(|f| f.kind == "protected_path"
+            && f.path == "tests/support/pool.rs"
+            && f.approved));
+        assert!(
+            flags
+                .iter()
+                .any(|f| f.kind == "test_ignored" && f.path == "tests/sync_roundtrip.rs")
+        );
+        assert!(
+            flags
+                .iter()
+                .any(|f| f.kind == "test_deleted" && f.path == "tests/sync_roundtrip.rs")
+        );
     }
 
     #[test]
@@ -1964,9 +1976,11 @@ mod tests {
         );
         assert!(title.starts_with("Port the Knowledge folder sync engine"));
         assert!(criteria.len() >= 3);
-        assert!(criteria
-            .last()
-            .is_some_and(|c| c.source == "Space PR gates" && c.text.contains("PR quality gates")));
+        assert!(
+            criteria.last().is_some_and(
+                |c| c.source == "Space PR gates" && c.text.contains("PR quality gates")
+            )
+        );
     }
 
     #[test]
