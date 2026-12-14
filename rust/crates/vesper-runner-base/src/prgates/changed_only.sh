@@ -1,4 +1,4 @@
-# vesper_changed: changed-only PR gate planner (Go, Python, JS/TS, Java).
+# vesper_changed: changed-only PR gate planner (Go, Python, JS/TS, Java, Rust).
 #
 # The runner prepends this function to every gate script whose command calls
 # `vesper_changed`, so inferred gates (prgates/infer.rs) can check only what a
@@ -9,6 +9,7 @@
 #   vesper_changed js     test|lint                [tool flags...]
 #   vesper_changed maven  build|test|<goal>        [mvn flags...]
 #   vesper_changed gradle build|test               [gradle flags...]
+#   vesper_changed rust   build|lint|test          [cargo flags...]
 #
 # Run it from the project root (the gate's `dir`). Changed files come from
 # VESPER_CHANGED_FILES (newline-separated, repository-relative), else from git
@@ -22,7 +23,7 @@ vesper_changed() (
   _vc_lang=${1:-}
   _vc_action=${2:-}
   if [ -z "$_vc_lang" ] || [ -z "$_vc_action" ]; then
-    echo "usage: vesper_changed <go|python|js|maven|gradle> <action> [args...]" >&2
+    echo "usage: vesper_changed <go|python|js|maven|gradle|rust> <action> [args...]" >&2
     exit 2
   fi
   shift 2
@@ -673,8 +674,159 @@ VESPER_PY_PLAN
       fi
       ;;
 
+    # ---- Rust (Cargo) ---------------------------------------------------
+    rust)
+      case $_vc_action in
+        build | lint | test) ;;
+        *) echo "vesper_changed rust: unknown action $_vc_action (build|lint|test)" >&2; exit 2 ;;
+      esac
+      # build = cargo check, lint = cargo clippy, both over every target
+      # (tests, benches, examples), so dev-dependents count as affected.
+      # $_vc_rs_scope is --workspace or "-p a -p b ..." (package names hold no
+      # spaces), placed before the extra arguments so `-- -D warnings` works.
+      _vc_rs_cargo() {
+        # shellcheck disable=SC2086
+        case $_vc_action in
+          build) _vc_run cargo check $_vc_rs_scope --all-targets "$@" ;;
+          lint) _vc_run cargo clippy $_vc_rs_scope --all-targets "$@" ;;
+          test) _vc_run cargo test $_vc_rs_scope "$@" ;;
+        esac
+      }
+      _vc_rs_full() {
+        _vc_note "full sweep: $_vc_full_reason"
+        _vc_rs_scope=--workspace
+        _vc_rs_cargo "$@"
+        exit $?
+      }
+      _vc_global Cargo.toml Cargo.lock rust-toolchain rust-toolchain.toml '.cargo/*' \
+        clippy.toml .clippy.toml
+      [ -n "$_vc_full_reason" ] && _vc_rs_full "$@"
+
+      # `cargo tree --format {p}` prints "name vX.Y.Z (/abs/dir)" for path
+      # packages (registry crates have no directory), maybe followed by
+      # " (proc-macro)" or " (*)". _vc_rs_pkgs keeps "name<TAB>dir" for them.
+      _vc_rs_pkgs() {
+        awk '
+          {
+            if (!match($0, / \(\/[^)]*\)/)) next
+            print $1 "\t" substr($0, RSTART + 2, RLENGTH - 3)
+          }
+        ' | sort -u
+      }
+      if ! cargo tree --workspace --depth 0 --prefix none --format '{p}' >"$_vc_tmp/tree" 2>"$_vc_tmp/tree.err"; then
+        cat "$_vc_tmp/tree.err" >&2
+        _vc_full_reason="cargo tree failed"
+        _vc_rs_full "$@"
+      fi
+      # Workspace members as "name<TAB>dir", dir relative to here ("." for
+      # this directory); members outside it can't own a changed path.
+      _vc_rs_pkgs <"$_vc_tmp/tree" | awk -v p="$(pwd -P)" -v q="$PWD" '
+        BEGIN { FS = OFS = "\t" }
+        $2 == p || $2 == q { print $1, "."; next }
+        index($2, p "/") == 1 { print $1, substr($2, length(p) + 2); next }
+        index($2, q "/") == 1 { print $1, substr($2, length(q) + 2) }
+      ' >"$_vc_tmp/members"
+      [ -s "$_vc_tmp/members" ] || { _vc_full_reason="no workspace members under $PWD"; _vc_rs_full "$@"; }
+      # _vc_rs_owner FILE: "name" of the member owning each path in FILE
+      # (longest directory prefix), "-<TAB>path" for paths no member owns.
+      _vc_rs_owner() {
+        awk '
+          BEGIN { FS = "\t" }
+          FNR == NR { name[++n] = $1; dir[n] = $2; next }
+          {
+            best = ""; len = -1
+            for (i = 1; i <= n; i++) {
+              d = dir[i]
+              if (d == ".") { if (len < 0) { best = name[i]; len = 0 } continue }
+              if (($0 == d || index($0, d "/") == 1) && length(d) > len) { best = name[i]; len = length(d) }
+            }
+            if (best == "") print "-\t" $0
+            else print best
+          }
+        ' "$_vc_tmp/members" "$1"
+      }
+
+      # Source files belong to their package. Docs, and files no package owns,
+      # count only when a Rust file embeds them (a literal include_str! or
+      # include_bytes! path), such as a README used as crate docs or a shared
+      # test fixture.
+      : >"$_vc_tmp/owned"
+      : >"$_vc_tmp/loose"
+      while IFS= read -r _vc_f; do
+        case $_vc_f in
+          .* | */.*) continue ;;
+          target/* | */target/*) continue ;;
+        esac
+        if _vc_is_doc "$_vc_f"; then
+          printf '%s\n' "$_vc_f" >>"$_vc_tmp/loose"
+        else
+          printf '%s\n' "$_vc_f" >>"$_vc_tmp/owned"
+        fi
+      done <"$_vc_tmp/changed"
+      _vc_rs_owner "$_vc_tmp/owned" >"$_vc_tmp/owners"
+      grep -v '^-	' "$_vc_tmp/owners" >"$_vc_tmp/crates" || true
+      sed -n 's/^-	//p' "$_vc_tmp/owners" >>"$_vc_tmp/loose"
+      if [ -s "$_vc_tmp/loose" ]; then
+        # "file.rs:line:text" for each embedding line, then each literal path
+        # resolved against the file's directory and matched to a loose file.
+        find . \( -name target -o -name node_modules -o -name '.?*' \) -prune -o \
+          -type f -name '*.rs' -exec grep -nE 'include_(str|bytes)!' /dev/null {} + 2>/dev/null |
+          awk '
+            function norm(p,   n, a, i, k, out) {
+              n = split(p, a, "/"); k = 0
+              for (i = 1; i <= n; i++) {
+                if (a[i] == "" || a[i] == ".") continue
+                if (a[i] == ".." && k > 0 && st[k] != "..") { k--; continue }
+                st[++k] = a[i]
+              }
+              out = ""
+              for (i = 1; i <= k; i++) out = out (i > 1 ? "/" : "") st[i]
+              return out
+            }
+            FNR == NR { loose[$0] = 1; next }
+            {
+              c = index($0, ":"); file = substr($0, 1, c - 1); sub(/^\.\//, "", file)
+              rest = substr($0, c + 1); rest = substr(rest, index(rest, ":") + 1)
+              dir = file; if (!sub(/\/[^\/]*$/, "", dir)) dir = "."
+              while (match(rest, /include_(str|bytes)![ \t]*\([ \t]*"[^"]*"/)) {
+                lit = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+                sub(/^[^"]*"/, "", lit); sub(/"$/, "", lit)
+                if (lit ~ /[{$]/) continue
+                if (norm(dir "/" lit) in loose) print file
+              }
+            }
+          ' "$_vc_tmp/loose" - | sort -u >"$_vc_tmp/embedders" || true
+        if [ -s "$_vc_tmp/embedders" ]; then
+          _vc_rs_owner "$_vc_tmp/embedders" | grep -v '^-	' >>"$_vc_tmp/crates" || true
+        fi
+      fi
+      sort -u "$_vc_tmp/crates" -o "$_vc_tmp/crates"
+      [ -s "$_vc_tmp/crates" ] || _vc_skip "no Rust crates changed"
+
+      # Affected: changed crates plus everything depending on them through
+      # normal or build edges (transitively), plus one hop of dev-dependents,
+      # whose tests, benches and examples use them. Members only.
+      _vc_rs_inv() {
+        # shellcheck disable=SC2046
+        cargo tree --workspace --all-features "$@" --prefix none --format '{p}' $(sed 's/^/-i /' "$_vc_tmp/inv") >"$_vc_tmp/tree" 2>"$_vc_tmp/tree.err" || {
+          cat "$_vc_tmp/tree.err" >&2
+          _vc_full_reason="cargo tree failed"
+          return 1
+        }
+        _vc_rs_pkgs <"$_vc_tmp/tree" | cut -f1 | awk 'FNR == NR { m[$1] = 1; next } $0 in m' "$_vc_tmp/members" -
+      }
+      cp "$_vc_tmp/crates" "$_vc_tmp/inv"
+      _vc_rs_inv -e normal,build >"$_vc_tmp/runtime" || _vc_rs_full "$@"
+      sort -u "$_vc_tmp/crates" "$_vc_tmp/runtime" -o "$_vc_tmp/inv"
+      _vc_rs_inv -e dev --depth 1 >"$_vc_tmp/devs" || _vc_rs_full "$@"
+      sort -u "$_vc_tmp/inv" "$_vc_tmp/devs" -o "$_vc_tmp/affected"
+      _vc_note "$(wc -l <"$_vc_tmp/crates" | tr -d ' ') changed Rust crate(s): $(tr '\n' ' ' <"$_vc_tmp/crates")($(wc -l <"$_vc_tmp/affected" | tr -d ' ') affected)"
+      _vc_rs_scope=$(sed 's/^/-p /' "$_vc_tmp/affected" | tr '\n' ' ')
+      _vc_rs_cargo "$@"
+      ;;
+
     *)
-      echo "vesper_changed: unknown language $_vc_lang (go|python|js|maven|gradle)" >&2
+      echo "vesper_changed: unknown language $_vc_lang (go|python|js|maven|gradle|rust)" >&2
       exit 2
       ;;
   esac

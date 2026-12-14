@@ -323,7 +323,11 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
                 "harness": "claude-code",
                 "model": "claude-sonnet-4-6",
                 "instructions": "Compile cleanly.",
-                "scopes": [{"scope": "repo:write", "mode": "allowed"}]
+                "scopes": [{"scope": "repo:write", "mode": "allowed", "source": "agent"}],
+                "mcp_servers": [
+                    {"name": "gamedev-mcp", "url": "", "connector": true},
+                    {"name": "context7", "url": "https://mcp.context7.com/mcp"}
+                ]
             }),
             definition_version_id: None,
             harness: "claude-code".into(),
@@ -369,6 +373,23 @@ async fn turn_compiler_mints_vsp_token_and_compiles_from_postgres() {
         .unwrap();
 
     assert_eq!(spec.mcp_url.as_deref(), Some("https://api.vesper.test/mcp"));
+    // The run's connectors and extra servers reach the node: dropping them
+    // here left Node Link harnesses with only Vesper's own MCP server.
+    assert_eq!(
+        spec.mcp_servers,
+        vec![
+            McpServerSpec {
+                name: "gamedev-mcp".into(),
+                connector: true,
+                ..McpServerSpec::default()
+            },
+            McpServerSpec {
+                name: "context7".into(),
+                url: "https://mcp.context7.com/mcp".into(),
+                ..McpServerSpec::default()
+            },
+        ]
+    );
     let minted_tok = spec.mcp_token.as_deref().unwrap();
     assert!(minted_tok.starts_with("vsp_"));
 

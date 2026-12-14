@@ -17,6 +17,10 @@
 //!   `VESPER_SUBAGENT_JOB_ID` set and without the parent's MCP token, so it
 //!   can't start subagents of its own;
 //! - every turn's transcript reaches the blob store, redacted;
+//! - a push requested as a turn's last step is still staged after the turn
+//!   settles and its lease is gone (`may_stage_push`);
+//! - a persona's connector in the run's resolved spec reaches the harness's
+//!   MCP config (`PreparedTurnSpec::mcp_servers`);
 //! - a compiled chat turn gets what the legacy runner gave it
 //!   (`TurnInputBuilder`): the memory index, persona and Space section in its
 //!   rules, its skills on disk for the harness, a `[[ref]]`'s document and
@@ -343,6 +347,29 @@ impl Spine {
         .unwrap_or_else(|_| panic!("no reply for turn {turn_id}"))
     }
 
+    /// Connects a connector `slug` and lets the chat's persona use it, as
+    /// the person does in Settings.
+    async fn grant_connector(&self, chat_id: Uuid, slug: &str) {
+        let granted = sqlx::query(
+            "WITH c AS ( \
+                 INSERT INTO connectors (workspace_id, user_id, name, slug, url, auth_kind, status) \
+                 VALUES ($1, $2, $3, $3, 'https://mcp.example.com/mcp', 'none', 'connected') \
+                 RETURNING id) \
+             INSERT INTO connector_personas (connector_id, persona_id) \
+             SELECT c.id, COALESCE(s.speaker_persona_id, s.persona_id) \
+             FROM c, chat_sessions s \
+             WHERE s.id = $4 AND COALESCE(s.speaker_persona_id, s.persona_id) IS NOT NULL",
+        )
+        .bind(self.workspace_id)
+        .bind(self.user_id)
+        .bind(slug)
+        .bind(chat_id)
+        .execute(&self.pool)
+        .await
+        .expect("grant connector");
+        assert_eq!(granted.rows_affected(), 1, "the chat has no persona");
+    }
+
     fn workspace(&self, run_id: Uuid) -> PathBuf {
         self.data_dir.join("workspaces").join(run_id.to_string())
     }
@@ -365,13 +392,16 @@ async fn golden_spine_loopback_node_link_turns() {
     };
     let began = Instant::now();
     let chat = spine.new_chat("Golden Spine").await;
+    spine.grant_connector(chat, "spine-gamedev").await;
 
     // Turn 1: the agent makes its workspace a git repository, as a chat with
-    // a checkout has, so the worktree checks below are real.
+    // a checkout has, so the worktree checks below are real. It also prints
+    // the connector entry of its harness MCP config: the persona's connector
+    // must survive the turn compiler and the node's executor.
     spine
         .post(
             chat,
-            "sh: git init -q && git -c user.email=spine@example.com -c user.name=Spine commit -q --allow-empty -m init && echo repo-ready",
+            "sh: git init -q && git -c user.email=spine@example.com -c user.name=Spine commit -q --allow-empty -m init && echo repo-ready && grep -o 'connectors/[a-z-]*' .vesper-run/mcp.json",
         )
         .await;
     let run_id = spine.run_id(chat).await;
@@ -379,6 +409,10 @@ async fn golden_spine_loopback_node_link_turns() {
     assert_eq!(t1.exit_code, Some(0), "turn 1: {t1:?}");
     let r1 = spine.reply(t1.id).await;
     assert!(r1.contains("repo-ready"), "turn 1 reply: {r1}");
+    assert!(
+        r1.contains("connectors/spine-gamedev"),
+        "the persona's connector never reached the harness MCP config: {r1}"
+    );
 
     // Turn 2, sent the moment turn 1 settled: claimed at once (the finished
     // turn's lease must not hold it back), and the turn's own env is set.
@@ -444,6 +478,50 @@ async fn golden_spine_loopback_node_link_turns() {
             .unwrap_or_else(|err| panic!("transcript {key}: {err}"));
         assert!(obj.content_length > 0, "transcript {key} is empty");
     }
+
+    // A push requested as turn 2's last step reaches the dispatcher only
+    // after turn 2 settled: the run's node still stages it rather than
+    // leaving it in `staging` for good. The checkout has no origin, so the
+    // node's push refuses, which proves the job ran there.
+    let push_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests \
+             (workspace_id, user_id, chat_id, run_id, turn_id, agent_id, repo_url, branch, title) \
+         SELECT r.workspace_id, $2, $3, r.id, $4, r.agent_id, \
+                'https://github.com/example/spine.git', 'HEAD', 'Spine push' \
+         FROM runs r WHERE r.id = $1 \
+         RETURNING id",
+    )
+    .bind(run_id)
+    .bind(spine.user_id)
+    .bind(chat)
+    .bind(t2.id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("insert push request");
+    let (state, staging_ref, error): (String, Option<String>, Option<String>) =
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            loop {
+                let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+                    "SELECT state, staging_ref, error FROM push_requests WHERE id = $1",
+                )
+                .bind(push_id)
+                .fetch_one(&spine.pool)
+                .await
+                .expect("query push request");
+                if row.0 != "staging" {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("a push requested at the end of a turn is staged after it settles");
+    assert!(staging_ref.is_some(), "push was never claimed for staging");
+    assert_eq!(state, "failed", "push staging: {error:?}");
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("origin")),
+        "the node's push should refuse a checkout without origin: {error:?}"
+    );
 
     // Turn 3 holds the run open while an isolated helper subagent runs.
     spine.post(chat, "held").await;

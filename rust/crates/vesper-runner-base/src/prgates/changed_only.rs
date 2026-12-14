@@ -1,9 +1,10 @@
-//! Changed-only PR gates for Go, Python, JS/TS and Java (Maven/Gradle).
+//! Changed-only PR gates for Go, Python, JS/TS, Java (Maven/Gradle) and Rust.
 //!
 //! [`HELPER`] is a POSIX `sh` function, `vesper_changed`, that narrows a
 //! language's build, lint or test sweep to what the changed files can affect
 //! (reverse imports for Go and Python, the test runner's related-file mode for
-//! JS/TS, owning plus dependent modules for Maven and Gradle), falling back to
+//! JS/TS, owning plus dependent modules for Maven and Gradle, changed crates
+//! plus their dependents and dev-dependents for Rust), falling back to
 //! the full sweep when a manifest, lockfile or tool config changes. Inferred
 //! gates ([`super::infer`]) call it, and so can any configured command.
 //!

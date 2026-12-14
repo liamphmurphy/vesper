@@ -146,6 +146,59 @@ fn policy_includes_bridge_dir_and_ports() {
     assert_eq!(p.proxy_port, Some(4000));
 }
 
+/// macOS: nono gets a root by the link it's reached through, so Seatbelt
+/// allows the link (`/var`) too: without it `xcode-select` can't read
+/// `/var/select/developer_dir` and every `/usr/bin` developer tool fails.
+/// Linux keeps resolved paths (bubblewrap recreates the links).
+#[test]
+fn policy_grants_macos_roots_by_their_link() {
+    let launch = ContainedLaunch {
+        roots: vec![
+            ReadRoot {
+                path: "/private/var/select".into(),
+                alias: Some("/var/select".into()),
+            },
+            ReadRoot {
+                path: "/usr".into(),
+                alias: None,
+            },
+        ],
+        ro: vec![],
+        rw: vec!["/w".into()],
+        net: ContainedNet::default(),
+        home: None,
+        home_dir: None,
+        chdir: "/w".into(),
+    };
+    let p = policy_for(&launch);
+    let want = if cfg!(target_os = "macos") {
+        "/var/select"
+    } else {
+        "/private/var/select"
+    };
+    assert!(p.ro.contains(&PathBuf::from(want)), "{:?}", p.ro);
+    assert!(p.ro.contains(&PathBuf::from("/usr")), "{:?}", p.ro);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_read_roots_reach_system_dirs_through_their_links() {
+    let roots = host_read_roots(None, None);
+    for (link, real) in [
+        ("/var/select", "/private/var/select"),
+        ("/etc", "/private/etc"),
+    ] {
+        if !Path::new(link).exists() {
+            continue;
+        }
+        let root = roots
+            .iter()
+            .find(|r| r.path == Path::new(real))
+            .unwrap_or_else(|| panic!("{real} is not granted: {roots:?}"));
+        assert_eq!(root.alias.as_deref(), Some(Path::new(link)), "{root:?}");
+    }
+}
+
 /// Only login files enter a run's home, never the person's harness
 /// config; a refreshed login goes back unless the person's own file
 /// changed meanwhile or the copy isn't a JSON object.

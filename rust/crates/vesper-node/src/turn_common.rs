@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use tokio::sync::mpsc;
-use vesper_harness::agentdef::{HarnessKind, Mode, Resolved, ResolvedScope, Source};
+use vesper_harness::agentdef::{HarnessKind, McpServer, Mode, Resolved, ResolvedScope, Source};
 use vesper_harness::core::{Event, EventBody, Parser, TurnResult};
 use vesper_harness::skills::SKILLS_EXCLUDE_FILE;
 use vesper_proto::runner_node::{
@@ -254,6 +254,20 @@ impl HarnessOutputPump {
     }
 }
 
+/// The extra MCP servers (connectors, `vesper_secrets`, Custom App servers)
+/// a main turn's harness is configured with, from its prepared spec.
+pub fn harness_mcp_servers(spec: &PreparedTurnSpec) -> Vec<McpServer> {
+    spec.mcp_servers
+        .iter()
+        .map(|m| McpServer {
+            name: m.name.clone(),
+            url: m.url.clone(),
+            description: m.description.clone(),
+            connector: m.connector,
+        })
+        .collect()
+}
+
 /// The lifecycle event streamed when a steer message reaches the harness.
 pub fn steered_event(msg: &str) -> RunnerTurnEvent {
     RunnerTurnEvent::Lifecycle {
@@ -424,6 +438,11 @@ pub fn main_turn_resolved(spec: &PreparedTurnSpec, kind: HarnessKind) -> Resolve
                 source: Source::Agent,
             })
             .collect();
+    }
+    // `harness_spec` already carries the run's MCP servers; an older server
+    // sends them only in `mcp_servers`.
+    if resolved.mcp_servers.is_empty() {
+        resolved.mcp_servers = harness_mcp_servers(spec);
     }
     resolved
 }
