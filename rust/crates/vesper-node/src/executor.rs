@@ -779,8 +779,18 @@ impl ProcessTurnExecutor {
             cmd.args(&argv[1..]);
         }
         configure_agent_command(&mut cmd, &launch_env);
+        // One-shot `adapter.invocation()` turns (`codex exec`, `claude -p`,
+        // `agy -p`, `vesper local-harness --prompt-file`) pass the prompt via
+        // argv/file and do not read steer lines from stdin. Leaving a pipe open
+        // deadlocks `codex exec`, which drains piped stdin to EOF even when a
+        // positional prompt is provided.
+        let one_shot_harness = parser_opt.is_some();
         cmd.current_dir(workspace_dir)
-            .stdin(Stdio::piped())
+            .stdin(if one_shot_harness {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 

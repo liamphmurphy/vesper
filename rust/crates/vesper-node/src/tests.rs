@@ -3271,3 +3271,61 @@ async fn prepare_repo_checkouts_isolates_per_repo_checkpoints_and_supports_legac
         "repo-b-checkpoint\n"
     );
 }
+
+#[tokio::test]
+async fn codex_one_shot_turn_closes_stdin_so_exec_does_not_hang() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("node-data");
+    let fake_codex = tmp.path().join("fake-codex");
+    // Real `codex exec` drains piped stdin to EOF even when given a positional
+    // prompt ("Reading additional input from stdin..."). Keeping stdin open
+    // deadlocks the turn until timeout.
+    std::fs::write(
+        &fake_codex,
+        "#!/bin/sh\n\
+         cat >/dev/null\n\
+         printf '{\"type\":\"thread.started\",\"thread_id\":\"th_stdin_eof\"}\\n'\n\
+         printf '{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"type\":\"agent_message\",\"text\":\"codex-ok\"}}\\n'\n\
+         printf '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\\n'\n",
+    )
+    .expect("write fake-codex");
+    let mut perms = std::fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&fake_codex, perms).expect("chmod fake-codex");
+
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Process)
+            .with_binary_override("codex", &fake_codex),
+        None,
+    );
+    let spec = PreparedTurnSpec {
+        turn_id: "turn-codex-stdin".to_string(),
+        run_id: "run-codex-stdin".to_string(),
+        seq: 1,
+        backend: "codex".to_string(),
+        model: Some("gpt-6.3-astra".to_string()),
+        prompt: "say hello".to_string(),
+        timeout_secs: Some(3),
+        ..PreparedTurnSpec::default()
+    };
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let settled = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-codex-stdin".to_string(),
+            spec,
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await
+        .expect("codex turn should settle without timing out on open stdin");
+
+    assert_eq!(settled.exit_code, Some(0));
+    assert_eq!(settled.error, None);
+    assert_eq!(settled.session_id.as_deref(), Some("th_stdin_eof"));
+    assert_eq!(settled.final_text.trim(), "codex-ok");
+}
