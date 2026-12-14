@@ -993,10 +993,24 @@ async fn golden_spine_binds_only_this_turns_generated_images() {
         images,
         vec![("demo.gif".into(), "image/gif".into(), turn.id)]
     );
-    spine.post(chat, "again").await;
+    spine
+        .post(
+            chat,
+            "sh: mv .vesper-run/outbox .vesper-run/saved && echo ok",
+        )
+        .await;
     let next = spine.settled_turn(run, 2).await;
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM chat_attachments a JOIN chat_messages m ON m.id=a.message_id WHERE m.run_turn_id=$1").bind(next.id).fetch_one(&spine.pool).await.unwrap();
     assert_eq!(count, 0);
+    let warnings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_events WHERE run_id=$1 AND type='lifecycle'
+         AND payload->>'state'='chat_images_failed'",
+    )
+    .bind(run)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    assert_eq!(warnings, 1, "a missing prepared outbox must be reported");
     spine.stop().await;
 }
 mod image_inputs;

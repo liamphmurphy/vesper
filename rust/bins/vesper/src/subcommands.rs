@@ -1731,10 +1731,16 @@ impl MicroVmNodeTurnExecutor {
                 None
             };
 
-            if !is_subagent
-                && vesper_node::images::enabled(&ctx.spec)
-                && let Ok((files, _)) = self.mv.read_outbox(&ctx.cancel, &ctx.spec.run_id).await
-            {
+            if !is_subagent && vesper_node::images::enabled(&ctx.spec) {
+                let (files, _) = self
+                    .mv
+                    .read_outbox(&ctx.cancel, &ctx.spec.run_id)
+                    .await
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(%err, "read generated image outbox");
+                        let _ = ctx.event_tx.send(vesper_node::images::outbox_warning());
+                        Default::default()
+                    });
                 let names = files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
                 if error.is_none() {
                     vesper_node::images::stage(

@@ -2320,7 +2320,10 @@ impl TurnExecutor for ProcessTurnExecutor {
             drop(cred_guard);
 
             if crate::images::enabled(&ctx.spec) {
-                let files = safe_fs::drain_images(&workspace_dir);
+                let files = safe_fs::drain_images(&workspace_dir).unwrap_or_else(|| {
+                    let _ = ctx.event_tx.send(crate::images::outbox_warning());
+                    Vec::new()
+                });
                 if settlement.error.is_none()
                     && settlement.exit_code == Some(0)
                     && let Some(blobs) = &self.blobs
