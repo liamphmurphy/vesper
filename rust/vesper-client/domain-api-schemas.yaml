@@ -1651,15 +1651,6 @@ structs:
         type: "Bool"
       - name: "review"
         type: "Bool"
-  - name: "ChatGraphPosition"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable"]
-    has_public_init: true
-    fields:
-      - name: "x"
-        type: "Double"
-      - name: "y"
-        type: "Double"
   - name: "ChatHistogramBin"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
@@ -1808,15 +1799,6 @@ structs:
       - name: "shouldDismiss"
         type: "Bool"
         let_binding: true
-  - name: "ChatPalettePair"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    fields:
-      - name: "foreground"
-        type: "Int"
-      - name: "background"
-        type: "Int"
   - name: "ChatRolloverPreset"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Identifiable"]
@@ -1843,32 +1825,6 @@ structs:
       - name: "payload"
         type: "[String: JSONValue]"
         init_default: "[:]"
-  - name: "ChatScriptCall"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Identifiable"]
-    fields:
-      - name: "id"
-        type: "Int"
-      - name: "tool"
-        type: "String"
-      - name: "args"
-        type: "String?"
-        init_default: "nil"
-      - name: "startedMs"
-        type: "Int"
-        init_default: "0"
-      - name: "durationMs"
-        type: "Int?"
-        init_default: "nil"
-      - name: "done"
-        type: "Bool"
-        init_default: "false"
-      - name: "ok"
-        type: "Bool"
-        init_default: "false"
-      - name: "error"
-        type: "String?"
-        init_default: "nil"
   - name: "ChatStatTile"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]

@@ -4,6 +4,7 @@
 //! All UniFFI-exported types use the `Ta*` prefix and all exported functions use the `ta_*`
 //! prefix to avoid any naming collisions across `vesper-client`.
 
+pub mod display;
 pub mod events;
 pub mod fold;
 pub mod script;
@@ -75,32 +76,6 @@ pub fn ta_fold_script_runs(events: Vec<TaRunEvent>) -> TaScriptFoldResult {
 }
 
 #[uniffi::export]
-pub fn ta_script_split_error_line(error: String) -> TaScriptErrorLine {
-    script::split_error_line(&error)
-}
-
-#[uniffi::export]
-pub fn ta_script_summary(
-    status: TaScriptStatus,
-    total_calls: i64,
-    running_calls: i64,
-    done_calls: i64,
-    duration_ms: Option<i64>,
-    result_bytes: Option<i64>,
-    error: Option<String>,
-) -> String {
-    script::script_summary(
-        status,
-        total_calls,
-        running_calls,
-        done_calls,
-        duration_ms,
-        result_bytes,
-        error.as_deref(),
-    )
-}
-
-#[uniffi::export]
 pub fn ta_script_format_ms(ms: i64) -> String {
     script::format_ms(ms)
 }
@@ -113,25 +88,6 @@ pub fn ta_script_format_clock(ms: i64) -> String {
 #[uniffi::export]
 pub fn ta_script_format_bytes(bytes: i64) -> String {
     script::format_bytes(bytes)
-}
-
-#[uniffi::export]
-pub fn ta_script_elapsed_ms(
-    duration_ms: Option<i64>,
-    started_at: Option<f64>,
-    now_epoch: f64,
-) -> Option<i64> {
-    script::elapsed_ms(duration_ms, started_at, now_epoch)
-}
-
-#[uniffi::export]
-pub fn ta_script_clock_label(
-    duration_ms: Option<i64>,
-    started_at: Option<f64>,
-    timeout_ms: Option<i64>,
-    now_epoch: f64,
-) -> Option<String> {
-    script::clock_label(duration_ms, started_at, timeout_ms, now_epoch)
 }
 
 // MARK: - Chat Turn Activity FFI
@@ -290,27 +246,13 @@ pub fn ta_long_turn_usage_refresh_delay_ms(
     timing::long_turn_usage_refresh_delay_ms(since_epoch_ms, now_epoch_ms, interval_ms)
 }
 
+/// Parses a gate check status from the API; unknown values read as `pending`.
 #[uniffi::export]
-pub fn ta_evaluate_gate_liveness(
-    last_activity_epoch: Option<f64>,
-    now_epoch: f64,
-    amber_seconds: i64,
-    red_seconds: i64,
-) -> Option<TaGateLiveness> {
-    timing::evaluate_liveness(last_activity_epoch, now_epoch, amber_seconds, red_seconds)
-}
-
-#[uniffi::export]
-pub fn ta_gate_liveness_badge_label(liveness: TaGateLiveness) -> String {
-    timing::liveness_badge_label(liveness)
+pub fn ta_pr_gate_check_status_from_raw(raw: String) -> TaPrGateCheckStatus {
+    TaPrGateCheckStatus::from_raw(&raw)
 }
 
 #[uniffi::export]
 pub fn ta_compact_subcommand_name(raw: String) -> String {
     fold::compact_subcommand_name(&raw)
-}
-
-#[uniffi::export]
-pub fn ta_compact_subcommand_breakdown(subcommands: Vec<TaPrGateSubcommand>) -> Option<String> {
-    fold::compact_subcommand_breakdown(&subcommands)
 }

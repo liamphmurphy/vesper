@@ -29,7 +29,7 @@ struct ChatPRGatesLivePipelineCardView: View {
     }
 
     private var shouldAnimate: Bool {
-        live && state.isRunning && AnimationPolicy.shouldAnimate(
+        live && state.isRunning() && AnimationPolicy.shouldAnimate(
             working: true,
             context: AppPowerState.shared.animationContext(
                 reduceMotion: reduceMotion,
@@ -80,7 +80,7 @@ struct ChatPRGatesLivePipelineCardView: View {
 
                 Spacer(minLength: 8)
 
-                if state.isRunning, let elapsed = liveElapsedMs {
+                if state.isRunning(), let elapsed = liveElapsedMs {
                     Text(formatGateClock(elapsed))
                         .font(.system(size: theme.pointSize(.small), weight: .semibold, design: .monospaced))
                         .monospacedDigit()
@@ -102,19 +102,19 @@ struct ChatPRGatesLivePipelineCardView: View {
             PRGatePipelineView(
                 pipeline: pipeline,
                 checks: state.checks,
-                isRunning: state.isRunning,
+                isRunning: state.isRunning(),
                 passedCount: Int(state.passedCount),
-                codeFailedCount: pipeline.codeFailedCount,
-                errorCount: pipeline.errorCount,
+                codeFailedCount: Int(pipeline.codeFailedCount),
+                errorCount: Int(pipeline.errorCount),
                 skippedCount: Int(state.skippedCount),
-                runningCount: max(Int(state.runningCount), state.runningChecks.count),
+                runningCount: max(Int(state.runningCount), state.runningChecks().count),
                 totalCount: max(Int(state.totalCount), state.checks.count),
                 durationMs: state.durationMs.map(Int.init),
                 preset: state.preset,
                 configSource: state.configSource,
                 configModified: state.configModified,
-                draftPRNumber: state.draftPRNumber,
-                draftPRURL: state.draftPRURL,
+                draftPRNumber: state.draftPrNumber.map(Int.init),
+                draftPRURL: state.draftPrUrl,
                 remediationLabel: nil,
                 skippedNote: nil,
                 animateRunning: shouldAnimate,
@@ -133,9 +133,9 @@ struct ChatPRGatesLivePipelineCardView: View {
                 .stroke(borderTint, lineWidth: 1)
         )
         // Animate structural row/stage changes only — never streamed `tailLines` appends.
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: state.structuralAnimationToken)
-        .task(id: live && state.isRunning) {
-            guard live && state.isRunning else {
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: state.structuralAnimationToken())
+        .task(id: live && state.isRunning()) {
+            guard live && state.isRunning() else {
                 liveNow = nil
                 return
             }
@@ -148,8 +148,8 @@ struct ChatPRGatesLivePipelineCardView: View {
     }
 
     private var liveElapsedMs: Int? {
-        if let activeMax = state.runningChecks.compactMap({ $0.liveDurationMs(now: effectiveNow) }).max(), activeMax > 0 {
-            return max(state.durationMs.map(Int.init) ?? 0, activeMax)
+        if let activeMax = state.runningChecks().compactMap({ $0.liveDurationMs(nowEpoch: effectiveNow.timeIntervalSince1970) }).max(), activeMax > 0 {
+            return Int(max(state.durationMs ?? 0, activeMax))
         }
         let earliestStart = state.checks.compactMap(\.startedAt).filter { $0 > 0 }.min()
         if let earliestStart {
@@ -160,14 +160,14 @@ struct ChatPRGatesLivePipelineCardView: View {
     }
 
     private func headerGlyph(pipeline: PRGatePipeline) -> String {
-        if state.isRunning { return "checkmark.shield.fill" }
+        if state.isRunning() { return "checkmark.shield.fill" }
         if pipeline.isInconclusive { return "exclamationmark.triangle.fill" }
         if pipeline.codeFailedCount > 0 { return "xmark.octagon.fill" }
         return "checkmark"
     }
 
     private func headerTitle(pipeline: PRGatePipeline) -> String {
-        if state.isRunning {
+        if state.isRunning() {
             return "Verifying PR quality gates"
         }
         if pipeline.isInconclusive {
@@ -184,27 +184,27 @@ struct ChatPRGatesLivePipelineCardView: View {
     private func subtitleText(pipeline: PRGatePipeline) -> String {
         var parts: [String] = []
         if let branch = state.branch, !branch.isEmpty {
-            if let sha = ccChatPrGateShortSha(sha: state.headSHA) {
+            if let sha = ccChatPrGateShortSha(sha: state.headSha) {
                 parts.append("\(branch) @ \(sha)")
             } else {
                 parts.append(branch)
             }
-        } else if let sha = ccChatPrGateShortSha(sha: state.headSHA) {
+        } else if let sha = ccChatPrGateShortSha(sha: state.headSha) {
             parts.append(sha)
         }
         if let preset = state.preset, !preset.isEmpty {
             parts.append(preset.capitalized)
         }
-        if state.isRunning && pipeline.activePoolCount > 1 {
+        if state.isRunning() && pipeline.activePoolCount > 1 {
             parts.append("\(pipeline.activePoolCount) pools active")
         }
         return parts.joined(separator: " · ")
     }
 
     private func statusPill(pipeline: PRGatePipeline) -> (label: String, tone: String) {
-        if state.isRunning {
-            let total = max(Int(state.totalCount), state.checks.filter { !$0.isDeferredToCI }.count)
-            return ("\(state.completedCount) / \(max(1, total)) checks", "info")
+        if state.isRunning() {
+            let total = max(Int(state.totalCount), state.checks.filter { !$0.isDeferredToCi() }.count)
+            return ("\(state.completedCount()) / \(max(1, total)) checks", "info")
         }
         if pipeline.isInconclusive { return ("Env Inconclusive", "human") }
         if pipeline.codeFailedCount > 0 { return ("Failed", "blocked") }
@@ -218,15 +218,15 @@ struct ChatPRGatesLivePipelineCardView: View {
         if pipeline.codeFailedCount > 0 {
             return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         }
-        if let activeLiveness = state.activeLiveness(now: effectiveNow), state.isRunning {
-            if activeLiveness.isStuck {
+        if let activeLiveness = state.activeLiveness(nowEpoch: effectiveNow.timeIntervalSince1970), state.isRunning() {
+            if activeLiveness.isStuck() {
                 return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
             }
-            if activeLiveness.isQuiet {
+            if activeLiveness.isQuiet() {
                 return theme.swiftUIColor("state-human", fallback: .orange)
             }
         }
-        if state.isRunning {
+        if state.isRunning() {
             return p.accent
         }
         return theme.swiftUIColor("state-done", fallback: .green)
@@ -275,7 +275,7 @@ struct ChatPRGatesReceiptView: View {
     }
 
     private var structuralToken: String {
-        "\(report.status.rawValue):\(report.verdict ?? ""):\(pushState?.rawValue ?? ""):\(checks.map(\.structuralAnimationToken).joined(separator: "|"))"
+        "\(report.status.rawValue):\(report.verdict ?? ""):\(pushState?.rawValue ?? ""):\(checks.map { $0.structuralAnimationToken() }.joined(separator: "|"))"
     }
 
     var body: some View {
@@ -284,19 +284,19 @@ struct ChatPRGatesReceiptView: View {
             pushState: pushState,
             liveSelfCheck: liveSelfCheck
         )
-        let draftNum = (report.draftPrNumber ?? 0) > 0 ? report.draftPrNumber : liveSelfCheck?.draftPRNumber
-        let draftURL = (report.draftPrUrl?.isEmpty == false) ? report.draftPrUrl : liveSelfCheck?.draftPRURL
+        let draftNum = (report.draftPrNumber ?? 0) > 0 ? report.draftPrNumber : liveSelfCheck?.draftPrNumber.map(Int.init)
+        let draftURL = (report.draftPrUrl?.isEmpty == false) ? report.draftPrUrl : liveSelfCheck?.draftPrUrl
 
         PRGatePipelineView(
             pipeline: pipeline,
             checks: checks,
             isRunning: isRunning,
             passedCount: report.passedCount,
-            codeFailedCount: pipeline.codeFailedCount,
-            errorCount: pipeline.errorCount,
+            codeFailedCount: Int(pipeline.codeFailedCount),
+            errorCount: Int(pipeline.errorCount),
             skippedCount: report.skippedCount,
             runningCount: max(report.runningCount, checks.filter { $0.status == .running }.count),
-            totalCount: max(report.totalCount, checks.filter { !$0.isDeferredToCI }.count),
+            totalCount: max(report.totalCount, checks.filter { !$0.isDeferredToCi() }.count),
             durationMs: report.durationMs,
             preset: report.preset,
             configSource: report.configSource,
@@ -383,12 +383,12 @@ private struct PRGatePipelineView: View {
             return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         }
         if isRunning {
-            let liveLiveness = checks.filter { $0.status == .running }.compactMap { $0.liveness(now: now) }
-            if let freshest = liveLiveness.min(by: { $0.secondsAgo < $1.secondsAgo }) {
-                if freshest.isStuck {
+            let liveLiveness = checks.filter { $0.status == .running }.compactMap { $0.liveness(nowEpoch: now.timeIntervalSince1970) }
+            if let freshest = liveLiveness.min(by: { $0.secondsAgo() < $1.secondsAgo() }) {
+                if freshest.isStuck() {
                     return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
                 }
-                if freshest.isQuiet {
+                if freshest.isQuiet() {
                     return theme.swiftUIColor("state-human", fallback: .orange)
                 }
             }
@@ -752,10 +752,10 @@ private struct PRGateUnifiedLanesView: View {
     var onCancelTurn: (() -> Void)? = nil
 
     var body: some View {
-        let passedTier1 = checks.filter { $0.tier == 1 && $0.status == .passed && !$0.isEnvironmentError && !$0.isDeferredToCI }
+        let passedTier1 = checks.filter { $0.tier == 1 && $0.status == .passed && !$0.isEnvironmentError() && !$0.isDeferredToCi() }
         let collapseFast = passedTier1.count >= 2
         let collapsedIds = (collapseFast && !expandFastChecks) ? Set(passedTier1.map(\.id)) : Set<String>()
-        let visibleChecks = checks.filter { !$0.isDeferredToCI && !collapsedIds.contains($0.id) }
+        let visibleChecks = checks.filter { !$0.isDeferredToCi() && !collapsedIds.contains($0.id) }
         let hasActivePool = checks.contains { $0.status == .running }
 
         VStack(alignment: .leading, spacing: 5) {
@@ -763,7 +763,7 @@ private struct PRGateUnifiedLanesView: View {
                 PRGateFastChecksSummaryStrip(
                     count: passedTier1.count,
                     labels: pipeline.fastPassedLabels,
-                    durationMs: pipeline.fastPassedDurationMs,
+                    durationMs: pipeline.fastPassedDurationMs.map(Int.init),
                     isExpanded: expandFastChecks,
                     onToggle: {
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
@@ -784,7 +784,7 @@ private struct PRGateUnifiedLanesView: View {
                         onInspectLogs: onInspectLogs,
                         onCancelTurn: onCancelTurn
                     )
-                } else if check.isEnvironmentError {
+                } else if check.isEnvironmentError() {
                     let expandedEnv = expandedFailureIds.contains(check.id) || pipeline.errorCount <= 2
                     PRGateEnvironmentErrorCardView(
                         check: check,
@@ -808,7 +808,7 @@ private struct PRGateUnifiedLanesView: View {
 
             if pipeline.deferredCount > 0 {
                 PRGateDeferredChecksStrip(
-                    count: pipeline.deferredCount,
+                    count: Int(pipeline.deferredCount),
                     names: pipeline.deferredNames
                 )
             }
@@ -1689,7 +1689,7 @@ struct ChatLivenessHeartbeatBadgeView: View {
                     .fill(toneColor)
                     .frame(width: 5, height: 5)
             }
-            Text(liveness.badgeLabel)
+            Text(liveness.badgeLabel())
                 .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(toneColor)
@@ -1716,16 +1716,16 @@ private struct PRGateActiveCheckCardView: View {
 
     var body: some View {
         let p = theme.palette
-        let liveness = check.liveness(now: now)
+        let liveness = check.liveness(nowEpoch: now.timeIntervalSince1970)
         let cardAccent: Color = {
             if let liveness {
-                if liveness.isStuck { return theme.swiftUIColor("pill-blocked-fg", fallback: .red) }
-                if liveness.isQuiet { return theme.swiftUIColor("state-human", fallback: .orange) }
+                if liveness.isStuck() { return theme.swiftUIColor("pill-blocked-fg", fallback: .red) }
+                if liveness.isQuiet() { return theme.swiftUIColor("state-human", fallback: .orange) }
             }
             return p.accent
         }()
-        let liveMs = check.liveDurationMs(now: now)
-        let activeSubs = check.subcommands.filter { !$0.isDeferredToCI }
+        let liveMs = check.liveDurationMs(nowEpoch: now.timeIntervalSince1970).map(Int.init)
+        let activeSubs = check.subcommands.filter { !$0.isDeferredToCi() }
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
@@ -1810,20 +1810,20 @@ private struct PRGateActiveCheckCardView: View {
                     .truncationMode(.tail)
             }
 
-            if let liveness, liveness.isQuiet {
+            if let liveness, liveness.isQuiet() {
                 HStack(spacing: 8) {
                     Text(
-                        liveness.isStuck
-                            ? "No output for \(ChatTurnActivity.formatSpan(ms: liveness.secondsAgo * 1000)). Check the live tail or cancel this turn."
+                        liveness.isStuck()
+                            ? "No output for \(ChatTurnActivity.formatSpan(ms: liveness.secondsAgo() * 1000)). Check the live tail or cancel this turn."
                             : "Long compile, link, or database test suite in progress — timer still active."
                     )
                     .font(.system(size: theme.pointSize(.micro)))
-                    .foregroundStyle(liveness.isStuck ? theme.swiftUIColor("pill-blocked-fg", fallback: .red) : theme.swiftUIColor("state-human", fallback: .orange))
+                    .foregroundStyle(liveness.isStuck() ? theme.swiftUIColor("pill-blocked-fg", fallback: .red) : theme.swiftUIColor("state-human", fallback: .orange))
                     .fixedSize(horizontal: false, vertical: true)
 
                     Spacer(minLength: 4)
 
-                    if liveness.isStuck {
+                    if liveness.isStuck() {
                         if !check.tailLines.isEmpty || onInspectLogs != nil {
                             Button("Inspect logs") {
                                 if !check.tailLines.isEmpty {
@@ -1872,7 +1872,7 @@ private struct PRGateActiveCheckCardView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(cardAccent.opacity(liveness?.isQuiet == true ? 0.45 : 0.36), lineWidth: 1)
+                .stroke(cardAccent.opacity(liveness?.isQuiet() == true ? 0.45 : 0.36), lineWidth: 1)
         )
     }
 }
@@ -1892,7 +1892,7 @@ private struct PRGateSubcommandPillsRow: View {
                 ForEach(subcommands) { sub in
                     let isRunning = sub.status == .running
                     let tint: Color = {
-                        if sub.isEnvironmentError { return warnColor }
+                        if sub.isEnvironmentError() { return warnColor }
                         return switch sub.status {
                         case .passed: doneColor
                         case .failed: failColor
@@ -1901,7 +1901,7 @@ private struct PRGateSubcommandPillsRow: View {
                         }
                     }()
                     HStack(spacing: 4) {
-                        if sub.isEnvironmentError {
+                        if sub.isEnvironmentError() {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(warnColor)
@@ -2064,7 +2064,7 @@ private struct PRGateCheckRowView: View {
         let p = theme.palette
         let doneColor = theme.swiftUIColor("state-done", fallback: .green)
         let hasDetail = check.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        let subBreakdown = check.compactSubcommandBreakdown
+        let subBreakdown = check.compactSubcommandBreakdown()
         let waitingOnPoolHint: String? = {
             guard check.status == .pending, hasSiblingPoolRunning else { return nil }
             if poolBadge?.contains("mac") == true {
@@ -2231,7 +2231,7 @@ private struct FlowChipWrap: View {
 }
 
 private func formatGateDuration(_ ms: Int) -> String {
-    PRGatePipeline.duration(ms)
+    ccChatPrGateDuration(ms: Int64(ms))
 }
 
 private func formatGateClock(_ ms: Int) -> String {

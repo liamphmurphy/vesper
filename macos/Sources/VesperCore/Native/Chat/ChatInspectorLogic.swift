@@ -190,7 +190,7 @@ public enum ChatInspectorLogic {
                     let summary = ccChatInspectorLiveNoteSummary(
                         speakerName: speakerName,
                         phrase: liveActivity.status.phrase,
-                        elapsedMs: liveActivity.elapsedMs.map(Int64.init)
+                        elapsedMs: liveActivity.elapsedMs
                     )
                     liveItems.append(InspectorItem(id: "live_note", kind: .note, detail: summary, tone: .accent))
                     if !liveActivity.steps.isEmpty {

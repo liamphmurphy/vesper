@@ -1,5 +1,6 @@
 //! Module root for `domains/chat_companion/chat`.
 
+pub mod cards;
 pub mod character_state;
 pub mod citation_placement;
 pub mod companion_actions;
@@ -13,6 +14,7 @@ pub mod dock_chats;
 pub mod entity_ref;
 pub mod execution_display;
 pub mod followup;
+pub mod graph_layout;
 pub mod inspector;
 pub mod keyboard_export;
 pub mod live_caption;

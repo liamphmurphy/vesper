@@ -94,7 +94,7 @@ pub enum TaPrGateCheckStatus {
 }
 
 impl TaPrGateCheckStatus {
-    fn from_raw(raw: &str) -> Self {
+    pub fn from_raw(raw: &str) -> Self {
         match raw {
             "pending" => Self::Pending,
             "running" => Self::Running,
@@ -132,7 +132,9 @@ pub struct TaSubagentLane {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct TaDecisionNarration {
     pub text: String,
+    #[uniffi(default = None)]
     pub tag: Option<TaIntentTag>,
+    #[uniffi(default = 0.0)]
     pub at: f64,
 }
 
@@ -141,14 +143,23 @@ pub struct TaTurnStep {
     pub key: String,
     pub title: String,
     pub state: TaStepState,
+    #[uniffi(default = None)]
     pub kind: Option<String>,
+    #[uniffi(default = false)]
     pub added: bool,
+    #[uniffi(default = None)]
     pub detail: Option<String>,
+    #[uniffi(default = None)]
     pub intent: Option<String>,
+    #[uniffi(default = None)]
     pub tag: Option<TaIntentTag>,
+    #[uniffi(default = false)]
     pub reasoning: bool,
+    #[uniffi(default = None)]
     pub started_at: Option<f64>,
+    #[uniffi(default = None)]
     pub ended_at: Option<f64>,
+    #[uniffi(default = None)]
     pub script_id: Option<String>,
 }
 
@@ -254,15 +265,24 @@ pub struct TaRunnerNotice {
 pub struct TaPrGateSubcommand {
     pub id: String,
     pub name: String,
+    #[uniffi(default = None)]
     pub command: Option<String>,
     pub status: TaPrGateCheckStatus,
+    #[uniffi(default = None)]
     pub duration_ms: Option<i64>,
+    #[uniffi(default = None)]
     pub progress_label: Option<String>,
+    #[uniffi(default = None)]
     pub progress_done: Option<i64>,
+    #[uniffi(default = None)]
     pub progress_total: Option<i64>,
+    #[uniffi(default = None)]
     pub active_detail: Option<String>,
+    #[uniffi(default = None)]
     pub outcome: Option<String>,
+    #[uniffi(default = None)]
     pub cause_code: Option<String>,
+    #[uniffi(default = false)]
     pub retried: bool,
 }
 
@@ -270,65 +290,113 @@ pub struct TaPrGateSubcommand {
 pub struct TaPrGateCheck {
     pub id: String,
     pub name: String,
+    #[uniffi(default = 1)]
     pub tier: i64,
+    #[uniffi(default = "verification")]
     pub category: String,
     pub status: TaPrGateCheckStatus,
+    #[uniffi(default = None)]
     pub summary: Option<String>,
+    #[uniffi(default = None)]
     pub detail: Option<String>,
+    #[uniffi(default = None)]
     pub command: Option<String>,
+    #[uniffi(default = None)]
     pub source: Option<String>,
+    #[uniffi(default = None)]
     pub duration_ms: Option<i64>,
+    #[uniffi(default = true)]
     pub blocking: bool,
+    #[uniffi(default = None)]
     pub started_at: Option<f64>,
+    #[uniffi(default = None)]
     pub last_output_at: Option<f64>,
+    #[uniffi(default = None)]
     pub progress_label: Option<String>,
+    #[uniffi(default = None)]
     pub progress_done: Option<i64>,
+    #[uniffi(default = None)]
     pub progress_total: Option<i64>,
+    #[uniffi(default = None)]
     pub active_detail: Option<String>,
+    #[uniffi(default = [])]
     pub tail_lines: Vec<String>,
+    #[uniffi(default = 0)]
     pub tail_total_lines: i64,
+    #[uniffi(default = false)]
     pub reused: bool,
+    #[uniffi(default = [])]
     pub subcommands: Vec<TaPrGateSubcommand>,
+    #[uniffi(default = None)]
     pub outcome: Option<String>,
+    #[uniffi(default = None)]
     pub cause_code: Option<String>,
+    #[uniffi(default = false)]
     pub retried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct TaPrGateLiveState {
+    #[uniffi(default = "running")]
     pub phase: String,
+    #[uniffi(default = "running")]
     pub status: String,
+    #[uniffi(default = None)]
     pub preset: Option<String>,
+    #[uniffi(default = None)]
     pub persona_name: Option<String>,
+    #[uniffi(default = None)]
     pub repository: Option<String>,
+    #[uniffi(default = None)]
     pub branch: Option<String>,
+    #[uniffi(default = None)]
     pub config_source: Option<String>,
+    #[uniffi(default = false)]
     pub config_modified: bool,
+    #[uniffi(default = None)]
     pub draft_pr_url: Option<String>,
+    #[uniffi(default = None)]
     pub draft_pr_number: Option<i64>,
+    #[uniffi(default = None)]
     pub remediation_attempt: Option<i64>,
+    #[uniffi(default = None)]
     pub max_remediation_attempts: Option<i64>,
+    #[uniffi(default = None)]
     pub duration_ms: Option<i64>,
+    #[uniffi(default = 0)]
     pub passed_count: i64,
+    #[uniffi(default = 0)]
     pub failed_count: i64,
+    #[uniffi(default = 0)]
     pub skipped_count: i64,
+    #[uniffi(default = 0)]
     pub running_count: i64,
+    #[uniffi(default = 0)]
     pub total_count: i64,
+    #[uniffi(default = [])]
     pub checks: Vec<TaPrGateCheck>,
+    #[uniffi(default = 0.0)]
     pub updated_at: f64,
+    #[uniffi(default = None)]
     pub stage: Option<String>,
+    #[uniffi(default = None)]
     pub head_sha: Option<String>,
+    #[uniffi(default = None)]
     pub verdict: Option<String>,
+    #[uniffi(default = 0)]
     pub error_count: i64,
+    #[uniffi(default = 0)]
     pub deferred_count: i64,
 }
 
+#[uniffi::export]
 impl TaPrGateLiveState {
-    fn is_staging(&self) -> bool {
+    /// Staging progress belongs to the push card, not the run card.
+    pub fn is_staging(&self) -> bool {
         self.stage.as_deref() == Some("staging")
     }
 
-    fn is_running(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         self.status == "running"
             || self.running_count > 0
             || (self.phase != "finished"
@@ -340,25 +408,50 @@ impl TaPrGateLiveState {
                 }))
     }
 
-    fn running_checks(&self) -> Vec<&TaPrGateCheck> {
+    pub fn completed_count(&self) -> i64 {
+        self.passed_count + self.failed_count + self.error_count + self.skipped_count
+    }
+
+    /// Fingerprint of the run's shape, so view transitions fire only when rows start, finish,
+    /// retry or change outcome (see `TaPrGateCheck::structural_animation_token`).
+    pub fn structural_animation_token(&self) -> String {
+        let checks = self
+            .checks
+            .iter()
+            .map(TaPrGateCheck::structural_animation_token)
+            .collect::<Vec<_>>()
+            .join("|");
+        format!(
+            "{}:{}:{}:{checks}",
+            self.phase,
+            self.status,
+            self.verdict.as_deref().unwrap_or("")
+        )
+    }
+
+    pub fn running_checks(&self) -> Vec<TaPrGateCheck> {
         self.checks
             .iter()
             .filter(|c| c.status == TaPrGateCheckStatus::Running)
+            .cloned()
             .collect()
     }
 
-    fn active_liveness(&self, now_epoch: f64) -> Option<TaGateLiveness> {
+    pub fn active_check(&self) -> Option<TaPrGateCheck> {
+        self.checks
+            .iter()
+            .find(|c| c.status == TaPrGateCheckStatus::Running)
+            .cloned()
+    }
+
+    /// Evaluates liveness across all concurrently running checks, picking the freshest active
+    /// check so a quiet parallel lane does not falsely flag the overall gate run as quiet or
+    /// stuck while another lane is streaming.
+    pub fn active_liveness(&self, now_epoch: f64) -> Option<TaGateLiveness> {
         let freshest = self
-            .running_checks()
-            .into_iter()
-            .filter_map(|c| {
-                evaluate_liveness(
-                    c.last_output_at.or(c.started_at),
-                    now_epoch,
-                    DEFAULT_AMBER_SECONDS,
-                    DEFAULT_RED_SECONDS,
-                )
-            })
+            .checks
+            .iter()
+            .filter_map(|c| c.liveness(now_epoch))
             .min_by_key(|l| l.seconds_ago());
         freshest.or_else(|| {
             evaluate_liveness(
@@ -368,6 +461,19 @@ impl TaPrGateLiveState {
                 DEFAULT_RED_SECONDS,
             )
         })
+    }
+
+    pub fn reused_count(&self) -> i64 {
+        self.checks.iter().filter(|c| c.reused).count() as i64
+    }
+
+    pub fn all_tier2_reused(&self) -> bool {
+        let mut tier2_passed = self
+            .checks
+            .iter()
+            .filter(|c| c.tier == 2 && c.status == TaPrGateCheckStatus::Passed)
+            .peekable();
+        tier2_passed.peek().is_some() && tier2_passed.all(|c| c.reused)
     }
 }
 
@@ -400,14 +506,23 @@ pub struct TaTurnActivity {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct TaFinishedTurn {
+    #[uniffi(default = [])]
     pub steps: Vec<TaTurnStep>,
+    #[uniffi(default = None)]
     pub duration_ms: Option<i64>,
+    #[uniffi(default = None)]
     pub thinking_duration_ms: Option<i64>,
+    #[uniffi(default = [])]
     pub thinking_blocks: Vec<TaThinkingBlock>,
+    #[uniffi(default = [])]
     pub memory_diffs: Vec<TaMemoryDiff>,
+    #[uniffi(default = None)]
     pub recalled_context: Option<TaRecalledContext>,
+    #[uniffi(default = [])]
     pub subagents: Vec<TaSubagentLane>,
+    #[uniffi(default = 0)]
     pub tool_call_count: i64,
+    #[uniffi(default = [])]
     pub scripts: Vec<TaScriptRun>,
 }
 

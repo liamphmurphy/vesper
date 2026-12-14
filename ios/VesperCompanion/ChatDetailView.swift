@@ -483,7 +483,7 @@ struct ChatDetailView: View {
                     showToast("Copied message")
                 },
                 onQuote: { text in
-                    let quoted = ChatQuoteLogic.quoteForComposer(text)
+                    let quoted = ccChatQuoteForComposer(body: text, mention: nil)
                     draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? quoted : "\(draft)\n\(quoted)"
                 },
                 onToggleBookmark: { target in

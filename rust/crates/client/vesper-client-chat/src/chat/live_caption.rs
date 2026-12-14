@@ -1,7 +1,7 @@
 //! Live caption placement, unified stream blocks, and bottom diorama compaction rules
 //! (`ChatLiveCaptionLogic.swift`).
 
-use vesper_client_store::turn_activity::{TaIntentTag, ta_parse_narration};
+use vesper_client_store::turn_activity::TaTurnTimingPhase;
 
 pub const MAX_CAPTION_CHARACTERS: usize = 170;
 pub const DRAFTING_RIBBON_THRESHOLD: usize = 160;
@@ -27,30 +27,11 @@ pub struct CcChatLiveVoice {
     pub live: Option<CcChatLiveTextPlacement>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatIntentTag {
-    Approach,
-    Surprise,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatCaptionNarration {
-    pub text: String,
-    pub tag: Option<CcChatIntentTag>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatTimingPhase {
-    Thinking,
-    Tool,
-    WritingReply,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatCompactDioramaInput {
     pub has_visible_text: bool,
     pub is_drafting_prose: bool,
-    pub timing_phase: CcChatTimingPhase,
+    pub timing_phase: TaTurnTimingPhase,
     pub is_settling: bool,
     pub is_stopping: bool,
     pub awaiting_approval: bool,
@@ -171,8 +152,8 @@ pub fn cc_chat_live_caption_should_compact_diorama(input: CcChatCompactDioramaIn
         return false;
     }
     let actively_drafting = input.is_settling
-        || input.timing_phase == CcChatTimingPhase::WritingReply
-        || (input.is_drafting_prose && input.timing_phase != CcChatTimingPhase::Tool);
+        || input.timing_phase == TaTurnTimingPhase::WritingReply
+        || (input.is_drafting_prose && input.timing_phase != TaTurnTimingPhase::Tool);
     if !actively_drafting {
         return false;
     }
@@ -185,29 +166,6 @@ pub fn cc_chat_live_caption_should_compact_diorama(input: CcChatCompactDioramaIn
         && !input.has_alert_notices
         && !input.is_quiet_or_stuck
         && !input.steps_expanded_by_user
-}
-
-#[uniffi::export]
-pub fn cc_chat_live_caption_narration(text: String) -> Option<CcChatCaptionNarration> {
-    if let Some(parsed) = ta_parse_narration(text.clone()) {
-        let tag = parsed.tag.map(|t| match t {
-            TaIntentTag::Approach => CcChatIntentTag::Approach,
-            TaIntentTag::Surprise => CcChatIntentTag::Surprise,
-        });
-        return Some(CcChatCaptionNarration {
-            text: parsed.text,
-            tag,
-        });
-    }
-    let collapsed = collapse_whitespace(&text);
-    if collapsed.is_empty() {
-        None
-    } else {
-        Some(CcChatCaptionNarration {
-            text: collapsed,
-            tag: None,
-        })
-    }
 }
 
 fn is_same_line(streamed: &str, event: &str) -> bool {
@@ -301,16 +259,5 @@ mod tests {
                 has_live: true
             }
         );
-    }
-
-    #[test]
-    fn caption_narration_falls_back_for_bare_tag() {
-        let parsed = cc_chat_live_caption_narration("Surprise: the runner resets.".into()).unwrap();
-        assert_eq!(parsed.tag, Some(CcChatIntentTag::Surprise));
-
-        let bare = cc_chat_live_caption_narration("Surprise:".into()).unwrap();
-        assert_eq!(bare.tag, None);
-        assert_eq!(bare.text, "Surprise:");
-        assert_eq!(cc_chat_live_caption_narration(" \n ".into()), None);
     }
 }

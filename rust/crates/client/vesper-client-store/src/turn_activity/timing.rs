@@ -23,13 +23,26 @@ pub enum TaGateLiveness {
     StuckRed { seconds_ago: i64 },
 }
 
+#[uniffi::export]
 impl TaGateLiveness {
-    pub fn seconds_ago(self) -> i64 {
-        match self {
+    pub fn seconds_ago(&self) -> i64 {
+        match *self {
             Self::Active { seconds_ago }
             | Self::QuietAmber { seconds_ago }
             | Self::StuckRed { seconds_ago } => seconds_ago,
         }
+    }
+
+    pub fn is_quiet(&self) -> bool {
+        !matches!(self, Self::Active { .. })
+    }
+
+    pub fn is_stuck(&self) -> bool {
+        matches!(self, Self::StuckRed { .. })
+    }
+
+    pub fn badge_label(&self) -> String {
+        liveness_badge_label(*self)
     }
 }
 

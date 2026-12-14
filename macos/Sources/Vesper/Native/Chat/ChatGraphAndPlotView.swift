@@ -45,7 +45,7 @@ struct ChatGraphCardView: View {
                 Button("Reset") {
                     zoom = 1.0
                     pan = .zero
-                    positions = spec.computeLayout(width: Double(baseWidth), height: Double(baseHeight))
+                    positions = ccChatGraphLayout(spec: spec, width: Double(baseWidth), height: Double(baseHeight))
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: theme.pointSize(.small)))
@@ -98,7 +98,7 @@ struct ChatGraphCardView: View {
         }
         .onAppear {
             if positions.isEmpty {
-                positions = spec.computeLayout(width: Double(baseWidth), height: Double(baseHeight))
+                positions = ccChatGraphLayout(spec: spec, width: Double(baseWidth), height: Double(baseHeight))
             }
         }
         .sheet(isPresented: $showLightbox) {
