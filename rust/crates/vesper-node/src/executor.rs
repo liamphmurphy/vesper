@@ -745,6 +745,9 @@ impl ProcessTurnExecutor {
             // A private tmp inside the run's cache (macOS shares /tmp).
             let tmp = cache_dir.join("tmp");
             fs::create_dir_all(&tmp).await?;
+            // Canonical, like the grant that covers it (macOS `/var` is a
+            // symlink to `/private/var`).
+            let tmp = fs::canonicalize(&tmp).await?;
             launch_env.insert("TMPDIR".to_string(), tmp.to_string_lossy().into_owned());
             net = s.net.clone();
             session = Some(s);
