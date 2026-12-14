@@ -398,23 +398,40 @@ mod tests {
     }
 
     /// Where the kernel can't enforce the policy, the helper must refuse
-    /// rather than exec the command unsandboxed.
+    /// rather than exec the command unsandboxed. Applying a sandbox can't be
+    /// undone, so the helper runs in a child copy of this test binary.
     #[test]
     fn fails_closed_without_kernel_support() {
+        const MARKER_ENV: &str = "CONTAINED_EXEC_TEST_MARKER";
+        if let Some(marker) = std::env::var_os(MARKER_ENV) {
+            std::process::exit(sandbox_exec_main(vec![
+                "x".into(),
+                r#"{"rw":[],"ro":[],"proxy_port":null,"localhost_ports":[]}"#.into(),
+                "--".into(),
+                "touch".into(),
+                marker,
+            ]));
+        }
         #[cfg(target_os = "linux")]
         if nono::Sandbox::detect_abi().is_ok_and(|a| a.has_network()) {
             eprintln!("kernel supports Landlock TCP rules; fail-closed path not exercised");
             return;
         }
         let marker = std::env::temp_dir().join(format!("contained-ran-{}", std::process::id()));
-        let code = sandbox_exec_main(vec![
-            "x".into(),
-            r#"{"rw":[],"ro":[],"proxy_port":null,"localhost_ports":[]}"#.into(),
-            "--".into(),
-            "touch".into(),
-            marker.clone().into(),
-        ]);
-        assert_eq!(code, EXIT_SANDBOX_REFUSED);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::fails_closed_without_kernel_support"])
+            .env(MARKER_ENV, &marker)
+            .status()
+            .unwrap();
         assert!(!marker.exists(), "command ran without a sandbox");
+        // Seatbelt applies wherever the helper isn't already inside one, and
+        // the empty policy then denies exec'ing `touch` at all.
+        #[cfg(target_os = "macos")]
+        assert!(
+            matches!(status.code(), Some(EXIT_SANDBOX_REFUSED | 127)),
+            "{status}"
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(status.code(), Some(EXIT_SANDBOX_REFUSED));
     }
 }
