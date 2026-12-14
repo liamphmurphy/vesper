@@ -1412,6 +1412,9 @@ struct DomainEnumSpec {
     conformances: Vec<String>,
     #[serde(default)]
     cases: Vec<DomainEnumCase>,
+    /// Declared in Rust (`vesper-client-api` build.rs) as a UniFFI enum; Swift only adds conformances.
+    #[serde(default)]
+    rust_owned: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1434,6 +1437,9 @@ struct DomainStructSpec {
     has_coding_keys: bool,
     #[serde(default)]
     fields: Vec<DomainFieldSpec>,
+    /// Declared in Rust (`vesper-client-api` build.rs) as a UniFFI record; Swift only adds conformances.
+    #[serde(default)]
+    rust_owned: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1496,7 +1502,15 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
          import VesperClient\n\n",
     );
 
-    for e in &doc.enums {
+    out.push_str(FO_JSON_VALUE_BRIDGE);
+    for e in doc.enums.iter().filter(|e| e.rust_owned) {
+        write_rust_owned_enum_extensions(&mut out, e);
+    }
+    for st in doc.structs.iter().filter(|s| s.rust_owned) {
+        write_rust_owned_struct_extensions(&mut out, st);
+    }
+
+    for e in doc.enums.iter().filter(|e| !e.rust_owned) {
         let protos = e.conformances.join(", ");
         let _ = writeln!(out, "public enum {}: {} {{", e.name, protos);
         for c in &e.cases {
@@ -1515,7 +1529,7 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
         out.push_str("}\n\n");
     }
 
-    for s in &doc.structs {
+    for s in doc.structs.iter().filter(|s| !s.rust_owned) {
         let protos = s.conformances.join(", ");
         let _ = writeln!(out, "public struct {}: {} {{", s.name, protos);
         for f in &s.fields {
@@ -1608,6 +1622,286 @@ pub fn generate_domain_schemas_from_str(raw: &str) -> Result<String, String> {
     }
 
     Ok(out)
+}
+
+/// Conformances a generated Swift enum had that a UniFFI enum lacks: `rawValue` (the wire
+/// string), `CaseIterable`, `Codable` (through `rawValue`) and `Identifiable` (by `rawValue`
+/// unless the YAML says otherwise). UniFFI already provides `Equatable`, `Hashable`, `Sendable`.
+fn write_rust_owned_enum_extensions(out: &mut String, e: &DomainEnumSpec) {
+    let has = |p: &str| e.conformances.iter().any(|c| c == p);
+    let raw_of = |c: &DomainEnumCase| c.raw.clone().unwrap_or_else(|| c.name.clone());
+    let _ = writeln!(out, "extension {}: RawRepresentable {{", e.name);
+    out.push_str("    public typealias RawValue = Swift.String\n");
+    out.push_str("    public var rawValue: Swift.String {\n        switch self {\n");
+    for c in &e.cases {
+        let _ = writeln!(
+            out,
+            "        case .{}: return \"{}\"",
+            swift_escape_ident(&c.name),
+            swift_escape_string_literal(&raw_of(c))
+        );
+    }
+    out.push_str("        }\n    }\n");
+    out.push_str("    public init?(rawValue: Swift.String) {\n        switch rawValue {\n");
+    for c in &e.cases {
+        let _ = writeln!(
+            out,
+            "        case \"{}\": self = .{}",
+            swift_escape_string_literal(&raw_of(c)),
+            swift_escape_ident(&c.name)
+        );
+    }
+    out.push_str("        default: return nil\n        }\n    }\n}\n\n");
+    if has("CaseIterable") {
+        let cases: Vec<String> = e
+            .cases
+            .iter()
+            .map(|c| format!(".{}", swift_escape_ident(&c.name)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "extension {}: CaseIterable {{\n    public static var allCases: [{}] {{ [{}] }}\n}}\n",
+            e.name,
+            e.name,
+            cases.join(", ")
+        );
+    }
+    if has("Codable") {
+        let _ = writeln!(
+            out,
+            "extension {name}: Codable {{\n    public init(from decoder: any Decoder) throws {{\n        let raw = try decoder.singleValueContainer().decode(Swift.String.self)\n        guard let value = {name}(rawValue: raw) else {{\n            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"unknown {name} \\(raw)\"))\n        }}\n        self = value\n    }}\n\n    public func encode(to encoder: any Encoder) throws {{\n        var c = encoder.singleValueContainer()\n        try c.encode(rawValue)\n    }}\n}}\n",
+            name = e.name
+        );
+    }
+    if has("Comparable") {
+        // Declaration order, like Swift's synthesized `Comparable` for enums.
+        let _ = writeln!(
+            out,
+            "extension {name}: Comparable {{\n    private var declarationIndex: Int {{\n        switch self {{",
+            name = e.name
+        );
+        for (idx, c) in e.cases.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "        case .{}: return {idx}",
+                swift_escape_ident(&c.name)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "        }}\n    }}\n\n    public static func < (lhs: {name}, rhs: {name}) -> Bool {{ lhs.declarationIndex < rhs.declarationIndex }}\n}}\n",
+            name = e.name
+        );
+    }
+    if has("Identifiable") {
+        let _ = writeln!(out, "extension {}: Identifiable {{}}\n", e.name);
+    }
+}
+
+/// Conformances a generated Swift struct had that a UniFFI record lacks: `Identifiable` and a
+/// hand-rolled `Codable` with the same keys and optional handling the synthesized one had (a
+/// UniFFI record lives in another module, so Swift can't synthesize it). Records already get
+/// `Equatable`, `Hashable` and `Sendable` from UniFFI.
+fn write_rust_owned_struct_extensions(out: &mut String, s: &DomainStructSpec) {
+    let has = |p: &str| s.conformances.iter().any(|c| c == p);
+    if has("Identifiable") && s.fields.iter().any(|f| f.name == "id") {
+        let _ = writeln!(out, "extension {}: Identifiable {{}}\n", s.name);
+    }
+    let decodable = has("Codable") || has("Decodable");
+    let encodable = has("Codable") || has("Encodable");
+    if !decodable && !encodable {
+        return;
+    }
+    let protos = match (decodable, encodable) {
+        (true, true) => "Codable",
+        (true, false) => "Decodable",
+        _ => "Encodable",
+    };
+    let _ = writeln!(out, "extension {}: {} {{", s.name, protos);
+    out.push_str("    enum CodingKeys: Swift.String, CodingKey {\n");
+    for f in &s.fields {
+        let key = f.json_key.clone().unwrap_or_else(|| f.name.clone());
+        let _ = writeln!(
+            out,
+            "        case {} = \"{}\"",
+            swift_escape_ident(&f.name),
+            swift_escape_string_literal(&key)
+        );
+    }
+    out.push_str("    }\n");
+    if decodable {
+        // Decode into locals first: custom-decoder fallbacks may read earlier fields.
+        out.push_str("\n    public init(from decoder: any Decoder) throws {\n");
+        out.push_str(
+            "        let _codingContainer = try decoder.container(keyedBy: CodingKeys.self)\n",
+        );
+        for f in &s.fields {
+            let ident = swift_escape_ident(&f.name);
+            // JSONValue members are FoJsonValue on the Rust record.
+            let ty_owned = f.ty.trim().replace("JSONValue", "FoJsonValue");
+            let ty = ty_owned.as_str();
+            let optional = ty.ends_with('?');
+            let base = ty.strip_suffix('?').unwrap_or(ty);
+            let c = "_codingContainer";
+            let expr = if s.has_custom_decoder && f.decode_required {
+                format!("try {c}.decode({base}.self, forKey: .{ident})")
+            } else if s.has_custom_decoder {
+                match &f.decode_fallback {
+                    Some(fb) => {
+                        format!("try {c}.decodeIfPresent({base}.self, forKey: .{ident}) ?? {fb}")
+                    }
+                    None if optional => {
+                        format!("try {c}.decodeIfPresent({base}.self, forKey: .{ident})")
+                    }
+                    None => format!("try {c}.decode({base}.self, forKey: .{ident})"),
+                }
+            } else if optional {
+                format!("try {c}.decodeIfPresent({base}.self, forKey: .{ident})")
+            } else {
+                format!("try {c}.decode({base}.self, forKey: .{ident})")
+            };
+            let _ = writeln!(out, "        let {ident}: {ty} = {expr}");
+        }
+        out.push_str("        self.init(\n");
+        for (idx, f) in s.fields.iter().enumerate() {
+            let ident = swift_escape_ident(&f.name);
+            let comma = if idx + 1 < s.fields.len() { "," } else { "" };
+            // Argument labels may be keywords (except inout/var/let) without backticks.
+            let label = if matches!(f.name.as_str(), "inout" | "var" | "let") {
+                ident.clone()
+            } else {
+                f.name.clone()
+            };
+            let _ = writeln!(out, "            {label}: {ident}{comma}");
+        }
+        out.push_str("        )\n    }\n");
+    }
+    if encodable {
+        out.push_str("\n    public func encode(to encoder: any Encoder) throws {\n");
+        out.push_str("        var c = encoder.container(keyedBy: CodingKeys.self)\n");
+        for f in &s.fields {
+            let ident = swift_escape_ident(&f.name);
+            if f.ty.trim().ends_with('?') {
+                let _ = writeln!(
+                    out,
+                    "        try c.encodeIfPresent({ident}, forKey: .{ident})"
+                );
+            } else {
+                let _ = writeln!(out, "        try c.encode({ident}, forKey: .{ident})");
+            }
+        }
+        out.push_str("    }\n");
+    }
+    out.push_str("}\n\n");
+}
+
+/// `FoJsonValue` (the Rust free-form JSON enum) ⇄ `JSONValue` (VesperAPIRuntime), plus
+/// `Codable` and the same accessors `JSONValue` has, for rust-owned records' JSON members.
+const FO_JSON_VALUE_BRIDGE: &str = r#"extension FoJsonValue {
+    public init(_ value: JSONValue) {
+        switch value {
+        case .null: self = .null
+        case .bool(let b): self = .bool(b)
+        case .int(let i): self = .int(Int64(i))
+        case .double(let d): self = .double(d)
+        case .string(let s): self = .string(s)
+        case .array(let items): self = .array(items.map(FoJsonValue.init))
+        case .object(let map): self = .object(map.mapValues(FoJsonValue.init))
+        }
+    }
+
+    public subscript(key: Swift.String) -> FoJsonValue? {
+        if case .object(let map) = self { return map[key] }
+        return nil
+    }
+
+    public var stringValue: Swift.String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    public var doubleValue: Swift.Double? {
+        switch self {
+        case .double(let d): return d
+        case .int(let i): return Swift.Double(i)
+        default: return nil
+        }
+    }
+}
+
+extension JSONValue {
+    public init(_ value: FoJsonValue) {
+        switch value {
+        case .null: self = .null
+        case .bool(let b): self = .bool(b)
+        case .int(let i): self = .int(Int(i))
+        case .double(let d): self = .double(d)
+        case .string(let s): self = .string(s)
+        case .array(let items): self = .array(items.map(JSONValue.init))
+        case .object(let map): self = .object(map.mapValues(JSONValue.init))
+        }
+    }
+}
+
+extension FoJsonValue: Codable {
+    public init(from decoder: any Decoder) throws {
+        self.init(try JSONValue(from: decoder))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try JSONValue(self).encode(to: encoder)
+    }
+}
+
+"#;
+
+/// UniFFI renders a custom type's default with its builtin's literal (`FoInt = Int64(0)`), which
+/// Swift rejects for `FoInt`'s `Int`; rewrite those defaults as plain integer literals.
+pub fn fix_custom_int_defaults(swift: &str) -> String {
+    const NEEDLE: &str = "FoInt = Int64(";
+    let mut out = String::with_capacity(swift.len());
+    let mut rest = swift;
+    while let Some(idx) = rest.find(NEEDLE) {
+        let after = &rest[idx + NEEDLE.len()..];
+        let digits = after
+            .char_indices()
+            .take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && *c == '-'))
+            .count();
+        if digits > 0 && after[digits..].starts_with(')') {
+            out.push_str(&rest[..idx]);
+            out.push_str("FoInt = ");
+            out.push_str(&after[..digits]);
+            rest = &after[digits + 1..];
+        } else {
+            out.push_str(&rest[..idx + NEEDLE.len()]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `uniffi-bindgen swift-fixup --dir <bindings>`: applies [`fix_custom_int_defaults`] to every
+/// generated `.swift` file in `dir`.
+pub fn run_fixup_cli(args: &[String]) -> Result<(), String> {
+    let dir = match args {
+        [flag, dir] if flag == "--dir" => Path::new(dir),
+        _ => return Err("usage: uniffi-bindgen swift-fixup --dir <bindings dir>".to_string()),
+    };
+    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("swift") {
+            continue;
+        }
+        let text =
+            fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let fixed = fix_custom_int_defaults(&text);
+        if fixed != text {
+            fs::write(&path, fixed).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1772,8 +2066,81 @@ components:
             .expect("generate from domain-api-schemas.yaml");
         assert!(swift.contains("import VesperAPIRuntime"));
         assert!(swift.contains("import VesperClient"));
-        assert!(swift.contains("public struct CalendarReminder:"));
-        assert!(swift.contains("public struct CalendarEvent:"));
+        // A schema is either declared here or (rust_owned) only extended, never both.
+        let declared = swift.contains("public struct CalendarReminder:");
+        let extended = swift.contains("extension CalendarReminder: Codable {");
+        assert!(declared != extended);
+        // CalendarEventDraft has Date fields, so it can't be rust_owned.
+        assert!(swift.contains("public struct CalendarEventDraft:"));
         assert!(swift.len() > 100_000);
+    }
+
+    #[test]
+    fn custom_int_defaults_become_plain_literals() {
+        let swift = "init(a: FoInt = Int64(0), b: FoInt = Int64(-12), c: FoInt? = nil, d: Int64 = Int64(3))";
+        assert_eq!(
+            fix_custom_int_defaults(swift),
+            "init(a: FoInt = 0, b: FoInt = -12, c: FoInt? = nil, d: Int64 = Int64(3))"
+        );
+        assert_eq!(
+            fix_custom_int_defaults("x: FoInt = Int64(y)"),
+            "x: FoInt = Int64(y)"
+        );
+    }
+
+    #[test]
+    fn rust_owned_schemas_are_not_redeclared_and_keep_their_conformances() {
+        let yaml = r#"
+enums:
+  - name: "Tone"
+    rust_owned: true
+    conformances: ["String", "Codable", "Sendable", "CaseIterable", "Comparable"]
+    cases:
+      - name: "neutral"
+      - name: "needsYou"
+        raw: "needs_you"
+structs:
+  - name: "Badge"
+    rust_owned: true
+    conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
+    fields:
+      - name: "id"
+        type: "String"
+      - name: "open"
+        type: "Bool"
+      - name: "tone"
+        type: "Tone?"
+        init_default: "nil"
+  - name: "Wrapper"
+    conformances: ["Codable", "Sendable"]
+    fields:
+      - name: "badge"
+        type: "Badge"
+"#;
+        let swift = generate_domain_schemas_from_str(yaml).expect("generate");
+        // Declared by UniFFI, so neither is redeclared here; plain structs still are.
+        assert!(!swift.contains("public enum Tone"));
+        assert!(!swift.contains("public struct Badge"));
+        assert!(swift.contains("public struct Wrapper: Codable, Sendable {"));
+        // Enum: wire strings, CaseIterable and declaration-order Comparable.
+        assert!(swift.contains("extension Tone: RawRepresentable {"));
+        assert!(swift.contains("case .needsYou: return \"needs_you\""));
+        assert!(swift.contains("case \"needs_you\": self = .needsYou"));
+        assert!(swift.contains("public static var allCases: [Tone] { [.neutral, .needsYou] }"));
+        assert!(swift.contains("case .needsYou: return 1"));
+        assert!(swift.contains("extension Tone: Codable {"));
+        // Record: Identifiable plus a hand-rolled Codable with the synthesized semantics.
+        assert!(swift.contains("extension Badge: Identifiable {}"));
+        assert!(swift.contains("extension Badge: Codable {"));
+        assert!(swift.contains(
+            "let `open`: Bool = try _codingContainer.decode(Bool.self, forKey: .`open`)"
+        ));
+        assert!(swift.contains("open: `open`,"));
+        assert!(swift.contains(
+            "let tone: Tone? = try _codingContainer.decodeIfPresent(Tone.self, forKey: .tone)"
+        ));
+        assert!(swift.contains("try c.encodeIfPresent(tone, forKey: .tone)"));
+        // The FoJsonValue <-> JSONValue bridge is emitted once.
+        assert_eq!(swift.matches("extension FoJsonValue: Codable").count(), 1);
     }
 }

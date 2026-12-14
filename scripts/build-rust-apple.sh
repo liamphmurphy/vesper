@@ -158,6 +158,8 @@ trap 'rm -rf "${work}"' EXIT
   --config "${repo_root}/rust/vesper-client/uniffi.toml" \
   --library "${target_dir}/aarch64-apple-darwin/release/libvesper_client.a" \
   --language swift --no-format --out-dir "${work}/bindings" >&2)
+# UniFFI spells FoInt (Swift Int) defaults as Int64 literals; make them Int literals.
+"${target_dir}/release/uniffi-bindgen" swift-fixup --dir "${work}/bindings" >&2
 mkdir -p "${work}/API"
 (cd "${repo_root}/rust" && "${target_dir}/release/uniffi-bindgen" swift-api \
   --spec "${repo_root}/api/openapi.yaml" \

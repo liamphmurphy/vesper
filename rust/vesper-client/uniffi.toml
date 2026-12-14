@@ -39,3 +39,9 @@ ffi_module_filename = "vesper_client_knowledgeFFI"
 
 [crates.vesper_client_chat.bindings.swift]
 ffi_module_filename = "vesper_client_chatFFI"
+
+# `FoInt` (vesper-client-foundation) is how Rust-owned domain records expose Swift `Int` fields.
+[crates.vesper_client_foundation.bindings.swift.custom_types.FoInt]
+type_name = "Int"
+lift = "Int({})"
+lower = "Int64({})"

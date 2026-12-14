@@ -9,5 +9,12 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(String::as_str) == Some("swift-fixup") {
+        if let Err(err) = swift_api_gen::run_fixup_cli(args.get(2..).unwrap_or(&[])) {
+            eprintln!("swift-fixup: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     uniffi::uniffi_bindgen_main()
 }
