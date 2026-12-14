@@ -166,7 +166,8 @@ struct ChatExecutionHeaderPill: View {
         } label: {
             pillLabel(ChatExecutionDisplay.pill(for: exec))
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .help(exec.backend == .host ? "This chat runs on your machine. Click to change." : "This chat runs in an isolated microVM. Click to change.")
@@ -194,6 +195,7 @@ struct ChatExecutionHeaderPill: View {
         .padding(.vertical, 3)
         .background(pill.isHost ? HostTone.fill(theme) : p.surface, in: Capsule())
         .overlay(Capsule().stroke(pill.isHost ? HostTone.stroke(theme) : p.border, lineWidth: 1))
+        .contentShape(Capsule())
     }
 
     private func apply(_ body: API.ChatExecutionUpdate) {
@@ -206,7 +208,7 @@ struct ChatExecutionHeaderPill: View {
     }
 }
 
-// MARK: - Above the composer: host chip and waiting card
+// MARK: - Above the composer: waiting card
 
 struct ChatExecutionComposerAccessory: View {
     @Environment(NativeScreenContext.self) private var context
@@ -218,36 +220,14 @@ struct ChatExecutionComposerAccessory: View {
 
     var body: some View {
         Group {
-            if let exec = context.chatExecution(chatId) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if exec.waitingForHost {
-                        waitingCard(exec)
-                    }
-                    if exec.backend == .host {
-                        hostChip(exec)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let exec = context.chatExecution(chatId), exec.waitingForHost {
+                waitingCard(exec)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Color.clear.frame(width: 0, height: 0)
             }
         }
         .observingChatExecution(chatId: chatId)
-    }
-
-    func hostChip(_ exec: API.ChatExecution) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "laptopcomputer").font(.system(size: 10, weight: .medium))
-            Text("Host · \(ChatExecutionDisplay.nodeName(exec.hostNode))")
-                .font(.system(size: theme.pointSize(.micro), weight: .medium))
-        }
-        .foregroundStyle(HostTone.text(theme))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(HostTone.fill(theme), in: Capsule())
-        .overlay(Capsule().stroke(HostTone.stroke(theme), lineWidth: 1))
-        .padding(.horizontal, 14)
-        .help("The next message runs on your machine")
     }
 
     private func waitingCard(_ exec: API.ChatExecution) -> some View {
