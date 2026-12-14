@@ -18,7 +18,7 @@ extension RbCronEntry {
 
     /// The row's heading: the label, else the command, else the schedule.
     public var heading: String { label ?? command ?? schedule }
-    public var description: String? { parsed?.description }
+    public var description: String? { parsed.map { rbCronDescription(schedule: $0) } }
 }
 
 extension RbCron: ChatRichBlockSpec {
@@ -46,15 +46,7 @@ extension RbCron: ChatRichBlockSpec {
 
     /// "in 12 min", "in 3 h", "in 2 d", from `now`.
     public static func relativeText(from now: Date, to date: Date) -> String {
-        let seconds = date.timeIntervalSince(now)
-        if seconds < 60 { return "in under a minute" }
-        let minutes = Int((seconds / 60).rounded(.up))
-        if minutes < 60 { return "in \(minutes) min" }
-        let hours = Int((seconds / 3600).rounded())
-        if hours < 24 { return "in \(hours) h" }
-        let days = Int((seconds / 86_400).rounded())
-        if days < 45 { return "in \(days) d" }
-        return "in \(Int((Double(days) / 30.44).rounded())) mo"
+        rbCronRelativeText(seconds: date.timeIntervalSince(now))
     }
 
     /// "Tue Dec 1, 03:00" in `timeZone`, with the year when it isn't `now`'s.
@@ -69,23 +61,7 @@ extension RbCron: ChatRichBlockSpec {
         return formatter.string(from: date)
     }
 
-    // MARK: Fallback
-
-    public var markdownFallback: String {
-        var out: [String] = []
-        if let title { out.append("**\(title)**") }
-        if let timezone { out.append("Times in \(timezone).") }
-        out.append(entries.map { entry in
-            var line = "- "
-            if let label = entry.label { line += "**\(label)**: " }
-            line += "`\(entry.schedule)`"
-            if let description = entry.description { line += ": \(description)" }
-            if let error = entry.error { line += " (\(error))" }
-            if let command = entry.command { line += "\n  `\(command)`" }
-            return line
-        }.joined(separator: "\n"))
-        return out.joined(separator: "\n\n")
-    }
+    public var markdownFallback: String { rbCronMarkdownFallback(spec: self) }
 }
 
 // MARK: - Schedule
@@ -184,163 +160,7 @@ extension RbCronSchedule {
 
     // MARK: Description
 
-    private enum Shape: Equatable {
-        case all
-        case single(Int)
-        case range(Int, Int)
-        /// `start, start + step, … end`; `fullCycle` when it runs the whole field (`*/15`).
-        case step(start: Int, step: Int, end: Int, fullCycle: Bool)
-        case list([Int])
-    }
-
-    private static func shape(_ raw: [Int64], domain: ClosedRange<Int>) -> Shape {
-        let values = raw.map(Int.init)
-        guard let first = values.first, let last = values.last else { return .list([]) }
-        if values.count == domain.count { return .all }
-        if values.count == 1 { return .single(first) }
-        if last - first == values.count - 1 { return .range(first, last) }
-        let step = values[1] - values[0]
-        if values.count >= 3, step > 1, zip(values, values.dropFirst()).allSatisfy({ $1 - $0 == step }) {
-            let full = first < domain.lowerBound + step && last + step > domain.upperBound
-            return .step(start: first, step: step, end: last, fullCycle: full)
-        }
-        return .list(values)
-    }
-
-    private static func time(_ h: Int, _ m: Int) -> String {
-        String(format: "%02d:%02d", h, m)
-    }
-
-    private static func ordinal(_ n: Int) -> String {
-        let suffix: String
-        switch (n % 10, n % 100) {
-        case (_, 11 ... 13): suffix = "th"
-        case (1, _): suffix = "st"
-        case (2, _): suffix = "nd"
-        case (3, _): suffix = "rd"
-        default: suffix = "th"
-        }
-        return "\(n)\(suffix)"
-    }
-
-    private static func weekdayName(_ d: Int) -> String {
-        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d % 7]
-    }
-
-    private static func monthName(_ m: Int) -> String {
-        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][(m - 1) % 12]
-    }
-
     /// The schedule in plain English: "At 03:00 every day", "Every 15 minutes from 09:00 to
-    /// 17:59, Monday through Friday". Correct first; it falls back to listing values rather
-    /// than guess at a nicer phrase.
-    public var description: String {
-        if isReboot { return "At startup" }
-        let (timePhrase, isFixed) = timeDescription
-        var text = timePhrase
-        let monthShape = Self.shape(months, domain: 1 ... 12)
-        // With both day fields written without `*`, either one matching is enough (see
-        // `dayMatches`), so one that covers its whole range (`1-31`, `0-6`) means every day.
-        let everyDay = !domStar && !dowStar && (daysOfMonth.count == 31 || daysOfWeek.count == 7)
-        let domRestricted = !everyDay && daysOfMonth.count < 31
-        let dowRestricted = !everyDay && daysOfWeek.count < 7
-        var monthDone = false
-        if domRestricted, dowRestricted {
-            let link = !domStar && !dowStar ? " or " : ", only "
-            text += " on " + domPhrase + link + dowPhrase(leadingOn: true)
-        } else if domRestricted {
-            text += " on " + domPhrase + " of " + (monthShape == .all ? "every month" : monthPhrase(monthShape))
-            monthDone = true
-        } else if dowRestricted {
-            if case .range(let a, let b) = Self.shape(daysOfWeek, domain: 0 ... 6), b - a >= 2 {
-                text += ", \(Self.weekdayName(a)) through \(Self.weekdayName(b))"
-            } else {
-                text += " " + dowPhrase(leadingOn: true)
-            }
-        } else if isFixed {
-            text += " every day"
-        }
-        if !monthDone, monthShape != .all {
-            if case .range(let a, let b) = monthShape {
-                text += " from \(Self.monthName(a)) through \(Self.monthName(b))"
-            } else {
-                text += " in " + monthPhrase(monthShape)
-            }
-        }
-        return text
-    }
-
-    /// The time of day, and whether it names fixed times (so "every day" reads after it).
-    private var timeDescription: (String, Bool) {
-        let m = Self.shape(minutes, domain: 0 ... 59)
-        let h = Self.shape(hours, domain: 0 ... 23)
-        // A handful of times reads best listed, unless the minutes repeat all hour (`*/10`).
-        let repeatsAllHour = if case .step(_, _, _, true) = m { true } else { false }
-        if m != .all, h != .all, !repeatsAllHour, minutes.count * hours.count <= 6 {
-            return ("At " + EngText.list(hours.flatMap { hh in minutes.map { Self.time(Int(hh), Int($0)) } }), true)
-        }
-        switch m {
-        case .all:
-            return ("Every minute" + hourQualifier(h), false)
-        case .step(let start, let step, _, true):
-            let base = start == 0 ? "Every \(step) minutes" : "Every \(step) minutes from minute \(start)"
-            return (base + hourQualifier(h), false)
-        case .single(let mm):
-            switch h {
-            case .all:
-                return (mm == 0 ? "Every hour" : "At \(mm) minutes past every hour", false)
-            case .range(let a, let b):
-                return ("Every hour from \(Self.time(a, mm)) to \(Self.time(b, mm))", false)
-            case .step(let start, let step, let end, let full):
-                if full {
-                    return ("Every \(step) hours" + (start == 0 && mm == 0 ? "" : ", starting at \(Self.time(start, mm))"), false)
-                }
-                return ("Every \(step) hours from \(Self.time(start, mm)) to \(Self.time(end, mm))", false)
-            default:
-                return ("At " + EngText.list(hours.map { Self.time(Int($0), mm) }), true)
-            }
-        default:
-            let qualifier = h == .all ? " past every hour" : hourQualifier(h)
-            return ("At " + minutePhrase(m) + qualifier, false)
-        }
-    }
-
-    private func minutePhrase(_ shape: Shape) -> String {
-        switch shape {
-        case .range(let a, let b): return "minutes \(a) through \(b)"
-        case .step(let start, let step, let end, _): return "every \(step) minutes from minute \(start) through \(end)"
-        default: return (minutes.count == 1 ? "minute " : "minutes ") + EngText.list(minutes.map(String.init))
-        }
-    }
-
-    private func hourQualifier(_ shape: Shape) -> String {
-        switch shape {
-        case .all: return ""
-        case .single(let h): return " from \(Self.time(h, 0)) to \(Self.time(h, 59))"
-        case .range(let a, let b): return " from \(Self.time(a, 0)) to \(Self.time(b, 59))"
-        case .step(0, let step, _, true): return " during every \(Self.ordinal(step)) hour"
-        default: return " during the " + EngText.list(hours.map { Self.time(Int($0), 0) }) + " hours"
-        }
-    }
-
-    private var domPhrase: String {
-        switch Self.shape(daysOfMonth, domain: 1 ... 31) {
-        case .single(let d): return "day \(d)"
-        case .range(let a, let b): return "days \(a) through \(b)"
-        case .step(let start, let step, let end, _): return "every \(Self.ordinal(step)) day from day \(start) through \(end)"
-        default: return "days " + EngText.list(daysOfMonth.map(String.init))
-        }
-    }
-
-    private func dowPhrase(leadingOn: Bool) -> String {
-        if case .range(let a, let b) = Self.shape(daysOfWeek, domain: 0 ... 6), b - a >= 2 {
-            return "\(Self.weekdayName(a)) through \(Self.weekdayName(b))"
-        }
-        return (leadingOn ? "on " : "") + EngText.list(daysOfWeek.map { Self.weekdayName(Int($0)) })
-    }
-
-    private func monthPhrase(_ shape: Shape) -> String {
-        if case .range(let a, let b) = shape { return "\(Self.monthName(a)) through \(Self.monthName(b))" }
-        return EngText.list(months.map { Self.monthName(Int($0)) })
-    }
+    /// 17:59, Monday through Friday" (`rb_cron_description`).
+    public var description: String { rbCronDescription(schedule: self) }
 }

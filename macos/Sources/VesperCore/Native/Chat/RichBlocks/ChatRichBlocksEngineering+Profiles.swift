@@ -3,192 +3,66 @@ import VesperClient
 
 // MARK: - flame
 
-/// A profile as an icicle: where time or memory goes, frame by frame.
-public struct ChatFlameSpec: ChatRichBlockSpec {
+/// A profile as an icicle: where time or memory goes, frame by frame, laid out by the Rust core
+/// (`engineering::flame_chart`): normalized, flattened to preorder nodes, placed per zoom.
+public typealias ChatFlameSpec = RbFlameChart
+
+extension RbFlameChart: ChatRichBlockSpec {
     /// One frame of the profile tree. After parsing, a frame's value is at least its children's sum.
     public typealias Frame = RbFlameFrame
-
-    /// A frame flattened for drawing. Ids are preorder, so a frame's descendants are the ids
-    /// `id + 1 ..< subtreeEnd`.
-    public struct Node: Sendable, Equatable, Hashable {
-        public var id: Int
-        public var name: String
-        public var value: Double
-        /// What the frame spent itself: its value less its children's.
-        public var selfValue: Double
-        public var depth: Int
-        /// Offset from the root's left edge, in value units.
-        public var start: Double
-        public var subtreeEnd: Int
-        public var parent: Int?
-    }
-
+    /// A frame flattened for drawing; a frame's descendants are the ids `id + 1 ..< subtreeEnd`.
+    public typealias Node = RbFlameNode
     /// Where a node sits in the chart: `x` and `width` as fractions of the chart's width.
-    public struct Placement: Sendable, Equatable {
-        public var id: Int
-        public var depth: Int
-        public var x: Double
-        public var width: Double
-    }
-
+    public typealias Placement = RbFlamePlacement
     /// A name's total self value across the tree.
-    public struct SelfTime: Sendable, Equatable {
-        public var name: String
-        public var value: Double
-    }
-
-    public var title: String?
-    public var unit: String?
-    public var root: Frame
-    public var nodes: [Node]
-
-    public init(title: String? = nil, unit: String? = nil, root: Frame) {
-        self.title = title
-        self.unit = unit
-        self.root = Self.normalized(root)
-        self.nodes = Self.flatten(self.root)
-    }
-
-    public var maxDepth: Int { nodes.map(\.depth).max() ?? 0 }
-    public var total: Double { root.value }
-
-    // MARK: Parsing
+    public typealias SelfTime = RbFlameSelfTime
 
     public static func parse(_ code: String) -> Result<ChatFlameSpec, ChatVisualizationError> {
-        // The parser cuts trees 128 frames deep; `init` raises each frame to its children's sum.
-        RustRichBlock.parse({ try parseRbFlame(source: code) }) { (r: RbFlame) in
-            ChatFlameSpec(title: r.title, unit: r.unit, root: r.root)
-        }
+        RustRichBlock.parse({ try parseRbFlame(source: code) }) { rbFlameChart(flame: $0) }
     }
-
-    /// Raises every frame's value to at least the sum of its children's, bottom up.
-    static func normalized(_ frame: Frame) -> Frame {
-        let children = frame.children.map(normalized)
-        let sum = children.reduce(0) { $0 + $1.value }
-        return Frame(name: frame.name, value: max(frame.value, sum), children: children)
-    }
-
-    private static func flatten(_ root: Frame) -> [Node] {
-        var nodes: [Node] = []
-        func visit(_ frame: Frame, depth: Int, start: Double, parent: Int?) {
-            let id = nodes.count
-            let childSum = frame.children.reduce(0) { $0 + $1.value }
-            nodes.append(Node(id: id, name: frame.name, value: frame.value, selfValue: max(0, frame.value - childSum), depth: depth, start: start, subtreeEnd: id + 1, parent: parent))
-            var offset = start
-            for child in frame.children {
-                visit(child, depth: depth + 1, start: offset, parent: id)
-                offset += child.value
-            }
-            nodes[id].subtreeEnd = nodes.count
-        }
-        visit(root, depth: 0, start: 0, parent: nil)
-        return nodes
-    }
-
-    // MARK: Layout
 
     /// The node to zoom into, falling back to the root for an id that doesn't exist or is empty.
     public func zoomTarget(_ id: Int) -> Node {
-        guard nodes.indices.contains(id), nodes[id].value > 0 else { return nodes[0] }
-        return nodes[id]
+        rbFlameZoomTarget(chart: self, id: Int64(id))
     }
 
-    /// Where each visible node sits when zoomed into `zoom`: its ancestors span the full width,
-    /// its descendants scale to it, everything else is hidden. Nodes narrower than `minWidth`
-    /// (a fraction of the chart) are left out so a big profile stays cheap to draw.
+    /// Where each visible node sits when zoomed into `zoom`; nodes narrower than `minWidth` are
+    /// left out.
     public func placements(zoom: Int, minWidth: Double = 0) -> [Placement] {
-        let z = zoomTarget(zoom)
-        var out: [Placement] = []
-        var ancestor = z.parent
-        while let a = ancestor {
-            out.append(Placement(id: a, depth: nodes[a].depth, x: 0, width: 1))
-            ancestor = nodes[a].parent
-        }
-        for node in nodes[z.id ..< z.subtreeEnd] {
-            let width = node.value / z.value
-            guard width > 0, width >= minWidth else { continue }
-            out.append(Placement(id: node.id, depth: node.depth, x: (node.start - z.start) / z.value, width: width))
-        }
-        return out
+        rbFlamePlacements(chart: self, zoom: Int64(zoom), minWidth: minWidth)
     }
 
     /// Root to the zoomed node, for the breadcrumb.
     public func breadcrumb(zoom: Int) -> [Node] {
-        var path: [Node] = []
-        var current: Int? = zoomTarget(zoom).id
-        while let id = current {
-            path.insert(nodes[id], at: 0)
-            current = nodes[id].parent
-        }
-        return path
+        rbFlameBreadcrumb(chart: self, zoom: Int64(zoom))
     }
 
     /// The names that spend the most themselves, summed across the tree.
     public func topSelfTime(limit: Int = 5) -> [SelfTime] {
-        var totals: [String: Double] = [:]
-        var order: [String] = []
-        for node in nodes where node.selfValue > 0 {
-            if totals[node.name] == nil { order.append(node.name) }
-            totals[node.name, default: 0] += node.selfValue
-        }
-        return order
-            .map { SelfTime(name: $0, value: totals[$0] ?? 0) }
-            .sorted { $0.value > $1.value }
-            .prefix(limit)
-            .map { $0 }
+        rbFlameTopSelfTime(chart: self, limit: Int64(limit))
     }
 
     /// "40 ms", "1,250 samples".
     public func formatValue(_ value: Double) -> String {
-        let number = value.formatted(.number.precision(.fractionLength(0 ... 2)).locale(Locale(identifier: "en_US")))
-        return unit.map { "\(number) \($0)" } ?? number
+        rbFlameFormatValue(unit: unit, value: value)
     }
 
     /// "33.3%" of the whole profile.
     public func percentText(_ value: Double) -> String {
-        guard total > 0 else { return "0%" }
-        let pct = value / total * 100
-        return pct >= 10 || pct == 0 ? String(format: "%.0f%%", pct) : String(format: "%.1f%%", pct)
+        rbFlamePercentText(total: total, value: value)
     }
 
-    /// A palette slot from a hash of the name that's stable across launches (Swift's own
-    /// `hashValue` is seeded per process), so a function keeps its color.
+    /// A palette slot from a hash of the name that's stable across launches.
     public static func colorIndex(for name: String, count: Int) -> Int {
-        guard count > 0 else { return 0 }
-        var hash: UInt32 = 2_166_136_261
-        for byte in name.utf8 {
-            hash ^= UInt32(byte)
-            hash = hash &* 16_777_619
-        }
-        return Int(hash % UInt32(count))
+        Int(rbFlameColorIndex(name: name, count: Int64(count)))
     }
 
     /// The name cut to `maxChars` with an ellipsis, nil when not even a few characters fit.
     public static func label(_ name: String, maxChars: Int) -> String? {
-        guard maxChars >= 3 else { return nil }
-        guard name.count > maxChars else { return name }
-        return String(name.prefix(maxChars - 1)) + "…"
+        rbFlameLabel(name: name, maxChars: Int64(maxChars))
     }
 
-    // MARK: Fallback
-
-    public var markdownFallback: String {
-        var out: [String] = []
-        if let title { out.append("**\(title)**") }
-        var tree: [String] = []
-        func visit(_ frame: Frame, depth: Int) {
-            guard depth < 12 else { return }
-            tree.append(String(repeating: "  ", count: depth) + "- `\(frame.name)`: \(formatValue(frame.value)) (\(percentText(frame.value)))")
-            for child in frame.children.sorted(by: { $0.value > $1.value }) { visit(child, depth: depth + 1) }
-        }
-        visit(root, depth: 0)
-        out.append(tree.joined(separator: "\n"))
-        let top = topSelfTime()
-        if !top.isEmpty {
-            out.append("Top self time: " + top.map { "`\($0.name)` \(formatValue($0.value))" }.joined(separator: ", "))
-        }
-        return out.joined(separator: "\n\n")
-    }
+    public var markdownFallback: String { rbFlameMarkdownFallback(chart: self) }
 }
 
 // MARK: - logs
@@ -215,79 +89,42 @@ extension RbLogLevel: CaseIterable, Comparable {
     }
 
     /// The badge text.
-    public var label: String { rawValue.uppercased() }
+    public var label: String { rbLogLevelLabel(level: self) }
 }
 
 extension RbLogLine {
     /// The key the level filter uses: the level's name, or `ChatLogsSpec.otherKey`.
-    public var filterKey: String { level?.rawValue ?? ChatLogsSpec.otherKey }
+    public var filterKey: String { rbLogLineFilterKey(line: self) }
 }
 
 extension RbLogs: ChatRichBlockSpec {
     public typealias Level = RbLogLevel
     public typealias Line = RbLogLine
-
-    public struct LevelCount: Sendable, Equatable, Hashable {
-        /// nil for lines without a level.
-        public var level: Level?
-        public var count: Int
-        public var key: String { level?.rawValue ?? ChatLogsSpec.otherKey }
-        public var label: String { level?.label ?? "OTHER" }
-    }
+    /// One level chip: the level (nil for lines without one), its count, filter key and label.
+    public typealias LevelCount = RbLogLevelCount
 
     /// The filter key for lines without a level.
     public static let otherKey = "other"
 
     /// Counts for the level chips, most severe first, only the levels that appear.
-    public var levelCounts: [LevelCount] {
-        var counts: [String: Int] = [:]
-        for line in lines { counts[line.filterKey, default: 0] += 1 }
-        var out = Level.allCases.reversed().compactMap { level in
-            counts[level.rawValue].map { LevelCount(level: level, count: $0) }
-        }
-        if let other = counts[Self.otherKey] { out.append(LevelCount(level: nil, count: other)) }
-        return out
-    }
+    public var levelCounts: [LevelCount] { rbLogsLevelCounts(spec: self) }
 
     /// The indices of the lines to show: not in a hidden level, and containing `query`
     /// (case-insensitive) in the message, source or time when it isn't blank.
     public func visibleIndices(hidden: Set<String>, query: String) -> [Int] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return lines.indices.filter { i in
-            let line = lines[i]
-            guard !hidden.contains(line.filterKey) else { return false }
-            guard !q.isEmpty else { return true }
-            return line.message.localizedCaseInsensitiveContains(q)
-                || (line.source?.localizedCaseInsensitiveContains(q) ?? false)
-                || (line.time?.localizedCaseInsensitiveContains(q) ?? false)
-        }
+        rbLogsVisibleIndices(spec: self, hidden: Array(hidden), query: query).map(Int.init)
     }
 
     /// The lines back as text, for Copy.
     public func plainText(_ indices: [Int]) -> String {
-        indices.map { i in
-            let line = lines[i]
-            return [line.time, line.level?.label, line.source.map { "[\($0)]" }, line.message]
-                .compactMap { $0 }
-                .joined(separator: " ")
-        }.joined(separator: "\n")
+        rbLogsPlainText(spec: self, indices: indices.map(Int64.init))
     }
-
-    // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatLogsSpec, ChatVisualizationError> {
         RustRichBlock.parse { try parseRbLogs(source: code) }
     }
 
-    // MARK: Fallback
-
-    public var markdownFallback: String {
-        var out: [String] = []
-        if let title { out.append("**\(title)**") }
-        out.append(levelCounts.map { "\($0.count) \($0.label.lowercased())" }.joined(separator: " · "))
-        out.append(EngText.fenced(plainText(Array(lines.indices)), info: "text"))
-        return out.joined(separator: "\n\n")
-    }
+    public var markdownFallback: String { rbLogsMarkdownFallback(spec: self) }
 }
 
 // MARK: - code-tour
@@ -297,69 +134,27 @@ extension RbCodeTourStep {
     public var lines: ClosedRange<Int> { Int(firstLine) ... Int(lastLine) }
 
     /// "line 30" or "lines 27–29".
-    public var rangeText: String {
-        lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)–\(lines.upperBound)"
-    }
+    public var rangeText: String { rbCodeTourStepRangeText(step: self) }
 }
 
 /// A piece of code explained one step at a time.
-public struct ChatCodeTourSpec: ChatRichBlockSpec {
+public typealias ChatCodeTourSpec = RbCodeTour
+
+extension RbCodeTour: ChatRichBlockSpec {
     public typealias Step = RbCodeTourStep
 
-    public var title: String?
-    public var file: String?
-    public var language: String?
-    public var code: String
-    public var startLine: Int
-    public var steps: [Step]
-
-    public init(title: String? = nil, file: String? = nil, language: String? = nil, code: String, startLine: Int = 1, steps: [Step]) {
-        self.title = title
-        self.file = file
-        self.language = language
-        self.code = code
-        self.startLine = startLine
-        self.steps = steps
-    }
-
-    public var codeLines: [String] { EngText.lines(code) }
+    public var codeLines: [String] { rbTextLines(text: code) }
     public var lineCount: Int { codeLines.count }
-    public var endLine: Int { startLine + lineCount - 1 }
+    public var endLine: Int { Int(startLine) + lineCount - 1 }
 
     /// "Step 2 of 3 · lines 27–29".
     public func stepCaption(_ index: Int) -> String {
-        guard steps.indices.contains(index) else { return "" }
-        return "Step \(index + 1) of \(steps.count) · \(steps[index].rangeText)"
+        rbCodeTourStepCaption(spec: self, index: Int64(index))
     }
-
-    // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatCodeTourSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbCodeTour(source: code) }) { (r: RbCodeTour) in
-            ChatCodeTourSpec(
-                title: r.title,
-                file: r.file,
-                language: r.language,
-                code: r.code,
-                startLine: Int(r.startLine),
-                steps: r.steps
-            )
-        }
+        RustRichBlock.parse { try parseRbCodeTour(source: code) }
     }
 
-    // MARK: Fallback
-
-    public var markdownFallback: String {
-        var out: [String] = []
-        if let title { out.append("**\(title)**") }
-        let header = [file.map { "`\($0)`" }, language].compactMap { $0 }
-        if !header.isEmpty { out.append(header.joined(separator: " · ")) }
-        // Numbered so the steps' line references read without the card.
-        let numbered = codeLines.enumerated().map { "\(String(format: "%4d", startLine + $0.offset))  \($0.element)" }
-        out.append(EngText.fenced(numbered.joined(separator: "\n"), info: "text"))
-        out.append(steps.enumerated().map { i, step in
-            "\(i + 1). **\(step.rangeText.prefix(1).uppercased() + step.rangeText.dropFirst())**: \(step.note)"
-        }.joined(separator: "\n"))
-        return out.joined(separator: "\n\n")
-    }
+    public var markdownFallback: String { rbCodeTourMarkdownFallback(spec: self) }
 }

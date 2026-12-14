@@ -269,9 +269,9 @@ private struct EngRunSummaryBar: View {
     var body: some View {
         let p = theme.palette
         let parts: [(Int, Color)] = [
-            (summary.passed, EngColors.passFill(theme)),
-            (summary.failed, EngColors.failFill(theme)),
-            (summary.skipped, p.tertiaryText.opacity(0.6)),
+            (Int(summary.passed), EngColors.passFill(theme)),
+            (Int(summary.failed), EngColors.failFill(theme)),
+            (Int(summary.skipped), p.tertiaryText.opacity(0.6)),
         ].filter { $0.0 > 0 }
         VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
@@ -280,16 +280,16 @@ private struct EngRunSummaryBar: View {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         RoundedRectangle(cornerRadius: 2)
                             .fill(part.1)
-                            .frame(width: max(2, (geo.size.width - gaps) * CGFloat(part.0) / CGFloat(max(1, summary.total))))
+                            .frame(width: max(2, (geo.size.width - gaps) * CGFloat(part.0) / CGFloat(max(1, Int(summary.total)))))
                     }
                 }
             }
             .frame(height: 6)
             .accessibilityHidden(true)
             HStack(spacing: 10) {
-                if summary.passed > 0 { count(summary.passed, "passed", EngColors.pass(theme)) }
-                if summary.failed > 0 { count(summary.failed, "failed", EngColors.fail(theme)) }
-                if summary.skipped > 0 { count(summary.skipped, "skipped", p.secondaryText) }
+                if summary.passed > 0 { count(Int(summary.passed), "passed", EngColors.pass(theme)) }
+                if summary.failed > 0 { count(Int(summary.failed), "failed", EngColors.fail(theme)) }
+                if summary.skipped > 0 { count(Int(summary.skipped), "skipped", p.secondaryText) }
             }
         }
         .accessibilityElement(children: .combine)
@@ -367,12 +367,13 @@ struct ChatStacktraceCardView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(spec.rows(showAll: showAll.wrappedValue, expanded: expandedRuns), id: \.self) { row in
                         switch row {
-                        case .frame(let i):
+                        case .frame(let index):
+                            let i = Int(index)
                             if let cause = spec.frames[i].cause { causeRow(cause) }
                             frameRow(spec.frames[i], index: i, highlighted: i == highlighted)
                         case .folded(let start, let count):
-                            if let cause = spec.frames[start].cause { causeRow(cause) }
-                            foldedRow(start: start, count: count)
+                            if let cause = spec.frames[Int(start)].cause { causeRow(cause) }
+                            foldedRow(start: Int(start), count: Int(count))
                         }
                     }
                 }
@@ -558,8 +559,8 @@ struct ChatChangesetCardView: View {
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.tertiaryText)
         } else if file.additions != nil || file.deletions != nil {
-            let adds = file.additions ?? 0
-            let dels = file.deletions ?? 0
+            let adds = Int(file.additions ?? 0)
+            let dels = Int(file.deletions ?? 0)
             HStack(spacing: 6) {
                 Text("+\(adds)")
                     .foregroundStyle(adds > 0 ? EngColors.pass(theme) : p.tertiaryText)

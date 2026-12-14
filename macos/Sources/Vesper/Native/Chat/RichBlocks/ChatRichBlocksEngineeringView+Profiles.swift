@@ -67,7 +67,7 @@ private struct EngFlameBody: View {
 
     private func breadcrumb(zoom: Binding<Int>, target: ChatFlameSpec.Node) -> some View {
         let p = theme.palette
-        let path = spec.breadcrumb(zoom: target.id)
+        let path = spec.breadcrumb(zoom: Int(target.id))
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 ForEach(path, id: \.id) { node in
@@ -81,7 +81,7 @@ private struct EngFlameBody: View {
                             .font(.system(size: theme.pointSize(.small), weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.text)
                     } else {
-                        Button(node.name) { zoom.wrappedValue = node.id }
+                        Button(node.name) { zoom.wrappedValue = Int(node.id) }
                             .buttonStyle(.plain)
                             .font(.system(size: theme.pointSize(.small), design: .monospaced))
                             .foregroundStyle(p.accent)
@@ -108,10 +108,10 @@ private struct EngFlameBody: View {
         return GeometryReader { geo in
             let width = max(1, geo.size.width)
             // Frames under a point wide can't be seen or clicked; skipping them keeps big profiles smooth.
-            let placements = spec.placements(zoom: target.id, minWidth: 1 / Double(width))
+            let placements = spec.placements(zoom: Int(target.id), minWidth: 1 / Double(width))
             Canvas { ctx, size in
                 for placement in placements {
-                    let node = spec.nodes[placement.id]
+                    let node = spec.nodes[Int(placement.id)]
                     let rect = CGRect(
                         x: placement.x * size.width,
                         y: CGFloat(placement.depth) * rowHeight,
@@ -120,7 +120,7 @@ private struct EngFlameBody: View {
                     )
                     let color = viz.seriesColor(at: ChatFlameSpec.colorIndex(for: node.name, count: viz.series.count))
                     let isAncestor = placement.depth < target.depth
-                    let alpha: Double = hover?.id == placement.id ? 0.95 : (isAncestor ? 0.22 : (isDark ? 0.5 : 0.42))
+                    let alpha: Double = hover?.id == Int(placement.id) ? 0.95 : (isAncestor ? 0.22 : (isDark ? 0.5 : 0.42))
                     ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color.opacity(alpha)))
                     let maxChars = Int((rect.width - 8) / Self.charWidth)
                     if let label = ChatFlameSpec.label(node.name, maxChars: maxChars) {
@@ -157,9 +157,9 @@ private struct EngFlameBody: View {
     }
 
     private func hit(_ point: CGPoint, placements: [ChatFlameSpec.Placement], width: CGFloat) -> Int? {
-        let depth = Int(point.y / Self.rowHeight)
+        let depth = Int64(point.y / Self.rowHeight)
         let fraction = Double(point.x / width)
-        return placements.first { $0.depth == depth && fraction >= $0.x && fraction <= $0.x + $0.width }?.id
+        return placements.first { $0.depth == depth && fraction >= $0.x && fraction <= $0.x + $0.width }.map { Int($0.id) }
     }
 
     private func tooltip(_ hover: Hover, width: CGFloat) -> some View {
@@ -672,7 +672,7 @@ struct ChatCodeTourCardView: View {
         let gutter = CGFloat(String(spec.endLine).count) * theme.pointSize(.micro) * 0.65 + 4
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { offset, line in
-                let number = spec.startLine + offset
+                let number = Int(spec.startLine) + offset
                 let inStep = step.lines.contains(number)
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("\(number)")
