@@ -1,4 +1,4 @@
-//! Password sign-in for the instance's owner.
+//! Password and passkey sign-in for the instance's owner.
 //!
 //! A fresh install is unclaimed: the first browser to open it picks a
 //! username and password at setup, which claims it for good. After that,
@@ -6,6 +6,8 @@
 //! a signed-in browser. Setup, login and status answer browsers that aren't
 //! signed in yet, so the session check skips them and each enforces what it
 //! needs itself; the password change sits behind the session check.
+
+pub(crate) mod passkeys;
 
 use std::time::{Duration, Instant};
 

@@ -53,6 +53,10 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
         ("POST", "/auth/login"),
         ("POST", "/auth/password"),
         ("POST", "/auth/device-token"),
+        ("POST", "/auth/passkeys/enroll/start"),
+        ("POST", "/auth/passkeys/enroll/finish"),
+        ("POST", "/auth/passkeys/login/start"),
+        ("POST", "/auth/passkeys/login/finish"),
     ];
     out.extend(routes::registered_openapi_routes());
     out

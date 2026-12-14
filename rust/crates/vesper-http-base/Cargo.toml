@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+webauthn-rs = { version = "0.6.3", default-features = false }
 vesper-proto.workspace = true
 vesper-core.workspace = true
 vesper-db.workspace = true
@@ -32,5 +33,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+webauthn-authenticator-rs = { version = "0.6.3", features = ["softpasskey"] }
+tower.workspace = true
 vesper-db = { workspace = true, features = ["testdb"] }
 tempfile.workspace = true

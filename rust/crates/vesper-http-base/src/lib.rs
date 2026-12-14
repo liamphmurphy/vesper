@@ -690,6 +690,7 @@ pub fn assemble(mut state: AppState, routes: Router<AppState>, extra: Vec<Router
         .route(AUTH_STATUS_PATH, get(owner::status))
         .route(AUTH_SETUP_PATH, post(owner::setup))
         .route(AUTH_LOGIN_PATH, post(owner::login))
+        .merge(owner::passkeys::router())
         .route(AUTH_PASSWORD_PATH, post(owner::change_password))
         .route(AUTH_DEVICE_TOKEN_PATH, post(owner::device_token))
         .route(EVENTS_PATH, get(events::events))
