@@ -1393,7 +1393,7 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
                         lower_camel(&snake)
                     ));
                 }
-                if let Some(attr) = uniffi_default_attr(s, f, &rust_owned) {
+                if let Some(attr) = uniffi_default_attr(s, f, &rust_owned, &doc.enums) {
                     let _ = writeln!(out, "    {attr}");
                 }
                 match rust_owned_type(&f.ty, &s.name, &defined_all, &rust_owned) {
@@ -1463,6 +1463,7 @@ fn uniffi_default_attr(
     s: &DomainStructSpec,
     f: &DomainFieldSpec,
     rust_owned: &HashSet<String>,
+    enums: &[DomainEnumSpec],
 ) -> Option<String> {
     let explicit = f.init_default.as_ref().or(f.inline_default.as_ref());
     let Some(d) = explicit else {
@@ -1472,29 +1473,71 @@ fn uniffi_default_attr(
         return None;
     };
     let d = d.trim();
-    let base = f.ty.trim();
-    match d {
-        "nil" => Some("#[uniffi(default = None)]".to_string()),
-        "[]" | "[:]" => Some("#[uniffi(default)]".to_string()),
-        "true" | "false" if base == "Bool" => Some(format!("#[uniffi(default = {d})]")),
-        _ if d.starts_with('"') && base == "String" => Some(format!("#[uniffi(default = {d})]")),
-        // UniFFI spells this `Int64(N)`; `uniffi-bindgen swift-fixup` rewrites it for `Int`.
-        _ if base == "Int" && d.parse::<i64>().is_ok() => Some(format!("#[uniffi(default = {d})]")),
-        _ if base == "Double" && d.parse::<f64>().is_ok() => {
-            let lit = if d.contains('.') {
-                d.to_string()
-            } else {
-                format!("{d}.0")
-            };
-            Some(format!("#[uniffi(default = {lit})]"))
-        }
-        // A rust-owned record's own all-defaults initializer (UniFFI renders `Type()`).
-        _ if rust_owned.contains(base) && d == format!("{base}()") => {
-            Some("#[uniffi(default)]".to_string())
-        }
-        // UniFFI's Swift bindings can't default an enum-typed argument; callers pass it.
-        _ => None,
+    if d == "nil" {
+        return Some("#[uniffi(default = None)]".to_string());
     }
+    let ty = f.ty.trim();
+    let (base, optional) = match ty.strip_suffix('?') {
+        Some(inner) => (inner, true),
+        None => (ty, false),
+    };
+    let literal = default_literal(base, d, rust_owned, enums)?;
+    Some(if literal.is_empty() {
+        "#[uniffi(default)]".to_string()
+    } else if optional {
+        format!("#[uniffi(default = Some({literal}))]")
+    } else {
+        format!("#[uniffi(default = {literal})]")
+    })
+}
+
+/// The Rust literal UniFFI accepts for a Swift default expression `d` of type `base`, `""` for
+/// "the type's own default" (`[]`, `[:]`, a rust-owned record's `Type()`), or `None` when the
+/// Swift bindings can't express it (enum cases, `UUID()`): callers then pass the value.
+fn default_literal(
+    base: &str,
+    d: &str,
+    rust_owned: &HashSet<String>,
+    enums: &[DomainEnumSpec],
+) -> Option<String> {
+    match d {
+        "[]" | "[:]" => return Some(String::new()),
+        "true" | "false" if base == "Bool" => return Some(d.to_string()),
+        _ => {}
+    }
+    if base == "String" {
+        if d.starts_with('"') {
+            return Some(d.to_string());
+        }
+        // `RecordingStatus.ready.rawValue`: the case's wire string, resolved here.
+        let parts: Vec<&str> = d.split('.').collect();
+        if let [enum_name, case_name, "rawValue"] = parts.as_slice() {
+            let case = enums
+                .iter()
+                .find(|e| e.name == *enum_name)?
+                .cases
+                .iter()
+                .find(|c| c.name == *case_name)?;
+            let raw = case.raw.as_deref().unwrap_or(&case.name);
+            return Some(format!("\"{}\"", escape_rust_str(raw)));
+        }
+        return None;
+    }
+    // UniFFI spells an `Int` (`FoInt`) default `Int64(N)`; `uniffi-bindgen swift-fixup` rewrites it.
+    if matches!(base, "Int" | "Int64" | "Int32" | "UInt32" | "UInt64") && d.parse::<i64>().is_ok() {
+        return Some(d.to_string());
+    }
+    if matches!(base, "Double" | "TimeInterval") && d.parse::<f64>().is_ok() {
+        return Some(if d.contains('.') {
+            d.to_string()
+        } else {
+            format!("{d}.0")
+        });
+    }
+    if rust_owned.contains(base) && d == format!("{base}()") {
+        return Some(String::new());
+    }
+    None
 }
 
 /// Maps a YAML (Swift-spelled) field type onto the Rust type whose UniFFI binding has the same

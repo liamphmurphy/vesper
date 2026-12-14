@@ -1795,18 +1795,20 @@ fn write_rust_owned_struct_extensions(out: &mut String, s: &DomainStructSpec) {
 /// UniFFI renders a custom type's default with its builtin's literal (`FoInt = Int64(0)`), which
 /// Swift rejects for `FoInt`'s `Int`; rewrite those defaults as plain integer literals.
 pub fn fix_custom_int_defaults(swift: &str) -> String {
-    const NEEDLE: &str = "FoInt = Int64(";
+    // Optional fields render as `FoInt? = Int64(N)`; the `?` survives untouched.
+    const NEEDLE: &str = "Int64(";
     let mut out = String::with_capacity(swift.len());
     let mut rest = swift;
     while let Some(idx) = rest.find(NEEDLE) {
+        let before = &rest[..idx];
         let after = &rest[idx + NEEDLE.len()..];
         let digits = after
             .char_indices()
             .take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && *c == '-'))
             .count();
-        if digits > 0 && after[digits..].starts_with(')') {
-            out.push_str(&rest[..idx]);
-            out.push_str("FoInt = ");
+        let is_fo_int_default = before.ends_with("FoInt = ") || before.ends_with("FoInt? = ");
+        if is_fo_int_default && digits > 0 && after[digits..].starts_with(')') {
+            out.push_str(before);
             out.push_str(&after[..digits]);
             rest = &after[digits + 1..];
         } else {
@@ -2014,10 +2016,10 @@ components:
 
     #[test]
     fn custom_int_defaults_become_plain_literals() {
-        let swift = "init(a: FoInt = Int64(0), b: FoInt = Int64(-12), c: FoInt? = nil, d: Int64 = Int64(3))";
+        let swift = "init(a: FoInt = Int64(0), b: FoInt = Int64(-12), c: FoInt? = nil, d: Int64 = Int64(3), e: FoInt? = Int64(90))";
         assert_eq!(
             fix_custom_int_defaults(swift),
-            "init(a: FoInt = 0, b: FoInt = -12, c: FoInt? = nil, d: Int64 = Int64(3))"
+            "init(a: FoInt = 0, b: FoInt = -12, c: FoInt? = nil, d: Int64 = Int64(3), e: FoInt? = 90)"
         );
         assert_eq!(
             fix_custom_int_defaults("x: FoInt = Int64(y)"),
