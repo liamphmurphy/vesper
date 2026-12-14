@@ -161,7 +161,7 @@ struct ChatToolApprovalCardView: View {
         let title = card.kind == .ordinary
             ? ChatExecutionDisplay.liveApprovalTitle(persona: approval.agent.name, node: exec.hostNode)
             : card.title
-        let explanation = ChatExecutionDisplay.explanation(for: approval)
+        let explanation = Self.explanation(for: approval)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
@@ -278,7 +278,7 @@ struct ChatToolApprovalCardView: View {
 
     /// EXPLANATION: Vesper's own risk flags first (they never come from the model), then the
     /// fast model's summary (a skeleton while it writes), then the persona's own note.
-    private func explanationSection(_ e: ChatExecutionDisplay.Explanation) -> some View {
+    private func explanationSection(_ e: CcHostExplanation) -> some View {
         let p = theme.palette
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -329,13 +329,19 @@ struct ChatToolApprovalCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7)))
     }
 
+    /// The card's EXPLANATION section (risk flags, model summary, persona note); nil when empty.
+    static func explanation(for a: API.Approval) -> CcHostExplanation? {
+        ccHostApprovalExplanation(state: a.explanationState?.rawValue, explanation: a.explanation, model: a.explanationModel,
+                                  persona: a.agent.name, agentNote: a.agentNote, riskFlags: (a.riskFlags ?? []).map(\.rawValue))
+    }
+
     private var skeletonLine: some View {
         RoundedRectangle(cornerRadius: 3)
             .fill(theme.palette.border.opacity(0.7))
             .frame(height: 9)
     }
 
-    private func riskChip(_ flag: ChatExecutionDisplay.RiskFlag) -> some View {
+    private func riskChip(_ flag: CcRiskFlag) -> some View {
         let color: Color = switch flag.tone {
         case .calm: theme.swiftUIColor("state-done", fallback: .green)
         case .caution: HostTone.text(theme)

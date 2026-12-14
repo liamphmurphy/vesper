@@ -90,14 +90,18 @@ final class ChatExecutionDisplayTests: XCTestCase {
             """
             return try JSONDecoder().decode(API.Approval.self, from: Data(json.utf8))
         }
-        XCTAssertNil(ChatExecutionDisplay.explanation(for: try approval("")))
-        let loading = try XCTUnwrap(ChatExecutionDisplay.explanation(for: try approval(
+        func explanation(_ a: API.Approval) -> CcHostExplanation? {
+            ccHostApprovalExplanation(state: a.explanationState?.rawValue, explanation: a.explanation, model: a.explanationModel,
+                                      persona: a.agent.name, agentNote: a.agentNote, riskFlags: (a.riskFlags ?? []).map(\.rawValue))
+        }
+        XCTAssertNil(explanation(try approval("")))
+        let loading = try XCTUnwrap(explanation(try approval(
             #","risk_flags":["deletes_files","outside_project","irreversible"],"explanation_state":"pending","agent_note":"Free up space""#)))
         XCTAssertTrue(loading.loading)
         XCTAssertEqual(loading.flags.map(\.label), ["Deletes files", "Outside the project", "Can\u{2019}t be undone"])
         XCTAssertEqual(loading.flags.map(\.tone), [.danger, .caution, .danger])
         XCTAssertEqual(loading.agentNote, "Judy\u{2019}s own note: Free up space")
-        let ready = try XCTUnwrap(ChatExecutionDisplay.explanation(for: try approval(
+        let ready = try XCTUnwrap(explanation(try approval(
             #","explanation_state":"ready","explanation":"Deletes Homebrew's download cache.","explanation_model":"llama3.2""#)))
         XCTAssertEqual(ready.body, "Deletes Homebrew's download cache.")
         XCTAssertEqual(ready.source, "AI summary \u{00b7} llama3.2")
