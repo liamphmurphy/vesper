@@ -4,6 +4,15 @@ import os
 import sys
 import urllib.request
 
+def policy_timeout():
+    # A host turn's policy call may be held open while the person decides:
+    # wait that long plus 5 s, so Vesper's own timeout answer arrives first.
+    try:
+        wait = int(os.environ.get("VESPER_POLICY_TIMEOUT_SECS", "").strip())
+    except ValueError:
+        wait = 0
+    return wait + 5 if wait > 0 else 15
+
 def main():
     try:
         event = {"tool_name": "mcp__vesper__whoami", "tool_input": {}} if sys.argv[1:] == ["--check"] else json.load(sys.stdin)
@@ -21,7 +30,7 @@ def main():
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=policy_timeout()) as response:
             decision = json.load(response)
         if decision.get("decision") == "allow":
             print("{}")

@@ -23,6 +23,16 @@ FIRST = lambda a, *keys: next((a[k] for k in keys if isinstance(a.get(k), str) a
 PATH = ("AbsolutePath", "TargetFile", "file_path", "path", "Path", "DirectoryPath", "SearchPath")
 
 
+def policy_timeout():
+    # A host turn's policy call may be held open while the person decides:
+    # wait that long plus 5 s, so Vesper's own timeout answer arrives first.
+    try:
+        wait = int(os.environ.get("VESPER_POLICY_TIMEOUT_SECS", "").strip())
+    except ValueError:
+        wait = 0
+    return wait + 5 if wait > 0 else 15
+
+
 def canonical(name, args):
     if not isinstance(args, dict):
         args = {}
@@ -193,7 +203,7 @@ def main():
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
 
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=policy_timeout()) as response:
             decision = json.load(response)
         if decision.get("decision") == "allow":
             # In ACP mode return "allow" (not "auto_approve") so agy still emits

@@ -2713,6 +2713,14 @@ async fn persist_turn_completion(
         rid,
         qsub::end_subagent_jobs_for_finished_turn(pool, rid, "parent turn ended").await,
     );
+    // A live tool approval card is held open by the turn's hook; once the
+    // turn is over nothing can act on it (a server restart mid-wait leaves
+    // one pending), so it must not linger as a card the person can approve.
+    log_write(
+        "expire live tool approvals at turn end",
+        rid,
+        qruns::expire_live_tool_approvals(pool, rid).await,
+    );
     // The turn's final context size, before the chat settles (its rollover
     // check reads it). A turn that never reached a request (a rejected
     // resume, an early crash) keeps the last known size.

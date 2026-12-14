@@ -430,3 +430,66 @@ async fn matches_the_python_hooks() {
         assert_eq!(parse_json(&native.0), parse_json(&py.0));
     }
 }
+
+/// The Python hooks wait as long as the native hook for a policy decision:
+/// the turn's approval wait plus the grace, else 15 s. With a fixed 15 s a
+/// host approval card failed as "tool policy is unavailable" before the
+/// person could answer it. Skipped where python3 isn't installed.
+#[test]
+fn python_hooks_wait_for_the_approval_like_the_native_hook() {
+    let Some(python) = ["/usr/bin/python3", "/usr/local/bin/python3"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+    else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let scripts = [
+        ("tool_hook.py", vesper_harness::core::TOOL_HOOK_SCRIPT),
+        (
+            "agy_policy.py",
+            vesper_harness::antigravity::AGY_POLICY_SCRIPT,
+        ),
+    ];
+    for (name, body) in scripts {
+        let path = dir.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        for raw in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("x"),
+            Some(" 600 "),
+            Some("30"),
+        ] {
+            let mut cmd = std::process::Command::new(python);
+            cmd.args([
+                "-I",
+                "-c",
+                "import runpy,sys; print(runpy.run_path(sys.argv[1])['policy_timeout']())",
+                path.to_str().unwrap(),
+            ])
+            .env_remove("VESPER_POLICY_TIMEOUT_SECS");
+            if let Some(v) = raw {
+                cmd.env("VESPER_POLICY_TIMEOUT_SECS", v);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let secs: u64 = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                Duration::from_secs(secs),
+                timeout_from(raw),
+                "{name} with VESPER_POLICY_TIMEOUT_SECS={raw:?}"
+            );
+        }
+    }
+}
