@@ -313,6 +313,9 @@ pub fn cc_chat_rich_block_meta(kind: CcChatRichBlockKind) -> CcChatRichBlockMeta
 /// One parsed rich block. The fence tags share one transcript segment so each platform's
 /// exhaustive switch handles them in one place; a new kind is added here, in
 /// `CcChatRichBlockKind`, and in its group's parser and card.
+// Payloads stay unboxed: UniFFI lowers records by value and has no `Box<Record>` type, and a
+// block is parsed once per fence, so the size spread costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum CcChatRichBlock {
     Run(RbRun),
