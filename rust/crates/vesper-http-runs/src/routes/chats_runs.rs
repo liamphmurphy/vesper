@@ -835,7 +835,6 @@ struct ApprovalDto {
     run_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_id: Option<Uuid>,
-    ticket_key: Option<String>,
     agent: AgentRefDto,
     scope: String,
     action_summary: String,
@@ -2213,7 +2212,6 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
         id: ap.id,
         run_id: ap.run_id,
         chat_id: ap.chat_id,
-        ticket_key: None,
         agent,
         scope: ap.scope.clone(),
         action_summary: ap.action_summary.clone(),
@@ -4653,4 +4651,145 @@ async fn get_costs(
             purposes: by_purpose.into_slices(),
         },
     ))
+}
+
+#[cfg(test)]
+mod approval_wire_tests {
+    use super::*;
+
+    const OPENAPI: &str = include_str!("../../../../../api/openapi.yaml");
+
+    fn schemas() -> serde_yaml::Mapping {
+        let spec: serde_yaml::Value = serde_yaml::from_str(OPENAPI).unwrap();
+        spec["components"]["schemas"].as_mapping().unwrap().clone()
+    }
+
+    fn resolve<'a>(
+        all: &'a serde_yaml::Mapping,
+        s: &'a serde_yaml::Value,
+    ) -> &'a serde_yaml::Value {
+        match s.get("$ref").and_then(serde_yaml::Value::as_str) {
+            Some(r) => &all[r.rsplit('/').next().unwrap()],
+            None => s,
+        }
+    }
+
+    /// What the generated Swift decoder needs: every required field present
+    /// and non-null (unless nullable), no null for a non-nullable optional
+    /// field, string enums within their values. Nested `$ref` objects too.
+    fn conforms(all: &serde_yaml::Mapping, schema: &serde_yaml::Value, v: &Value, at: &str) {
+        let schema = resolve(all, schema);
+        let nullable = schema.get("nullable").and_then(serde_yaml::Value::as_bool) == Some(true);
+        if v.is_null() {
+            assert!(nullable, "{at} is null but the spec doesn't allow null");
+            return;
+        }
+        if let Some(values) = schema.get("enum").and_then(serde_yaml::Value::as_sequence) {
+            let s = v.as_str().unwrap_or_default();
+            assert!(
+                values.iter().any(|e| e.as_str() == Some(s)),
+                "{at}: {s:?} is not in the enum"
+            );
+        }
+        if let (Some(items), Some(arr)) = (schema.get("items"), v.as_array()) {
+            for (i, item) in arr.iter().enumerate() {
+                conforms(all, items, item, &format!("{at}[{i}]"));
+            }
+            return;
+        }
+        let Some(props) = schema
+            .get("properties")
+            .and_then(serde_yaml::Value::as_mapping)
+        else {
+            return;
+        };
+        let obj = v
+            .as_object()
+            .unwrap_or_else(|| panic!("{at} is not an object"));
+        for req in schema
+            .get("required")
+            .and_then(serde_yaml::Value::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            let key = req.as_str().unwrap();
+            assert!(obj.contains_key(key), "{at}.{key} is required but missing");
+        }
+        for (key, val) in obj {
+            let prop = props
+                .get(key.as_str())
+                .unwrap_or_else(|| panic!("{at}.{key} isn't in the spec"));
+            conforms(all, prop, val, &format!("{at}.{key}"));
+        }
+    }
+
+    fn chat_approval(summary: &str, detail: Value, state: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            id: Uuid::nil(),
+            workspace_id: Uuid::nil(),
+            run_id: Uuid::nil(),
+            agent_id: Uuid::nil(),
+            scope: "tests:run".into(),
+            action_summary: summary.into(),
+            action_detail: detail,
+            risk_summary: "Harness tool requested this exact input".into(),
+            state: state.into(),
+            decided_by_user_id: None,
+            decided_at: None,
+            decision_note: String::new(),
+            executed_at: None,
+            result: None,
+            created_at: Utc::now(),
+            chat_id: Some(Uuid::nil()),
+        }
+    }
+
+    /// A live host approval must decode as `ChatToolApprovalList` in the
+    /// apps: a `"ticket_key": null` here once made every chat's tool
+    /// approval list fail to decode, so no card ever showed.
+    #[test]
+    fn chat_tool_approvals_match_the_spec() {
+        let all = schemas();
+        let dir = ActorDirectory {
+            users: HashMap::new(),
+            agents: HashMap::new(),
+        };
+        let cases = [
+            chat_approval(
+                "Run on your Mac: which brew && brew list --cask firefox || true",
+                serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "which brew && brew list --cask firefox || true"}}),
+                "pending",
+            ),
+            chat_approval(
+                "Install on your Mac: brew install jq",
+                serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "brew install jq"}}),
+                "approved",
+            ),
+            chat_approval("Push main", serde_json::json!({}), "denied"),
+        ];
+        let approvals: Vec<ApprovalDto> = cases.iter().map(|ap| to_approval(ap, &dir)).collect();
+        let body = serde_json::json!({ "approvals": approvals });
+        conforms(
+            &all,
+            &all["ChatToolApprovalList"],
+            &body,
+            "ChatToolApprovalList",
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "doesn't allow null")]
+    fn conformance_check_rejects_null_in_a_required_string() {
+        let all = schemas();
+        let mut ap = serde_json::to_value(to_approval(
+            &chat_approval("Push main", serde_json::json!({}), "pending"),
+            &ActorDirectory {
+                users: HashMap::new(),
+                agents: HashMap::new(),
+            },
+        ))
+        .unwrap();
+        ap["scope"] = Value::Null;
+        conforms(&all, &all["Approval"], &ap, "Approval");
+    }
 }

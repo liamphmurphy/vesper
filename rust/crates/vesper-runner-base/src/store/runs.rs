@@ -341,6 +341,24 @@ pub async fn expire_approval_by_id<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sql
     Ok(())
 }
 
+/// ExpireLiveToolApprovals: expires the run's pending live tool approval
+/// cards (each held open by a harness hook during a turn). Called as a turn
+/// settles: nothing can act on them after it, e.g. when the server restarted
+/// mid-wait. Returns how many it expired.
+pub async fn expire_live_tool_approvals<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        r#"UPDATE approval_requests SET state = 'expired' WHERE run_id = $1 AND state = 'pending' AND risk_summary = $2"#,
+    )
+    .bind(run_id)
+    .bind(crate::policy::tool::LIVE_TOOL_APPROVAL_RISK)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
 /// ExpireRunApprovals: expires the run's pending requests.
 pub async fn expire_run_approvals<'e>(db: impl PgExecutor<'e>, run_id: Uuid) -> sqlx::Result<()> {
     sqlx::query(

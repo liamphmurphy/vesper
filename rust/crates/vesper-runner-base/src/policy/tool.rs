@@ -1098,7 +1098,7 @@ impl ToolPolicyService {
         .bind(scope)
         .bind(summary)
         .bind(detail)
-        .bind("Harness tool requested this exact input")
+        .bind(LIVE_TOOL_APPROVAL_RISK)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -1120,6 +1120,30 @@ impl ToolPolicyService {
             .await?;
         tx.commit().await?;
 
+        // From here every way out settles the card; if this future is
+        // dropped first (the hook hung up) or a query fails, the guard
+        // expires it so no pending card is left that nothing waits on.
+        let mut card = AbandonedCardGuard {
+            pool: self.pool.clone(),
+            run_id: run.id,
+            chat_id,
+            ap_id,
+            settled: false,
+        };
+        let outcome = self
+            .poll_live_tool_approval(run, chat_id, ap_id, wait)
+            .await;
+        card.settled = outcome.is_ok();
+        outcome
+    }
+
+    async fn poll_live_tool_approval(
+        &self,
+        run: &RunRow,
+        chat_id: Uuid,
+        ap_id: Uuid,
+        wait: Duration,
+    ) -> Result<LiveApprovalOutcome, sqlx::Error> {
         let deadline = Instant::now() + wait;
         loop {
             let row = sqlx::query_as::<_, ApprovalRow>(
@@ -1196,23 +1220,80 @@ impl ToolPolicyService {
         approval_id: Uuid,
         decision: &str,
     ) {
-        let payload = json!({
-            "state": "approval_resolved",
-            "approval_id": approval_id,
-            "decision": decision,
-            "live": true,
-        });
-        let _ = sqlx::query(
-            "INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)",
-        )
-        .bind(run_id)
-        .bind(&payload)
-        .execute(&self.pool)
-        .await;
-        let _ = sqlx::query("UPDATE chat_sessions SET revision = revision + 1 WHERE id = $1")
-            .bind(chat_id)
-            .execute(&self.pool)
+        record_live_approval_resolved(&self.pool, run_id, chat_id, approval_id, decision).await;
+    }
+}
+
+/// The `risk_summary` of a live tool approval card: one a harness hook is
+/// holding a policy request open for.
+pub const LIVE_TOOL_APPROVAL_RISK: &str = "Harness tool requested this exact input";
+
+/// Records that a live approval card was decided or expired, and nudges the
+/// chat so its cards refresh.
+async fn record_live_approval_resolved(
+    pool: &PgPool,
+    run_id: Uuid,
+    chat_id: Uuid,
+    approval_id: Uuid,
+    decision: &str,
+) {
+    let payload = json!({
+        "state": "approval_resolved",
+        "approval_id": approval_id,
+        "decision": decision,
+        "live": true,
+    });
+    let _ =
+        sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
+            .bind(run_id)
+            .bind(&payload)
+            .execute(pool)
             .await;
+    let _ = sqlx::query("UPDATE chat_sessions SET revision = revision + 1 WHERE id = $1")
+        .bind(chat_id)
+        .execute(pool)
+        .await;
+}
+
+/// Expires a live approval card the person never got to decide, and records
+/// it, when the card was still pending.
+async fn expire_abandoned_live_approval(pool: &PgPool, run_id: Uuid, chat_id: Uuid, ap_id: Uuid) {
+    let expired = sqlx::query(
+        "UPDATE approval_requests SET state = 'expired' WHERE id = $1 AND state = 'pending'",
+    )
+    .bind(ap_id)
+    .execute(pool)
+    .await
+    .is_ok_and(|r| r.rows_affected() == 1);
+    if expired {
+        record_live_approval_resolved(pool, run_id, chat_id, ap_id, "expired").await;
+    }
+}
+
+/// Expires its live approval card when dropped unsettled: the policy request
+/// was abandoned (the hook timed out or hung up, which drops the handler's
+/// future mid-wait) or the wait failed.
+struct AbandonedCardGuard {
+    pool: PgPool,
+    run_id: Uuid,
+    chat_id: Uuid,
+    ap_id: Uuid,
+    settled: bool,
+}
+
+impl Drop for AbandonedCardGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (pool, run_id, chat_id, ap_id) =
+            (self.pool.clone(), self.run_id, self.chat_id, self.ap_id);
+        rt.spawn(async move {
+            expire_abandoned_live_approval(&pool, run_id, chat_id, ap_id).await;
+        });
     }
 }
 

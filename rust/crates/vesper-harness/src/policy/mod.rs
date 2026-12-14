@@ -48,10 +48,15 @@ impl PolicyEnv {
     }
 }
 
-/// `VESPER_POLICY_TIMEOUT_SECS` when it's a positive integer, else the default.
+/// Grace past the approval wait, so Vesper's own "not approved in time"
+/// answer reaches the hook before the hook gives up.
+pub const POLICY_WAIT_GRACE: Duration = Duration::from_secs(5);
+
+/// The approval wait (`VESPER_POLICY_TIMEOUT_SECS`, a positive integer) plus
+/// [`POLICY_WAIT_GRACE`], else the default. The Python hooks do the same.
 pub fn timeout_from(raw: Option<&str>) -> Duration {
     match raw.and_then(|s| s.trim().parse::<u64>().ok()) {
-        Some(n) if n > 0 => Duration::from_secs(n),
+        Some(n) if n > 0 => Duration::from_secs(n) + POLICY_WAIT_GRACE,
         _ => POLICY_TIMEOUT,
     }
 }
@@ -66,7 +71,7 @@ mod timeout_tests {
         assert_eq!(timeout_from(Some("")), POLICY_TIMEOUT);
         assert_eq!(timeout_from(Some("0")), POLICY_TIMEOUT);
         assert_eq!(timeout_from(Some("x")), POLICY_TIMEOUT);
-        assert_eq!(timeout_from(Some("600")), Duration::from_secs(600));
+        assert_eq!(timeout_from(Some("600")), Duration::from_secs(605));
     }
 }
 

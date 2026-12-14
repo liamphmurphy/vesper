@@ -30,6 +30,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+serde_yaml.workspace = true
 vesper-http-dev.workspace = true
 vesper-db = { workspace = true, features = ["testdb"] }
 tempfile.workspace = true
