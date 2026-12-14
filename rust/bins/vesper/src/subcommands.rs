@@ -1197,7 +1197,7 @@ impl MicroVmNodeTurnExecutor {
         sub: Option<microvm_subagent::MicroVmSubagent>,
     ) -> vesper_node::BoxTurnFuture<'a> {
         Box::pin(async move {
-            use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+            use tokio::io::{AsyncBufReadExt as _, BufReader};
             use vesper_harness::agentdef::{HarnessKind, Mode, Resolved, ResolvedScope, Source};
             use vesper_harness::core::{
                 ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
@@ -1618,7 +1618,12 @@ impl MicroVmNodeTurnExecutor {
             .map_err(vesper_node::NodeError::Io)?;
             timer.harness_started();
 
-            let mut proc_stdin = proc.take_stdin();
+            // One-shot `adapter.invocation()` turns (`codex exec`, `claude -p`,
+            // `agy -p`, `vesper local-harness --prompt-file`) pass the prompt via
+            // argv/file and do not read steer lines from stdin. Closing the guest
+            // stdin immediately prevents `codex exec` from blocking on EOF
+            // ("Reading additional input from stdin...").
+            drop(proc.take_stdin());
             let stdout = proc.take_stdout().ok_or_else(|| {
                 vesper_node::NodeError::Protocol("microVM process stdout unavailable".into())
             })?;
@@ -1668,12 +1673,6 @@ impl MicroVmNodeTurnExecutor {
                     maybe_steer = ctx.steer_rx.recv() => {
                         if let Some(msg) = maybe_steer {
                             let _ = ctx.event_tx.send(vesper_node::steered_event(&msg));
-                            if let Some(stdin) = &mut proc_stdin {
-                                let mut line = msg.into_bytes();
-                                line.push(b'\n');
-                                let _ = stdin.write_all(&line).await;
-                                let _ = stdin.flush().await;
-                            }
                         }
                     }
                     line_res = stdout_lines.next_line() => {
@@ -1694,7 +1693,6 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
-            drop(proc_stdin);
             let exit_code = proc.wait().await.unwrap_or(1);
             proc.close();
             let stderr_summary = pump.redact(&stderr_task.await.unwrap_or_default());
