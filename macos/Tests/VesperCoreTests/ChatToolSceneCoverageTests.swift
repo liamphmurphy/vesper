@@ -34,7 +34,7 @@ final class ChatToolSceneCoverageTests: XCTestCase {
             let bare = ChatTurnActivity.statusOf(tool: tool, input: .object([:]))
             XCTAssertEqual(claude, bare, "\(tool) reads differently across harnesses")
             XCTAssertFalse(claude.phrase.isEmpty, "\(tool) has no phrase")
-            if claude.kind == .thinking { generic.append(tool) }
+            if claude.sceneKind == .thinking { generic.append(tool) }
         }
         XCTAssertEqual(generic, [], "give these tools a scene in ChatTurnActivity.statusOf")
     }
@@ -60,7 +60,7 @@ final class ChatToolSceneCoverageTests: XCTestCase {
             ("set_plan", .nextStep),
         ]
         for (tool, kind) in cases {
-            XCTAssertEqual(ChatTurnActivity.statusOf(tool: "mcp__vesper__\(tool)", input: .object([:])).kind, kind, tool)
+            XCTAssertEqual(ChatTurnActivity.statusOf(tool: "mcp__vesper__\(tool)", input: .object([:])).sceneKind, kind, tool)
         }
     }
 
@@ -93,13 +93,13 @@ final class ChatToolSceneCoverageTests: XCTestCase {
             ("browser_snapshot", .webPage),
         ]
         for (tool, kind) in cases {
-            XCTAssertEqual(ChatTurnActivity.statusOf(tool: "mcp__vesper__\(tool)", input: .object([:])).kind, kind, tool)
+            XCTAssertEqual(ChatTurnActivity.statusOf(tool: "mcp__vesper__\(tool)", input: .object([:])).sceneKind, kind, tool)
         }
     }
 
     func testGitHubConnectorToolsGetTheGitHubScenes() {
         func kind(_ tool: String) -> ActivitySceneKind {
-            ChatTurnActivity.statusOf(tool: tool, input: .object([:])).kind
+            ChatTurnActivity.statusOf(tool: tool, input: .object([:])).sceneKind
         }
         XCTAssertEqual(kind("mcp__github__create_pull_request"), .pullRequest)
         XCTAssertEqual(kind("mcp__github__merge_pull_request"), .pullRequest)

@@ -14,7 +14,7 @@ struct ChatDataTableCardView: View {
     @State private var ascending = true
     @State private var showLightbox = false
 
-    private var visibleRows: [[String: ChatDataCellValue]] {
+    private var visibleRows: [ChatDataTableRow] {
         spec.filteredAndSorted(query: query, sortKey: sortKey, ascending: ascending)
     }
 

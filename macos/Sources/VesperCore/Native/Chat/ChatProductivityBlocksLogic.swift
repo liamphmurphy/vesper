@@ -18,130 +18,49 @@ extension RbDataTableColumn: Identifiable {
 public typealias ChatDataCellValue = RbDataTableCellValue
 
 extension RbDataTableCellValue {
-    public var sortNumber: Double? {
-        switch self {
-        case .number(let n): return n
-        case .text(let s):
-            let cleaned = s.replacingOccurrences(of: "$", with: "")
-                .replacingOccurrences(of: "%", with: "")
-                .replacingOccurrences(of: ",", with: "")
-                .trimmingCharacters(in: .whitespaces)
-            return Double(cleaned)
-        case .bool(let b): return b ? 1 : 0
-        case .empty: return nil
-        }
-    }
+    public var sortNumber: Double? { rbDataCellSortNumber(value: self) }
+    public var rawText: String { rbDataCellRawText(value: self) }
+    public func formatted(for column: ChatDataColumn) -> String { rbDataCellFormatted(value: self, column: column) }
+}
 
-    public var rawText: String {
-        switch self {
-        case .text(let s): s
-        case .number(let d): ChatChartSpec.compactNumber(d)
-        case .bool(let b): b ? "Yes" : "No"
-        case .empty: ""
-        }
-    }
+public typealias ChatDataTableSpec = RbDataTableSpec
+public typealias ChatDataTableRow = RbDataTableRow
 
-    public func formatted(for column: ChatDataColumn) -> String {
-        switch self {
-        case .empty:
-            return "—"
-        case .bool(let b):
-            return b ? "Yes" : "No"
-        case .number(let n):
-            switch column.columnType {
-            case .currency:
-                let absStr = String(format: "%.2f", abs(n))
-                return n < 0 ? "-\(column.currencySymbol)\(absStr)" : "\(column.currencySymbol)\(absStr)"
-            case .percent:
-                let pct = abs(n) <= 1.0 && n != 0 && abs(n) < 1.0 ? n * 100 : n
-                return "\(ChatChartSpec.compactNumber(pct))%"
-            case .duration:
-                if abs(n) >= 60_000 { return String(format: "%.1fm", n / 60_000) }
-                if abs(n) >= 1_000 { return String(format: "%.2fs", n / 1_000) }
-                return "\(Int(n.rounded()))ms"
-            default:
-                return ChatChartSpec.compactNumber(n)
-            }
-        case .text(let s):
-            return s.isEmpty ? "—" : s
-        }
+extension RbDataTableRow {
+    /// The cell under `key` (the last one when a key repeats).
+    public subscript(key: String) -> ChatDataCellValue? {
+        cells.last(where: { $0.key == key })?.value
     }
 }
 
-public struct ChatDataTableSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var subtitle: String?
-    public var columns: [ChatDataColumn]
-    public var rows: [[String: ChatDataCellValue]]
-
-    public init(title: String? = nil, subtitle: String? = nil, columns: [ChatDataColumn], rows: [[String: ChatDataCellValue]]) {
-        self.title = title
-        self.subtitle = subtitle
-        self.columns = columns
-        self.rows = rows
-    }
-
+extension RbDataTableSpec {
     public static func isDataTableFence(_ info: String?) -> Bool {
         let w = ChatFenceParsers.firstWord(of: info)
         return w == "datatable" || w == "data-table"
     }
 
-    public func filteredAndSorted(query: String, sortKey: String?, ascending: Bool) -> [[String: ChatDataCellValue]] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var out = rows
-        if !q.isEmpty {
-            out = out.filter { row in
-                columns.contains { col in
-                    let val = row[col.key] ?? .empty
-                    return val.formatted(for: col).lowercased().contains(q)
-                        || val.rawText.lowercased().contains(q)
-                }
+    /// Rows matching `query` from the Rust core, ordered by `sortKey`'s column with the platform's
+    /// locale-aware collation for text cells.
+    public func filteredAndSorted(query: String, sortKey: String?, ascending: Bool) -> [ChatDataTableRow] {
+        var view = rbDataTableView(spec: self, query: query, sortKey: sortKey)
+        guard sortKey != nil, columns.contains(where: { $0.key == sortKey }) else { return view.map(\.row) }
+        view.sort { a, b in
+            let cmp: Bool
+            if let na = a.sortNumber, let nb = b.sortNumber {
+                cmp = na < nb
+            } else {
+                cmp = a.sortText.localizedCaseInsensitiveCompare(b.sortText) == .orderedAscending
             }
+            return ascending ? cmp : !cmp
         }
-        if let sortKey, let col = columns.first(where: { $0.key == sortKey }) {
-            out.sort { a, b in
-                let va = a[col.key] ?? .empty
-                let vb = b[col.key] ?? .empty
-                let cmp: Bool
-                if let na = va.sortNumber, let nb = vb.sortNumber {
-                    cmp = na < nb
-                } else {
-                    cmp = va.formatted(for: col).localizedCaseInsensitiveCompare(vb.formatted(for: col)) == .orderedAscending
-                }
-                return ascending ? cmp : !cmp
-            }
-        }
-        return out
+        return view.map(\.row)
     }
 
-    public func csvText() -> String {
-        func escape(_ cell: String) -> String {
-            if cell.contains(",") || cell.contains("\"") || cell.contains("\n") {
-                return "\"\(cell.replacingOccurrences(of: "\"", with: "\"\""))\""
-            }
-            return cell
-        }
-        let header = columns.map { escape($0.label) }.joined(separator: ",")
-        let body = rows.map { row in
-            columns.map { col in
-                escape((row[col.key] ?? .empty).formatted(for: col))
-            }.joined(separator: ",")
-        }
-        return ([header] + body).joined(separator: "\n")
-    }
+    public func csvText() -> String { rbDataTableCsv(spec: self) }
 
     /// Parsed by the Rust core (`rich_blocks/data/datatable.rs`).
     public static func parse(_ code: String) -> Result<ChatDataTableSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbDataTable(source: code) }) { table in
-            ChatDataTableSpec(
-                title: table.title,
-                subtitle: table.subtitle,
-                columns: table.columns,
-                rows: table.rows.map { row in
-                    Dictionary(row.cells.map { ($0.key, $0.value) }, uniquingKeysWith: { _, last in last })
-                }
-            )
-        }
+        RustRichBlock.parse { try parseRbDataTable(source: code) }
     }
 }
 

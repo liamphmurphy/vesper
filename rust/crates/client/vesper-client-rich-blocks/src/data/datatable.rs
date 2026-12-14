@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::RbError;
 
-use super::json::{trim, trimmed_string};
+use super::json::{compact_number, trim, trimmed_string};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RbDataTableColumnType {
@@ -50,6 +50,184 @@ pub struct RbDataTableSpec {
     pub subtitle: Option<String>,
     pub columns: Vec<RbDataTableColumn>,
     pub rows: Vec<RbDataTableRow>,
+}
+
+/// A row kept by the table's search box, with the keys the sort column compares.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RbDataTableViewRow {
+    pub row: RbDataTableRow,
+    /// Numeric sort key of the sort column's cell, when it reads as a number.
+    pub sort_number: Option<f64>,
+    /// Display text of the sort column's cell (the text fallback key).
+    pub sort_text: String,
+}
+
+fn cell_of<'a>(row: &'a RbDataTableRow, key: &str) -> &'a RbDataTableCellValue {
+    row.cells
+        .iter()
+        .rev()
+        .find(|c| c.key == key)
+        .map(|c| &c.value)
+        .unwrap_or(&RbDataTableCellValue::Empty)
+}
+
+fn is_horizontal_space(c: char) -> bool {
+    c == '\t'
+        || (c.is_whitespace()
+            && !matches!(
+                c,
+                '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            ))
+}
+
+/// Numeric reading of a cell for sorting (`$`, `%` and `,` stripped from text).
+#[uniffi::export]
+pub fn rb_data_cell_sort_number(value: RbDataTableCellValue) -> Option<f64> {
+    match value {
+        RbDataTableCellValue::Number { value } => Some(value),
+        RbDataTableCellValue::Text { value } => {
+            let cleaned = value.replace(['$', '%', ','], "");
+            cleaned
+                .trim_matches(is_horizontal_space)
+                .parse::<f64>()
+                .ok()
+        }
+        RbDataTableCellValue::Bool { value } => Some(if value { 1.0 } else { 0.0 }),
+        RbDataTableCellValue::Empty => None,
+    }
+}
+
+/// Unformatted text of a cell (what the search box also matches).
+#[uniffi::export]
+pub fn rb_data_cell_raw_text(value: RbDataTableCellValue) -> String {
+    match value {
+        RbDataTableCellValue::Text { value } => value,
+        RbDataTableCellValue::Number { value } => compact_number(value),
+        RbDataTableCellValue::Bool { value } => if value { "Yes" } else { "No" }.to_string(),
+        RbDataTableCellValue::Empty => String::new(),
+    }
+}
+
+/// A cell as the column displays it (currency, percent and duration formatting).
+#[uniffi::export]
+pub fn rb_data_cell_formatted(value: RbDataTableCellValue, column: RbDataTableColumn) -> String {
+    match value {
+        RbDataTableCellValue::Empty => "—".to_string(),
+        RbDataTableCellValue::Bool { value } => if value { "Yes" } else { "No" }.to_string(),
+        RbDataTableCellValue::Text { value } => {
+            if value.is_empty() {
+                "—".to_string()
+            } else {
+                value
+            }
+        }
+        RbDataTableCellValue::Number { value: n } => match column.column_type {
+            RbDataTableColumnType::Currency => {
+                let abs_str = format!("{:.2}", n.abs());
+                if n < 0.0 {
+                    format!("-{}{abs_str}", column.currency_symbol)
+                } else {
+                    format!("{}{abs_str}", column.currency_symbol)
+                }
+            }
+            RbDataTableColumnType::Percent => {
+                let pct = if n != 0.0 && n.abs() < 1.0 {
+                    n * 100.0
+                } else {
+                    n
+                };
+                format!("{}%", compact_number(pct))
+            }
+            RbDataTableColumnType::Duration => {
+                if n.abs() >= 60_000.0 {
+                    format!("{:.1}m", n / 60_000.0)
+                } else if n.abs() >= 1_000.0 {
+                    format!("{:.2}s", n / 1_000.0)
+                } else {
+                    format!("{}ms", n.round() as i64)
+                }
+            }
+            _ => compact_number(n),
+        },
+    }
+}
+
+/// Rows matching `query` (case-insensitive, over formatted and raw cell text), in table order,
+/// with the sort keys of `sort_key`'s column. Ordering stays with the caller's locale collation.
+#[uniffi::export]
+pub fn rb_data_table_view(
+    spec: RbDataTableSpec,
+    query: String,
+    sort_key: Option<String>,
+) -> Vec<RbDataTableViewRow> {
+    let q = query.trim().to_lowercase();
+    let sort_col = sort_key
+        .as_deref()
+        .and_then(|k| spec.columns.iter().find(|c| c.key == k));
+    spec.rows
+        .iter()
+        .filter(|row| {
+            q.is_empty()
+                || spec.columns.iter().any(|col| {
+                    let val = cell_of(row, &col.key).clone();
+                    rb_data_cell_formatted(val.clone(), col.clone())
+                        .to_lowercase()
+                        .contains(&q)
+                        || rb_data_cell_raw_text(val).to_lowercase().contains(&q)
+                })
+        })
+        .map(|row| {
+            let (sort_number, sort_text) = match sort_col {
+                Some(col) => {
+                    let val = cell_of(row, &col.key).clone();
+                    (
+                        rb_data_cell_sort_number(val.clone()),
+                        rb_data_cell_formatted(val, col.clone()),
+                    )
+                }
+                None => (None, String::new()),
+            };
+            RbDataTableViewRow {
+                row: row.clone(),
+                sort_number,
+                sort_text,
+            }
+        })
+        .collect()
+}
+
+/// The table as CSV with formatted cells (RFC 4180 quoting).
+#[uniffi::export]
+pub fn rb_data_table_csv(spec: RbDataTableSpec) -> String {
+    fn escape(cell: &str) -> String {
+        if cell.contains([',', '"', '\n']) {
+            format!("\"{}\"", cell.replace('"', "\"\""))
+        } else {
+            cell.to_string()
+        }
+    }
+    let mut lines = vec![
+        spec.columns
+            .iter()
+            .map(|c| escape(&c.label))
+            .collect::<Vec<_>>()
+            .join(","),
+    ];
+    for row in &spec.rows {
+        lines.push(
+            spec.columns
+                .iter()
+                .map(|col| {
+                    escape(&rb_data_cell_formatted(
+                        cell_of(row, &col.key).clone(),
+                        col.clone(),
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    lines.join("\n")
 }
 
 #[uniffi::export]
@@ -413,6 +591,86 @@ mod tests {
         assert_eq!(
             parse("SingleCol\nval").unwrap_err(),
             RbError::invalid("CSV datatable header needs at least 2 named columns.")
+        );
+    }
+
+    fn col(key: &str, ty: RbDataTableColumnType) -> RbDataTableColumn {
+        RbDataTableColumn {
+            key: key.into(),
+            label: key.to_uppercase(),
+            column_type: ty,
+            currency_symbol: "$".into(),
+        }
+    }
+
+    fn num(n: f64) -> RbDataTableCellValue {
+        RbDataTableCellValue::Number { value: n }
+    }
+
+    #[test]
+    fn formats_cells_by_column_type() {
+        let f = |n, t| rb_data_cell_formatted(num(n), col("c", t));
+        assert_eq!(f(-12.5, RbDataTableColumnType::Currency), "-$12.50");
+        assert_eq!(f(1234.0, RbDataTableColumnType::Currency), "$1234.00");
+        assert_eq!(f(0.25, RbDataTableColumnType::Percent), "25%");
+        assert_eq!(f(1.0, RbDataTableColumnType::Percent), "1%");
+        assert_eq!(f(42.0, RbDataTableColumnType::Percent), "42%");
+        assert_eq!(f(90_000.0, RbDataTableColumnType::Duration), "1.5m");
+        assert_eq!(f(2_500.0, RbDataTableColumnType::Duration), "2.50s");
+        assert_eq!(f(12.4, RbDataTableColumnType::Duration), "12ms");
+        assert_eq!(f(1500.0, RbDataTableColumnType::Number), "1.5K");
+        let text = |s: &str| {
+            rb_data_cell_formatted(
+                RbDataTableCellValue::Text { value: s.into() },
+                col("c", RbDataTableColumnType::Text),
+            )
+        };
+        assert_eq!(text(""), "—");
+        assert_eq!(text("hi"), "hi");
+        assert_eq!(
+            rb_data_cell_formatted(
+                RbDataTableCellValue::Empty,
+                col("c", RbDataTableColumnType::Text)
+            ),
+            "—"
+        );
+        assert_eq!(
+            rb_data_cell_formatted(
+                RbDataTableCellValue::Bool { value: true },
+                col("c", RbDataTableColumnType::Text)
+            ),
+            "Yes"
+        );
+    }
+
+    #[test]
+    fn sort_number_strips_symbols() {
+        let t = |s: &str| rb_data_cell_sort_number(RbDataTableCellValue::Text { value: s.into() });
+        assert_eq!(t(" $1,200 "), Some(1200.0));
+        assert_eq!(t("45%"), Some(45.0));
+        assert_eq!(t("abc"), None);
+        assert_eq!(
+            rb_data_cell_sort_number(RbDataTableCellValue::Bool { value: true }),
+            Some(1.0)
+        );
+        assert_eq!(rb_data_cell_sort_number(RbDataTableCellValue::Empty), None);
+    }
+
+    #[test]
+    fn view_filters_and_csv_quotes() {
+        let spec = parse_rb_data_table(
+            r#"{"columns":["name","cost"],"rows":[{"name":"Alpha, Inc","cost":3},{"name":"Beta","cost":10}]}"#
+                .into(),
+        )
+        .unwrap();
+        let all = rb_data_table_view(spec.clone(), "".into(), Some("cost".into()));
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].sort_number, Some(10.0));
+        let hit = rb_data_table_view(spec.clone(), " BETA ".into(), None);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(
+            rb_data_table_csv(spec),
+            "name,cost\n\"Alpha, Inc\",3\nBeta,10"
         );
     }
 }
