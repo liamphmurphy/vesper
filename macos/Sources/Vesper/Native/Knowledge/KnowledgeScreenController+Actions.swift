@@ -179,7 +179,7 @@ extension KnowledgeShellController {
             KnowledgeAPI.moveFolder(from: plan.from, to: plan.to, agent: viewMode == .agent),
             invalidating: KnowledgeAPI.invalidation
         )
-        expandedFolders = plan.updatedExpanded
+        expandedFolders = Set(plan.updatedExpanded)
     }
 
     func duplicatePage(_ row: KnowledgePageRow, in context: NativeScreenContext) {
@@ -240,7 +240,7 @@ extension KnowledgeShellController {
                         KnowledgeAPI.moveFolder(from: from, to: to, agent: viewMode == .agent),
                         invalidating: KnowledgeAPI.invalidation
                     )
-                    expandedFolders = updatedExpanded
+                    expandedFolders = Set(updatedExpanded)
                 }
             } catch {
                 showErrorToast(id: "knowledge.drop", title: "Couldn\u{2019}t move item", error: error, in: context)

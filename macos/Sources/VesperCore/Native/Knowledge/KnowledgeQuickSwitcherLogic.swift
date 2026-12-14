@@ -91,20 +91,14 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
             query: rawQuery,
             scope: selectedScope,
             pages: pages.map { p in
-                let kindStr: String = switch p.kind {
-                case .sheet: "sheet"
-                case .deck: "deck"
-                case .design: "design"
-                case .document: "document"
-                }
-                return KlQsPageInput(
+                KlQsPageInput(
                     id: p.id,
                     displayTitle: KnowledgeShellLogic.displayTitle(for: p),
                     path: p.path,
                     folderDisplay: KnowledgeShellLogic.folderDisplay(of: p.path),
                     tags: KnowledgeShellLogic.tags(of: p.properties),
                     summary: p.summary,
-                    kind: kindStr
+                    kind: p.kind.rawValue
                 )
             },
             attachments: attachments.map {

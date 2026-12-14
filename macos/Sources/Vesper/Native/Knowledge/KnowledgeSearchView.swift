@@ -69,7 +69,7 @@ struct KnowledgeSearchView: View {
 
     private func searchHeader(
         folders: [String],
-        tags: [(tag: String, count: Int)],
+        tags: [KnTagCount],
         propKeys: [String]
     ) -> some View {
         let p = theme.palette

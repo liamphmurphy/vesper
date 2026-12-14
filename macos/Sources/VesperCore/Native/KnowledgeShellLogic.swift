@@ -5,7 +5,7 @@ import VesperClient
 
 public typealias KnowledgeViewMode = KnViewMode
 
-extension KnViewMode: CaseIterable, RawRepresentable, Codable {
+extension KnViewMode: CaseIterable, RawRepresentable {
     public static var allCases: [KnViewMode] { [.yours, .agent] }
 
     public var rawValue: String {
@@ -119,7 +119,7 @@ extension KnExplorerDecor {
 
 public typealias KnowledgeDragItem = KnDragItem
 
-extension KnDragItemKind: RawRepresentable, Codable {
+extension KnDragItemKind: RawRepresentable {
     public var rawValue: String {
         switch self {
         case .page: "page"
@@ -138,37 +138,7 @@ extension KnDragItemKind: RawRepresentable, Codable {
     }
 }
 
-extension KnDragItem: Codable {
-    public typealias ItemKind = KnDragItemKind
-
-    private enum CodingKeys: String, CodingKey {
-        case kind, id, path, title, ref, contentType, url
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            kind: try c.decode(KnDragItemKind.self, forKey: .kind),
-            id: try c.decode(String.self, forKey: .id),
-            path: try c.decode(String.self, forKey: .path),
-            title: try c.decode(String.self, forKey: .title),
-            ref: try c.decodeIfPresent(String.self, forKey: .ref),
-            contentType: try c.decodeIfPresent(String.self, forKey: .contentType),
-            url: try c.decodeIfPresent(String.self, forKey: .url)
-        )
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(kind, forKey: .kind)
-        try c.encode(id, forKey: .id)
-        try c.encode(path, forKey: .path)
-        try c.encode(title, forKey: .title)
-        try c.encodeIfPresent(ref, forKey: .ref)
-        try c.encodeIfPresent(contentType, forKey: .contentType)
-        try c.encodeIfPresent(url, forKey: .url)
-    }
-
+extension KnDragItem {
     public static func page(_ row: KnowledgePageRow) -> KnowledgeDragItem {
         KnowledgeDragItem(kind: .page, id: row.id, path: row.path, title: row.title)
     }
@@ -202,51 +172,36 @@ extension KnDragItem: Codable {
     }
 }
 
-public enum KnowledgeMovePlan: Sendable, Equatable {
-    case movePage(id: String, newPath: String, title: String?)
-    case moveFolder(from: String, to: String, updatedExpanded: Set<String>)
-}
+public typealias KnowledgeMovePlan = KnMovePlan
 
 /// Multi-select state for explorer rows (`"f:<path>"` or `"p:<id>"`): click, ⌘-click toggle, ⇧-click range.
-public struct KnowledgeSelection: Equatable, Sendable {
+public typealias KnowledgeSelection = KnSelectionState
+
+extension KnSelectionState {
     public typealias Modifier = KnSelectionModifier
 
-    public private(set) var selected: Set<String> = []
-    public private(set) var focused: String?
-    public private(set) var anchor: String?
-
-    public init() {}
-
-    private var ffiState: KnSelectionState {
-        KnSelectionState(selected: Array(selected), focused: focused, anchor: anchor)
-    }
-
-    private mutating func apply(_ next: KnSelectionState) {
-        selected = Set(next.selected)
-        focused = next.focused
-        anchor = next.anchor
+    public init() {
+        self.init(selected: [], focused: nil, anchor: nil)
     }
 
     public mutating func click(_ id: String, in ids: [String], modifier: Modifier = .none) {
-        apply(knShellSelectionClick(state: ffiState, id: id, ids: ids, modifier: modifier))
+        self = knShellSelectionClick(state: self, id: id, ids: ids, modifier: modifier)
     }
 
     public mutating func selectAll(_ ids: [String]) {
-        apply(knShellSelectionSelectAll(state: ffiState, ids: ids))
+        self = knShellSelectionSelectAll(state: self, ids: ids)
     }
 
     public mutating func clear() {
-        selected = []
-        focused = nil
-        anchor = nil
+        self = KnSelectionState()
     }
 
     public mutating func prune(to ids: [String]) {
-        apply(knShellSelectionPrune(state: ffiState, ids: ids))
+        self = knShellSelectionPrune(state: self, ids: ids)
     }
 
     public func targets(for id: String, in ids: [String]) -> [String] {
-        knShellSelectionTargets(state: ffiState, id: id, ids: ids)
+        knShellSelectionTargets(state: self, id: id, ids: ids)
     }
 }
 
@@ -371,22 +326,9 @@ public struct KnowledgeHomeSummary: Sendable, Equatable {
     public var latestPage: KnowledgePageRow?
     public var otherRecentPages: [KnowledgePageRow]
     public var kindCounts: [KnowledgePageKind: Int]
-    public var topTags: [(tag: String, count: Int)]
+    public var topTags: [KnTagCount]
     public var unresolvedCount: Int
     public var orphanCount: Int
-
-    public static func == (lhs: KnowledgeHomeSummary, rhs: KnowledgeHomeSummary) -> Bool {
-        lhs.pagesToReview == rhs.pagesToReview
-            && lhs.inboxCaptures == rhs.inboxCaptures
-            && lhs.agentProposals == rhs.agentProposals
-            && lhs.latestPage == rhs.latestPage
-            && lhs.otherRecentPages == rhs.otherRecentPages
-            && lhs.kindCounts == rhs.kindCounts
-            && lhs.topTags.map(\.tag) == rhs.topTags.map(\.tag)
-            && lhs.topTags.map(\.count) == rhs.topTags.map(\.count)
-            && lhs.unresolvedCount == rhs.unresolvedCount
-            && lhs.orphanCount == rhs.orphanCount
-    }
 }
 
 public struct KnowledgeRecentGroup: Sendable, Equatable, Identifiable {
@@ -577,8 +519,8 @@ private enum KnShellAdapters {
             contentType: a.contentType,
             sizeBytes: a.sizeBytes,
             createdAt: a.createdAt,
-            usageCount: Int(a.usageCount),
             usedIn: a.usedIn.map { KnowledgeAttachmentUsage(id: $0.id, title: $0.title, path: $0.path) },
+            usageCount: Int(a.usageCount),
             isOwner: a.isOwner
         )
     }
@@ -910,34 +852,19 @@ public enum KnowledgeShellLogic: Sendable {
         ontoFolder destinationFolder: String,
         expanded: Set<String>
     ) -> KnowledgeMovePlan? {
-        switch knShellPlanDrop(item: item, destinationFolder: destinationFolder, expanded: Array(expanded)) {
-        case .movePage(let id, let newPath, let title):
-            .movePage(id: id, newPath: newPath, title: title)
-        case .moveFolder(let from, let to, let updatedExpanded):
-            .moveFolder(from: from, to: to, updatedExpanded: Set(updatedExpanded))
-        case nil:
-            nil
-        }
+        knShellPlanDrop(item: item, destinationFolder: destinationFolder, expanded: Array(expanded))
     }
 
-    public static func planPageRename(page: KnowledgePageRow, newName: String) -> (title: String, path: String)? {
-        guard let resp = knShellPlanPageRename(page: KnShellAdapters.fromPageRow(page), newName: newName) else {
-            return nil
-        }
-        return (title: resp.title, path: resp.path)
+    public static func planPageRename(page: KnowledgePageRow, newName: String) -> KnPageRenamePlan? {
+        knShellPlanPageRename(page: KnShellAdapters.fromPageRow(page), newName: newName)
     }
 
     public static func planFolderRename(
         folderPath: String,
         newName: String,
         expanded: Set<String>
-    ) -> (from: String, to: String, updatedExpanded: Set<String>)? {
-        guard let resp = knShellPlanFolderRename(
-            folderPath: folderPath,
-            newName: newName,
-            expanded: Array(expanded)
-        ) else { return nil }
-        return (from: resp.from, to: resp.to, updatedExpanded: Set(resp.updatedExpanded))
+    ) -> KnFolderRenamePlan? {
+        knShellPlanFolderRename(folderPath: folderPath, newName: newName, expanded: Array(expanded))
     }
 
     public static func duplicatePageInput(from page: KnowledgePage, existingPaths: Set<String>) -> KnowledgePageInput {
@@ -964,27 +891,22 @@ public enum KnowledgeShellLogic: Sendable {
     public static func minimalDeletePlan(
         selectedRowIds: Set<String>,
         allPages: [KnowledgePageRow]
-    ) -> (folders: [String], pageIds: [String], affectedPageCount: Int) {
-        let resp = knShellMinimalDeletePlan(
+    ) -> KnMinimalDeletePlan {
+        knShellMinimalDeletePlan(
             selectedRowIds: Array(selectedRowIds),
             allPages: allPages.map(KnShellAdapters.fromPageRow)
         )
-        return (folders: resp.folders, pageIds: resp.pageIds, affectedPageCount: Int(resp.affectedPageCount))
     }
 
     public static func bulkMovePlan(
         selectedRowIds: Set<String>,
         intoFolder destinationFolder: String,
         allPages: [KnowledgePageRow]
-    ) -> (folders: [(from: String, to: String)], pages: [(id: String, path: String)]) {
-        let resp = knShellBulkMovePlan(
+    ) -> KnBulkMovePlan {
+        knShellBulkMovePlan(
             selectedRowIds: Array(selectedRowIds),
             destinationFolder: destinationFolder,
             allPages: allPages.map(KnShellAdapters.fromPageRow)
-        )
-        return (
-            folders: resp.folders.map { (from: $0.from, to: $0.to) },
-            pages: resp.pages.map { (id: $0.id, path: $0.path) }
         )
     }
 
@@ -1010,9 +932,8 @@ public enum KnowledgeShellLogic: Sendable {
         knShellTagsOf(propertiesJson: KnShellAdapters.encodeProps(properties))
     }
 
-    public static func extractTags(from rows: [KnowledgePageRow]) -> [(tag: String, count: Int)] {
+    public static func extractTags(from rows: [KnowledgePageRow]) -> [KnTagCount] {
         knShellExtractTags(rows: rows.map(KnShellAdapters.fromPageRow))
-            .map { (tag: $0.tag, count: Int($0.count)) }
     }
 
     public static func extractPropertyKeys(from rows: [KnowledgePageRow]) -> [String] {
@@ -1127,7 +1048,7 @@ public enum KnowledgeShellLogic: Sendable {
             latestPage: resp.latestPage.map(KnShellAdapters.toPageRow),
             otherRecentPages: resp.otherRecentPages.map(KnShellAdapters.toPageRow),
             kindCounts: kindCounts,
-            topTags: resp.topTags.map { (tag: $0.tag, count: Int($0.count)) },
+            topTags: resp.topTags,
             unresolvedCount: Int(resp.unresolvedCount),
             orphanCount: Int(resp.orphanCount)
         )
@@ -1181,9 +1102,8 @@ public enum KnowledgeShellLogic: Sendable {
         knShellDesignBriefTitle(s: s)
     }
 
-    public static func splitOutline(_ outline: String, title: String) -> (title: String, slides: String) {
-        let resp = knShellSplitOutline(outline: outline, title: title)
-        return (title: resp.title, slides: resp.slides)
+    public static func splitOutline(_ outline: String, title: String) -> KnSplitOutline {
+        knShellSplitOutline(outline: outline, title: title)
     }
 
     public static func namedTemplates(from templates: [String: String]) -> [String] {

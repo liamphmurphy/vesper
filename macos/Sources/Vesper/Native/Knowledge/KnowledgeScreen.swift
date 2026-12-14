@@ -391,7 +391,7 @@ struct KnowledgeScreen: View {
             }
         case .bulkDelete(let rowIds):
             let plan = KnowledgeShellLogic.minimalDeletePlan(selectedRowIds: Set(rowIds), allPages: controller.rows(in: context))
-            KnowledgeBulkDeleteSheet(itemCount: rowIds.count, affectedPageCount: plan.affectedPageCount) {
+            KnowledgeBulkDeleteSheet(itemCount: rowIds.count, affectedPageCount: Int(plan.affectedPageCount)) {
                 try await controller.bulkDelete(rowIds: rowIds, in: context)
             }
         }
