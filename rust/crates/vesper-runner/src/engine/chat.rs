@@ -30,6 +30,7 @@ use super::chat_images::{
 };
 use super::execution::{Ctx, db, is_no_rows, one, verify_execution};
 use super::outbox::OutboxFile;
+use super::goals::advance_goal_after_turn;
 use super::pr_gates::plan_pr_gate_remediation;
 use super::prepare::{KEEP_OUR_FILES_OUT_OF_GIT, chat_commit_author, ssh_setup};
 use super::presynth::pre_synthesize_reply;
@@ -1244,8 +1245,27 @@ async fn settle_chat_turn(
                 image_followup = true;
                 followup = true;
             }
+            let goal_outcome = if !is_eval_turn && !followup {
+                advance_goal_after_turn(
+                    &mut *conn,
+                    &chat,
+                    &run,
+                    turn,
+                    res,
+                    &f.work.changes,
+                    f.turn_failed,
+                    &reply,
+                )
+                .await?
+            } else {
+                Default::default()
+            };
+            if goal_outcome.queued_followup {
+                followup = true;
+            }
             if !is_eval_turn
                 && !followup
+                && !goal_outcome.suppress_pr_remediation
                 && !f.work.staged_pushes.is_empty()
                 && !(chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
                 && let Some(plan) =

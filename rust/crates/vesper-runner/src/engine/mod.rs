@@ -40,6 +40,7 @@ pub mod codegraph_worker;
 pub mod design_context;
 pub mod execution;
 pub mod fallback;
+pub mod goals;
 pub mod handoff;
 pub mod hold;
 pub mod local_turn;

@@ -152,7 +152,33 @@ CREATE TRIGGER realtime_change_upd AFTER UPDATE ON goal_chat_settings
     REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT
     EXECUTE FUNCTION notify_chat_change('chat.updated', 'chat_id');
 
+ALTER TABLE run_turns DROP CONSTRAINT IF EXISTS run_turns_trigger_check;
+ALTER TABLE run_turns ADD CONSTRAINT run_turns_trigger_check
+    CHECK (trigger IN (
+        'start',
+        'approval',
+        'comment',
+        'resume',
+        'delegation',
+        'image_followup',
+        'pr_gate_remediation',
+        'goal_worker',
+        'goal_verifier'
+    ));
+
 -- +goose Down
+UPDATE run_turns SET trigger = 'resume' WHERE trigger IN ('goal_worker', 'goal_verifier');
+ALTER TABLE run_turns DROP CONSTRAINT IF EXISTS run_turns_trigger_check;
+ALTER TABLE run_turns ADD CONSTRAINT run_turns_trigger_check
+    CHECK (trigger IN (
+        'start',
+        'approval',
+        'comment',
+        'resume',
+        'delegation',
+        'image_followup',
+        'pr_gate_remediation'
+    ));
 DROP TABLE IF EXISTS goal_chat_settings;
 DROP TABLE IF EXISTS goal_proposals;
 DROP TABLE IF EXISTS goal_iterations;

@@ -687,6 +687,8 @@ pub(crate) struct ChatTurnOptions {
     /// Runs in a microVM whatever the chat's backend (the person chose to
     /// run a turn whose host machine is offline in a microVM instead).
     pub(crate) force_microvm: bool,
+    /// Optional `run_turns.trigger` override (defaults to `"comment"`).
+    pub(crate) trigger_override: Option<&'static str>,
 }
 
 /// Inputs for running a single Eval Lab case as a hidden `purpose = 'chat'` turn.
@@ -1754,6 +1756,7 @@ impl Service {
             }
             current = Some(run);
         }
+        let trigger = opts.trigger_override.unwrap_or("comment");
         let run = match current.filter(|_| !fresh) {
             Some(run) => run,
             None => {
@@ -1780,7 +1783,7 @@ impl Service {
         };
         one(q::set_run_state(&mut *conn, run.id, state, None, None).await)?;
         let effort_level = chat.effort.is_empty().then_some(level);
-        let turn = one(q::start_turn(&mut *conn, run.id, "comment", &prompt, effort_level).await)?;
+        let turn = one(q::start_turn(&mut *conn, run.id, trigger, &prompt, effort_level).await)?;
         chat = one(qc::set_chat_run_state(&mut *conn, chat.id, Some(run.id), "running").await)?;
         event(
             conn,
