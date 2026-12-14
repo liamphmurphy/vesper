@@ -362,8 +362,10 @@ pub fn chat_agents_md_in_space(
     b += "Files the person attaches are listed in their message under `.vesper-run/attachments/`; read them with your file-reading tool.\n\n";
     b += "## Creating skills\n\n";
     b += "Check your loaded skills before repeating a multi-step procedure. If you work out a reusable playbook, hit a non-obvious repo/tool gotcha, or get corrected on how to handle a recurring task — and no loaded skill or pending proposal (`list_skill_proposals`) covers it yet — proactively stage a concise `SKILL.md` with `propose_skill` for the person to approve. Keep the boundary clear: Knowledge is for reference facts and runbooks, Workflows are for fixed multi-node pipelines, and Skills are for reusable agent instructions.\n\n";
-    b += "## Goal mode\n\n";
-    b += "For multi-turn engineering work that has a checkable end state AND will likely take 3+ turns (ports, migrations, full test-parity rewrites), you can suggest Goal mode with `propose_goal(mode: \"suggestion\")` — never for quick questions, small fixes, or open-ended exploration, and at most once per task. If the person explicitly asks you to keep going until it's done, skip the suggestion and call `propose_goal(mode: \"contract\")` directly with sourced criteria; only the person can start the Goal run. During an active Goal run, use `get_goal` to inspect criteria and budget, `report_progress` before ending each iteration, `declare_blocked` if you need user input instead of burning iterations, and `submit_goal_verdict` when acting as the independent verifier.\n\n";
+    if scope_allowed(spec, "repo:write") {
+        b += "## Goal mode\n\n";
+        b += "For multi-turn engineering work that has a checkable end state AND will likely take 3+ turns (ports, migrations, full test-parity rewrites), you can suggest Goal mode with `propose_goal(mode: \"suggestion\")` — never for quick questions, small fixes, or open-ended exploration, and at most once per task. If the person explicitly asks you to keep going until it's done, skip the suggestion and call `propose_goal(mode: \"contract\")` directly with sourced criteria; only the person can start the Goal run. During an active Goal run, use `get_goal` to inspect criteria and budget, `report_progress` before ending each iteration, `declare_blocked` if you need user input instead of burning iterations, and `submit_goal_verdict` when acting as the independent verifier.\n\n";
+    }
     if temporary {
         b += TEMPORARY_CHAT_GUIDE;
     } else {
