@@ -215,12 +215,19 @@ impl Workspace {
     }
 
     pub(super) fn waveform(&self, i: usize, cx: &mut Context<Self>) -> Button {
+        // Keep the controls in place when the first character enters a draft.
+        let ready = self.live_available(i, cx);
         Button::new("live-voice")
             .small()
             .ghost()
             .icon(Glyph::AudioWaveform)
             .accessibility_label("Live Voice")
-            .tooltip("Live Voice")
+            .disabled(!ready)
+            .tooltip(if ready {
+                "Live Voice"
+            } else {
+                "Live Voice needs a connected, idle chat with an empty draft and no pending requests"
+            })
             .on_click(cx.listener(move |this, _, w, cx| this.confirm_live(i, w, cx)))
     }
 

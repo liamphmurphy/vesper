@@ -61,7 +61,17 @@ fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bo
         .justify_start()
         .accessibility_label(label.clone())
         .when(selected, |v| v.bg(rgb(0x243d58)).text_color(rgb(0x92c7ff)))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .debug_selector({
+                    let text = label.clone();
+                    move || format!("option-{text}")
+                })
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(label),
+        )
         .when(selected, |v| {
             v.child(Icon::new(IconName::Check).size(px(13.)))
         })
@@ -113,6 +123,7 @@ impl Workspace {
             |e| format!("{label} · {}", effort_label(e)),
         );
         let trigger = Button::new("choose-model")
+            .debug_selector(|| "picker-trigger".into())
             .small()
             .ghost()
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
@@ -260,5 +271,41 @@ mod tests {
         assert_eq!(items[selected].label, "Big");
         assert_eq!(effort_label(items[selected].efforts[1]), "Extra high");
         assert_eq!(resolve(&items, None, None), None);
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn picker_switches_harness_and_effort_then_returns_to_draft(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0]
+                    .editor
+                    .update(cx, |s, cx| s.set_value("Unsent draft", w, cx));
+                ws
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        for name in ["picker-trigger", "option-Opus 5.5", "option-Medium"] {
+            let point = ui.debug_bounds(name).expect(name).center();
+            ui.simulate_click(point, Default::default());
+            ui.run_until_parked();
+        }
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            let d = &ws.pages[0];
+            assert_eq!(d.options.harness.as_deref(), Some("claude-code"));
+            assert_eq!(d.options.model.as_deref(), Some("opus"));
+            assert_eq!(d.options.effort.as_deref(), Some("medium"));
+            assert_eq!(d.editor.read(cx).value(), "Unsent draft");
+            assert!(ws.model_picker.is_none());
+        })
     }
 }

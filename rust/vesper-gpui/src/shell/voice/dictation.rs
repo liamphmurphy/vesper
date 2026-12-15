@@ -190,9 +190,7 @@ impl Workspace {
             .flex()
             .items_center()
             .child(dictate)
-            .when(phase.is_none() && self.live_available(i, cx), |row| {
-                row.child(self.waveform(i, cx))
-            })
+            .when(phase.is_none(), |row| row.child(self.waveform(i, cx)))
             .into_any_element()
     }
 
