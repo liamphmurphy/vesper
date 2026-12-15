@@ -43,6 +43,21 @@ bundle="$stage/Vesper GPUI.app"
 mkdir -p "$bundle/Contents/MacOS"
 cp "$plist" "$bundle/Contents/Info.plist"
 cp "$target/debug/vesper-gpui" "$bundle/Contents/MacOS/Vesper GPUI"
+confirm="$bundle/Contents/MacOS/VesperConfirm"
+xcrun swiftc -parse-as-library src/shell/permissions/Confirm.swift -o "$confirm"
+codesign --force --sign - --timestamp=none "$confirm"
+# The microphone adapter and its responsible application need a privacy
+# description. Keep the original prototype plist and older SDK builds intact.
+if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
+    plutil -insert NSMicrophoneUsageDescription -string \
+        "Dictate a chat draft on this Mac after you choose Start Dictation." "$bundle/Contents/Info.plist"
+    helper="$bundle/Contents/MacOS/VesperDictation"
+    xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
+        src/shell/voice/Dictation.swift ../../macos/Sources/Vesper/Native/Chat/LiveSpeechRecognizer.swift \
+        -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$bundle/Contents/Info.plist" \
+        -o "$helper"
+    codesign --force --sign - --timestamp=none "$helper"
+fi
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --strict --verbose=2 "$bundle"

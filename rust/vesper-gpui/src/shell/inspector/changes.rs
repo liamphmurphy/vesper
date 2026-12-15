@@ -1,0 +1,404 @@
+use super::*;
+
+pub(super) fn live_files<'a>(
+    messages: &'a [Value],
+    repos: &'a [Value],
+) -> Vec<(&'a str, &'a Value)> {
+    let mut files = Vec::new();
+    let latest = messages
+        .iter()
+        .rev()
+        .map(|m| list(m, "code_changes"))
+        .find(|v| !v.is_empty())
+        .unwrap_or_default();
+    for file in latest {
+        let mut repo = field(file, "repository");
+        if repo.is_empty() && repos.len() == 1 {
+            repo = field(&repos[0], "repository");
+        }
+        files.push((repo, file));
+    }
+    for repo in repos {
+        let name = field(repo, "repository");
+        for change in list(repo, "files") {
+            if let Some((_, old)) = files
+                .iter_mut()
+                .find(|(r, f)| *r == name && field(f, "path") == field(change, "path"))
+            {
+                if field(old, "patch").is_empty() && !field(change, "patch").is_empty() {
+                    *old = change;
+                }
+            } else {
+                files.push((name, change));
+            }
+        }
+    }
+    files
+}
+
+// Unified patches are anchored on the new side. Removed lines have no target.
+pub(super) fn numbered(patch: &str) -> impl Iterator<Item = (Option<usize>, &str)> {
+    let mut next = None;
+    patch.lines().map(move |line| {
+        if line.starts_with("@@ ") {
+            next = line
+                .split_whitespace()
+                .nth(2)
+                .and_then(|s| s.strip_prefix('+'))
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| s.parse::<usize>().ok());
+        } else if line.starts_with(['+', ' ']) {
+            let number = next;
+            next = next.and_then(|n| n.checked_add(1));
+            return (number.filter(|n| *n > 0), line);
+        }
+        (None, line)
+    })
+}
+
+pub(super) fn push_allowed(req: &Value) -> bool {
+    let gate = &req["gate_report"];
+    field(req, "state") == "pending"
+        && valid(field(req, "id"))
+        && (gate.is_null()
+            || (matches!(field(gate, "status"), "passed" | "skipped")
+                && gate["require_override"] == false
+                && (field(gate, "head_sha").is_empty()
+                    || field(gate, "head_sha") == field(req, "head_sha"))))
+}
+
+impl Review {
+    pub(super) fn changes(&self, cx: &mut Context<Workspace>) -> Div {
+        let repos = list(self.get("code-review"), "repositories");
+        let requests = list(self.get("push-requests"), "requests");
+        let mut body = stack();
+        if self.panel == Live {
+            let chat = self.get("chat");
+            let files = live_files(list(self.get("messages?limit=200"), "messages"), repos);
+            let sum = |key: &str| {
+                files
+                    .iter()
+                    .map(|(_, f)| f[key].as_u64().unwrap_or_default() as u128)
+                    .sum::<u128>()
+            };
+            body = body.child(title(format!(
+                "{}   ·   {} files   +{}  −{}",
+                field(chat, "state"),
+                files.len(),
+                sum("additions"),
+                sum("deletions")
+            )));
+            for steer in list(self.get("steers"), "steers").iter().rev().take(5) {
+                body = body.child(
+                    card()
+                        .child(muted(format!(
+                            "Steer · {}  {}",
+                            field(steer, "state"),
+                            field(steer, "file_path")
+                        )))
+                        .child(field(steer, "body").to_owned()),
+                );
+            }
+            for (repo, file) in files {
+                let path = field(file, "path");
+                body = body.child(self.file(format!("live-{repo}/{path}"), repo, file, cx));
+            }
+            return body.child(self.events(true, cx));
+        }
+        if self.panel == Push {
+            if requests.is_empty() && self.data.contains_key("push-requests") {
+                body = body.child(muted("No push requests for this chat."));
+            }
+            for req in requests {
+                body = body.child(self.push_card(req, cx));
+            }
+            return body;
+        }
+        if !requests.is_empty() {
+            let count = requests.iter().filter(|q| q["state"] == "pending").count();
+            body = body.child(
+                button("branch-push", format!("Push review · {count} pending"))
+                    .on_click(cx.listener(|ws, _, w, cx| ws.select_panel(Push, w, cx))),
+            );
+        }
+        if repos.is_empty() && self.data.contains_key("code-review") {
+            body = body.child(muted("No branch snapshots yet."));
+        }
+        for (i, repo) in repos.iter().enumerate() {
+            let mut info = card()
+                .child(title(field(repo, "repository").to_owned()))
+                .child(format!(
+                    "{}  {} {}",
+                    field(repo, "branch"),
+                    if repo["live"] == true { "· live" } else { "" },
+                    if repo["dirty"] == true {
+                        "· uncommitted changes"
+                    } else {
+                        ""
+                    }
+                ))
+                .child(muted(format!(
+                    "{} → {}  ·  {}",
+                    short(field(repo, "base_sha"), 8),
+                    short(field(repo, "head_sha"), 8),
+                    field(repo, "updated_at")
+                )));
+            info = info.child(self.snapshot(&format!("repo-{i}"), repo, cx));
+            let tree = list(repo, "tree");
+            if !tree.is_empty() {
+                let k = format!("tree-{i}");
+                info = info.child(self.toggle(k.clone(), format!("Files ({})", tree.len()), cx));
+                if self.expanded.contains(&k) {
+                    for (j, file) in tree.iter().enumerate() {
+                        let key = format!("{k}-{j}");
+                        info = info.child(self.toggle(
+                            key.clone(),
+                            field(file, "path").to_owned(),
+                            cx,
+                        ));
+                        if self.expanded.contains(&key) {
+                            info = info.child(div().font_family("Menlo").text_size(px(11.)).child(
+                                if file["binary"] == true {
+                                    "Binary file".to_owned()
+                                } else {
+                                    field(file, "content").to_owned()
+                                },
+                            ));
+                            if file["truncated"] == true {
+                                info = info.child(muted("File truncated."));
+                            }
+                        }
+                    }
+                }
+            }
+            if repo["tree_truncated"] == true {
+                info = info.child(muted("File tree truncated by the server."));
+            }
+            body = body.child(info);
+        }
+        body
+    }
+
+    fn snapshot(&self, prefix: &str, repo: &Value, cx: &mut Context<Workspace>) -> Div {
+        let mut v = stack();
+        let commits = list(repo, "commits");
+        let key = format!("{prefix}-commits");
+        if !commits.is_empty() {
+            v = v.child(self.toggle(key.clone(), format!("{} commits", commits.len()), cx));
+            if self.expanded.contains(&key) {
+                for c in commits {
+                    v = v.child(muted(format!(
+                        "{}  {}",
+                        short(field(c, "sha"), 8),
+                        field(c, "subject")
+                    )));
+                }
+            }
+        }
+        let files = list(repo, "files");
+        v = v.child(title(format!("Changed files ({})", files.len())));
+        for (i, f) in files.iter().enumerate() {
+            v = v.child(self.file(format!("{prefix}-file-{i}"), "", f, cx));
+        }
+        v
+    }
+
+    fn file(&self, key: String, repo: &str, f: &Value, cx: &mut Context<Workspace>) -> Div {
+        let path = field(f, "path");
+        let mut v = stack().gap_1().child(self.toggle(
+            key.clone(),
+            format!("{path}   +{}  −{}", f["additions"], f["deletions"]),
+            cx,
+        ));
+        if !self.expanded.contains(&key) {
+            return v;
+        }
+        v = v.child(muted(format!(
+            "{}  {}  {}",
+            field(f, "status"),
+            field(f, "old_path"),
+            repo
+        )));
+        if f["binary"] == true {
+            return v.child(muted("Binary file"));
+        }
+        if f["truncated"] == true {
+            v = v.child(muted("Patch truncated by the server."));
+        }
+        let patch = field(f, "patch");
+        if patch.is_empty() {
+            return v.child(muted("No patch available."));
+        }
+        let run = field(self.get("chat"), "current_run_id");
+        let steer = self.panel == Live
+            && self.running()
+            && valid(run)
+            && self.prompt.is_none()
+            && !self.sending;
+        if steer {
+            v = v.child(muted("Select a new line number to draft a steer."));
+        }
+        let mut diff = stack()
+            .gap_0()
+            .font_family("Menlo")
+            .text_size(px(11.))
+            .bg(rgb(BG))
+            .rounded_md();
+        for (i, (n, line)) in numbered(patch).enumerate() {
+            let color = match line.as_bytes().first() {
+                Some(b'+') => 0x89d69e,
+                Some(b'-') => 0xff9898,
+                Some(b'@') => 0x94baff,
+                _ => MUTED,
+            };
+            let label = n
+                .map(|n| format!("{n:>4} "))
+                .unwrap_or_else(|| "     ".into());
+            let text = div().text_color(rgb(color)).child(format!("{label}{line}"));
+            if let Some(line) = n.filter(|_| steer) {
+                let target = Target::Steer {
+                    run: run.into(),
+                    path: path.into(),
+                    line,
+                };
+                diff = diff.child(
+                    text.id((SharedString::from(key.clone()), i))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(BORDER)))
+                        .on_click(
+                            cx.listener(move |ws, _, w, cx| ws.start_prompt(target.clone(), w, cx)),
+                        ),
+                );
+            } else {
+                diff = diff.child(text);
+            }
+        }
+        v.child(diff)
+    }
+
+    fn push_card(&self, q: &Value, cx: &mut Context<Workspace>) -> Div {
+        let id = field(q, "id").to_owned();
+        let mut v = card()
+            .child(title(field(q, "title").to_owned()))
+            .child(muted(format!(
+                "{}  ·  {}{}",
+                field(q, "repository"),
+                field(q, "state"),
+                if q["draft"] == true { " · draft" } else { "" }
+            )))
+            .child(format!(
+                "{} → {}",
+                field(q, "branch"),
+                field(q, "base_branch")
+            ))
+            .child(muted(field(q, "head_sha").to_owned()));
+        for k in ["body", "pr_url", "error"] {
+            if !field(q, k).is_empty() {
+                v = v.child(field(q, k).to_owned());
+            }
+        }
+        let gate = &q["gate_report"];
+        if !gate.is_null() {
+            v = v.child(title(format!("Quality gates · {}", field(gate, "status"))));
+            for check in list(gate, "checks") {
+                let key = format!("gate-{id}-{}", field(check, "id"));
+                v = v.child(self.toggle(
+                    key.clone(),
+                    format!("{} · {}", field(check, "status"), field(check, "name")),
+                    cx,
+                ));
+                if self.expanded.contains(&key) {
+                    v = v.child(muted(format!(
+                        "{}\n{}",
+                        field(check, "summary"),
+                        field(check, "detail")
+                    )));
+                }
+            }
+        }
+        v = v.child(self.snapshot(&format!("push-{id}"), q, cx));
+        if q["state"] != "pending" || !valid(&id) || self.pending > 0 || self.sending {
+            return v;
+        }
+        if !push_allowed(q) {
+            v = v.child(muted(
+                "Push unavailable. Check the gate report and refresh.",
+            ));
+        }
+        let mut actions = row();
+        if let Some((_, approve)) = self.confirm.as_ref().filter(|(key, _)| key == &id) {
+            let approve = *approve;
+            v = v.child(title(if approve {
+                "Push this commit and open a pull request?"
+            } else {
+                "Decline this push request?"
+            }));
+            actions = actions
+                .child(
+                    button(format!("cancel-{id}"), "Cancel").on_click(cx.listener(
+                        |ws, _, _, cx| {
+                            ws.pages[ws.nav.current()].review.confirm = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    button(
+                        format!("confirm-{id}"),
+                        if approve {
+                            "Confirm push once"
+                        } else {
+                            "Confirm decline"
+                        },
+                    )
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.decide_push(&id, approve, w, cx))),
+                );
+        } else {
+            for approve in [false, true] {
+                let id = id.clone();
+                actions = actions.child(
+                    button(
+                        format!("review-{id}-{approve}"),
+                        if approve {
+                            "Push once…"
+                        } else {
+                            "Decline…"
+                        },
+                    )
+                    .disabled(approve && !push_allowed(q))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.pages[ws.nav.current()].review.confirm = Some((id.clone(), approve));
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+        v.child(actions)
+    }
+}
+
+impl Workspace {
+    fn decide_push(&mut self, id: &str, approve: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let r = &mut self.pages[self.nav.current()].review;
+        if r.panel != Push
+            || r.pending != 0
+            || !valid(id)
+            || r.confirm.take() != Some((id.into(), approve))
+        {
+            return;
+        }
+        if !list(r.get("push-requests"), "requests")
+            .iter()
+            .any(|q| q["id"] == id && q["state"] == "pending" && (!approve || push_allowed(q)))
+        {
+            return;
+        }
+        self.inspector_post(
+            format!("/api/v1/push-requests/{id}"),
+            json!({"decision":if approve{"push"}else{"deny"}}),
+            None,
+            w,
+            cx,
+        );
+    }
+}

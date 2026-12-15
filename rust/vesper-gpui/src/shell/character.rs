@@ -1,4 +1,4 @@
-//! A small native pose renderer for Nova and the propose_persona card.
+//! Chat persona artwork and the built-in Nova proposal character.
 use gpui::{prelude::*, *};
 use std::{
     sync::{Arc, LazyLock},
@@ -34,6 +34,15 @@ static RIG: LazyLock<Arc<ScCharRigEvaluator>> = LazyLock::new(|| {
 });
 
 pub fn nova(id: usize, working: bool, proposal: bool) -> impl IntoElement {
+    nova_tinted(
+        id,
+        working,
+        proposal,
+        if proposal { 0x86e0b9 } else { 0x7cc5ff },
+    )
+}
+
+fn nova_tinted(id: usize, working: bool, proposal: bool, tint: u32) -> impl IntoElement {
     let state = if proposal {
         State::NeedsYou
     } else if working {
@@ -68,7 +77,7 @@ pub fn nova(id: usize, working: bool, proposal: bool) -> impl IntoElement {
                                 .corner_radii(unit * r),
                             );
                         };
-                        let tint = if proposal { 0x86e0b9 } else { 0x7cc5ff };
+
                         part(30., 7., 4., 12., 2., tint);
                         part(27., 3., 10., 10., 5., 0xffcb78);
                         part(9., 16., 46., 37., 14., tint);
@@ -94,9 +103,323 @@ pub fn nova(id: usize, working: bool, proposal: bool) -> impl IntoElement {
     )
 }
 
+use serde_json::Value;
+use std::{cell::RefCell, fmt::Write as _};
+use vesper_client_scenes::character::{
+    ScSvgNode, resolve_persona_character_node_style, sanitize_persona_character_svg,
+};
+
+/// Historical avatars are still. Only the active turn runs a frame clock.
+pub(super) fn avatar(id: usize, author: &str, meta: &Value, streaming: bool) -> AnyElement {
+    let persona = &meta["persona"];
+    if author == "Vesper" && persona.is_null() {
+        return div()
+            .size(px(36.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(0x363636))
+            .child(gpui_component::IconName::Info)
+            .into_any_element();
+    }
+    portrait(
+        id,
+        author,
+        persona,
+        if streaming {
+            State::Creating
+        } else {
+            State::Idle
+        },
+    )
+}
+
+pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -> AnyElement {
+    let name = persona["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(author);
+    let color = persona["color"]
+        .as_str()
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|s| s.len() == 6)
+        .and_then(|s| u32::from_str_radix(s, 16).ok());
+    let tint = color.unwrap_or_else(|| {
+        let palette = [0x225d52, 0x425c98, 0x9b3b65, 0x8353a0, 0x996435, 0x217488];
+        let key = persona["id"].as_str().unwrap_or(name);
+        palette[key
+            .bytes()
+            .fold(0usize, |n, c| n.wrapping_mul(31).wrapping_add(c as usize))
+            % palette.len()]
+    });
+    if let Some(source) = persona["character_svg"]
+        .as_str()
+        .filter(|s| s.len() <= 32768)
+        && let Some(rig) = Rig::cached(source, state, tint)
+    {
+        if state == State::Idle || !rig.moving {
+            return img(rig.still.clone())
+                .size(px(36.))
+                .flex_shrink_0()
+                .into_any_element();
+        }
+        return div()
+            .size(px(36.))
+            .flex_shrink_0()
+            .with_animation(
+                ("persona", id),
+                Animation::new(Duration::from_secs(120))
+                    .repeat_synced()
+                    .with_max_fps(24.),
+                move |v, t| {
+                    let rig = rig.clone();
+                    v.child(frame(move |reduce| {
+                        rig.render((!reduce).then_some(f64::from(t) * 120.))
+                    }))
+                },
+            )
+            .into_any_element();
+    }
+    if name == "Nova" {
+        return nova_tinted(
+            id,
+            state != State::Idle,
+            state == State::NeedsYou,
+            color.unwrap_or(0x7cc5ff),
+        )
+        .into_any_element();
+    }
+    let light = ((tint >> 16) * 299 + ((tint >> 8) & 255) * 587 + (tint & 255) * 114) > 150000;
+    let initials: String = name
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    div()
+        .size(px(36.))
+        .flex_shrink_0()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(tint))
+        .text_color(rgb(if light { 0x15141f } else { 0xffffff }))
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initials)
+        .into_any_element()
+}
+
+/// Render transient frames directly so an endless animation doesn't accumulate image assets.
+pub(super) fn frame(draw: impl FnOnce(bool) -> String + 'static) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            if !window.content_mask().bounds.intersects(&bounds) {
+                return;
+            }
+            let svg = draw(cx.reduce_motion());
+            if let Ok(image) = cx
+                .svg_renderer()
+                .render_single_frame(svg.as_bytes(), window.scale_factor())
+            {
+                let _ =
+                    window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false);
+                let _ = window.drop_image(image);
+            }
+        },
+    )
+    .size_full()
+}
+
+pub(super) fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+struct Rig {
+    state: State,
+    moving: bool,
+    evaluator: Arc<ScCharRigEvaluator>,
+    // Static SVG runs separated at animated nodes, in depth-first order.
+    runs: Vec<(String, String, f64)>,
+    tail: String,
+    still: Arc<Image>,
+}
+
+impl Rig {
+    fn cached(source: &str, state: State, tint: u32) -> Option<Arc<Self>> {
+        type Entry = (String, State, u32, Option<Arc<Rig>>);
+        thread_local! {static CACHE: RefCell<Vec<Entry>>=const {RefCell::new(Vec::new())};}
+        CACHE.with_borrow_mut(|cache| {
+            if let Some(hit) = cache
+                .iter()
+                .find(|e| e.0 == source && e.1 == state && e.2 == tint)
+            {
+                return hit.3.clone();
+            }
+            let result = Self::compile(source, state, tint).map(Arc::new);
+            if cache.len() >= 32 {
+                cache.remove(0);
+            }
+            cache.push((source.into(), state, tint, result.clone()));
+            result
+        })
+    }
+
+    fn compile(source: &str, state: State, tint: u32) -> Option<Self> {
+        let root = sanitize_persona_character_svg(source.into(), "pc-".into()).tree?;
+        let mut parts = Vec::new();
+        let mut rig = Self {
+            state,
+            moving: false,
+            evaluator: ScCharRigEvaluator::new(vec![]),
+            runs: vec![],
+            tail: format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='72' viewBox='0 0 64 64' color='#{tint:06x}'>"
+            ),
+            still: Arc::new(Image::empty()),
+        };
+        rig.node(&root, &mut parts);
+        rig.tail.push_str("</svg>");
+        rig.moving = !parts.is_empty();
+        rig.evaluator = ScCharRigEvaluator::new(parts);
+        rig.still = Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            rig.render(None).into_bytes(),
+        ));
+        Some(rig)
+    }
+
+    fn node(&mut self, node: &ScSvgNode, parts: &mut Vec<ScCharPartSpec>) {
+        if let Some(s) = &node.text {
+            self.tail.push_str(&escape(s));
+            return;
+        }
+        let style = resolve_persona_character_node_style(node.attrs.clone(), self.state);
+        if style.hidden {
+            return;
+        }
+        let tag = if node.tag == "svg" {
+            "g"
+        } else {
+            node.tag.as_str()
+        };
+        // Keep authored transforms on the shape and animate its parent.
+        let motion = style.motion.and_then(sc_char_motion_spec);
+        let animated = motion.is_some();
+        if animated {
+            self.tail.push_str("<g");
+        }
+        let mut attrs = format!("<{tag}");
+        let mut opacity = 1.;
+        for a in &node.attrs {
+            match a.name.as_str() {
+                "opacity" => opacity = a.value.parse().unwrap_or(1.),
+                "width" | "height" | "viewBox" if node.tag == "svg" => continue,
+                key if key.starts_with("data-") => continue,
+                key => {
+                    let _ = write!(attrs, " {key}=\"{}\"", escape(&a.value));
+                }
+            }
+        }
+        if let Some(spec) = motion {
+            let mut pivot = style
+                .transform_origin
+                .as_deref()
+                .unwrap_or("")
+                .split_whitespace()
+                .filter_map(|n| n.trim_end_matches("px").parse::<f64>().ok());
+            parts.push(ScCharPartSpec {
+                state: self.state,
+                path: node.path.clone(),
+                origin_x: pivot.next().unwrap_or(32.),
+                origin_y: pivot.next().unwrap_or(32.),
+                delay: style
+                    .animation_delay
+                    .as_deref()
+                    .and_then(|s| s.trim_end_matches('s').parse().ok())
+                    .unwrap_or(0.),
+                duration: spec.duration
+                    * style
+                        .speed_multiplier
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(1.),
+                underlying_opacity: opacity,
+                spec,
+            });
+            self.runs
+                .push((std::mem::take(&mut self.tail), node.path.clone(), opacity));
+        } else {
+            let _ = write!(attrs, " opacity='{opacity}'");
+        }
+        if animated {
+            self.tail.push('>');
+        }
+        self.tail.push_str(&attrs);
+        self.tail.push('>');
+        for child in &node.children {
+            self.node(child, parts);
+        }
+        let _ = write!(self.tail, "</{tag}>");
+        if animated {
+            self.tail.push_str("</g>");
+        }
+    }
+
+    fn render(&self, time: Option<f64>) -> String {
+        let poses = time
+            .map(|t| self.evaluator.evaluate_frame(self.state, t))
+            .unwrap_or_default();
+        let mut out = String::new();
+        let mut poses = poses.iter().peekable();
+        for (run, path, opacity) in &self.runs {
+            out.push_str(run);
+            let mut alpha = *opacity;
+            if let Some(p) = poses.next_if(|p| p.path == *path) {
+                let m = p.affine;
+                let _ = write!(
+                    out,
+                    " transform='matrix({} {} {} {} {} {})'",
+                    m.a, m.b, m.c, m.d, m.tx, m.ty
+                );
+                alpha = p.opacity.unwrap_or(alpha);
+            }
+            let _ = write!(out, " opacity='{alpha}'");
+        }
+        out.push_str(&self.tail);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RIG, State};
+    use super::{RIG, Rig, State};
+    #[test]
+    fn animated_layers_preserve_authored_transforms_and_state_visibility() {
+        let source = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g data-motion="float" transform="translate(1 1)"><circle cx="32" cy="32" r="16" fill="currentColor"/><path data-show="coding" d="M0 0L1 2"/></g></svg>"#;
+        let rig = Rig::compile(source, State::Coding, 0x123456).unwrap();
+        let still = rig.render(None);
+        assert!(still.contains("#123456") && still.contains("<path"));
+        assert!(!still.contains("matrix("));
+        let frame = rig.render(Some(0.35));
+        assert_ne!(frame, rig.render(Some(0.)));
+        gpui::SvgRenderer::new(std::sync::Arc::new(()))
+            .parse_svg(frame.as_bytes())
+            .unwrap();
+        assert!(
+            !Rig::compile(source, State::Idle, 0)
+                .unwrap()
+                .render(None)
+                .contains("<path")
+        );
+    }
+
     #[test]
     fn native_character_moves_and_changes_pose_for_approvals() {
         let sample = |state, t| RIG.evaluate_frame(state, t);
