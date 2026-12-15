@@ -219,6 +219,11 @@ pub struct RbChartTable {
 
 #[uniffi::export]
 impl RbChartSpec {
+    /// A value as this chart's card shows it: compact number plus the chart's y unit.
+    pub fn formatted_value(&self, value: f64) -> String {
+        rb_chart_format_value(value, self.y.unit.clone())
+    }
+
     /// Builds the accessible data table mirroring the chart's underlying values for every chart type.
     pub fn table_rows(&self) -> RbChartTable {
         let fmt = |v: f64| rb_chart_format_value(v, self.y.unit.clone());

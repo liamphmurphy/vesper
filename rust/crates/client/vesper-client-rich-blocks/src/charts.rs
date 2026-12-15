@@ -6,6 +6,7 @@ mod chart;
 mod json;
 mod map;
 mod stats;
+mod timeline_axis;
 
 pub use chart::{
     RbChartAxis, RbChartCalendarDay, RbChartHeatmapData, RbChartHistogramBin, RbChartPoint,
@@ -19,3 +20,4 @@ pub use map::{
     parse_rb_map_canvas_overlay,
 };
 pub use stats::{RbStatsSpec, RbStatsTile, parse_rb_stats};
+pub use timeline_axis::RbTimelineTick;

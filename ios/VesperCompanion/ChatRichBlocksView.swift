@@ -375,7 +375,7 @@ struct ChatCompareCardView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(crit.name).font(.caption.weight(.medium))
                                 if let w = crit.weight {
-                                    Text("wt \(ChatChartSpec.compactNumber(w))")
+                                    Text("wt \(rbCompactNumber(value: w))")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -392,7 +392,7 @@ struct ChatCompareCardView: View {
                                         .fontWeight(isWinner ? .semibold : .regular)
                                         .foregroundStyle(isWinner ? .green : .primary)
                                     if let score {
-                                        Text("\(ChatChartSpec.compactNumber(score))/10")
+                                        Text("\(rbCompactNumber(value: score))/10")
                                             .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
                                     }

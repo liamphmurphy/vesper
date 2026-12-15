@@ -35,7 +35,7 @@ extension RbDataTableCellValue {
     public var rawText: String {
         switch self {
         case .text(let s): s
-        case .number(let d): ChatChartSpec.compactNumber(d)
+        case .number(let d): rbCompactNumber(value: d)
         case .bool(let b): b ? "Yes" : "No"
         case .empty: ""
         }
@@ -54,13 +54,13 @@ extension RbDataTableCellValue {
                 return n < 0 ? "-\(column.currencySymbol)\(absStr)" : "\(column.currencySymbol)\(absStr)"
             case .percent:
                 let pct = abs(n) <= 1.0 && n != 0 && abs(n) < 1.0 ? n * 100 : n
-                return "\(ChatChartSpec.compactNumber(pct))%"
+                return "\(rbCompactNumber(value: pct))%"
             case .duration:
                 if abs(n) >= 60_000 { return String(format: "%.1fm", n / 60_000) }
                 if abs(n) >= 1_000 { return String(format: "%.2fs", n / 1_000) }
                 return "\(Int(n.rounded()))ms"
             default:
-                return ChatChartSpec.compactNumber(n)
+                return rbCompactNumber(value: n)
             }
         case .text(let s):
             return s.isEmpty ? "—" : s
@@ -296,7 +296,7 @@ public struct ChatJSONTreeNode: Sendable, Equatable, Hashable, Identifiable {
         case .int(let i):
             return ChatJSONTreeNode(path: path, key: key, kind: .number, scalarDisplay: String(i))
         case .double(let d):
-            return ChatJSONTreeNode(path: path, key: key, kind: .number, scalarDisplay: ChatChartSpec.compactNumber(d))
+            return ChatJSONTreeNode(path: path, key: key, kind: .number, scalarDisplay: rbCompactNumber(value: d))
         case .bool(let b):
             return ChatJSONTreeNode(path: path, key: key, kind: .bool, scalarDisplay: b ? "true" : "false")
         case .null:

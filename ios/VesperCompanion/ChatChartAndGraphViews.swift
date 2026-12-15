@@ -40,7 +40,7 @@ struct ChatChartCardView: View {
                         Text(title)
                             .font(.subheadline.weight(.semibold))
                     } else {
-                        Text(spec.type.rawValue.replacingOccurrences(of: "-", with: " ").capitalized)
+                        Text(spec.chartType.wireName().replacingOccurrences(of: "-", with: " ").capitalized)
                             .font(.subheadline.weight(.semibold))
                     }
                     if let subtitle = spec.subtitle, !subtitle.isEmpty {
@@ -70,7 +70,7 @@ struct ChatChartCardView: View {
 
     @ViewBuilder
     private var chartBody: some View {
-        switch spec.type {
+        switch spec.chartType {
         case .bar:
             categoricalChart(kind: .bar)
         case .stackedBar:
@@ -183,7 +183,7 @@ struct ChatChartCardView: View {
     private var histogramChart: some View {
         Chart(spec.histogramBins, id: \.label) { bin in
             BarMark(x: .value(spec.x.label ?? "Bin", bin.label),
-                    y: .value(spec.y.label ?? "Count", bin.count))
+                    y: .value(spec.y.label ?? "Count", Double(bin.count)))
                 .foregroundStyle(Color.accentColor)
         }
         .frame(height: 200)
@@ -218,7 +218,7 @@ struct ChatChartCardView: View {
                                 .frame(width: 44, height: 26)
                                 .overlay {
                                     if let val {
-                                        Text(ChatChartSpec.compactNumber(val))
+                                        Text(rbCompactNumber(value: val))
                                             .font(.system(size: 9, design: .monospaced))
                                             .foregroundStyle(frac > 0.55 ? .white : .primary)
                                     }
@@ -346,7 +346,7 @@ struct ChatChartCardView: View {
                             .font(.caption)
                             .lineLimit(1)
                         Spacer()
-                        Text(spec.formattedValue(link.value))
+                        Text(spec.formattedValue(value: link.value))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -361,7 +361,7 @@ struct ChatChartCardView: View {
         }
     }
 
-    private func chartTableView(_ table: ChatChartTable) -> some View {
+    private func chartTableView(_ table: RbChartTable) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 12) {

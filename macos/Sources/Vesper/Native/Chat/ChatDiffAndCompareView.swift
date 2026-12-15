@@ -444,7 +444,7 @@ struct ChatCompareCardView: View {
                             .foregroundStyle(c.dealbreaker ? danger : p.text)
                             .lineLimit(2)
                         if let w = weightOverrides[c.id] ?? c.weight, !c.scores.isEmpty {
-                            Text("weight \(ChatChartSpec.compactNumber(w))")
+                            Text("weight \(rbCompactNumber(value: w))")
                                 .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                                 .foregroundStyle(p.tertiaryText)
                         }
@@ -512,7 +512,7 @@ struct ChatCompareCardView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(winColor)
                     } else if let score {
-                        Text(ChatChartSpec.compactNumber(score))
+                        Text(rbCompactNumber(value: score))
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(p.tertiaryText)
                     }
