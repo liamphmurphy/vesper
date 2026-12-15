@@ -85,6 +85,8 @@ struct SidebarView: View {
             if let customSidebar = state.nativeSidebar {
                 customSidebar
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let nav = state.navigator, nav.id == SpacesLogic.navId {
+                SpacesSidebar(nav: nav, state: state, send: send, openInNewTab: openInNewTab)
             } else {
                 if let nav = state.navigator {
                     NavHeader(nav: nav, send: send).id(nav.id)
@@ -657,7 +659,7 @@ private struct NavRow: View {
     }
 }
 
-private struct NavRowLabel: View {
+struct NavRowLabel: View {
     let item: NavItem
     var isSelected: Bool = false
     @Environment(\.vesperTheme) private var theme

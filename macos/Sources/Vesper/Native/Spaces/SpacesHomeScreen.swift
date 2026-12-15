@@ -1,14 +1,17 @@
 import SwiftUI
 import VesperCore
 
-/// Native `/spaces` homepage: cross-space In-Flight strip (running/unread chats and open PRs)
-/// plus a grid of all Spaces sorted by most recent activity.
+/// Cross-space attention and a directory ordered by the latest activity.
 struct SpacesHomeScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
     @State private var watchedKeys: [QueryKey] = []
 
+    @State private var showInFlight = false
+    @State private var hoveredId: String?
+
+    private static let inboxRequest = API.listInbox()
     private static let spacesRequest = API.listChatSpaces()
     private static let allChatsRequest = SpacesLogic.allSpaceChatsRequest
     private static let allBranchesRequest = API.listAllChatSpaceBranches()
@@ -21,9 +24,19 @@ struct SpacesHomeScreen: View {
         let spaces = SpacesLogic.sortSpacesByActivity(rawSpaces)
         let allChats = context.store.entry(Self.allChatsRequest).data?.chats ?? []
         let spaceChats = allChats.filter { $0.space != nil }
+        let latestTitles = Dictionary(
+            SpacesLogic.sortChats(spaceChats, sort: .newest).compactMap { chat -> (String, String)? in
+                guard let id = chat.space?.id, !chat.title.isEmpty else { return nil }
+                return (id, chat.title)
+            }, uniquingKeysWith: { first, _ in first }
+        )
         let inFlightChats = SpacesLogic.inFlightChats(spaceChats)
+        let inbox = context.store.entry(Self.inboxRequest)
         let activeBranches = SpacesLogic.activeBranches(
             context.store.entry(Self.allBranchesRequest).data?.branches ?? []
+        )
+        let waiting = SpaceAttention.rows(
+            spaces: spaces, chats: spaceChats, inbox: inbox.data?.items ?? [], branches: activeBranches
         )
         let personas = context.store.entry(Self.personasRequest).data?.personas ?? []
         let spaceById = Dictionary(spaces.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -38,11 +51,12 @@ struct SpacesHomeScreen: View {
                 ShellToolbarItem(id: "spaces.new", label: "New space", icon: "plus", kind: .button, accent: true, showsLabel: true),
             ],
             navigator: SpacesLogic.navModel(
-                spaces: rawSpaces,
+                spaces: spaces,
                 activeSpaceId: nil,
                 allSpaceChats: spaceChats,
                 personas: personas,
-                origin: context.baseURL()
+                origin: context.baseURL(),
+                showingAllSpaces: true
             )
         )
 
@@ -51,102 +65,112 @@ struct SpacesHomeScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Spaces")
-                        .vesperText(.display, theme)
-                    Text("Focused workbenches with shared instructions, live repos, Knowledge links, and isolated memory.")
-                        .vesperText(.body, theme)
-                        .foregroundStyle(p.secondaryText)
-                }
-
-                if let error = spacesEntry.error, spaces.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Couldn\u{2019}t load spaces")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(error.userMessage)
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.secondaryText)
-                        }
+                    HStack {
+                        Text("All spaces").vesperText(.display, theme)
                         Spacer()
-                        Button("Retry") {
-                            Task { _ = await context.store.refetch(Self.spacesRequest) }
+                        if !spaces.isEmpty {
+                            Button { context.window()?.showFindBar() } label: {
+                                Label("Find", systemImage: "magnifyingglass")
+                                    .foregroundStyle(p.secondaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Find a space (⌘F)")
                         }
-                        .buttonStyle(.bordered)
-                    }
-                    .padding(14)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-                } else if spacesEntry.data == nil && spacesEntry.isFetching {
-                    ProgressView("Loading spaces\u{2026}")
-                        .padding(.vertical, 24)
-                } else if spaces.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "square.stack.3d.up")
-                            .font(.system(size: 26))
-                            .foregroundStyle(p.tertiaryText)
-                        Text("Create your first Space")
-                            .vesperText(.heading, theme)
-                        Text("Group chats around a repo, a Knowledge folder, or a long-running project with shared instructions and memory.")
-                            .vesperText(.body, theme)
-                            .foregroundStyle(p.secondaryText)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 440)
-                        Button {
-                            context.navigate("/spaces/new")
-                        } label: {
-                            Label("New space", systemImage: "plus")
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(32)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border))
-                } else {
-                    if !inFlightChats.isEmpty || !activeBranches.isEmpty {
-                        inFlightSection(
-                            chats: inFlightChats,
-                            branches: activeBranches,
-                            spaceById: spaceById,
-                            p: p
-                        )
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("ALL SPACES")
-                                .font(.system(size: 11, weight: .semibold))
-                                .tracking(0.5)
-                                .foregroundStyle(p.tertiaryText)
-                            Text("\(spaces.count)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.tertiaryText)
+                    if let error = spacesEntry.error, spaces.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Couldn\u{2019}t load spaces")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text(error.userMessage)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.secondaryText)
+                            }
                             Spacer()
+                            Button("Retry") {
+                                Task { _ = await context.store.refetch(Self.spacesRequest) }
+                            }
+                            .buttonStyle(.bordered)
                         }
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 420), spacing: 14)], spacing: 14) {
-                            ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
-                                spaceCard(
-                                    space: space,
-                                    index: index,
-                                    isRunning: runningSpaceIds.contains(space.id),
-                                    hasUnread: unreadSpaceIds.contains(space.id),
-                                    openPRCount: activeBranchCounts[space.id] ?? 0,
-                                    p: p
-                                )
-                                .id(space.id)
+                        .padding(14)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+                    } else if spacesEntry.data == nil {
+                        ProgressView("Loading spaces\u{2026}")
+                            .padding(.vertical, 24)
+                    } else if spaces.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "square.stack.3d.up")
+                                .font(.system(size: 26))
+                                .foregroundStyle(p.tertiaryText)
+                            Text("Create your first Space")
+                                .vesperText(.heading, theme)
+                            Text("Group chats around a repo, a Knowledge folder, or a long-running project with shared instructions and memory.")
+                                .vesperText(.body, theme)
+                                .foregroundStyle(p.secondaryText)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 440)
+                            Button {
+                                context.navigate("/spaces/new")
+                            } label: {
+                                Label("New space", systemImage: "plus")
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(32)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border))
+                    } else {
+                        if let error = inbox.error {
+                            HStack {
+                                Text(error.userMessage).foregroundStyle(p.secondaryText)
+                                Button("Retry inbox") { Task { await context.store.refetch(Self.inboxRequest) } }
                             }
                         }
+                        if !waiting.isEmpty {
+                            waitingSection(waiting, p: p)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Spaces  \(spaces.count)").vesperText(.heading, theme)
+                                Spacer()
+                                Label("Last activity", systemImage: "arrow.down")
+                                    .font(theme.font(.small))
+                                    .foregroundStyle(p.tertiaryText)
+                            }
+                            .padding(.horizontal, 10)
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
+                                    spaceRow(
+                                        space: space,
+                                        subtitle: latestTitles[space.id] ?? space.description,
+                                        index: index,
+                                        isRunning: runningSpaceIds.contains(space.id),
+                                        hasUnread: unreadSpaceIds.contains(space.id),
+                                        branchCount: activeBranchCounts[space.id] ?? 0,
+                                        p: p
+                                    )
+                                    .id(space.id)
+                                }
+                            }
+                        }
+
+                        if !inFlightChats.isEmpty || !activeBranches.isEmpty {
+                            DisclosureGroup("In flight", isExpanded: $showInFlight) {
+                                inFlightSection(chats: inFlightChats, branches: activeBranches, spaceById: spaceById, p: p)
+                            }
+                            .padding(.horizontal, 10)
+                        }
                     }
                 }
-            }
-            .frame(maxWidth: 1040, alignment: .leading)
-            .padding(.horizontal, 36)
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity)
+                .frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, 36)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
             }
             .onChange(of: context.find.current) { _, idx in
                 guard let idx, idx < spaces.count else { return }
@@ -174,6 +198,52 @@ struct SpacesHomeScreen: View {
         }
     }
 
+    private func waitingSection(_ rows: [SpaceAttention], p: NativePalette) -> some View {
+        let tint = theme.swiftUIColor("state-waiting", fallback: .orange)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "hand.raised.fill").foregroundStyle(tint)
+                Text("Waiting on you").vesperText(.heading, theme)
+                Text("\(rows.count)").font(theme.font(.small)).foregroundStyle(tint)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 10)
+            VStack(spacing: 0) {
+                ForEach(rows) { row in
+                    Button {
+                        if row.href.hasPrefix("/") { context.navigate(row.href) }
+                        else { context.openExternal(row.href) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            spacePill(name: row.space.name, color: row.space.color, p: p)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.title).font(theme.font(.body).weight(.medium))
+                                    .foregroundStyle(p.text).lineLimit(1)
+                                if !row.detail.isEmpty {
+                                    Text(row.detail).font(theme.font(.small))
+                                        .foregroundStyle(p.secondaryText).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Text(APIDate.shortAgo(row.timestamp)).font(theme.font(.small))
+                                .foregroundStyle(p.tertiaryText)
+                            Text(row.action).font(theme.font(.small).weight(.medium)).foregroundStyle(p.accent)
+                        }
+                        .padding(12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .background(hoveredId == row.id ? p.hover : Color.clear)
+                    .onHover { hoveredId = $0 ? row.id : nil }
+                    if row.id != rows.last?.id { Divider().padding(.horizontal, 12) }
+                }
+            }
+            .background(tint.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(0.28)))
+        }
+    }
+
     // MARK: - Cross-Space In Flight
 
     private func inFlightSection(
@@ -183,13 +253,8 @@ struct SpacesHomeScreen: View {
         p: NativePalette
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("IN FLIGHT")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.5)
-                .foregroundStyle(p.tertiaryText)
-
             VStack(spacing: 6) {
-                ForEach(chats.prefix(6), id: \.id) { chat in
+                ForEach(chats, id: \.id) { chat in
                     Button {
                         context.navigate("/chat/\(chat.id)")
                     } label: {
@@ -219,7 +284,7 @@ struct SpacesHomeScreen: View {
                     .buttonStyle(.plain)
                 }
 
-                ForEach(branches.prefix(6), id: \.spaceBranchKey) { b in
+                ForEach(branches, id: \.spaceBranchKey) { b in
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 11))
@@ -271,100 +336,81 @@ struct SpacesHomeScreen: View {
         }
     }
 
-    // MARK: - Space Card
+    // MARK: - Space rows
 
     private static func spaceSearchText(_ space: API.ChatSpace) -> String {
         [space.name, space.description].joined(separator: " ")
     }
 
-    private func spaceCard(
-        space: API.ChatSpace,
-        index: Int,
-        isRunning: Bool,
-        hasUnread: Bool,
-        openPRCount: Int,
-        p: NativePalette
+    private func spaceRow(
+        space: API.ChatSpace, subtitle: String, index: Int, isRunning: Bool, hasUnread: Bool, branchCount: Int, p: NativePalette
     ) -> some View {
-        let isFindCurrent = context.find.current == index && !context.find.query.isEmpty
-        let isFindMatch = context.find.matches(Self.spaceSearchText(space))
+        let current = context.find.current == index && !context.find.query.isEmpty
+        let match = context.find.matches(Self.spaceSearchText(space))
         return Button {
             context.navigate("/spaces/\(space.id)")
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    spaceTile(name: space.name, color: space.color, size: 32)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(space.name)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(p.text)
-                                .lineLimit(1)
-                            if isRunning {
-                                Circle()
-                                    .fill(theme.swiftUIColor("state-done", fallback: .green))
-                                    .frame(width: 6, height: 6)
-                            } else if hasUnread {
-                                Circle()
-                                    .fill(theme.swiftUIColor("state-human", fallback: .purple))
-                                    .frame(width: 6, height: 6)
-                            }
+            HStack(spacing: 12) {
+                spaceTile(name: space.name, color: space.color, size: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(space.name).font(theme.font(.body).weight(.semibold)).foregroundStyle(p.text)
+                        if isRunning || hasUnread {
+                            Circle()
+                                .fill(theme.swiftUIColor(isRunning ? "state-done" : "state-human", fallback: p.accent))
+                                .frame(width: 7, height: 7)
+                                .accessibilityLabel(isRunning ? "Running" : "Unread")
                         }
-                        Text(APIDate.shortAgo(space.lastActivityAt ?? space.updatedAt))
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.tertiaryText)
                     }
-                    Spacer(minLength: 4)
-                    if let persona = space.persona {
-                        WorkPersonaAvatarView(
-                            id: persona.id,
-                            handle: nil,
-                            name: persona.name,
-                            size: 20,
-                            active: false
-                        )
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(theme.font(.small)).foregroundStyle(p.secondaryText)
                     }
                 }
-
-                let desc = space.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !desc.isEmpty {
-                    Text(desc)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(p.secondaryText)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                .lineLimit(1)
+                Spacer(minLength: 4)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        if let rc = space.repoCount, rc > 0 {
+                            metaBadge(icon: "chevron.left.forwardslash.chevron.right", text: "\(rc)", p: p)
+                                .accessibilityLabel("\(rc) repositories")
+                        }
+                        if let kc = space.knowledgeCount, kc > 0 {
+                            metaBadge(icon: "book.closed", text: "\(kc)", p: p)
+                                .accessibilityLabel("\(kc) Knowledge links")
+                        }
+                        if let tc = space.openTaskCount, tc > 0 {
+                            metaBadge(icon: "checklist", text: "\(tc)", p: p)
+                                .accessibilityLabel("\(tc) open tasks")
+                        }
+                        if branchCount > 0 {
+                            metaBadge(icon: "arrow.triangle.branch", text: "\(branchCount)", accent: true, p: p)
+                                .accessibilityLabel("\(branchCount) active branches")
+                        }
+                    }
+                    .fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
                 }
-
-                HStack(spacing: 6) {
-                    if let rc = space.repoCount, rc > 0 {
-                        metaBadge(icon: "chevron.left.forwardslash.chevron.right", text: "\(rc)", p: p)
-                    }
-                    if let kc = space.knowledgeCount, kc > 0 {
-                        metaBadge(icon: "book.closed", text: "\(kc)", p: p)
-                    }
-                    if let tc = space.openTaskCount, tc > 0 {
-                        metaBadge(icon: "checklist", text: "\(tc)", p: p)
-                    }
-                    if openPRCount > 0 {
-                        metaBadge(icon: "arrow.triangle.branch", text: "\(openPRCount)", accent: true, p: p)
-                    }
-                    Spacer()
-                    Text("\(space.chatCount) chat\(space.chatCount == 1 ? "" : "s")")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.tertiaryText)
+                Text("\(space.chatCount) chat\(space.chatCount == 1 ? "" : "s")")
+                    .font(theme.font(.small)).foregroundStyle(p.secondaryText)
+                if let persona = space.persona {
+                    WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 20, active: false)
                 }
+                Text(APIDate.shortAgo(space.lastActivityAt ?? space.updatedAt))
+                    .font(theme.font(.small).monospacedDigit())
+                    .foregroundStyle(p.tertiaryText)
+                    .frame(minWidth: 48, alignment: .trailing)
+                Image(systemName: "chevron.right").font(theme.font(.micro)).foregroundStyle(p.tertiaryText)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isFindMatch ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12).stroke(
-                    isFindCurrent ? p.accent : (isFindMatch ? p.accent.opacity(0.6) : p.border),
-                    lineWidth: isFindCurrent ? 1.5 : 1
-                )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .padding(12)
+            .background(match ? p.selected : hoveredId == space.id ? p.hover : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(current ? p.accent : .clear))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredId = $0 ? space.id : nil }
+        .contextMenu {
+            Button("Open in New Tab") { context.openInNewTab("/spaces/\(space.id)") }
+        }
     }
 
     private func spaceTile(name: String, color: API.ChatSpaceColor, size: CGFloat) -> some View {
@@ -394,9 +440,9 @@ struct SpacesHomeScreen: View {
     private func metaBadge(icon: String, text: String, accent: Bool = false, p: NativePalette) -> some View {
         HStack(spacing: 3) {
             Image(systemName: icon)
-                .font(.system(size: 9.5))
+                .font(theme.scaledFont(size: 9.5))
             Text(text)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(theme.scaledFont(size: 10.5, weight: .medium))
         }
         .foregroundStyle(accent ? p.accent : p.secondaryText)
         .padding(.horizontal, 6)
@@ -418,6 +464,7 @@ struct SpacesHomeScreen: View {
         }
 
         watch(Self.spacesRequest)
+        watch(Self.inboxRequest)
         watch(Self.allChatsRequest)
         watch(Self.allBranchesRequest)
         watch(Self.personasRequest)

@@ -473,7 +473,7 @@ extension ChatComposerLayoutTests {
         #expect(collectSubviews(of: MarkdownTextView.self, in: host).contains { $0.string.contains("Bookmarks") })
     }
 
-    @Test("An active conversation leaves the native tab strip and navigation toolbar intact",
+    @Test("An active conversation leaves one flat tab strip above its own pane header",
           arguments: [false, true])
     func wholeWindow(compact: Bool) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -488,6 +488,15 @@ extension ChatComposerLayoutTests {
         session.effort = .high
         session.space = API.ChatSpaceRef(color: .init(rawValue: "blue"), hasInstructions: true,
                                          id: "space", name: "Vesper", sourceCount: 3, spaceMemory: true)
+        let space = API.ChatSpace(
+            chatCount: 1, color: .blue, connectorIds: [], createdAt: session.createdAt, description: "",
+            id: "space", inlineTokens: 0, instructions: "", memoryCount: 0, name: "Vesper",
+            sourceCount: 3, spaceMemory: true, updatedAt: session.updatedAt
+        )
+        store.setData(.init(spaces: [space]), for: API.listChatSpaces())
+        let chats = API.ListChatsResponse(chats: [session], hasMore: false)
+        store.setData(chats, for: SpacesLogic.spaceChatsRequest(spaceId: space.id))
+        store.setData(chats, for: SpacesLogic.allSpaceChatsRequest)
         session.effectiveAutoRolloverTokens = 500_000
         let exec = API.ChatExecution(approvalMode: .prompt, backend: .microvm, containedRunIds: [],
                                      hostNodes: [], hostRunIds: [], hostToolAllows: [], locked: false,
@@ -497,10 +506,31 @@ extension ChatComposerLayoutTests {
         store.setData(API.PersonaList(personas: [f.persona]), for: API.listPersonas())
         store.setData(f.harnessModels, for: API.listChatModels())
         store.setData(f.repositories, for: API.searchRepositories())
-        let message = API.ChatMessage(bodyMd: "How would you redesign Chat?", createdAt: session.createdAt,
-                                      id: "msg", role: .user, seq: 1)
-        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: [message]),
+        let message = API.ChatMessage(bodyMd: "Can we fix the header and move the model next to the microphone?",
+                                      createdAt: session.createdAt, id: "msg", role: .user, seq: 1)
+        let files = [API.ChatCodeChange(additions: 25, binary: false, deletions: 12, path: "Header.swift",
+                                        status: .modified, truncated: false)]
+        let reply = API.ChatMessage(
+            bodyMd: """
+            **Chat now has its own header.**
+
+            The model and effort sit beside the microphone. Attachments and persona selection stay on the left.
+            """,
+            codeChanges: files, createdAt: session.updatedAt, id: "reply", role: .assistant, runId: "run", seq: 2,
+            suggestedPrompts: ["Show the diff", "Explain the tests", "Compare layouts"].map { .init(label: $0, prompt: $0) }
+        )
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: [message, reply]),
                       for: API.listChatMessages(id: session.id, limit: 200))
+        let push = API.PushRequest(auto: true, body: "", branch: "fix/header", commits: [], createdAt: session.updatedAt,
+                                   draft: false, files: files, id: "push", messageId: reply.id, prNumber: 1052,
+                                   prUrl: "https://example.org/pull/1052", repository: "example", runId: "run",
+                                   state: .pushed, title: "Keep Chat controls in the conversation")
+        store.setData(API.PushRequestList(requests: [push]), for: API.listPushRequests(id: session.id))
+        let designs = ["Chat history", "Space overview"].map { title in
+            API.ChatCanvasSummary(createdAt: session.createdAt, id: title, kind: .design, seq: 1,
+                                  title: title, updatedAt: session.updatedAt)
+        }
+        store.setData(API.ChatCanvases(canvases: designs), for: API.listChatCanvases(id: session.id))
         let tab = app.makeTab(kind: .vesper, path: "/chat/\(session.id)")
         tab.state.pageMode = .dark
         tab.state.theme = ThemeTokens(mode: .dark, colors: [
@@ -508,8 +538,9 @@ extension ChatComposerLayoutTests {
             "text": "#F1F1F3", "text-secondary": "#B0B0B2", "text-tertiary": "#98989B",
             "accent": "#4197FF", "border": "#424242"
         ])
-        let tabs = compact ? [tab, app.makeTab(kind: .vesper, path: "/")] : [tab]
-        let controller = MainWindowController(app: app, compact: compact, tabs: tabs)
+        app.settings.update { $0.tabs.layout = compact ? .compact : .separate }
+        let tabs = [tab, app.makeTab(kind: .vesper, path: "/")]
+        let controller = app.makeWindow(tabs: tabs)
         let window = try #require(controller.window)
         defer {
             window.close()
@@ -517,19 +548,11 @@ extension ChatComposerLayoutTests {
         }
         window.appearance = NSAppearance(named: .darkAqua)
         let root = try #require(window.contentView?.superview)
-        let toolbar = try #require(window.toolbar)
+        let toolbar = try #require((window.contentViewController as? WindowRootController)?.toolbar)
+        let bar = try #require(toolbar.view)
         // The test store is populated locally, with no server connection.
         collectSubviews(of: NSHostingView<OfflineView>.self, in: tab.view).forEach { $0.isHidden = true }
         window.orderFront(nil)
-        let sibling = compact ? nil : NSWindow(contentRect: window.frame, styleMask: window.styleMask,
-                                                backing: .buffered, defer: true)
-        if let sibling {
-            sibling.isReleasedWhenClosed = false
-            sibling.tabbingIdentifier = window.tabbingIdentifier
-            sibling.title = "Home"
-            window.addTabbedWindow(sibling, ordered: .below)
-        }
-        defer { sibling?.close() }
         for width: CGFloat in [1280, 860, 760] {
             if width == 760 {
                 session.title = "Chat redesign mockups with a very long title in a narrow window"
@@ -539,13 +562,17 @@ extension ChatComposerLayoutTests {
             root.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(300))
             root.layoutSubtreeIfNeeded()
-            let visible = try #require(toolbar.visibleItems).map { $0.itemIdentifier.rawValue }
-            #expect(visible.contains("vesper.tabs") == compact)
-            #expect(visible.contains("vesper.nav"))
-            #expect(visible.contains("vesper.search"))
-            #expect(!toolbar.items.contains { $0.itemIdentifier.rawValue == "vesper.chat" })
+            #expect(window.toolbar == nil)
+            #expect(window.tabbingMode == .disallowed)
             #expect(window.titleVisibility == .hidden)
-            if !compact { #expect(window.tabbedWindows?.count == 2) }
+            #expect(toolbar.tabs.list.count == 2)
+            #expect(toolbar.tabs.list.active === tab)
+            #expect(toolbar.compact == compact)
+            #expect(toolbar.pageItems.isEmpty)
+            #expect(toolbar.titleMenu.isEmpty)
+            #expect(bar.frame.height == ToolbarController.height)
+            #expect(bar.frame.width == window.contentView?.bounds.width)
+            #expect(bar.frame.minY == controller.split.view.frame.maxY)
             #expect(tab.displayTitle == session.title)
             #expect(collectSubviews(of: ComposerNSTextView.self, in: root).count == 1)
             if let destination = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !destination.isEmpty {
@@ -554,7 +581,7 @@ extension ChatComposerLayoutTests {
                 let rep = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
                 root.cacheDisplay(in: root.bounds, to: rep)
                 let png = try #require(rep.representation(using: .png, properties: [:]))
-                let layout = compact ? "compact" : "separate"
+                let layout = compact ? "compact" : "standard"
                 try png.write(to: url.appendingPathComponent("chat-\(layout)-\(Int(width)).png"))
             }
         }

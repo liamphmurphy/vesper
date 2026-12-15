@@ -116,35 +116,76 @@ struct ChatSuggestedPromptsRailView: View {
         let compactRow = docked || items.count == 1
         let minColWidth = CGFloat(ChatSuggestedPromptsTypography.minColumnWidth(scale: scale))
 
-        VStack(alignment: .leading, spacing: compactRow ? 8 : 10) {
-            Rectangle()
-                .fill(p.rowBorder.opacity(theme.mode == .dark ? 0.55 : 0.7))
-                .frame(height: 1)
-
-            headerRow(p: p, scale: scale)
-
-            SuggestedPromptsGridLayout(
-                forceStacked: compactRow,
-                minColumnWidth: minColWidth,
-                horizontalSpacing: 10,
-                verticalSpacing: compactRow ? 7 : 8
-            ) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    SuggestedPromptCardView(
-                        item: item,
-                        clickAction: clickAction,
-                        compactRow: compactRow,
-                        scale: scale,
-                        disabled: disabled,
-                        reduceMotion: reduceMotion,
-                        onSend: { onSend(item) },
-                        onPrefill: { onPrefill(item) }
-                    )
+                    Button {
+                        if (clickAction == .send) != NSEvent.modifierFlags.contains(.option) {
+                            onSend(item)
+                        } else {
+                            onPrefill(item)
+                        }
+                    } label: {
+                        Text(item.label)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 30)
+                            .background(p.surface, in: Capsule())
+                            .overlay(Capsule().stroke(p.border))
+                            .contentShape(Capsule())
+                    }
+                    .disabled(disabled)
+                    .help(item.prompt + (clickAction == .send ? "\nOption-click to edit" : "\nOption-click to send"))
                     .accessibilityIdentifier("suggested-prompt-card-\(index)")
+                    .contextMenu {
+                        Button("Edit in composer") { onPrefill(item) }
+                        Button("Send now") { onSend(item) }
+                    }
+                }
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .frame(width: 32, height: 30)
+                        .overlay(Capsule().stroke(p.border))
+                        .contentShape(Capsule())
+                }
+                .accessibilityLabel("Hide suggested prompts")
+                .help("Hide suggested prompts for this reply")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(p.secondaryText)
+            .font(.system(size: ChatSuggestedPromptsTypography.titleFontSize(scale: scale, compact: true)))
+            .fixedSize()
+
+            // Full prompts remain readable in small panes and at large text sizes.
+            VStack(alignment: .leading, spacing: compactRow ? 8 : 10) {
+                Rectangle()
+                    .fill(p.rowBorder.opacity(theme.mode == .dark ? 0.55 : 0.7))
+                    .frame(height: 1)
+
+                headerRow(p: p, scale: scale)
+
+                SuggestedPromptsGridLayout(
+                    forceStacked: compactRow,
+                    minColumnWidth: minColWidth,
+                    horizontalSpacing: 10,
+                    verticalSpacing: compactRow ? 7 : 8
+                ) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                        SuggestedPromptCardView(
+                            item: item,
+                            clickAction: clickAction,
+                            compactRow: compactRow,
+                            scale: scale,
+                            disabled: disabled,
+                            reduceMotion: reduceMotion,
+                            onSend: { onSend(item) },
+                            onPrefill: { onPrefill(item) }
+                        )
+                        .accessibilityIdentifier("suggested-prompt-card-\(index)")
+                    }
                 }
             }
+            .padding(.top, 6)
         }
-        .padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Suggested follow-up prompts (\(items.count))")
     }

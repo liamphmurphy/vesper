@@ -17,8 +17,7 @@ public enum SleepPolicy: String, Sendable, Codable, CaseIterable { case keep, pa
 /// What closing the last window does: stay in the Dock, live only in the menu bar, or quit.
 public enum LastWindowPolicy: String, Sendable, Codable, CaseIterable { case dock, menuBar, quit }
 
-/// How tabs are shown: one native window per tab under the system tab strip, or Safari-style
-/// compact tabs drawn in the toolbar of a single window.
+/// Tab width in the shared window bar. Keep the original `separate` value for saved settings.
 public enum TabLayout: String, Sendable, Codable, CaseIterable { case separate, compact }
 
 public enum EditorKind: String, Sendable, Codable, CaseIterable { case terminal, app }

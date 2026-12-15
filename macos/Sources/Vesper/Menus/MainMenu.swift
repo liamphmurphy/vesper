@@ -116,7 +116,7 @@ enum MainMenu {
             item("Zoom In", #selector(AppDelegate.zoomIn(_:)), "+"),
             item("Zoom Out", #selector(AppDelegate.zoomOut(_:)), "-"),
             sep(),
-            item("Use Compact Tab Layout", #selector(AppDelegate.toggleCompactLayout(_:))),
+            item("Use Compact Tabs", #selector(AppDelegate.toggleCompactLayout(_:))),
             sep(),
             item("Show/Hide Tab Bar", #selector(AppDelegate.toggleTabBarAction(_:))),
             item("Show All Tabs", #selector(AppDelegate.showAllTabsAction(_:))),

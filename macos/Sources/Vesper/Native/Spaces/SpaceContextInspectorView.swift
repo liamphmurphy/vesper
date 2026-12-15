@@ -13,6 +13,7 @@ struct SpaceContextInspectorView: View {
     let onEditSpace: () -> Void
     let onManageSources: () -> Void
     var layout: Layout = .dock
+    var requestedSection: Binding<String?> = .constant(nil)
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -100,55 +101,63 @@ struct SpaceContextInspectorView: View {
         let personas = context.store.entry(Self.personasRequest).data?.personas ?? []
         let connectors = context.store.entry(Self.connectorsRequest).data?.connectors ?? []
 
-        ScrollView {
-            switch layout {
-            case .dock:
-                VStack(alignment: .leading, spacing: 18) {
-                    if tabId == "branches" {
-                        branchesSection(branches: branches, p: p)
-                    } else {
-                        if let space {
-                            personaAndMemorySection(space: space, personas: personas, p: p)
+        ScrollViewReader { proxy in
+            ScrollView {
+                switch layout {
+                case .dock:
+                    VStack(alignment: .leading, spacing: 18) {
+                        if tabId == "branches" {
+                            branchesSection(branches: branches, p: p)
+                        } else {
+                            if let space {
+                                personaAndMemorySection(space: space, personas: personas, p: p)
+                                Divider()
+                            }
+                            repositoriesSection(repos: repos, p: p)
                             Divider()
-                        }
-                        repositoriesSection(repos: repos, p: p)
-                        Divider()
-                        if let space {
-                            vmPackagesSection(space: space, repos: repos, p: p)
+                            if let space {
+                                vmPackagesSection(space: space, repos: repos, p: p)
+                                Divider()
+                                prGatesSection(space: space, repos: repos, p: p)
+                                Divider()
+                                executionSection(space: space, p: p)
+                                Divider()
+                            }
+                            knowledgeSection(links: links, p: p)
                             Divider()
-                            prGatesSection(space: space, repos: repos, p: p)
-                            Divider()
-                            executionSection(space: space, p: p)
-                            Divider()
-                        }
-                        knowledgeSection(links: links, p: p)
-                        Divider()
-                        if let space {
-                            connectorsSection(space: space, connectors: connectors, p: p)
-                            Divider()
-                            sourcesSection(space: space, sourcesData: sourcesData, p: p)
+                            if let space {
+                                connectorsSection(space: space, connectors: connectors, p: p)
+                                Divider()
+                                sourcesSection(space: space, sourcesData: sourcesData, p: p)
+                            }
                         }
                     }
+                    .padding(14)
+                case .panel:
+                    if let space {
+                        panelSections(
+                            space: space,
+                            repos: repos,
+                            links: links,
+                            sourcesData: sourcesData,
+                            branches: branches,
+                            personas: personas,
+                            connectors: connectors,
+                            p: p
+                        )
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    }
                 }
-                .padding(14)
-            case .panel:
-                if let space {
-                    panelSections(
-                        space: space,
-                        repos: repos,
-                        links: links,
-                        sourcesData: sourcesData,
-                        branches: branches,
-                        personas: personas,
-                        connectors: connectors,
-                        p: p
-                    )
-                } else {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
-                }
+            }
+            .onChange(of: requestedSection.wrappedValue, initial: true) { _, section in
+                guard layout == .panel, let section else { return }
+                expandedSections.insert(section)
+                requestedSection.wrappedValue = nil
+                DispatchQueue.main.async { proxy.scrollTo(section, anchor: .top) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -219,26 +228,6 @@ struct SpaceContextInspectorView: View {
                 }
             }
 
-            let spacePackages = space.vmDeps?.nixPackages ?? []
-            panelSection("vm-packages", title: "VM Packages", count: spacePackages.count, p: p) {
-                vmPackagesAccessory(p: p)
-            } content: {
-                vmPackagesBody(space: space, repos: repos, p: p)
-            }
-
-            let spaceGatesCount = space.prGates.map { PRGateConfigDisplay.enabledGateLabels($0).count } ?? 0
-            panelSection("pr-gates", title: "PR Quality Gates", count: spaceGatesCount, p: p) {
-                prGatesAccessory(space: space, p: p)
-            } content: {
-                prGatesBody(space: space, repos: repos, p: p)
-            }
-
-            panelSection("execution", title: "Execution", count: nil, p: p) {
-                EmptyView()
-            } content: {
-                executionBody(space: space, p: p)
-            }
-
             panelSection("memory", title: "Memory", count: space.memoryCount + proposals.count, p: p) {
                 EmptyView()
             } content: {
@@ -275,6 +264,26 @@ struct SpaceContextInspectorView: View {
                 connectorsAccessory(space: space, connectors: connectors, p: p)
             } content: {
                 connectorsBody(space: space, connectors: connectors, p: p)
+            }
+
+            let spacePackages = space.vmDeps?.nixPackages ?? []
+            panelSection("vm-packages", title: "VM Packages", count: spacePackages.count, p: p) {
+                vmPackagesAccessory(p: p)
+            } content: {
+                vmPackagesBody(space: space, repos: repos, p: p)
+            }
+
+            let spaceGatesCount = space.prGates.map { PRGateConfigDisplay.enabledGateLabels($0).count } ?? 0
+            panelSection("pr-gates", title: "PR Quality Gates", count: spaceGatesCount, p: p) {
+                prGatesAccessory(space: space, p: p)
+            } content: {
+                prGatesBody(space: space, repos: repos, p: p)
+            }
+
+            panelSection("execution", title: "Execution", count: nil, p: p) {
+                EmptyView()
+            } content: {
+                executionBody(space: space, p: p)
             }
 
             panelSection("budget", title: hasCoordinator ? "Coordinator & budget" : "Coordinator", count: nil, p: p) {
@@ -341,7 +350,11 @@ struct SpaceContextInspectorView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, 11)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(p.rowBorder).frame(height: 1).padding(.horizontal, 14)
+        }
+        .id(id)
     }
 
     private func memoryProposalCard(_ proposal: API.SpaceMemoryProposal, p: NativePalette) -> some View {

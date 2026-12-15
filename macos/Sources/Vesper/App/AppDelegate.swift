@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: File / app menu actions
 
-    /// ⌘T and the system tab bar's +: opens a new Home tab.
+    /// ⌘T and the tab strip's +: opens a new Home tab.
     @objc func newWindowForTab(_ sender: Any?) {
         app.openNewTab(from: NSApp.keyWindow)
     }
@@ -210,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// ⇧⌘W: the window with all its tabs.
     @objc func closeAllTabs(_ sender: Any?) {
         guard let window = NSApp.keyWindow else { return }
-        if compactController != nil { window.performClose(nil); return }
+        if tabController != nil { window.performClose(nil); return }
         // performClose runs windowShouldClose, so each tab still asks about unsaved changes.
         for w in window.tabbedWindows ?? [window] { w.performClose(nil) }
     }
@@ -375,9 +375,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Tabs
 
-    /// The key window's controller when it uses the compact layout.
-    private var compactController: MainWindowController? {
-        guard let c = NSApp.keyWindow?.windowController as? MainWindowController, c.compact, !c.retired else { return nil }
+    /// Keep native tab commands available to auxiliary windows.
+    private var tabController: MainWindowController? {
+        guard let c = NSApp.keyWindow?.windowController as? MainWindowController, !c.retired else { return nil }
         return c
     }
 
@@ -388,20 +388,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func nextTab(_ sender: Any?) {
-        if let c = compactController { c.selectNextTab(); return }
+        if let c = tabController { c.selectNextTab(); return }
         guard let (all, i) = tabs(), all.count > 1 else { return }
         all[(i + 1) % all.count].makeKeyAndOrderFront(nil)
     }
 
     @objc func previousTab(_ sender: Any?) {
-        if let c = compactController { c.selectPreviousTab(); return }
+        if let c = tabController { c.selectPreviousTab(); return }
         guard let (all, i) = tabs(), all.count > 1 else { return }
         all[(i - 1 + all.count) % all.count].makeKeyAndOrderFront(nil)
     }
 
     /// ⌘1–8 select that tab, ⌘9 the last one.
     @objc func selectTab(_ sender: NSMenuItem) {
-        if let c = compactController { c.selectNumberedTab(sender.tag); return }
+        if let c = tabController { c.selectNumberedTab(sender.tag); return }
         guard let (all, _) = tabs(), !all.isEmpty else { return }
         let n = sender.tag
         let target = n == 9 ? all.count - 1 : n - 1
@@ -409,15 +409,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         all[target].makeKeyAndOrderFront(nil)
     }
 
-    /// The four system tab commands: the system's in the separate layout, ours in the compact one.
     @objc func moveTabToNewWindowAction(_ sender: Any?) {
-        if let c = compactController { app.moveTabToNewWindow(c.content, from: c) } else { forwardToWindow(#selector(NSWindow.moveTabToNewWindow(_:)), sender) }
+        if let c = tabController { app.moveTabToNewWindow(c.content, from: c) } else { forwardToWindow(#selector(NSWindow.moveTabToNewWindow(_:)), sender) }
     }
     @objc func mergeAllWindowsAction(_ sender: Any?) {
-        if let c = compactController { app.mergeAllWindows(into: c) } else { forwardToWindow(#selector(NSWindow.mergeAllWindows(_:)), sender) }
+        if let c = tabController { app.mergeAllWindows(into: c) } else { forwardToWindow(#selector(NSWindow.mergeAllWindows(_:)), sender) }
     }
-    @objc func toggleTabBarAction(_ sender: Any?) { forwardToWindow(#selector(NSWindow.toggleTabBar(_:)), sender) }
-    @objc func showAllTabsAction(_ sender: Any?) { forwardToWindow(#selector(NSWindow.toggleTabOverview(_:)), sender) }
+    @objc func toggleTabBarAction(_ sender: Any?) {
+        if let c = tabController { c.tabs.showsTabStrip.toggle() } else { forwardToWindow(#selector(NSWindow.toggleTabBar(_:)), sender) }
+    }
+    @objc func showAllTabsAction(_ sender: Any?) {
+        if let c = tabController { c.showAllTabs() } else { forwardToWindow(#selector(NSWindow.toggleTabOverview(_:)), sender) }
+    }
 
     private func forwardToWindow(_ action: Selector, _ sender: Any?) {
         NSApp.sendAction(action, to: nil, from: sender)
@@ -489,24 +492,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(openCommandPalette(_:)), #selector(openQuickSwitcher(_:)), #selector(openScopedCommandPalette(_:)), #selector(focusSearch(_:)):
             return app.keyController?.kind == .vesper
         case #selector(nextTab(_:)), #selector(previousTab(_:)):
-            if let c = compactController { return c.tabs.list.count > 1 }
+            if let c = tabController { return c.tabs.list.count > 1 }
             return (tabs()?.windows.count ?? 0) > 1
         case #selector(toggleCompactLayout(_:)):
-            item.state = app.compactLayout ? .on : .off
+            item.state = app.settings.settings.tabs.layout == .compact ? .on : .off
             return true
         case #selector(togglePerfHUD(_:)):
             item.state = PerfHUDSettings.shared.isEnabled ? .on : .off
             return true
         case #selector(moveTabToNewWindowAction(_:)):
-            if let c = compactController { return c.tabs.list.count > 1 }
+            if let c = tabController { return c.tabs.list.count > 1 }
             return windowAllows(#selector(NSWindow.moveTabToNewWindow(_:)), item)
         case #selector(mergeAllWindowsAction(_:)):
-            if let c = compactController { return c.compact && app.compactWindowCount > 1 }
+            if tabController != nil { return app.windows.count > 1 }
             return windowAllows(#selector(NSWindow.mergeAllWindows(_:)), item)
         case #selector(toggleTabBarAction(_:)):
-            return compactController == nil && windowAllows(#selector(NSWindow.toggleTabBar(_:)), item)
+            if let c = tabController {
+                item.title = c.tabs.showsTabStrip ? "Hide Tab Bar" : "Show Tab Bar"
+                return true
+            }
+            return windowAllows(#selector(NSWindow.toggleTabBar(_:)), item)
         case #selector(showAllTabsAction(_:)):
-            return compactController == nil && windowAllows(#selector(NSWindow.toggleTabOverview(_:)), item)
+            if let c = tabController {
+                item.title = "Show All Tabs"
+                return !c.tabs.list.isEmpty
+            }
+            return windowAllows(#selector(NSWindow.toggleTabOverview(_:)), item)
         default: return true
         }
     }

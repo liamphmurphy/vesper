@@ -3,10 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VesperCore
 
-/// Native `/spaces/:id` Space Hub: a work board with one Context panel. A compact header (Context
-/// toggle, New chat, ⋯), the inline new-chat composer with its context chips, then the board
-/// (`SpaceBoardView`: Waiting on You, Working, Ready for Review, Backlog, Conversations, Done This
-/// Week), and on the right `SpaceContextPanel`, which folds away when the window is narrow.
+/// The header and composer stay in place while the selected space view scrolls.
 struct SpaceScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -15,15 +12,14 @@ struct SpaceScreen: View {
     /// The board keeps at least this width; below it the Context panel floats instead of docking.
     private static let minBoardWidth: CGFloat = 640
 
-    @AppStorage(SpaceBoardLogic.contextPanelOpenDefaultsKey) private var contextPanelOpen = true
+    @AppStorage(SpaceBoardLogic.contextPanelOpenDefaultsKey) private var contextPanelOpen = false
 
     @State private var editing = false
     @State private var showSourcesSheet = false
     @State private var showDeleteAlert = false
-    @State private var showAllChats = false
-    @State private var showDone = false
     @State private var availableWidth: CGFloat = 0
     @State private var narrowPanelOpen = false
+    @State private var requestedSection: String?
     @State private var inspectorOpen = false
     @State private var inspectorTabId = "related"
 
@@ -110,11 +106,10 @@ struct SpaceScreen: View {
         let p = theme.palette
         let spaceEntry = context.store.entry(spaceRequest)
         let space = spaceEntry.data
-        let sourcesData = context.store.entry(sourcesRequest).data
-        let sources = sourcesData?.sources ?? []
         let repos = context.store.entry(reposRequest).data?.repositories ?? []
         let knowledgeLinks = context.store.entry(knowledgeRequest).data?.links ?? []
-        let tasks = context.store.entry(tasksRequest).data?.tasks ?? []
+        let taskEntry = context.store.entry(tasksRequest)
+        let tasks = taskEntry.data?.tasks ?? []
         let branches = context.store.entry(branchesRequest).data?.branches ?? []
         let chatsEntry = context.store.entry(chatsRequest)
         let personasList = context.store.entry(Self.personasRequest).data
@@ -133,8 +128,7 @@ struct SpaceScreen: View {
             tasks: tasks,
             coordinatorChatId: space?.coordinatorChatId
         )
-        let findEntries = SpaceBoardLogic.findEntries(board)
-        let findTexts = findEntries.map { $0.text }
+        let currentChrome = chrome(space: space, personas: personas, spaces: spaces, chats: spaceChats, allSpaceChats: allSpaceChats)
         let panelDocked = !isNarrow && contextPanelOpen
         let panelFloating = isNarrow && narrowPanelOpen
 
@@ -146,65 +140,59 @@ struct SpaceScreen: View {
                     Text(error.userMessage)
                         .vesperText(.body, theme)
                         .foregroundStyle(p.secondaryText)
-                    Button("Back to Chat") { context.navigate("/chat") }
-                        .buttonStyle(.bordered)
+                    HStack {
+                        Button("All spaces") { context.navigate("/spaces") }
+                        Button("Back to Chat") { context.navigate("/chat") }
+                    }
+                    .buttonStyle(.bordered)
                 }
                 .padding(32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if let space {
                 HStack(spacing: 0) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 22) {
-                                headerSection(
-                                    space: space,
-                                    repos: repos,
-                                    panelShown: panelDocked || panelFloating,
-                                    p: p,
-                                    onNewChat: {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            proxy.scrollTo("space-top", anchor: .top)
-                                        }
-                                        focusComposer()
-                                    }
-                                )
-                                .id("space-top")
-
-                                if !editing {
-                                    composerCard(
-                                        space: space,
-                                        personas: personas,
-                                        defaultPersonaId: personasList?.defaultPersonaId,
-                                        models: models,
-                                        harnesses: harnesses,
-                                        repos: repos,
-                                        knowledgeLinks: knowledgeLinks,
-                                        p: p
-                                    )
-                                }
-
-                                SpaceBoardView(
-                                    space: space,
-                                    board: board,
-                                    chatsLoading: chatsEntry.data == nil && chatsEntry.isFetching,
-                                    chatsError: chatsEntry.error?.userMessage,
-                                    startingChat: startingChat,
-                                    showAllConversations: $showAllChats,
-                                    showDone: $showDone,
-                                    onStartTask: { task in startTaskChat(space: space, task: task) }
-                                )
+                    VStack(spacing: 0) {
+                        if editing {
+                            ScrollView {
+                                headerSection(space: space, repos: repos, panelShown: panelDocked || panelFloating, p: p)
+                                    .padding(24)
                             }
-                            .frame(maxWidth: 960, alignment: .leading)
-                            .padding(.horizontal, 36)
-                            .padding(.vertical, 24)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .onChange(of: context.find.current) { _, idx in
-                            guard let idx, idx < findEntries.count else { return }
-                            reveal(findEntries[idx].target, board: board, proxy: proxy)
+                        } else {
+                            headerSection(space: space, repos: repos, panelShown: panelDocked || panelFloating, p: p)
+                                .padding(.horizontal, 24)
+                                .padding(.vertical, 16)
+
+                            SpaceBoardView(
+                                space: space,
+                                board: board,
+                                tasks: tasks,
+                                chats: spaceChats,
+                                hasMore: chatsEntry.data?.hasMore == true,
+                                chatsLoading: chatsEntry.data == nil && chatsEntry.error == nil,
+                                chatsError: chatsEntry.error?.userMessage,
+                                tasksLoading: taskEntry.data == nil && taskEntry.error == nil,
+                                tasksError: taskEntry.error?.userMessage,
+                                startingChat: startingChat,
+                                onStartTask: { task in startTaskChat(space: space, task: task) },
+                                onNewChat: focusComposer,
+                                onContext: showContextPanel
+                            )
+                            .id(space.id)
+
+                            composerCard(
+                                space: space,
+                                personas: personas,
+                                defaultPersonaId: personasList?.defaultPersonaId,
+                                models: models,
+                                harnesses: harnesses,
+                                repos: repos,
+                                knowledgeLinks: knowledgeLinks,
+                                p: p
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .frame(maxWidth: 960)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                     if panelDocked {
                         Divider()
@@ -247,9 +235,14 @@ struct SpaceScreen: View {
         }
         .task(id: spaceId) {
             editing = false
-            showAllChats = false
-            showDone = false
             skipReposForChat = false
+            requestedSection = nil
+            pickedRepoUrl = nil
+            pickedPersonaId = nil
+            pickedHarness = nil
+            pickedModel = nil
+            pickedEffort = nil
+            composerError = nil
             syncWatches()
             installInspectorView()
         }
@@ -269,31 +262,11 @@ struct SpaceScreen: View {
                 _ = await context.store.refetch(Self.dockRequest)
             }
         }
-        .onChange(of: findTexts, initial: true) { _, next in
-            context.find.texts = next
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
         }
-        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count, allInFlightCount: SpacesLogic.inFlightChats(allSpaceChats).count)) { _, _ in
-            publishChrome(
-                space: space,
-                personas: personas,
-                spaces: spaces,
-                chats: spaceChats,
-                allSpaceChats: allSpaceChats
-            )
-        }
-        .onAppear {
-            publishChrome(
-                space: space,
-                personas: personas,
-                spaces: spaces,
-                chats: spaceChats,
-                allSpaceChats: allSpaceChats
-            )
-            installCommands(space: space)
-            installInspectorView()
-        }
-        .onChange(of: space?.id) { _, _ in
-            installCommands(space: space)
+        .onChange(of: space, initial: true) { _, current in
+            installCommands(space: current)
         }
         .onDisappear {
             context.onCommand = nil
@@ -312,8 +285,7 @@ struct SpaceScreen: View {
         space: API.ChatSpace,
         repos: [API.ChatSpaceRepository],
         panelShown: Bool,
-        p: NativePalette,
-        onNewChat: @escaping () -> Void
+        p: NativePalette
     ) -> some View {
         if editing {
             VStack(alignment: .leading, spacing: 12) {
@@ -435,7 +407,7 @@ struct SpaceScreen: View {
                 .help("More for this space")
                 .accessibilityLabel("More for this space")
 
-                Button(action: onNewChat) {
+                Button(action: focusComposer) {
                     Label("New chat", systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
@@ -462,6 +434,55 @@ struct SpaceScreen: View {
         let hasMemory = space.spaceMemory || space.memoryCount > 0
 
         return VStack(alignment: .leading, spacing: 8) {
+            if !repos.isEmpty || hasInstructions || !knowledgeLinks.isEmpty || hasMemory {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if !repos.isEmpty {
+                            contextChip(
+                                skipReposForChat
+                                    ? "Repos skipped"
+                                    : repos.map { enPrCrRepoName(url: $0.repoUrl) }.joined(separator: ", "),
+                                icon: "chevron.left.forwardslash.chevron.right",
+                                included: !skipReposForChat,
+                                help: skipReposForChat ? "Click to include Space repos" : "Click to skip repos for a brainstorm chat",
+                                p: p
+                            ) {
+                                skipReposForChat.toggle()
+                            }
+                            .accessibilityValue(skipReposForChat ? "Skipped" : "Included")
+                        }
+                        if hasInstructions {
+                            contextChip("Instructions", icon: "text.alignleft", help: "Show \(space.name)\u{2019}s instructions", p: p) {
+                                requestedSection = "instructions"
+                                showContextPanel()
+                            }
+                        }
+                        if !knowledgeLinks.isEmpty {
+                            contextChip("Knowledge \(knowledgeLinks.count)", icon: "folder", help: "Show linked Knowledge", p: p) {
+                                requestedSection = "knowledge"
+                                showContextPanel()
+                            }
+                        }
+                        if hasMemory {
+                            contextChip("Memory", icon: "brain", help: space.spaceMemory ? "Memories stay in \(space.name)" : "Shares general memory", p: p) {
+                                requestedSection = "memory"
+                                showContextPanel()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .frame(maxWidth: 768)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+            }
+
+            if let composerError {
+                Text(composerError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                    .padding(.horizontal, 4)
+            }
             ChatComposerSlot(
                 chatId: nil,
                 session: nil,
@@ -497,53 +518,9 @@ struct SpaceScreen: View {
                         composerPrefill = nil
                     }
                 },
-                inline: true,
+                autoFocusOnSwitch: false,
                 placeholderOverride: "Ask \(activePersona?.name ?? "Assistant") to work on \(space.name)\u{2026}"
             )
-
-            if !repos.isEmpty || hasInstructions || !knowledgeLinks.isEmpty || hasMemory {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        if !repos.isEmpty {
-                            contextChip(
-                                skipReposForChat
-                                    ? "Repos skipped"
-                                    : repos.map { enPrCrRepoName(url: $0.repoUrl) }.joined(separator: ", "),
-                                icon: "chevron.left.forwardslash.chevron.right",
-                                included: !skipReposForChat,
-                                help: skipReposForChat ? "Click to include Space repos" : "Click to skip repos for a brainstorm chat",
-                                p: p
-                            ) {
-                                skipReposForChat.toggle()
-                            }
-                            .accessibilityValue(skipReposForChat ? "Skipped" : "Included")
-                        }
-                        if hasInstructions {
-                            contextChip("Instructions", icon: "text.alignleft", help: "Show \(space.name)\u{2019}s instructions", p: p) {
-                                showContextPanel()
-                            }
-                        }
-                        if !knowledgeLinks.isEmpty {
-                            contextChip("Knowledge \(knowledgeLinks.count)", icon: "folder", help: "Show linked Knowledge", p: p) {
-                                showContextPanel()
-                            }
-                        }
-                        if hasMemory {
-                            contextChip("Memory", icon: "brain", help: space.spaceMemory ? "Memories stay in \(space.name)" : "Shares general memory", p: p) {
-                                showContextPanel()
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 4)
-                }
-            }
-
-            if let composerError {
-                Text(composerError)
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                    .padding(.horizontal, 4)
-            }
         }
     }
 
@@ -588,6 +565,7 @@ struct SpaceScreen: View {
     private func contextPanel(space: API.ChatSpace) -> some View {
         SpaceContextPanel(
             spaceId: space.id,
+            requestedSection: $requestedSection,
             onEditSpace: { beginEditing(space) },
             onManageSources: { showSourcesSheet = true },
             onClose: { setContextPanel(open: false) }
@@ -618,50 +596,15 @@ struct SpaceScreen: View {
         composerPrefill = ChatComposerPrefill(token: prefillToken, text: "")
     }
 
-    // MARK: - Find
-
-    private func reveal(_ target: SpaceBoardLogic.FindTarget, board: SpaceBoardLogic.Board, proxy: ScrollViewProxy) {
-        let anchor: String
-        switch target {
-        case .row(let section, let chatId):
-            if section == .done { showDone = true }
-            anchor = "row:\(chatId)"
-        case .attention(let id):
-            anchor = "attention:\(id)"
-        case .task(let id):
-            if board.doneTasks.contains(where: { $0.id == id }) { showDone = true }
-            anchor = "task:\(id)"
-        case .conversation(let index, let chatId):
-            if index >= SpacesLogic.pageChatsLimit { showAllChats = true }
-            anchor = "chat:\(chatId)"
-        }
-        withAnimation(.easeOut(duration: 0.16)) {
-            proxy.scrollTo(anchor, anchor: .center)
-        }
-    }
-
     // MARK: - Chrome & Mutations
 
-    private func chromeFingerprint(
-        space: API.ChatSpace?,
-        sources: [API.ChatSpaceSource],
-        reposCount: Int,
-        linksCount: Int,
-        personasCount: Int,
-        spacesCount: Int,
-        chatsCount: Int,
-        allInFlightCount: Int
-    ) -> String {
-        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(allInFlightCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
-    }
-
-    private func publishChrome(
+    private func chrome(
         space: API.ChatSpace?,
         personas: [API.Persona],
         spaces: [API.ChatSpace],
         chats: [API.ChatSession],
         allSpaceChats: [API.ChatSession]
-    ) {
+    ) -> NativeChrome {
         let nav = SpacesLogic.navModel(
             spaces: spaces,
             activeSpaceId: spaceId.isEmpty ? nil : spaceId,
@@ -671,8 +614,7 @@ struct SpaceScreen: View {
             origin: context.baseURL()
         )
         guard let space else {
-            context.chrome = NativeChrome(title: "Space", navigator: nav)
-            return
+            return NativeChrome(title: "Space", navigator: nav)
         }
 
         let toolbar: [ShellToolbarItem] = editing ? [] : [
@@ -704,7 +646,7 @@ struct SpaceScreen: View {
             companion: CompanionContext(path: "/spaces/\(space.id)")
         )
 
-        context.chrome = NativeChrome(
+        return NativeChrome(
             title: space.name,
             toolbarItems: toolbar,
             inspector: inspector,
@@ -729,6 +671,12 @@ struct SpaceScreen: View {
 
     private func installCommands(space: API.ChatSpace?) {
         context.onCommand = { cmd in
+            if case .navActivate(SpacesLogic.navId, let id, false) = cmd,
+               id == SpacesLogic.newChatPrefix + spaceId {
+                editing = false
+                focusComposer()
+                return
+            }
             if let navAction = SpacesLogic.navAction(for: cmd) {
                 switch navAction {
                 case .newSpace: context.navigate("/spaces/new")
@@ -760,6 +708,7 @@ struct SpaceScreen: View {
     }
 
     private func beginEditing(_ space: API.ChatSpace) {
+        narrowPanelOpen = false
         editName = space.name
         editDescription = space.description
         editInstructions = space.instructions

@@ -273,6 +273,7 @@ struct ChatSourcesChipsView: View {
     var messageId: String? = nil
 
     @State private var inspectedSourceIndex: Int?
+    @State private var showingSources = false
 
     private var previewRequest: APIRequest<API.LinkPreviews>? {
         guard let messageId, !messageId.isEmpty, sources.contains(where: { !$0.url.isEmpty }) else { return nil }
@@ -280,19 +281,27 @@ struct ChatSourcesChipsView: View {
     }
 
     var body: some View {
-        let p = theme.palette
-        let previews = previewRequest.flatMap { context.store.entry($0).data?.previews } ?? []
-        let byURL = Dictionary(previews.map { ($0.url, $0) }, uniquingKeysWith: { _, latest in latest })
-
-        if !sources.isEmpty || !citations.isEmpty {
+        let count = sources.count + citations.count
+        if count > 0 {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Sources")
-                    .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                    .foregroundStyle(p.tertiaryText)
-                    .textCase(.uppercase)
+                Button { showingSources.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "book")
+                        Text(count == 1 ? "1 source" : "\(count) sources")
+                        Image(systemName: showingSources ? "chevron.down" : "chevron.right").imageScale(.small)
+                    }
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showingSources ? "Expanded" : "Collapsed")
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                if showingSources {
+                    let previews = previewRequest.flatMap { context.store.entry($0).data?.previews } ?? []
+                    let byURL = Dictionary(previews.map { ($0.url, $0) }, uniquingKeysWith: { _, latest in latest })
+                    VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(sources.enumerated()), id: \.offset) { idx, source in
                             sourceChip(source, index: idx, preview: byURL[source.url])
                         }
@@ -300,12 +309,11 @@ struct ChatSourcesChipsView: View {
                             citationChip(citation)
                         }
                     }
-                }
-            }
-            .padding(.top, 4)
-            .task(id: messageId) {
-                if let req = previewRequest {
-                    context.store.load(req)
+                    .padding(6)
+                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .task(id: messageId) {
+                        if let req = previewRequest { context.store.load(req) }
+                    }
                 }
             }
         }
@@ -334,8 +342,8 @@ struct ChatSourcesChipsView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(p.surface, in: Capsule())
-            .overlay(Capsule().stroke(p.border))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(
@@ -372,8 +380,8 @@ struct ChatSourcesChipsView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(p.surface, in: Capsule())
-            .overlay(Capsule().stroke(p.border))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

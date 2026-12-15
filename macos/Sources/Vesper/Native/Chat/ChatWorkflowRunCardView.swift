@@ -125,6 +125,7 @@ struct ChatWorkflowRunCardView: View {
     @State private var isStarting = false
     @State private var isMutating = false
     @State private var gateNote = ""
+    @State private var failedGateDecision: String?
     @State private var errorMessage: String?
     @State private var expandedSourceIds: Set<String> = []
 
@@ -226,12 +227,41 @@ struct ChatWorkflowRunCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
     }
 
+    private func runDisclosure<Details: View>(
+        _ run: API.WorkflowRun, name: String, progress: WorkflowRunProgress,
+        @ViewBuilder details: @escaping () -> Details
+    ) -> some View {
+        let p = theme.palette
+        let status = WorkflowsLogic.runStateLabel(run.state)
+        let steps = "\(progress.completedCount)/\(progress.totalCount) steps"
+        let statusColor: Color = switch run.state {
+        case .done: theme.swiftUIColor("state-done", fallback: .green)
+        case .failed: theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        default: p.secondaryText
+        }
+        let summary = run.state == .done ? "\(steps) complete" : "\(status) · \(steps)"
+        return ChatResultDisclosure(
+            icon: "flowchart",
+            title: name,
+            subtitle: progress.totalCount > 0 ? summary : status,
+            subtitleColor: statusColor,
+            trailing: "Run details",
+            tint: theme.swiftUIColor("pill-human-fg", fallback: p.accent)
+        ) {
+            HStack {
+                Text(name).foregroundStyle(p.text)
+                Spacer()
+                WorkflowStatusPill(state: run.state)
+            }
+            details()
+        }
+        .id(run.id)
+    }
+
     // MARK: - 2. Live Running Card (Matches Mockup 1 — Compact Progress State)
 
     private func runningCard(run: API.WorkflowRun, name: String, progress: WorkflowRunProgress) -> some View {
         let p = theme.palette
-        let sunken = theme.swiftUIColor("surface-sunken", fallback: p.surface)
-        let accentSoft = theme.swiftUIColor("accent-soft", fallback: p.accent.opacity(0.16))
         let subtleBorder = theme.swiftUIColor("border-subtle", fallback: p.border)
         let secondaryBg = theme.swiftUIColor("btn-secondary-bg", fallback: p.surface)
         let borderStrong = theme.swiftUIColor("border-strong", fallback: p.border)
@@ -251,36 +281,16 @@ struct ChatWorkflowRunCardView: View {
             return "Advancing workflow steps…"
         }()
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(accentSoft)
-                    .frame(width: 22, height: 22)
-                    .overlay {
-                        Image(systemName: "flowchart")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                    }
-
-                Text(name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-
-                if progress.totalCount > 0 {
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        let liveProgress = WorkflowsLogic.runProgress(for: run, now: ctx.date)
-                        let elapsed = liveProgress.elapsedSeconds.map { " · \(WorkflowsLogic.formatElapsed($0))" } ?? ""
-                        Text("Step \(liveProgress.currentStepNumber) of \(liveProgress.totalCount)\(elapsed)")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(p.tertiaryText)
-                            .lineLimit(1)
-                    }
+        return runDisclosure(run, name: name, progress: progress) {
+            if progress.totalCount > 0 {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let liveProgress = WorkflowsLogic.runProgress(for: run, now: ctx.date)
+                    let elapsed = liveProgress.elapsedSeconds.map { " · \(WorkflowsLogic.formatElapsed($0))" } ?? ""
+                    Text("Step \(liveProgress.currentStepNumber) of \(liveProgress.totalCount)\(elapsed)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                        .lineLimit(1)
                 }
-
-                Spacer(minLength: 8)
-
-                WorkflowStatusPill(state: .running)
             }
 
             if !progress.items.isEmpty {
@@ -329,9 +339,6 @@ struct ChatWorkflowRunCardView: View {
 
             errorBanner
         }
-        .padding(14)
-        .background(sunken, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
     }
 
     // MARK: - 3. Raised Inline Approval Gate Card (Matches Mockup 1)
@@ -365,6 +372,7 @@ struct ChatWorkflowRunCardView: View {
             run.graph.nodes.first(where: { $0.id == st.nodeId })?.title
         }
         let approveLabel = progress.nextOnApproveIsSave ? "Approve & Save" : "Approve"
+        let retry = errorMessage == nil ? nil : failedGateDecision
         let nextCaption = progress.nextOnApproveTitle.map { "On approve → \($0)" }
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -498,7 +506,7 @@ struct ChatWorkflowRunCardView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .bold))
-                        Text(isMutating ? "Working…" : approveLabel)
+                        Text(isMutating ? "Working…" : (retry == "approve" ? "Retry · \(approveLabel)" : approveLabel))
                             .font(.system(size: 12.5, weight: .bold))
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -518,7 +526,7 @@ struct ChatWorkflowRunCardView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("Request changes")
+                        Text(retry == "changes" ? "Retry · Request changes" : "Request changes")
                             .font(.system(size: 12.5, weight: .semibold))
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -549,7 +557,7 @@ struct ChatWorkflowRunCardView: View {
                 let rejectBtn = Button {
                     Task { await decideGate(runId: run.id, nodeId: gate.id, decision: "reject") }
                 } label: {
-                    Text("Reject & stop")
+                    Text(retry == "reject" ? "Retry · Reject & stop" : "Reject & stop")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(blockedFg)
                         .fixedSize(horizontal: true, vertical: false)
@@ -597,47 +605,26 @@ struct ChatWorkflowRunCardView: View {
             }
             .padding(14)
         }
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(human, lineWidth: 1.5))
+        .background(human.opacity(0.06))
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(human.opacity(0.55)))
     }
 
     // MARK: - 4. Settled Card (Done / Failed / Stopped)
 
     private func settledCard(run: API.WorkflowRun, name: String, progress: WorkflowRunProgress) -> some View {
         let p = theme.palette
-        let sunken = theme.swiftUIColor("surface-sunken", fallback: p.surface)
-        let accentSoft = theme.swiftUIColor("accent-soft", fallback: p.accent.opacity(0.16))
         let blockedBg = theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.14))
         let blockedFg = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         let artifacts = WorkflowsLogic.runArtifacts(for: run)
         let libraryStatus = WorkflowsLogic.artifactLibraryStatus(run: run)
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(accentSoft)
-                    .frame(width: 22, height: 22)
-                    .overlay {
-                        Image(systemName: "flowchart")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                    }
-
-                Text(name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-
-                if let elapsed = progress.elapsedSeconds {
-                    Text("\(progress.completedCount)/\(progress.totalCount) steps · \(WorkflowsLogic.formatElapsed(elapsed))")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
-                }
-
-                Spacer(minLength: 8)
-
-                WorkflowStatusPill(state: run.state)
+        return runDisclosure(run, name: name, progress: progress) {
+            if let elapsed = progress.elapsedSeconds {
+                Text("Elapsed · \(WorkflowsLogic.formatElapsed(elapsed))")
+                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                    .foregroundStyle(p.secondaryText)
             }
 
             if !progress.items.isEmpty {
@@ -687,9 +674,6 @@ struct ChatWorkflowRunCardView: View {
 
             errorBanner
         }
-        .padding(14)
-        .background(sunken, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -729,6 +713,7 @@ struct ChatWorkflowRunCardView: View {
         isMutating = true
         errorMessage = nil
         defer { isMutating = false }
+        failedGateDecision = nil
         let trimmed = gateNote.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             _ = try await context.store.mutate(
@@ -751,6 +736,7 @@ struct ChatWorkflowRunCardView: View {
             }
             context.showToast(ToastItemModel(id: "chat.workflow.gate.\(runId)", title: toastTitle, tone: .success))
         } catch {
+            failedGateDecision = decision
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }

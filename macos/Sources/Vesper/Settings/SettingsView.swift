@@ -327,13 +327,11 @@ struct SettingsDetail: View {
         }
         Section("Tabs") {
             Picker(selection: bind(\.tabs.layout)) {
-                Text("Separate").tag(TabLayout.separate)
+                Text("Standard").tag(TabLayout.separate)
                 Text("Compact").tag(TabLayout.compact)
             } label: {
-                Text("Tab layout")
-                Text(s.tabs.layout == .compact
-                     ? "Tabs sit in the toolbar of one window, like Safari's compact tabs."
-                     : "Each tab is its own window under the system tab bar.")
+                Text("Tab width")
+                Text("Compact tabs leave more room for other tabs and page actions.")
             }
             .pickerStyle(.segmented)
         }

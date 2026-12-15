@@ -67,52 +67,149 @@ extension TaTestCommand {
     }
 }
 
+/// Only settled successes can fold. In particular, a pushed override can still
+/// carry a failed gate report that must remain visible.
+extension API.PushRequest {
+    var canFoldInChat: Bool {
+        guard state == .pushed, error?.isEmpty != false else { return false }
+        guard let report = gateReport else { return true }
+        return report.status == .passed && report.requireOverride != true
+            && !PRGateConfigDisplay.isInconclusiveEnvironmentReport(report)
+    }
+}
+
+struct ChatReplyResults: View {
+    let target: ChatChangeTarget?
+    let model: ChatScreenModel?
+    let pushes: [API.PushRequest]
+
+    var body: some View {
+        let combined = pushes.count == 1 && pushes.first?.canFoldInChat == true
+            && target?.files.isEmpty == false && model != nil
+        if let target, let model, !target.files.isEmpty {
+            ChatChangeReceipt(target: target, model: model, push: combined ? pushes.first : nil)
+        }
+        if !combined {
+            ForEach(pushes, id: \.id) { request in
+                if request.canFoldInChat {
+                    ChatResultReceipt(push: request)
+                } else {
+                    ChatPushRequestCardView(request: request, liveRunId: target?.runId, liveSince: target?.window?.since)
+                }
+            }
+        }
+    }
+}
+
 struct ChatChangeReceipt: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.vesperTheme) private var theme
     let target: ChatChangeTarget
     let model: ChatScreenModel
+    var push: API.PushRequest?
 
     var body: some View {
         if !target.files.isEmpty {
-            let files = target.files
-            let totals = ChatCodeReviewLogic.totals(for: files)
-            let checks = ChatTestCommand.history(store: context.store, target: target)
-            let status = ChatTestCommand.status(checks)
-            let count = status == .failed ? checks.filter(\.failed).count : checks.count
-            let noun = count == 1 ? "1 check" : "\(count) checks"
-            let success = theme.swiftUIColor("state-done", fallback: .green)
-            let failure = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-            Button {
-                model.toggleChanges(target)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(theme.palette.accent)
-                    Text("\(files.count) \(files.count == 1 ? "file" : "files")")
-                    Text("+\(totals.additions)").foregroundStyle(success)
-                    Text("−\(totals.deletions)").foregroundStyle(failure)
-                    if let status {
-                        ViewThatFits(in: .horizontal) {
-                            Label(status == .done ? "\(noun) passed" : "\(noun) failed",
-                                  systemImage: status == .done ? "checkmark.circle" : "xmark.circle")
-                            Image(systemName: status == .done ? "checkmark.circle" : "xmark.circle")
-                        }
-                        .foregroundStyle(status == .done ? success : failure)
-                    }
+            ChatResultReceipt(push: push, target: target, model: model)
+        }
+    }
+}
+
+private struct ChatResultReceipt: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    let push: API.PushRequest?
+    var target: ChatChangeTarget?
+    var model: ChatScreenModel?
+    @State private var expanded = false
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    summary
                     Spacer(minLength: 0)
-                    Text(model.showingChanges(target) ? "Hide changes" : "View changes").foregroundStyle(theme.palette.accent)
-                    Image(systemName: "chevron.right").foregroundStyle(theme.palette.accent)
+                    review
                 }
-                .font(.system(size: theme.pointSize(.small), weight: .medium))
-                .monospacedDigit()
-                .lineLimit(1)
-                .foregroundStyle(theme.palette.text)
-                .padding(.horizontal, 12)
-                .frame(height: 50)
-                .background(theme.palette.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.palette.accent.opacity(0.22)))
+                FlowLayout(spacing: 7) {
+                    summary
+                    review
+                }
+                .padding(.vertical, 8)
             }
+            .font(.system(size: theme.pointSize(.small), weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(p.text)
             .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+
+            if expanded, let push {
+                Divider()
+                ChatPushRequestCardView(request: push)
+            }
+        }
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+    }
+
+    @ViewBuilder private var summary: some View {
+        let p = theme.palette
+        let success = theme.swiftUIColor("state-done", fallback: .green)
+        let failure = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        let files = target?.files ?? push?.files ?? []
+        let totals = ChatCodeReviewLogic.totals(for: files)
+        if let push {
+            Button { expanded.toggle() } label: {
+                Label("Pushed", systemImage: "checkmark.circle")
+                    .foregroundStyle(success)
+            }
+            .help(expanded ? "Hide push details" : "Show branch, commits and gates")
+            if let url = push.prUrl, !url.isEmpty {
+                Button { context.openExternal(url) } label: {
+                    Text(push.prNumber.map { "PR #" + String($0) } ?? "Open PR")
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .foregroundStyle(p.accent)
+            }
+        } else {
+            Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(p.secondaryText)
+        }
+        if !files.isEmpty {
+            HStack(spacing: 6) {
+                Text("\(files.count) \(files.count == 1 ? "file" : "files")")
+                Text("+\(totals.additions)").foregroundStyle(success)
+                Text("−\(totals.deletions)").foregroundStyle(failure)
+            }
+        }
+        if let push {
+            Button { expanded.toggle() } label: {
+                if let report = push.gateReport, report.totalCount > 0 {
+                    Text("\(report.passedCount)/\(report.totalCount) gates passed")
+                }
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            }
+            .foregroundStyle(p.secondaryText)
+            .accessibilityLabel(expanded ? "Hide push details" : "Show push details")
+        } else if let target {
+            let checks = ChatTestCommand.history(store: context.store, target: target)
+            if let status = ChatTestCommand.status(checks) {
+                let count = status == .failed ? checks.filter(\.failed).count : checks.count
+                let noun = count == 1 ? "1 check" : "\(count) checks"
+                Text(status == .done ? "\(noun) passed" : "\(noun) failed")
+                    .foregroundStyle(status == .done ? success : failure)
+            }
+        }
+    }
+
+    @ViewBuilder private var review: some View {
+        if let target, let model {
+            Button { model.toggleChanges(target) } label: {
+                HStack(spacing: 5) {
+                    Text(model.showingChanges(target) ? "Hide changes" : "View changes")
+                    Image(systemName: "chevron.right")
+                }
+                .foregroundStyle(theme.palette.accent)
+            }
         }
     }
 }

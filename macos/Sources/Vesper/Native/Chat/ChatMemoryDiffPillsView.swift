@@ -1,8 +1,7 @@
 import SwiftUI
 import VesperCore
 
-/// Inline memory diff pills rendered under turns where `save_memory`, `update_memory`, or
-/// `forget_memory` ran, offering 1-click Edit and Undo right inside the chat transcript.
+/// Keep edits and undo state alive when the review list is collapsed.
 struct ChatMemoryDiffPillsView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -20,7 +19,13 @@ struct ChatMemoryDiffPillsView: View {
 
     var body: some View {
         let p = theme.palette
-        VStack(alignment: .leading, spacing: 6) {
+        ChatResultDisclosure(
+            icon: "sparkles",
+            title: Self.summary(actions: diffs.map(\.action), undone: diffs.filter { undoneIds.contains($0.id) }.count),
+            trailing: "Review",
+            tint: theme.swiftUIColor("pill-human-fg", fallback: p.accent),
+            trailingColor: p.accent
+        ) {
             ForEach(diffs) { diff in
                 let undone = undoneIds.contains(diff.id)
                 let busy = busyIds.contains(diff.id)
@@ -87,15 +92,21 @@ struct ChatMemoryDiffPillsView: View {
                             .foregroundStyle(p.tertiaryText)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+                .padding(.vertical, 4)
             }
         }
         .sheet(item: $editingDiff) { diff in
             editSheet(for: diff)
         }
+    }
+
+    static func summary(actions: [ChatMemoryDiff.Action], undone: Int) -> String {
+        let count = actions.count
+        let noun = count == 1 ? "memory" : "memories"
+        if undone > 0 { return "\(count) \(noun) · \(undone) undone" }
+        if actions.allSatisfy({ $0 == .forgotten }) { return "\(count) \(noun) forgotten" }
+        let verb = actions.contains(.forgotten) ? "changed" : "saved"
+        return "\(count) \(noun) \(verb)"
     }
 
     private func icon(for action: ChatMemoryDiff.Action, undone: Bool) -> String {
