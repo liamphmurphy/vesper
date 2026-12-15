@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use vesper_transport::Method;
+mod canvases;
 mod changes;
 mod panels;
 #[cfg(test)]
@@ -70,6 +71,7 @@ pub(super) struct Review {
     opened_first_file: bool,
     run: Option<String>,
     thread: Option<String>,
+    canvas: Option<canvases::Selection>,
     filter: Option<Entity<InputState>>,
     confirm: Option<(String, bool)>,
     prompt: Option<(Target, Entity<InputState>)>,
@@ -211,7 +213,7 @@ impl Workspace {
         }
         if r.panel == Outline && r.filter.is_none() {
             let editor = cx.new(|cx| {
-                InputState::new(w, cx).placeholder("Filter messages, pins, links, diffs…")
+                InputState::new(w, cx).placeholder("Filter messages, canvases, pins, links, diffs…")
             });
             cx.observe(&editor, |_, _, cx| cx.notify()).detach();
             r.filter = Some(editor);
@@ -275,6 +277,17 @@ impl Workspace {
                     r.data.remove(key);
                     r.errors.insert(key, e);
                 }
+            }
+            if key == "canvases"
+                && let Some(path) = r.canvas_path()
+            {
+                r.pending += 1;
+                ws.read_inspector(index, generation, "canvas", path, w, cx);
+                cx.notify();
+                return;
+            }
+            if key == "canvas" {
+                r.finish_canvas();
             }
             if key == "chat" && matches!(r.panel, Live | Trace) {
                 let run = doc.review.current_run(doc).map(str::to_owned);

@@ -180,24 +180,7 @@ impl Review {
         } else if state["saved_spec"] == true {
             v = v.child(muted("Saved playground configuration"));
         }
-        v.child(self.canvases())
-    }
-
-    fn canvases(&self) -> Div {
-        let mut v = stack();
-        for c in list(self.get("canvases"), "canvases") {
-            v = v.child(
-                card()
-                    .child(title(field(c, "title").to_owned()))
-                    .child(muted(format!(
-                        "{} · v{} · {}",
-                        field(c, "kind"),
-                        c["seq"],
-                        field(c, "updated_at")
-                    ))),
-            );
-        }
-        v
+        v.child(self.canvases("", cx))
     }
 
     pub(super) fn goals(&self) -> Div {
@@ -298,10 +281,7 @@ impl Review {
         if count == 0 {
             v = v.child(muted("No matching messages."));
         }
-        if query.is_empty() {
-            v = v.child(self.canvases());
-        }
-        v
+        v.child(self.canvases(&query, cx))
     }
 
     pub(super) fn context_panel(&self, doc: &Document, ws: &Workspace) -> Div {
