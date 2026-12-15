@@ -12,9 +12,12 @@ rust-ffi:
 
 build: rust-ffi
 	swift build
+	cd ../rust/vesper-gpui && cargo +stable build --locked
 
 test: rust-ffi
 	swift test
+	cd ../rust/vesper-gpui && cargo +stable test --locked --features snapshots
+	cd ../rust/vesper-gpui && python3 scripts/check-parity.py
 
 check: build test
 

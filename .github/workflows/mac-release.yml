@@ -145,6 +145,8 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Install the GPUI toolchain
+        run: rustup toolchain install stable --profile minimal
       # The kernel and the agent image's checksum go into the DMG; the image itself is downloaded on first launch.
       - uses: actions/download-artifact@v8
         with:
@@ -192,7 +194,7 @@ jobs:
             printf '%s' "$MACOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$profile"
             echo "profile=$profile" >> "$GITHUB_OUTPUT"
           fi
-      # Stages Postgres, bundled fonts, and the vesper binary, builds the Swift app, signs it
+      # Stages Postgres, bundled fonts, and the vesper binary, builds GPUI and the native host, signs it
       # (Developer ID + Hardened Runtime + notarization when secrets are set, otherwise ad hoc) and packs
       # macos/build/Vesper-arm64.dmg and its .sha256.
       - name: Build the DMG
@@ -210,6 +212,9 @@ jobs:
           codesign --verify --strict --verbose=2 macos/build/Vesper.app
           codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper
           codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper-vz
+          for executable in Vesper VesperHost VesperConfirm VesperReader VesperRecorder VesperDictation; do
+            codesign --verify --strict "macos/build/Vesper.app/Contents/MacOS/$executable"
+          done
           swift test --package-path macos --filter StackIntegrationTests
       - name: Clean up signing keychain
         if: always() && steps.codesign.outputs.keychain != ''

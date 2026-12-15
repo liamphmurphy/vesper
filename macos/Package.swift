@@ -1,5 +1,5 @@
 // swift-tools-version: 6.2
-// The native macOS shell for Vesper. See docs/dev/native-mac-app.md.
+// Apple platform services and libraries shared with iOS. See docs/dev/native-mac-app.md.
 import PackageDescription
 
 let package = Package(
@@ -8,7 +8,6 @@ let package = Package(
     products: [
         .library(name: "VesperCore", targets: ["VesperCore"]),
         .executable(name: "VesperHost", targets: ["VesperHost"]),
-        .executable(name: "Vesper", targets: ["Vesper"]),
         .executable(name: "vesper-matte", targets: ["VesperMatte"]),
         .executable(name: "vesper-pdf", targets: ["VesperPDF"]),
         .executable(name: "vesper-vz", targets: ["VesperVZ"]),
@@ -58,28 +57,10 @@ let package = Package(
         ),
         .executableTarget(name: "VesperHost", dependencies: ["VesperCore"]),
         .testTarget(name: "VesperHostTests", dependencies: ["VesperHost", "VesperCore"]),
-        // The app: AppKit windows, SwiftUI views, WKWebView.
-        .executableTarget(
-            name: "Vesper",
-            dependencies: ["VesperCore", "SwiftTerm"],
-            path: "Sources/Vesper"
-        ),
-        // The Dev workspace's terminal emulator, vendored from migueldeicaza/SwiftTerm
-        // (Vendor/SwiftTerm/README.md) so the build fetches nothing. Swift 5 mode, as upstream builds it.
-        .target(
-            name: "SwiftTerm",
-            path: "Vendor/SwiftTerm/Sources",
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
         .testTarget(
             name: "VesperCoreTests",
             dependencies: ["VesperCore"],
             path: "Tests/VesperCoreTests"
-        ),
-        .testTarget(
-            name: "VesperTests",
-            dependencies: ["Vesper", "VesperCore"],
-            path: "Tests/VesperTests"
         ),
         // Apple Silicon Vision + CoreImage video matting helper invoked by the server.
         .executableTarget(

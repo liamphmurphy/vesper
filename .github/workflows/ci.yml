@@ -195,7 +195,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target,
+  # GPUI, the native Mac service host and shared Swift logic,
   # consuming the prebuilt VesperClientFFI artifact from `rust-apple-ffi`.
   # The microVM guest binaries ship as static aarch64 musl builds, a target no
   # other job compiles: the `libc` crate's constants differ from glibc's, so a
@@ -243,6 +243,15 @@ jobs:
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/staged/rust-ffi/.stamp') }}-
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
             swiftpm-ci-${{ runner.os }}-
+      - name: Install the GPUI toolchain
+        if: needs.changes.outputs.docs_only != 'true'
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache GPUI dependencies
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/vesper-gpui
+          key: mac-gpui
       - name: Record Swift and Xcode versions
         if: needs.changes.outputs.docs_only != 'true'
         run: |

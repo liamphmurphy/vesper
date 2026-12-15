@@ -58,7 +58,6 @@ fn build_rules() -> Result<Vec<LineRule>> {
             id: "no-vendor-harness-gate-in-swift",
             include: &["macos/Sources/**/*.swift", "ios/**/*.swift"],
             exclude: vec![
-                "macos/Sources/Vesper/Rail/HarnessCharacterView.swift",
                 "ios/VesperCompanion/HarnessCharacterView.swift",
                 "macos/Sources/VesperCore/Native/CompanionActivityLogic.swift",
                 "macos/Sources/VesperCore/Native/OnboardingLogic.swift",

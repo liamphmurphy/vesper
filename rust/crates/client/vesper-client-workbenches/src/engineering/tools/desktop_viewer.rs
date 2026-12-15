@@ -2,8 +2,8 @@
 //! `CGKeyCode -> Linux evdev` keymap for Vesper's graphical microVM viewer.
 //!
 //! Speaks the exact 6-byte binary framing defined in `vesper-guest-proto::display`
-//! (`[msg_type u8][flags u8][payload_len u32 BE][payload]`) so `MTKView` in
-//! `macos/Sources/Vesper/Native/Desktop/` stays a thin GPU presentation shell.
+//! (`[msg_type u8][flags u8][payload_len u32 BE][payload]`) so desktop shells can
+//! render the decoded frames independently of the wire format.
 
 use std::fmt;
 use std::io::{Cursor as IoCursor, Read};

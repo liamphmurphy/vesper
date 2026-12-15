@@ -96,7 +96,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         var candidates: [URL] = []
         if let resources = Bundle.main.resourceURL { candidates.append(resources.appendingPathComponent("tray")) }
         var repo = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { repo.deleteLastPathComponent() } // MenuBar, Vesper, Sources, macos, <repo>
+        for _ in 0..<4 { repo.deleteLastPathComponent() } // VesperHost, Sources, macos, <repo>
         candidates.append(repo.appendingPathComponent("macos/Resources/tray"))
         return candidates.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("trayTemplate.png").path) }
     }

@@ -13,9 +13,35 @@ if not routes or Counter(routes) != Counter(covered):
     raise SystemExit(f"Review routes. Expected {Counter(routes) - Counter(covered)}, "
                      f"unexpected {Counter(covered) - Counter(routes)}")
 
-settings = (swift / "Vesper/Settings/SettingsView.swift").read_text()
-title_switch = settings.split("case .you:", 1)[1].split("}", 1)[0]
-expected = re.findall(r'return "([^"]+)"', title_switch)
+# Final SettingsView.swift order at 697795fb, before removing the SwiftUI target.
+expected = [
+    "You",
+    "Appearance",
+    "Memory",
+    "Prompt Templates",
+    "Personas",
+    "Credentials & API Secrets",
+    "Connectors & Plugins",
+    "Mail Butler",
+    "Calendar & Reminders",
+    "Messaging Bridge",
+    "Repositories",
+    "Workspace",
+    "Local & Offline Models",
+    "Runners",
+    "Spaces",
+    "Sign-in",
+    "General",
+    "Notifications",
+    "Shortcuts",
+    "Files & Links",
+    "Terminal & Editor",
+    "Power & Stack",
+    "Backups",
+    "Security",
+    "iPhone Companion",
+    "Updates",
+]
 gpui = (root / "src/shell/hub/tools/settings.rs").read_text()
 panes = gpui.split("const PANES:", 1)[1].split("];", 1)[0]
 actual = re.findall(r'\("[^"]+",\s*"([^"]+)"', panes)

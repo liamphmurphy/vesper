@@ -68,7 +68,7 @@ else
 endif
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/contained-exec/Cargo.toml
 
-test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
+test-mac: ## Build and test GPUI and the macOS host (macos/Makefile)
 	$(MAKE) -C macos check
 
 test-mac-changed: ## Run macOS Swift tests scoped to changed/affected suites (uses VESPER_CHANGED_FILES and VESPER_AFFECTED_TEST_FILES)

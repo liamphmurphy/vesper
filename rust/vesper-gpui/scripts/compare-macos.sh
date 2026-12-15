@@ -2,7 +2,7 @@
 # Compare isolated fixture data. No screen capture or installed app required.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-root="$(cd ../.. && pwd)"
+root="${SWIFT_REFERENCE_ROOT:?Set SWIFT_REFERENCE_ROOT to an absolute path to a clean checkout of 697795fb}"
 baseline="$root/macos/.build/gpui-baseline"
 output="$PWD/target/comparison"
 mkdir -p "$output"

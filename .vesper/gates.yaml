@@ -201,7 +201,6 @@ forbidden_patterns:
       - "macos/Sources/**/*.swift"
       - "ios/**/*.swift"
     exclude_paths:
-      - "macos/Sources/Vesper/Rail/HarnessCharacterView.swift"
       - "ios/VesperCompanion/HarnessCharacterView.swift"
       - "macos/Sources/VesperCore/Native/CompanionActivityLogic.swift"
       - "macos/Sources/VesperCore/Native/OnboardingLogic.swift"
