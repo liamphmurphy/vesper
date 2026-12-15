@@ -1044,6 +1044,7 @@ async fn golden_spine_goal_mode_worker_verifier_countdown_loop() {
                 stall_threshold: None,
                 auto_continue_sec: Some(1),
                 proposal_id: None,
+                standing: Default::default(),
             },
         )
         .await
@@ -1082,6 +1083,134 @@ async fn golden_spine_goal_mode_worker_verifier_countdown_loop() {
     assert_eq!(state.iterations[0].criteria_met_count, 1);
     assert_eq!(state.iterations[1].criteria_met_count, 2);
     assert_eq!(state.iterations[1].verdict_status, "met");
+    spine.stop().await;
+}
+
+/// A standing goal (the Wisp loop): the release wake ends quiet and parks;
+/// a matching PR event wakes it and its verifier notifies; an event that
+/// arrives mid-wake is queued and starts the next wake once it parks.
+#[tokio::test]
+async fn golden_spine_standing_goal_wakes_on_events_and_parks() {
+    use vesper_runner::runs::automations::AutomationEventInput;
+    use vesper_runner::runs::goals::{
+        GoalRunCreateInput, GoalStateBundle, StandingGoalInput, WakeSourceInput,
+    };
+
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Standing Goal Spine").await;
+    spine
+        .runs
+        .create_and_start_goal_run(
+            spine.workspace_id,
+            chat,
+            GoalRunCreateInput {
+                title: "Watch CI".to_string(),
+                original_prompt: "Tell me when CI fails on my PRs".to_string(),
+                verifier_harness: Some("codex".to_string()),
+                standing: StandingGoalInput {
+                    lifetime: Some("standing".to_string()),
+                    notify_policy: Some(serde_json::json!("when CI fails")),
+                    wake_sources: vec![WakeSourceInput {
+                        kind: "trigger".to_string(),
+                        trigger_kind: "pr_event".to_string(),
+                        filter: [("event_type".to_string(), "ci_failed".to_string())].into(),
+                        ..WakeSourceInput::default()
+                    }],
+                    ..StandingGoalInput::default()
+                },
+                ..GoalRunCreateInput::default()
+            },
+        )
+        .await
+        .expect("create standing goal");
+
+    let parked_after = |n: usize| {
+        let runs = &spine.runs;
+        let ws = spine.workspace_id;
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let mut last: Option<GoalStateBundle> = None;
+            while tokio::time::Instant::now() < deadline {
+                let state = runs
+                    .get_goal_state_for_chat(ws, chat)
+                    .await
+                    .expect("goal state");
+                let parked = state
+                    .goal
+                    .as_ref()
+                    .is_some_and(|g| g.status == "waiting_wake")
+                    && state.iterations.len() == n
+                    && state.iterations.iter().all(|i| !i.wake_verdict.is_empty());
+                if parked {
+                    return state;
+                }
+                last = Some(state);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            panic!("standing goal never parked after wake {n}: {last:?}");
+        }
+    };
+    let pr_event = |dedup: &str, summary: &str| AutomationEventInput {
+        workspace_id: spine.workspace_id,
+        kind: "pr_event".to_string(),
+        dedup_key: dedup.to_string(),
+        summary: summary.to_string(),
+        payload: serde_json::json!({"event_type": "ci_failed", "repo": "acme/app", "pr_number": 7})
+            .as_object()
+            .cloned(),
+        ..AutomationEventInput::default()
+    };
+
+    // 1. Release wake: nothing to report, parked quietly.
+    let state = parked_after(1).await;
+    assert_eq!(state.iterations[0].wake_source, "release");
+    assert_eq!(state.iterations[0].wake_verdict, "quiet");
+    assert_eq!(state.goal.as_ref().unwrap().quiet_wakes, 1);
+
+    // 2. CI fails: the trigger wakes it and the verifier notifies. A second
+    //    failure lands while that wake runs, so it is queued, not lost.
+    spine
+        .runs
+        .emit_event(pr_event("ci-1", "CI failed on acme/app#7 ping-me"))
+        .await
+        .expect("emit");
+    spine
+        .runs
+        .emit_event(pr_event("ci-2", "CI failed again on acme/app#7"))
+        .await
+        .expect("emit");
+    let state = parked_after(3).await;
+    assert_eq!(state.iterations[1].wake_source, "trigger");
+    assert_eq!(state.iterations[1].wake_verdict, "notify");
+    assert_eq!(state.iterations[2].wake_source, "trigger");
+    assert_eq!(state.iterations[2].wake_verdict, "quiet");
+    let outcomes: Vec<_> = state
+        .wake_events
+        .iter()
+        .map(|e| e.outcome.as_str())
+        .collect();
+    assert_eq!(
+        outcomes.iter().filter(|o| **o == "started").count(),
+        3,
+        "{outcomes:?}"
+    );
+
+    // 3. A redelivered event changes nothing.
+    spine
+        .runs
+        .emit_event(pr_event("ci-1", "CI failed on acme/app#7 ping-me"))
+        .await
+        .expect("emit");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let state = spine
+        .runs
+        .get_goal_state_for_chat(spine.workspace_id, chat)
+        .await
+        .expect("goal state");
+    assert_eq!(state.iterations.len(), 3);
+    assert_eq!(state.goal.unwrap().status, "waiting_wake");
     spine.stop().await;
 }
 mod image_inputs;

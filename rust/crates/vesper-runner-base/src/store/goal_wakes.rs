@@ -179,6 +179,8 @@ pub struct TriggerWakeSourceRow {
     pub label: String,
     pub filter_json: Value,
     pub owner_id: Uuid,
+    /// The goal's chat, so an event the goal itself caused doesn't wake it.
+    pub chat_id: Uuid,
 }
 
 pub async fn list_trigger_wake_sources<'e>(
@@ -187,7 +189,8 @@ pub async fn list_trigger_wake_sources<'e>(
     trigger_kind: &str,
 ) -> Result<Vec<TriggerWakeSourceRow>> {
     sqlx::query_as(
-        "SELECT s.id, s.goal_run_id, s.label, s.filter_json, c.created_by AS owner_id
+        "SELECT s.id, s.goal_run_id, s.label, s.filter_json, c.created_by AS owner_id,
+            g.chat_id
          FROM goal_wake_sources s
          JOIN goal_runs g ON g.id = s.goal_run_id
          JOIN chat_sessions c ON c.id = g.chat_id
@@ -206,10 +209,12 @@ pub async fn list_trigger_wake_sources<'e>(
 }
 
 pub async fn mark_goal_wake_source_fired<'e>(db: impl PgExecutor<'e>, id: Uuid) -> Result<()> {
-    sqlx::query("UPDATE goal_wake_sources SET last_fired_at = now(), updated_at = now() WHERE id = $1")
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE goal_wake_sources SET last_fired_at = now(), updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

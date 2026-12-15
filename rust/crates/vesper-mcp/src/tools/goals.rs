@@ -145,7 +145,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "submit_goal_verdict",
-        "Verifier-only: submit the authoritative verdict for the current Goal iteration after independently inspecting the diff, tests, and integrity flags.",
+        "Verifier-only: submit the authoritative verdict for the current Goal iteration after independently inspecting the diff, tests, and integrity flags. For a standing goal (a Wisp), also give `verdict` and `summary`.",
         json!({
             "type": "object",
             "properties": {
@@ -164,7 +164,16 @@ pub fn register(reg: &mut ToolRegistry) {
                 "integrity_assessment": { "type": "string" },
                 "done": {
                     "type": "boolean",
-                    "description": "True ONLY when every criterion is met and there are no unapproved integrity blockers."
+                    "description": "Bounded goals: true ONLY when every criterion is met and there are no unapproved integrity blockers. Standing goals use `verdict` instead."
+                },
+                "verdict": {
+                    "type": "string",
+                    "enum": ["quiet", "notify", "needs_you", "blocked", "done"],
+                    "description": "Standing goals only (required there): quiet = nothing worth the person's attention; notify = something matches the ping policy; needs_you = a decision only they can make; blocked = the errand cannot proceed; done = its purpose is complete and it should stop for good."
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Standing goals: one or two plain sentences the person will read about this wake."
                 },
                 "next_brief": {
                     "type": "string",
@@ -186,7 +195,7 @@ pub fn register(reg: &mut ToolRegistry) {
                     }
                 }
             },
-            "required": ["criteria_results", "done"]
+            "required": []
         }),
         false,
         submit_goal_verdict_tool,
@@ -376,11 +385,16 @@ struct SubmitVerdictArgs {
     criteria_results: Vec<CriterionVerdict>,
     #[serde(default)]
     integrity_assessment: String,
+    #[serde(default)]
     done: bool,
     #[serde(default)]
     next_brief: String,
     #[serde(default)]
     pause_options: Vec<PauseOptionArg>,
+    #[serde(default)]
+    verdict: String,
+    #[serde(default)]
+    summary: String,
 }
 
 async fn submit_goal_verdict_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
@@ -415,6 +429,8 @@ async fn submit_goal_verdict_tool(ctx: ToolContext, args: Value) -> Result<Value
                 done: input.done,
                 next_brief: input.next_brief,
                 pause_options,
+                verdict: input.verdict,
+                summary: input.summary,
             },
         )
         .await?;

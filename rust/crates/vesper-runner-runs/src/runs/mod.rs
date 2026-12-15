@@ -33,6 +33,7 @@ pub mod coordinator;
 pub mod coordinator_spec;
 pub mod execution;
 pub mod files;
+pub mod goal_wakes;
 pub mod goals;
 pub mod handoff;
 pub mod handoff_artifacts;

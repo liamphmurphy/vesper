@@ -581,7 +581,7 @@ impl AppWorkers {
             ));
         }
 
-        // 11. Goal mode auto-continue countdown sweeper.
+        // 11. Goal mode sweeper: auto-continue countdowns and standing-goal wakes.
         {
             let runs = Arc::clone(&deps.runs);
             let cancel = cancel.clone();
@@ -598,6 +598,13 @@ impl AppWorkers {
                                     && !cancel.is_cancelled()
                                 {
                                     tracing::warn!(err = %err, "goal countdown sweeper");
+                                }
+                                // Standing goals: due schedule/interval wakes
+                                // and wakes queued while a goal was busy.
+                                if let Err(err) = runs.advance_due_goal_wakes().await
+                                    && !cancel.is_cancelled()
+                                {
+                                    tracing::warn!(err = %err, "goal wake sweeper");
                                 }
                             }
                         }

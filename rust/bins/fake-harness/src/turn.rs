@@ -1411,6 +1411,32 @@ fn scripted(
                 ]),
             );
             reply = "Verifier: 2 of 2 met, signing off.".into();
+        } else if prompt.contains("Goal Mode — Standing Wake") {
+            let _ = call(
+                "report_progress",
+                obj([
+                    ("completed", J::Arr(vec!["Checked the errand".into()])),
+                    ("checkpoint_note", "Standing wake".into()),
+                ]),
+            );
+            reply = format!("Worker checked the errand (session={session}).");
+        } else if prompt.contains("Goal Mode — Standing Verifier") {
+            // Test hook: a wake whose events mention "ping-me" is worth a
+            // notify; anything else stays quiet.
+            let verdict = if prompt.contains("ping-me") {
+                "notify"
+            } else {
+                "quiet"
+            };
+            let _ = call(
+                "submit_goal_verdict",
+                obj([
+                    ("verdict", verdict.into()),
+                    ("summary", format!("Standing verdict: {verdict}").into()),
+                    ("next_brief", "Re-check next wake.".into()),
+                ]),
+            );
+            reply = format!("Verifier: {verdict}.");
         }
         text(&reply);
         result(false, &reply);

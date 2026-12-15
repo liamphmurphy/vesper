@@ -82,7 +82,12 @@ async fn standing_goal(pool: &sqlx::PgPool, ws: Uuid, chat: Uuid, status: &str) 
     .unwrap()
 }
 
-fn event<'a>(goal: Uuid, key: &'a str, outcome: &'a str, payload: &'a Value) -> InsertWakeEventParams<'a> {
+fn event<'a>(
+    goal: Uuid,
+    key: &'a str,
+    outcome: &'a str,
+    payload: &'a Value,
+) -> InsertWakeEventParams<'a> {
     InsertWakeEventParams {
         goal_run_id: goal,
         wake_source_id: None,
@@ -106,7 +111,11 @@ async fn standing_goals_park_only_when_standing() {
     let (ws, _, chat) = seed_chat(&db.pool).await;
     let goal = standing_goal(&db.pool, ws, chat, GOAL_STATUS_WAITING_WAKE).await;
     assert_eq!(
-        (goal.lifetime.as_str(), goal.surface.as_str(), goal.worker_speed.as_str()),
+        (
+            goal.lifetime.as_str(),
+            goal.surface.as_str(),
+            goal.worker_speed.as_str()
+        ),
         ("standing", "wisp", "fast")
     );
 
@@ -148,7 +157,10 @@ async fn standing_goals_park_only_when_standing() {
     )
     .await
     .unwrap_err();
-    assert!(err.to_string().contains("goal_runs_waiting_wake_standing_check"));
+    assert!(
+        err.to_string()
+            .contains("goal_runs_waiting_wake_standing_check")
+    );
 }
 
 #[tokio::test]
@@ -204,26 +216,52 @@ async fn due_sources_are_claimed_once_and_trigger_sources_carry_the_owner() {
         .await
         .is_err()
     );
-    assert_eq!(list_goal_wake_sources(&db.pool, goal.id).await.unwrap().len(), 2);
+    assert_eq!(
+        list_goal_wake_sources(&db.pool, goal.id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 
     let mut tx = db.pool.begin().await.unwrap();
     let due = claim_due_goal_wake_sources(&mut *tx, 10).await.unwrap();
     assert_eq!(due.iter().map(|s| s.id).collect::<Vec<_>>(), [interval.id]);
-    advance_goal_wake_source(&mut *tx, interval.id, Some(Utc::now() + Duration::hours(1)), true)
+    advance_goal_wake_source(
+        &mut *tx,
+        interval.id,
+        Some(Utc::now() + Duration::hours(1)),
+        true,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        claim_due_goal_wake_sources(&db.pool, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let triggers = list_trigger_wake_sources(&db.pool, ws, "pr_event")
         .await
         .unwrap();
-    tx.commit().await.unwrap();
-    assert!(claim_due_goal_wake_sources(&db.pool, 10).await.unwrap().is_empty());
-
-    let triggers = list_trigger_wake_sources(&db.pool, ws, "pr_event").await.unwrap();
     assert_eq!(triggers.len(), 1);
-    assert_eq!((triggers[0].goal_run_id, triggers[0].owner_id), (goal.id, user));
+    assert_eq!(
+        (triggers[0].goal_run_id, triggers[0].owner_id),
+        (goal.id, user)
+    );
 
     // A finished goal's sources go quiet.
     transition_goal_run_status(&db.pool, goal.id, "stopped", "", "", &json!([]))
         .await
         .unwrap();
-    assert!(list_trigger_wake_sources(&db.pool, ws, "pr_event").await.unwrap().is_empty());
+    assert!(
+        list_trigger_wake_sources(&db.pool, ws, "pr_event")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -237,18 +275,28 @@ async fn wake_events_dedup_queue_and_drain() {
     let goal = standing_goal(&db.pool, ws, chat, GOAL_STATUS_WAITING_WAKE).await;
     let payload = json!({"pr_number": 7});
 
-    let first = insert_goal_wake_event(&db.pool, &event(goal.id, "ci:1", WAKE_OUTCOME_QUEUED, &payload))
-        .await
-        .unwrap();
+    let first = insert_goal_wake_event(
+        &db.pool,
+        &event(goal.id, "ci:1", WAKE_OUTCOME_QUEUED, &payload),
+    )
+    .await
+    .unwrap();
     assert!(first.is_some());
     // The same delivery again is a duplicate, whatever its outcome would be.
     assert!(
-        insert_goal_wake_event(&db.pool, &event(goal.id, "ci:1", WAKE_OUTCOME_STARTED, &payload))
+        insert_goal_wake_event(
+            &db.pool,
+            &event(goal.id, "ci:1", WAKE_OUTCOME_STARTED, &payload)
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        goal_wake_event_exists(&db.pool, goal.id, "ci:1")
             .await
             .unwrap()
-            .is_none()
     );
-    assert!(goal_wake_event_exists(&db.pool, goal.id, "ci:1").await.unwrap());
     // Empty keys never collide.
     for _ in 0..2 {
         insert_goal_wake_event(&db.pool, &event(goal.id, "", WAKE_OUTCOME_QUEUED, &payload))
@@ -258,14 +306,29 @@ async fn wake_events_dedup_queue_and_drain() {
     }
 
     assert_eq!(
-        list_waiting_goals_with_queued_wakes(&db.pool, 10).await.unwrap(),
+        list_waiting_goals_with_queued_wakes(&db.pool, 10)
+            .await
+            .unwrap(),
         [(goal.id, ws)]
     );
-    let drained = take_queued_goal_wake_events(&db.pool, goal.id).await.unwrap();
+    let drained = take_queued_goal_wake_events(&db.pool, goal.id)
+        .await
+        .unwrap();
     assert_eq!(drained.len(), 3);
     assert!(drained.iter().all(|e| e.outcome == WAKE_OUTCOME_STARTED));
-    assert!(take_queued_goal_wake_events(&db.pool, goal.id).await.unwrap().is_empty());
-    assert_eq!(list_goal_wake_events(&db.pool, goal.id, 10).await.unwrap().len(), 3);
+    assert!(
+        take_queued_goal_wake_events(&db.pool, goal.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        list_goal_wake_events(&db.pool, goal.id, 10)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
 
     assert_eq!(
         list_standing_goal_runs(&db.pool, ws, user, false, 10)
@@ -277,6 +340,8 @@ async fn wake_events_dedup_queue_and_drain() {
         [goal.id]
     );
 
-    let rolled = roll_goal_budget_period(&db.pool, goal.id, Utc::now()).await.unwrap();
+    let rolled = roll_goal_budget_period(&db.pool, goal.id, Utc::now())
+        .await
+        .unwrap();
     assert_eq!(rolled.period_spend_usd, 0.0);
 }
