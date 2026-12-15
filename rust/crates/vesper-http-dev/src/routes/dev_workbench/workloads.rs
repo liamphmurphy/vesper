@@ -121,7 +121,7 @@ async fn assigned_run(
     chat: Uuid,
 ) -> Result<(Uuid, String), ApiError> {
     let row: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT r.id, r.assigned_node_id FROM chats c JOIN runs r ON r.id = c.current_run_id \
+        "SELECT r.id, r.assigned_node_id FROM chat_sessions c JOIN runs r ON r.id = c.current_run_id \
          WHERE c.id = $1 AND c.workspace_id = $2 AND r.workspace_id = $2 \
            AND r.assigned_node_id IS NOT NULL",
     )
