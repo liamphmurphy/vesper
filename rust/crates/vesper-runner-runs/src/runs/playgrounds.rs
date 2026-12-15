@@ -3,8 +3,8 @@
 //! the person to try.
 //!
 //! The spec's rules and a repository's test
-//! environment recipe come through the stand-in
-//! [`PlaygroundRules`] until those domains are ported; without one a
+//! environment recipe come through the
+//! [`PlaygroundRules`] port (implemented in `vesper_http_base::runs_seams`); without one a
 //! playground can't be started.
 
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ fn no_items<T>(v: &Option<Vec<T>>) -> bool {
 }
 
 /// What a playground runs, as the agent declares it.
-/// A stand-in: it names the fields this module reads or sets; the rest of
+/// A projection: it names the fields this module reads or sets; the rest of
 /// the document (setup, processes, routes, env) is carried through `rest`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -94,8 +94,8 @@ pub enum SpecError {
     Other(AppError),
 }
 
-/// The playground spec rules and the test environment recipe. A stand-in until those
-/// domains are ported.
+/// The playground spec rules and the test environment recipe, implemented in
+/// `vesper_http_base::runs_seams`.
 pub trait PlaygroundRules: Send + Sync {
     /// Checks a spec and fills its defaults (the catch-all route).
     fn validate_spec(&self, spec: &mut Spec) -> Result<(), SpecError>;

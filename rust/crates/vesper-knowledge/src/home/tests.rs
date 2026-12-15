@@ -1,5 +1,5 @@
 //! Tests for the Home service, including a Summary test for the calendar and
-//! mail stand-ins.
+//! mail fakes.
 
 use std::sync::Arc;
 

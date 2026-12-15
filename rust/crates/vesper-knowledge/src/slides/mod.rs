@@ -4,7 +4,7 @@
 //! blobs.
 //!
 //! `service.rs` is the service. Starting a chat goes through the
-//! [`ChatStarter`](crate::docs::ports::ChatStarter) stand-in; without one,
+//! [`ChatStarter`](crate::docs::ports::ChatStarter) port; without one,
 //! starting a deck is refused.
 //!
 //! `ReadAsset` reads the PNG/JPEG header by hand, and [`sweep_blobs`] takes a

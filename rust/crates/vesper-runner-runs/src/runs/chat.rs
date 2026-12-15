@@ -10,8 +10,9 @@
 //! `chat_checklists`, `chat_compact` and `spaces`.
 //! Domains outside `runs` that chats reach (context refs, handoff
 //! canvases and git briefs, research and workflow runs, YouTube
-//! transcripts) join [`Service`] as narrow stand-in traits; only
-//! [`TranscriptPrefetcher`] is left.
+//! transcripts) join [`Service`] as narrow port traits (this crate can't depend
+//! on their domain crates). Every port but [`TranscriptPrefetcher`] has a
+//! production adapter in `vesper-http-base`; that one has none yet.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -727,7 +728,8 @@ pub struct ChatContextRef {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub anchor: String,
     /// What the person had selected in a design (kind canvas only). Kept
-    /// as JSON until the canvas domain is ported.
+    /// as JSON: the typed canvas selection lives in `vesper-knowledge`, which this
+    /// crate can't depend on (see [`super::chatrefs::CanvasRefs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Value>,
 }
@@ -747,8 +749,9 @@ pub struct ChatRefDoc {
     pub version_id: Option<Uuid>,
 }
 
-/// Fetches a chat message's YouTube transcripts ahead of its turn; returns at once. A stand-in
-/// until the transcript domain is ported.
+/// Fetches a chat message's YouTube transcripts ahead of its turn; returns at once. The
+/// transcript fetcher exists (`vesper-comms::transcript`), but no production
+/// adapter implements this port yet, so nothing is prefetched.
 pub trait TranscriptPrefetcher: Send + Sync {
     fn prefetch(&self, text: &str);
 }

@@ -2,8 +2,8 @@
 //! change a persona's or repository's PR quality gate settings, and
 //! remediating a push request whose gates failed.
 //!
-//! The gate catalog, repository configuration and prompt rendering come through the stand-in
-//! [`PrGatesEngine`] until that domain is ported; a persona's own policy is
+//! The gate catalog, repository configuration and prompt rendering come through the
+//! [`PrGatesEngine`] port (implemented in `vesper_http_base::runs_seams`); a persona's own policy is
 //! [`crate::personas::prgates_policy`].
 
 use serde_json::Value;
@@ -53,8 +53,8 @@ pub struct RemediationTarget {
 }
 
 /// The PR quality gates domain: repository gate
-/// configuration, gate storage modes and failure reports. A stand-in until
-/// that domain is ported.
+/// configuration, gate storage modes and failure reports. Implemented in
+/// `vesper_http_base::runs_seams`.
 pub trait PrGatesEngine: Send + Sync {
     /// Parses a gate storage mode: the canonical storage mode, or the
     /// validation error.

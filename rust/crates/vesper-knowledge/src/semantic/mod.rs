@@ -9,9 +9,9 @@
 //! indexer fed by the search outbox), `fabric`, `recall`, and `living`;
 //! `store` holds the query port.
 //!
-//! # Stand-ins
+//! # Ports
 //!
-//! The production code needs no stand-in trait: the tests seed personas, chats
+//! The production code needs no port trait: the tests seed personas, chats
 //! and pages with SQL and `crate::artifacts` instead (see `test_support`).
 //!
 //! # The `vesper-comms` port

@@ -1,7 +1,7 @@
 //! Gate results, reports and the Tier 1 checks, without
 //! `CheckUnwiredExports` (it reads
-//! a code-graph index, which isn't ported; the runner reaches it through the
-//! `vesper_runner::engine::pr_gates::PrGateCodeGraph` stand-in) and
+//! a code-graph index; it lives in `vesper-dev::prgates_extra::unwired` and the
+//! runner reaches it through `vesper_runner::engine::pr_gates::PrGateCodeGraph`) and
 //! `ValidateYAMLWithSamples` (an MCP tool's).
 
 use chrono::{DateTime, Utc};

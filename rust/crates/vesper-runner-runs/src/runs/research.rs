@@ -4,8 +4,8 @@
 //! report. Vesper does the coordinating rather than a lead model, so limits
 //! hold and a job can always be stopped.
 //!
-//! The report artifact joins as the stand-in
-//! [`ReportArtifacts`] on [`Service::report_artifacts`](super::Service).
+//! The report artifact joins as the
+//! [`ReportArtifacts`] port on [`Service::report_artifacts`](super::Service).
 
 use std::sync::LazyLock;
 
@@ -597,8 +597,8 @@ pub struct ReportSpace {
 }
 
 /// Creates a report artifact for a finished research job (an artifact of
-/// type "report"). A stand-in until the
-/// artifacts domain is ported: without one a report can't be saved.
+/// type "report"), implemented in
+/// `vesper_http_base::runs_seams`: without one a report can't be saved.
 pub trait ReportArtifacts: Send + Sync {
     /// Creates the report on the agent's behalf and returns the artifact's
     /// id. `summary` is the bottom line cut to 500 characters.

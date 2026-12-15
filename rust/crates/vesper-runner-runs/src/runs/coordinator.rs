@@ -3,9 +3,9 @@
 //! finished turn, enforces token budgets and stages Space memory proposals
 //! for the person.
 //!
-//! The `memory` domain isn't ported yet, so saving an approved Space memory
-//! goes through [`SpaceMemorySaver`], a narrow
-//! trait taken by the one function that needs it, until memory lands.
+//! Saving an approved Space memory goes through [`SpaceMemorySaver`], a narrow
+//! port taken by the one function that needs it (this crate can't depend on
+//! the `memory` domain); `vesper-http-knowledge`'s `PoolMemorySaver` implements it.
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -323,7 +323,7 @@ pub struct SpaceMemoryInput {
 }
 
 /// Saves a Space memory inside the caller's transaction and returns its id.
-/// A stand-in until the `memory` domain is ported.
+/// A port to the `memory` domain.
 pub trait SpaceMemorySaver: Send + Sync {
     fn save_space_memory<'a>(
         &'a self,

@@ -1189,7 +1189,7 @@ async fn reminders_crud_and_filters() {
         Err(AppError::NotFound)
     ));
 
-    // The `recordings` stand-in trait reaches the same rows.
+    // The `recordings` port trait reaches the same rows.
     let syncer: &dyn crate::recordings::ReminderSyncer = &e.svc;
     let created = syncer
         .create_reminder(

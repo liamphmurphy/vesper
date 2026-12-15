@@ -2,9 +2,10 @@
 //! a prompt, a published workflow or a Custom App MCP tool on a recurring
 //! schedule; each run's outcome lands in the person's Inbox.
 //!
-//! Two domains that aren't ported join as stand-ins on
-//! [`Service`](super::Service): [`CustomAppMcp`] and
-//! [`WorkflowLauncher`](super::automations::WorkflowLauncher). Without a Custom App implementation,
+//! Two domains join as ports on
+//! [`Service`](super::Service): [`CustomAppMcp`] (no production adapter yet) and
+//! [`WorkflowLauncher`](super::automations::WorkflowLauncher) (defaults to
+//! [`PortedWorkflows`](super::automations::PortedWorkflows)). Without a Custom App implementation,
 //! Custom App tasks can't be created (no slug resolves) and a due one fails with "Custom app
 //! unavailable"; without a launcher, workflow runs fail to start.
 //!
@@ -69,8 +70,8 @@ pub struct McpServerApp {
 }
 
 /// The Custom App operations scheduled tasks call (slug validation, looking up
-/// an MCP server and calling an MCP tool non-interactively). A stand-in until
-/// that domain is ported.
+/// an MCP server and calling an MCP tool non-interactively). Custom Apps
+/// exist (`vesper-customapps`), but no production adapter implements this yet.
 pub trait CustomAppMcp: Send + Sync {
     /// Validates a slug: the trimmed slug, or an invalid error.
     fn valid_slug(&self, slug: &str) -> Result<String, AppError>;
