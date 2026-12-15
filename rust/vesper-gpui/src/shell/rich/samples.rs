@@ -1,0 +1,48 @@
+// Shared by the screenshot harness and parser regression tests.
+pub(in crate::shell) fn fixture(name: &str) -> String {
+    let marker = format!("```{name}\n");
+    let protocol = include_str!("../../../../../protocol/rich_blocks_skill.md");
+    if let Some((_, rest)) = protocol.split_once(&marker) {
+        let body = rest.split_once("\n```").unwrap().0;
+        return format!("{marker}{body}\n```");
+    }
+    if name == "table" {
+        return "| Page | What's implemented |\n|---|---|\n| **Home** | Dashboard, composer and agenda |\n| **Library** | Media previews, uploads and PDF highlighting |".into();
+    }
+    let body = match name {
+        "map" => {
+            r#"{"title":"Afternoon walk","pins":[{"label":"Park","lat":42.1,"lon":-72.7},{"label":"Library","lat":42.12,"lon":-72.64}]}"#
+        }
+        "timeline" => {
+            r#"{"title":"Build","items":[{"lane":"CI","label":"Test","start":10,"end":20},{"lane":"CI","label":"Publish","start":20,"end":28}]}"#
+        }
+        "graph" => {
+            r#"{"title":"Client architecture","nodes":[{"id":"Chat"},{"id":"Core"},{"id":"API"}],"edges":[{"from":"Chat","to":"Core","directed":true},{"from":"Core","to":"API","directed":true}]}"#
+        }
+        "plot" => r#"{"title":"Signal comparison","functions":["sin(x)","cos(2x)"]}"#,
+        "scatter" => r#"{"series":[{"name":"Samples","points":[[1,2],[2,5],[3,4],[5,6]]}]}"#,
+        "histogram" => r#"{"values":[1,2,2,4,4,4,4,5,6,6,7,8]}"#,
+        "heatmap" => r#"{"xLabels":["A","B","C"],"yLabels":["1","2"],"matrix":[[4,2,1],[1,5,3]]}"#,
+        "calendar-heatmap" => {
+            r#"{"days":[{"date":"2026-02-14","value":1},{"date":"2026-02-17","value":3}]}"#
+        }
+        "waterfall" => {
+            r#"{"items":[{"label":"Start","value":10,"kind":"start"},{"label":"Expense","value":-3},{"label":"Total","kind":"total"}]}"#
+        }
+        "sankey" => {
+            r#"{"links":[{"from":"input","to":"a","value":3},{"from":"input","to":"b","value":8}]}"#
+        }
+        "sparkline" => r#"{"values":[1,4,2,3,5]}"#,
+        _ => {
+            r#"{"categories":["Mon","Tue","Wed","Thu","Fri"],"series":[{"name":"Web","values":[2,4,3,7,8]},{"name":"Mac","values":[4,2,4,2,5]}]}"#
+        }
+    };
+    if matches!(name, "graph" | "plot" | "timeline" | "map") {
+        return format!("{marker}{body}\n```");
+    }
+    let mut data: Value = serde_json::from_str(body).unwrap();
+    data["type"] = name.into();
+    data["title"] = format!("Example · {name}").into();
+    format!("```chart\n{data}\n```")
+}
+use super::*;

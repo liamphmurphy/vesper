@@ -12,7 +12,13 @@ use vesper_client_rich_blocks::{
 mod card;
 mod controls;
 mod displays;
+mod plans;
 mod replies;
+#[cfg(any(test, feature = "snapshots"))]
+pub(super) mod samples;
+mod special;
+mod story;
+mod visual;
 use replies::Reply;
 #[cfg(test)]
 mod tests;

@@ -22,15 +22,7 @@ impl Workspace {
             "Can we fix the header and move the model next to the microphone?".into();
         page.messages[1].body = "**Chat now has its own header.**\n\nThe model and effort sit beside the microphone. Attachments and persona selection stay on the left.".into();
         if let Ok(name) = std::env::var("VESPER_GPUI_CARD") {
-            let fixture = include_str!("../../../../protocol/rich_blocks_skill.md");
-            page.messages[1].body = if name == "table" {
-                "| Page | What's implemented |\n|---|---|\n| **Home** | Dashboard, composer and agenda |\n| **Library** | Media previews, uploads and PDF highlighting |".into()
-            } else {
-                let marker = format!("```{name}\n");
-                let (_, rest) = fixture.split_once(&marker).expect("card fixture");
-                let body = rest.split_once("\n```").unwrap().0;
-                format!("{marker}{body}\n```")
-            };
+            page.messages[1].body = rich::samples::fixture(&name);
         }
         let d = &mut self.pages[0];
         use serde_json::json;

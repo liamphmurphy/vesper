@@ -340,28 +340,15 @@ fn sparkline(index: usize, name: String, values: &[f64]) -> Div {
     trend(index, name, points, true)
 }
 
-pub(super) fn chart(base: Div, v: &charts::RbChartSpec, state: &Entity<State>, s: &State) -> Div {
-    let max = v
-        .series
-        .iter()
-        .flat_map(|x| x.values.iter().flatten())
-        .map(|x| x.abs())
-        .fold(0., f64::max);
+pub(super) fn chart(
+    base: Div,
+    v: &charts::RbChartSpec,
+    diagram: Option<&visual::Diagram>,
+    state: &Entity<State>,
+    s: &State,
+) -> Div {
     let spark = v.chart_type == charts::RbChartType::Sparkline && v.sparkline_values.len() > 1;
-    let line = matches!(
-        v.chart_type,
-        charts::RbChartType::Line | charts::RbChartType::Area
-    ) && v.categories.len() > 1
-        && !v.series.is_empty()
-        && v.series.iter().all(|series| {
-            series.values.len() == v.categories.len() && series.values.iter().all(Option::is_some)
-        });
-    let show = spark
-        || line
-        || max > 0.
-            && max.is_finite()
-            && !v.categories.is_empty()
-            && v.categories.len() * v.series.len() <= 60;
+    let show = spark || diagram.is_some() || v.sankey.is_some();
     let base = base
         .children(v.title.clone())
         .children(v.subtitle.clone().map(muted))
@@ -402,52 +389,23 @@ pub(super) fn chart(base: Div, v: &charts::RbChartSpec, state: &Entity<State>, s
             ))
             .children(v.sparkline_delta.clone());
     }
-    if line {
-        return base.children(v.series.iter().enumerate().map(|(i, series)| {
-            let points = v
-                .categories
-                .iter()
-                .cloned()
-                .zip(series.values.iter().flatten().copied())
-                .collect();
-            div().child(muted(series.name.clone())).child(trend(
-                i,
-                series.name.clone(),
-                points,
-                false,
-            ))
-        }));
+    if let Some(data) = &v.sankey {
+        use gpui_component::{chart::SankeyChart, plot::shape::SankeyLink};
+        let index = |id: &str| data.nodes.iter().position(|n| n.id == id);
+        let links = data
+            .links
+            .iter()
+            .filter_map(|l| Some(SankeyLink::new(index(&l.from)?, index(&l.to)?, l.value)));
+        let chart = SankeyChart::new(data.nodes.iter().map(|n| n.label.clone()), links)
+            .id("flow")
+            .node_label(|s| s.clone().into())
+            .appear(false);
+        return base.child(div().w_full().h(px(245.)).child(chart));
     }
-    base.children(v.series.iter().enumerate().map(|(i, series)| {
-        div()
-            .child(series.name.clone())
-            .children(
-                v.categories
-                    .iter()
-                    .zip(&series.values)
-                    .map(|(name, value)| {
-                        let row = div()
-                            .py_1()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(muted(name.clone()).w(px(110.)));
-                        if let Some(n) = value {
-                            row.child(div().flex_1().child(bar(
-                                n.abs() / max,
-                                if *n < 0. {
-                                    0xe48a88
-                                } else {
-                                    [0x7aafff, 0x66caad, 0xc395ee][i % 3]
-                                },
-                            )))
-                            .child(v.formatted_value(*n))
-                        } else {
-                            row.child("—")
-                        }
-                    }),
-            )
-    }))
+    if let Some(graph) = diagram {
+        return graph.render(base);
+    }
+    base
 }
 
 pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {

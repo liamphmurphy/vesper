@@ -8,6 +8,28 @@ pub(super) struct Card {
 }
 
 enum Content {
+    Diagram(visual::Diagram),
+    Timeline(comparisons::RbTimelineSpec),
+    Scene(Box<tabletop::RbScene>),
+    Handout(Box<tabletop::RbHandout>),
+    Initiative(Box<tabletop::RbInitiative>),
+    Statblock(Box<tabletop::RbStatblock>),
+    Itinerary(Box<interactive::itinerary::RbItinerary>),
+    Workout(Box<interactive::workout::RbWorkout>),
+    Recipe(Box<interactive::recipe::RbRecipe>),
+    Week(Box<interactive::week::RbWeek>),
+    Briefing(Box<interactive::briefing::RbBriefing>),
+    Annotate(Box<planning::RbAnnotate>),
+    Positions(Box<planning::RbPositions>),
+    Decision(Box<planning::RbDecision>),
+    Estimate(Box<planning::RbEstimate>),
+    Flame(Box<engineering::RbFlame>),
+    Cron(Box<engineering::RbCron>),
+    CodeTour(Box<engineering::RbCodeTour>),
+    Logs(Box<engineering::RbLogs>),
+    Stacktrace(Box<engineering::RbStacktrace>),
+    Changeset(Box<engineering::RbChangeset>),
+    Run(Box<engineering::RbRun>),
     Recommend(cards::RbRecommendCard),
     Choices(cards::RbChoicesCard),
     Ask(interactive::ask::RbAsk),
@@ -15,14 +37,13 @@ enum Content {
     Tabs(data::RbTabsSpec),
     Code(data::RbCodeGroupSpec),
     Details(data::RbDetailsSpec),
-    Chart(Box<charts::RbChartSpec>),
+    Chart(Box<charts::RbChartSpec>, Option<visual::Diagram>),
     Stats(charts::RbStatsSpec),
     Gauge(planning::RbGauge),
     Palette(planning::RbPalette),
     Diff(comparisons::RbDiffSpec),
     Table(displays::Table),
     Tree(displays::Tree),
-    Markdown(String),
     Links(Option<String>, Vec<(String, Option<String>)>),
 }
 
@@ -41,7 +62,10 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
         "tabs" => data::parse_rb_tabs(raw()).map(Tabs),
         "code-group" => data::parse_rb_code_group(raw()).map(Code),
         "details" => data::parse_rb_details(raw(), info).map(Details),
-        "chart" => charts::parse_rb_chart(raw()).map(|v| Chart(Box::new(v))),
+        "chart" => charts::parse_rb_chart(raw()).map(|v| {
+            let diagram = visual::chart(&v);
+            Chart(Box::new(v), diagram)
+        }),
         "stats" => charts::parse_rb_stats(raw()).map(Stats),
         "gauge" => planning::parse_rb_gauge(raw()).map(Gauge),
         "palette" => planning::parse_rb_palette(raw()).map(Palette),
@@ -71,109 +95,13 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
         }
         "tree" => comparisons::parse_rb_tree(raw(), info).map(|v| Tree(displays::files(v))),
         "compare" => comparisons::parse_rb_compare(raw()).map(|v| Table(displays::compare(v))),
-        "timeline" => comparisons::parse_rb_timeline(raw()).map(|v| {
-            Table(displays::Table::new(
-                v.title,
-                v.subtitle,
-                &["Lane", "Event", "Start", "End", "Note"],
-                v.items
-                    .into_iter()
-                    .map(|i| {
-                        vec![
-                            i.lane,
-                            i.label,
-                            format!("{} {}", i.start, v.unit),
-                            i.end.map(|n| format!("{n} {}", v.unit)).unwrap_or_default(),
-                            i.annotation.unwrap_or_default(),
-                        ]
-                    })
-                    .collect(),
-            ))
-        }),
-        "map" => charts::parse_rb_map(raw()).map(|v| {
-            Table(displays::Table::new(
-                v.title,
-                v.subtitle,
-                &["Place", "Coordinates", "Detail"],
-                v.pins
-                    .into_iter()
-                    .map(|p| {
-                        vec![
-                            p.label,
-                            format!("{}, {}", p.lat, p.lon),
-                            p.detail.unwrap_or_default(),
-                        ]
-                    })
-                    .chain(v.routes.into_iter().map(|r| {
-                        vec![
-                            r.label,
-                            format!("{} points", r.points.len()),
-                            "Route".into(),
-                        ]
-                    }))
-                    .collect(),
-            ))
-        }),
-        "graph" => graphs::parse_rb_graph(raw()).map(|v| {
-            let name = |id: &String| {
-                v.nodes
-                    .iter()
-                    .find(|n| n.id == *id)
-                    .map(|n| n.label.clone())
-                    .unwrap_or_else(|| id.clone())
-            };
-            let rows = v
-                .edges
-                .iter()
-                .map(|e| {
-                    vec![
-                        name(&e.from),
-                        e.label
-                            .clone()
-                            .unwrap_or_else(|| if e.directed { "→" } else { "↔" }.into()),
-                        name(&e.to),
-                    ]
-                })
-                .collect();
-            Table(displays::Table::new(
-                v.title,
-                v.subtitle,
-                &["From", "Relationship", "To"],
-                rows,
-            ))
-        }),
-        "plot" => graphs::parse_rb_plot(raw()).map(|v| {
-            Table(displays::Table::new(
-                v.title,
-                v.subtitle,
-                &["Function", "Expression", "Error"],
-                v.functions
-                    .into_iter()
-                    .map(|f| vec![f.label, f.expr, f.error.unwrap_or_default()])
-                    .collect(),
-            ))
-        }),
-        "week" => interactive::week::parse_rb_week(raw()).map(|v| {
-            Table(displays::Table::new(
-                v.title,
-                v.time_zone,
-                &["Type", "Event", "Start", "End", "Note"],
-                v.events
-                    .into_iter()
-                    .map(|e| ("Event", e))
-                    .chain(v.suggestions.into_iter().map(|e| ("Suggestion", e)))
-                    .map(|(kind, e)| {
-                        vec![
-                            kind.into(),
-                            e.title,
-                            e.start,
-                            e.end.unwrap_or_default(),
-                            e.note.unwrap_or_default(),
-                        ]
-                    })
-                    .collect(),
-            ))
-        }),
+        "timeline" => comparisons::parse_rb_timeline(raw()).map(Timeline),
+        "graph" => graphs::parse_rb_graph(raw())
+            .map(visual::graph)
+            .map(Diagram),
+        "map" => charts::parse_rb_map(raw()).map(visual::map).map(Diagram),
+        "plot" => graphs::parse_rb_plot(raw()).map(visual::plot).map(Diagram),
+        "week" => interactive::week::parse_rb_week(raw()).map(|v| Week(Box::new(v))),
         "research-plan" => cards::parse_rb_research_plan(raw())
             .map(|v| {
                 Table(displays::Table::new(
@@ -261,42 +189,29 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
                 ))
             }
         }),
-        // Keep the shared, human-readable summaries for specialist cards. Never execute
-        // commands, workflows, embedded applications, or load media from the transcript.
-        "run" => engineering::parse_rb_run(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "logs" => engineering::parse_rb_logs(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "changeset" => {
-            engineering::parse_rb_changeset(raw()).map(|v| Markdown(v.markdown_fallback()))
+        "run" => engineering::parse_rb_run(raw()).map(|v| Run(Box::new(v))),
+        "logs" => engineering::parse_rb_logs(raw()).map(|v| Logs(Box::new(v))),
+        "changeset" => engineering::parse_rb_changeset(raw()).map(|v| Changeset(Box::new(v))),
+        "stacktrace" => engineering::parse_rb_stacktrace(raw()).map(|v| Stacktrace(Box::new(v))),
+        "flame" => engineering::parse_rb_flame(raw()).map(|v| Flame(Box::new(v))),
+        "code-tour" => engineering::parse_rb_code_tour(raw()).map(|v| CodeTour(Box::new(v))),
+        "cron" => engineering::parse_rb_cron(raw()).map(|v| Cron(Box::new(v))),
+        "decision" => planning::parse_rb_decision(raw()).map(|v| Decision(Box::new(v))),
+        "positions" => planning::parse_rb_positions(raw()).map(|v| Positions(Box::new(v))),
+        "estimate" => planning::parse_rb_estimate(raw()).map(|v| Estimate(Box::new(v))),
+        "annotate" => planning::parse_rb_annotate(raw()).map(|v| Annotate(Box::new(v))),
+        "recipe" => interactive::recipe::parse_rb_recipe(raw()).map(|v| Recipe(Box::new(v))),
+        "itinerary" => {
+            interactive::itinerary::parse_rb_itinerary(raw()).map(|v| Itinerary(Box::new(v)))
         }
-        "stacktrace" => {
-            engineering::parse_rb_stacktrace(raw()).map(|v| Markdown(v.markdown_fallback()))
-        }
-        "flame" => engineering::parse_rb_flame(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "code-tour" => {
-            engineering::parse_rb_code_tour(raw()).map(|v| Markdown(v.markdown_fallback()))
-        }
-        "cron" => engineering::parse_rb_cron(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "decision" => planning::parse_rb_decision(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "positions" => planning::parse_rb_positions(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "estimate" => planning::parse_rb_estimate(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "annotate" => planning::parse_rb_annotate(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "recipe" => {
-            interactive::recipe::parse_rb_recipe(raw()).map(|v| Markdown(v.markdown_fallback()))
-        }
-        "itinerary" => interactive::itinerary::parse_rb_itinerary(raw())
-            .map(|v| Markdown(v.markdown_fallback())),
-        "workout" => {
-            interactive::workout::parse_rb_workout(raw()).map(|v| Markdown(v.markdown_fallback()))
-        }
+        "workout" => interactive::workout::parse_rb_workout(raw()).map(|v| Workout(Box::new(v))),
         "briefing" => {
-            interactive::briefing::parse_rb_briefing(raw()).map(|v| Markdown(v.markdown_fallback()))
+            interactive::briefing::parse_rb_briefing(raw()).map(|v| Briefing(Box::new(v)))
         }
-        "statblock" => tabletop::parse_rb_statblock(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "initiative" => {
-            tabletop::parse_rb_initiative(raw()).map(|v| Markdown(v.markdown_fallback()))
-        }
-        "handout" => tabletop::parse_rb_handout(raw()).map(|v| Markdown(v.markdown_fallback())),
-        "scene" => tabletop::parse_rb_scene(raw()).map(|v| Markdown(v.markdown_fallback())),
+        "statblock" => tabletop::parse_rb_statblock(raw()).map(|v| Statblock(Box::new(v))),
+        "initiative" => tabletop::parse_rb_initiative(raw()).map(|v| Initiative(Box::new(v))),
+        "handout" => tabletop::parse_rb_handout(raw()).map(|v| Handout(Box::new(v))),
+        "scene" => tabletop::parse_rb_scene(raw()).map(|v| Scene(Box::new(v))),
         _ => return None,
     };
     Some(Card {
@@ -339,7 +254,28 @@ impl RenderOnce for View {
             }
         };
         match content {
-            Markdown(text) => base.child(nested(text.clone())),
+            Diagram(v) => v.render(base),
+            Timeline(v) => visual::timeline(base, v),
+            Scene(v) => story::scene(base, v),
+            Handout(v) => story::handout(base, v),
+            Initiative(v) => story::initiative(base, v, &state, &s),
+            Statblock(v) => story::statblock(base, v),
+            Itinerary(v) => plans::itinerary(base, v, &state, &s),
+            Workout(v) => plans::workout(base, v, &state, &s),
+            Recipe(v) => plans::recipe(base, v, &state, &s),
+            Week(v) => plans::week(base, v),
+            Briefing(v) => plans::briefing(base, v),
+            Annotate(v) => plans::annotate(base, v, &state, &s),
+            Positions(v) => plans::positions(base, v),
+            Decision(v) => plans::decision(base, v),
+            Estimate(v) => plans::estimate(base, v),
+            Flame(v) => special::flame(base, v, &state, &s),
+            Cron(v) => special::cron(base, v),
+            CodeTour(v) => special::tour(base, v, &state, &s),
+            Logs(v) => special::logs(base, v, &state, &s),
+            Stacktrace(v) => special::stacktrace(base, v, &state, &s),
+            Changeset(v) => special::changeset(base, v),
+            Run(v) => special::run(base, v, &state, &s),
             Choices(v) => controls::choices(base, v, reply, reply.and_then(|r| r.next_user(cx))),
             Recommend(v) => controls::recommend(base, v, reply),
             Ask(v) => {
@@ -386,7 +322,7 @@ impl RenderOnce for View {
             ),
             Table(v) => displays::table(base, v, &state, &s),
             Tree(v) => displays::tree(base, v, &state, &s),
-            Chart(v) => displays::chart(base, v, &state, &s),
+            Chart(v, diagram) => displays::chart(base, v, diagram.as_ref(), &state, &s),
             Stats(v) => displays::stats(base, v),
             Gauge(v) => displays::gauge(base, v),
             Palette(v) => displays::palette(base, v),
@@ -437,5 +373,58 @@ mod tests {
         assert!(
             matches!(details.content,Ok(Content::Details(d)) if d.summary=="Read more" && d.body=="Body")
         );
+    }
+}
+
+#[cfg(test)]
+mod coverage {
+    use super::*;
+    #[test]
+    fn every_specialist_example_parses_as_a_native_card() {
+        let protocol = include_str!("../../../../../protocol/rich_blocks_skill.md");
+        let mut count = 0;
+        for block in protocol.split("```").skip(1).step_by(2) {
+            let (tag, body) = block.split_once('\n').unwrap();
+            let c = parse(tag, None, body.trim_end()).expect(tag);
+            if let Err(err) = c.content {
+                panic!("{tag} {err}")
+            }
+            count += 1;
+        }
+        assert!(count >= 24);
+    }
+
+    #[test]
+    fn all_chart_types_and_diagrams_have_visual_output() {
+        for kind in [
+            "graph",
+            "map",
+            "plot",
+            "timeline",
+            "bar",
+            "stacked-bar",
+            "line",
+            "area",
+            "stacked-area",
+            "scatter",
+            "histogram",
+            "heatmap",
+            "calendar-heatmap",
+            "radar",
+            "sparkline",
+            "waterfall",
+            "sankey",
+        ] {
+            let fixture = samples::fixture(kind);
+            let (tag, body) = fixture.trim_matches('`').split_once('\n').unwrap();
+            let card = parse(tag, None, body.trim()).unwrap();
+            match card.content {
+                Ok(Content::Diagram(_) | Content::Timeline(_) | Content::Chart(_, Some(_))) => {}
+                Ok(Content::Chart(c, None))
+                    if c.sankey.is_some() || c.sparkline_values.len() > 1 => {}
+                Err(e) => panic!("{kind} {e}"),
+                _ => panic!("Expected a visual for {kind}"),
+            }
+        }
     }
 }
