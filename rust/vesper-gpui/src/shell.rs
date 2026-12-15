@@ -269,6 +269,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         self.close_custom_app();
         self.model_picker = None;
+        self.detach_console();
         self.sync_split();
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();

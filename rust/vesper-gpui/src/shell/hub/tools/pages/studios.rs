@@ -344,6 +344,7 @@ impl Workspace {
             .child(muted(string(v, "error")))
             .child(actions)
             .child(mode)
+            .child(self.console_panel(cx))
             .child(self.preview_card(
                 "View current screen".into(),
                 format!("/api/v1/{path}/screenshot"),

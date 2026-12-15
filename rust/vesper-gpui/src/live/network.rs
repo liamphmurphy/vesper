@@ -89,6 +89,7 @@ pub fn login(base: String) -> Receiver<Login> {
 }
 
 pub(super) enum Work {
+    Console(console::Connection),
     Watch(Sender<Change>),
     Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
     LibraryUpload(PathBuf, Sender<Result<Value>>),
@@ -136,6 +137,7 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                 let app = app.clone();
                 tokio::spawn(async move {
                     match work {
+                        Work::Console(connection) => connection.run(&app).await,
                         Work::Recording(id, data, tx) => {
                             let result =
                                 timeout(Duration::from_secs(120), recording_audio(&app, id, data))

@@ -2,6 +2,7 @@
 //! document must not apply outstanding writes or a previous detail to the new page.
 use super::*;
 mod agenda;
+mod console;
 mod documents;
 mod learning;
 mod recorder;
@@ -48,6 +49,7 @@ pub(super) struct State {
     reveal: bool,
     document: Option<documents::DocumentView>,
     pub(super) present: bool,
+    console: Option<console::Console>,
     capture: bool,
     confirm_discard: bool,
     pending_audio: Option<recorder::Recording>,
@@ -172,6 +174,7 @@ impl Workspace {
             .unwrap_or(&Value::Null)
     }
     fn set_page_id(&mut self, p: Destination, id: &str) {
+        self.detach_console();
         if matches!(p, Slides | Designs | Canvases) {
             self.hub.pending.remove("Document version");
             self.hub.tools.pages.present = false;

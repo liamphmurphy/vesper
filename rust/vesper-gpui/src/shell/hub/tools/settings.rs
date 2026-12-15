@@ -428,6 +428,10 @@ impl Workspace {
                     ("Mission Control", "⌘0"),
                     ("Find a page", "⌘K"),
                     ("New tab", "⌘T"),
+                    ("New window", "⌘N"),
+                    ("Split right", "⌘D"),
+                    ("Split down", "⇧⌘D"),
+                    ("Close split pane", "⌥⌘W"),
                     ("Duplicate tab", "⇧⌘T"),
                     ("Reopen tab", "⌥⌘T"),
                     ("Toggle sidebar", "⌃⌘S"),
@@ -456,7 +460,7 @@ impl Workspace {
             "workspaces" => {
                 d = d.child(setting(
                     "Terminal & Editor",
-                    "The GPUI development build uses the system defaults. Terminal integration remains in the SwiftUI app.",
+                    "Open Desktops to attach to a running Linux terminal. Local editor and shell preferences use the system defaults.",
                 ))
             }
             "updates" => {

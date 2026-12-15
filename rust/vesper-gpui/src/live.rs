@@ -1,4 +1,5 @@
 //! One authenticated transport per workspace, isolated queues per chat.
+pub mod console;
 pub mod media;
 mod network;
 use async_channel::{Receiver, Sender};
