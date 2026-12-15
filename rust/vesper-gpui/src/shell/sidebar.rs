@@ -21,7 +21,7 @@ const SECTIONS: [(Area, &str, Glyph); 5] = [
 
 impl Workspace {
     pub(super) fn space(&self) -> &'static str {
-        if self.session.is_some() {
+        if self.client.is_some() {
             "Desktop Lab"
         } else {
             "Vesper"
@@ -159,7 +159,7 @@ impl Workspace {
                                             .rounded_full()
                                             .bg(rgb(0x589efa))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(if self.session.is_some() { "D" } else { "V" }),
+                                            .child(if self.client.is_some() { "D" } else { "V" }),
                                     )
                                     .child(div().flex_1().child(self.space()))
                                     .child(

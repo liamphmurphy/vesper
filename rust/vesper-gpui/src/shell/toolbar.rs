@@ -157,6 +157,7 @@ impl Workspace {
             }
             New => {
                 let page = Self::new_chat(&mut self.pages, w, cx);
+                self.attach_chat(page, w, cx);
                 self.nav.open(page);
             }
             Duplicate => self.nav.open(self.nav.current()),
@@ -180,8 +181,12 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let page = self.pages.len();
         self.nav
             .close(index, || Self::new_chat(&mut self.pages, w, cx));
+        if page < self.pages.len() {
+            self.attach_chat(page, w, cx);
+        }
     }
 
     fn tab_action(

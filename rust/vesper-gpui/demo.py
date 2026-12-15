@@ -128,8 +128,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke", action="store_true", help="check approval in a capture build")
     mode.add_argument("--decline", action="store_true", help="check decline in a capture build")
+    mode.add_argument("--multi", action="store_true", help="check concurrent chat isolation")
     args = parser.parse_args()
-    extra = ["--smoke"] if args.smoke else ["--decline"] if args.decline else []
+    extra = ["--smoke"] if args.smoke else ["--decline"] if args.decline else ["--multi"] if args.multi else []
     with server() as demo:
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],
                input=demo.cookie, text=True, cwd=HERE, check=True, timeout=60 if extra else None)
+
+        if args.multi:
+            chats = demo.api("chats?space=all&persona_id=all")["chats"]
+            if len(chats) != 2 or {c["title"] for c in chats} != {"First conversation", "Second conversation"}:
+                raise AssertionError("Expected exactly two persisted conversations")
+            print("Server confirmed two independent chats and no empty chat.")

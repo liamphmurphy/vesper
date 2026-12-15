@@ -32,6 +32,7 @@ struct Document {
     editor: Entity<TextareaState>,
     scroll: ScrollHandle,
     saved: bool,
+    session: Option<Session>,
 }
 
 impl Document {
@@ -52,6 +53,7 @@ impl Document {
             editor,
             scroll: ScrollHandle::new(),
             saved: false,
+            session: None,
         }
     }
 }
@@ -59,7 +61,7 @@ impl Document {
 pub struct Workspace {
     #[cfg(target_os = "macos")]
     embed: Option<embed::Embed>,
-    session: Option<Session>,
+    client: Option<crate::live::Client>,
     nav: Navigation,
     pages: Vec<Document>,
     strip: ScrollHandle,
@@ -94,7 +96,7 @@ impl Workspace {
         window.focus(&focus, cx);
         Self {
             pages,
-            session: None,
+            client: None,
             #[cfg(target_os = "macos")]
             embed: None,
             nav: Navigation::new(),
@@ -125,7 +127,7 @@ impl Workspace {
 
     fn chat(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
-        let session = self.session.as_ref().filter(|_| index == 0);
+        let session = tab.session.as_ref();
         let transcript = div()
             .id(("transcript", index))
             .flex_1()
@@ -283,7 +285,11 @@ impl Render for Workspace {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(div().size(px(7.)).rounded_full().bg(rgb(0x589efa)))
-                                .child(if index == 0 { self.space() } else { "Local" }),
+                                .child(if tab.session.is_some() || index == 0 {
+                                    self.space()
+                                } else {
+                                    "Local"
+                                }),
                         )
                         .child(gpui_component::Icon::new(IconName::ChevronRight).size(px(12.)))
                     })

@@ -48,7 +48,8 @@ python3 demo.py
    the composer, scroll the transcript and switch tabs. The planner is
    bundled HTML, available in the first tab on macOS.
 4. Close the window to stop the server, stop PostgreSQL and remove the
-   temporary data. The plus button still creates **offline** tabs.
+   temporary data. Each new chat tab uses the same authenticated connection. A server chat
+   is created only on its first send. Knowledge remains an offline scratchpad.
 
 The launcher binds the API and database to loopback on temporary ports.
 It verifies HTTP 401 without a session, redeems a one-time sign-in code,
@@ -69,6 +70,7 @@ cargo +stable clippy --locked --all-targets --features snapshots -- -D warnings
 cargo +stable build --locked --features snapshots
 python3 demo.py --smoke
 VESPER_GPUI_NARROW=1 python3 demo.py --decline
+python3 demo.py --multi
 target/debug/vesper-gpui --web-check
 VESPER_GPUI_SNAPSHOT=target/desktop.png target/debug/vesper-gpui
 VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-gpui

@@ -12,7 +12,12 @@ use shell::Workspace;
 
 fn main() {
     #[cfg(not(feature = "snapshots"))]
-    if std::env::args().any(|a| matches!(a.as_str(), "--smoke" | "--decline" | "--web-check")) {
+    if std::env::args().any(|a| {
+        matches!(
+            a.as_str(),
+            "--smoke" | "--decline" | "--multi" | "--web-check"
+        )
+    }) {
         eprintln!("Rebuild with --features snapshots to run UI checks.");
         std::process::exit(2);
     }

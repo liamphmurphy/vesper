@@ -47,16 +47,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (commands, updates) = live::start(port, token);
+        self.client = Some(live::Client::start(port, token));
         self.pages[0].page = Page::chat("Live chat");
-        self.pages[0].editor = cx.new(|cx| {
+        self.attach_chat(0, window, cx);
+        #[cfg(feature = "snapshots")]
+        if let Some(mode @ ("--smoke" | "--decline")) = std::env::args().nth(3).as_deref() {
+            self.smoke(mode == "--smoke", window, cx);
+        }
+    }
+
+    pub(super) fn attach_chat(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = &self.client else {
+            return;
+        };
+        let (commands, updates) = client.conversation();
+        let tab = &mut self.pages[page];
+        tab.editor = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(2)
                 .placeholder("Message Nova…")
         });
-        cx.observe(&self.pages[0].editor, |_, _, cx| cx.notify())
-            .detach();
-        self.session = Some(Session {
+        cx.observe(&tab.editor, |_, _, cx| cx.notify()).detach();
+        tab.session = Some(Session {
             commands,
             online: false,
             busy: false,
@@ -65,13 +77,15 @@ impl Workspace {
             partial: None,
         });
         #[cfg(feature = "snapshots")]
-        if let Some(mode @ ("--smoke" | "--decline")) = std::env::args().nth(3).as_deref() {
-            self.smoke(mode == "--smoke", window, cx);
+        if page == 0 && std::env::args().nth(3).as_deref() == Some("--multi") {
+            self.multi_check(window, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this
-                    .update_in(cx, |view, window, cx| view.receive(update, window, cx))
+                    .update_in(cx, |view, window, cx| {
+                        view.receive(page, update, window, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -81,17 +95,34 @@ impl Workspace {
         .detach();
     }
 
-    fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.session.as_mut() else {
+    fn receive(
+        &mut self,
+        page: usize,
+        update: Update,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = &mut self.pages[page];
+        let Some(session) = tab.session.as_mut() else {
             return;
         };
-        let tab = &mut self.pages[0];
+
         let mut follow = tab.scroll.max_offset().y + tab.scroll.offset().y <= px(4.);
         match update {
             Update::Connection(connected) => session.online = connected,
             Update::Accepted(text) => {
                 if tab.editor.read(cx).value().as_ref() == text {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                if tab.page.messages.is_empty() {
+                    tab.page.title = text
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or("Chat")
+                        .chars()
+                        .take(64)
+                        .collect();
                 }
                 tab.page.messages.push(Message {
                     author: "You".into(),
@@ -134,9 +165,10 @@ impl Workspace {
         if text.trim().is_empty() {
             return;
         }
-        if index == 0
-            && let Some(session) = &mut self.session
-        {
+        if let Some(session) = &mut tab.session {
+            if session.proposal.is_some() {
+                return;
+            }
             session.submit(Intent::Send(text));
         } else if tab.page.post(&text) {
             tab.editor.update(cx, |s, cx| {
@@ -149,7 +181,7 @@ impl Workspace {
     }
 
     pub(super) fn decide(&mut self, approve: bool, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.session
+        if let Some(session) = &mut self.pages[self.nav.current()].session
             && let Some(p) = &session.proposal
         {
             session.submit(Intent::Decide {
@@ -216,7 +248,7 @@ mod interaction_tests {
         let handle = cx.open_window(size(px(960.), px(700.)), |w, cx| {
             let view = cx.new(|cx| {
                 let mut view = Workspace::new(w, cx);
-                view.session = Some(Session {
+                view.pages[0].session = Some(Session {
                     commands: async_channel::bounded(1).0,
                     online: true,
                     busy: true,
@@ -246,7 +278,9 @@ mod interaction_tests {
         let before = scroll.offset();
         let update = |text: &str, visual: &mut VisualTestContext| {
             visual.update(|w, cx| {
-                view.update(cx, |v, cx| v.receive(Update::Partial(text.into()), w, cx))
+                view.update(cx, |v, cx| {
+                    v.receive(0, Update::Partial(text.into()), w, cx)
+                })
             });
             visual.run_until_parked();
         };

@@ -32,7 +32,7 @@ impl Workspace {
                     .await;
                 let finished = this
                     .update_in(cx, |view, w, cx| {
-                        let session = view.session.as_ref().unwrap();
+                        let session = view.pages[0].session.as_ref().unwrap();
                         let capture = |file: &str, w: &mut Window| {
                             w.render_to_image().unwrap().save(file).unwrap()
                         };
@@ -98,5 +98,61 @@ impl Workspace {
             panic!("Demo timed out (sent={sent}, decided={decided}, frames={frames})");
         })
         .detach();
+    }
+
+    pub(super) fn multi_check(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut sent = false;
+            let mut streamed = [false;2];
+            let prompts = ["First conversation", "Second conversation"];
+            for _ in 0..400 {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                let done = this.update_in(cx, |view,w,cx| {
+                    if view.pages.len() == 2 {
+                        view.open_chat(w,cx);
+                        view.open_chat(w,cx); // This one stays a local draft.
+                    }
+                    if !sent {
+                        if [0,2,3].iter().any(|&i| !view.pages[i].session.as_ref().unwrap().ready()) {
+                            return false;
+                        }
+                        for (position, &index) in [0,2].iter().enumerate() {
+                            view.nav.select(index);
+                            view.pages[index].editor.update(cx,|s,cx| s.set_value(prompts[position],w,cx));
+                            view.send(w,cx);
+                        }
+                        view.nav.reorder(2,0);
+                        view.nav.numbered(9);
+                        view.pages[3].editor.update(cx,|s,cx| s.set_value("Unsent",w,cx));
+                        view.focus_document(w,cx);
+                        sent = true;
+                        return false;
+                    }
+                    let mut settled = true;
+                    for (position, &index) in [0,2].iter().enumerate() {
+                        let doc = &view.pages[index];
+                        let live = doc.session.as_ref().unwrap();
+                        if let Some(text) = &live.partial {
+                            assert!(!text.contains(prompts[1-position]));
+                            streamed[position] = true;
+                        }
+                        if !live.ready() { settled = false; continue; }
+                        assert_eq!(doc.page.messages[0].body,prompts[position]);
+                        assert!(doc.page.messages.iter().any(|m| m.author == "Nova" && m.body.contains(prompts[position])));
+                        assert!(!doc.page.messages.iter().any(|m| m.body.contains(prompts[1-position])));
+                    }
+                    if !settled {return false;}
+                    assert_eq!(streamed,[true,true]);
+                    assert_eq!(view.pages[3].editor.read(cx).value().as_ref(),"Unsent");
+                    assert_eq!(view.nav.current(),3);
+                    assert!(view.pages[3].page.messages.is_empty());
+                    println!("Concurrent replies stayed in their own chats after a reorder. Unsent draft preserved.");
+                    cx.quit();
+                    true
+                }).unwrap();
+                if done {return;}
+            }
+            panic!("Concurrent chat test timed out");
+        }).detach();
     }
 }

@@ -1,11 +1,13 @@
-//! One disposable, authenticated chat. The UI sends intents to a private
+//! One authenticated transport shared by every chat. GPUI sends intents to a private
 //! Tokio thread. No network requests or credential storage on the UI thread.
 use async_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::{Instant, timeout};
-use vesper_app_core::{ChatMessageItem, RuntimeConnectionState, VesperAppRuntime};
-use vesper_transport::{AuthConfig, Method, VesperHttpClient};
+use vesper_app_core::{
+    ChatMessageItem, LiveChatController, RuntimeConnectionState, VesperAppRuntime,
+};
+use vesper_transport::{AuthConfig, Method, SseEvent, VesperHttpClient};
 
 pub enum Intent {
     Send(String),
@@ -26,35 +28,66 @@ pub enum Update {
     Failed(&'static str),
 }
 
-pub fn start(port: u16, token: String) -> (Sender<Intent>, Receiver<Update>) {
-    let (tx, commands) = async_channel::bounded(1);
-    let (events, rx) = async_channel::bounded(32);
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let Ok(runtime) = runtime else {
-            let _ = events.send_blocking(Update::Failed("Could not start chat"));
-            return;
-        };
-        runtime.block_on(async {
-            if let Err(message) = connect(port, token, commands, &events).await {
-                let _ = events.send(Update::Connection(false)).await;
-                let _ = events.send(Update::Failed(message)).await;
-            }
-        });
-    });
-    (tx, rx)
-}
-
 type Result<T> = std::result::Result<T, &'static str>;
 
-async fn connect(
-    port: u16,
-    token: String,
+struct Conversation {
     commands: Receiver<Intent>,
-    events: &Sender<Update>,
-) -> Result<()> {
+    events: Sender<Update>,
+}
+
+pub struct Client(Sender<Conversation>);
+
+impl Client {
+    pub fn start(port: u16, token: String) -> Self {
+        let (tx, requests) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                let connection = connect(port, token).await;
+                if let Ok((app, _)) = &connection {
+                    app.start_sse();
+                }
+                while let Ok(Conversation { commands, events }) = requests.recv().await {
+                    match &connection {
+                        Ok((app, space)) => {
+                            let app = app.clone();
+                            let space = space.clone();
+                            tokio::spawn(async move {
+                                if let Err(message) =
+                                    conversation(&app, &space, commands, &events).await
+                                {
+                                    let _ = events.send(Update::Connection(false)).await;
+                                    let _ = events.send(Update::Failed(message)).await;
+                                }
+                            });
+                        }
+                        Err(message) => {
+                            let _ = events.send(Update::Failed(message)).await;
+                        }
+                    }
+                }
+                if let Ok((app, _)) = connection {
+                    app.stop_sse().await;
+                }
+            });
+        });
+        Self(tx)
+    }
+
+    pub fn conversation(&self) -> (Sender<Intent>, Receiver<Update>) {
+        let (tx, commands) = async_channel::bounded(1);
+        let (events, rx) = async_channel::bounded(32);
+        let _ = self.0.try_send(Conversation { commands, events });
+        (tx, rx)
+    }
+}
+
+async fn connect(port: u16, token: String) -> Result<(VesperAppRuntime, String)> {
     let auth = AuthConfig::Cookie {
         cookie_name: "vesper_session".into(),
         token,
@@ -63,96 +96,142 @@ async fn connect(
         .map_err(|_| "Could not initialize transport")?;
     let app = VesperAppRuntime::with_in_memory_stores(http, Default::default())
         .map_err(|_| "Could not initialize session")?;
-    let chat = timeout(Duration::from_secs(10), open_chat(&app))
+    let space = timeout(Duration::from_secs(10), app.api().list_spaces())
         .await
-        .map_err(|_| "Sign-in timed out")??;
-    app.chat().mount_chat(chat.id.clone(), None, vec![], vec![]);
-    let mut stream = app.subscribe_chat();
-    app.start_sse();
-    let mut connected = false;
-    let mut started = None;
-    let mut last = String::new();
-    let mut refresh = tokio::time::interval(Duration::from_millis(400));
-    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            command = commands.recv() => {
-                let Ok(command) = command else { break };
-                match timeout(Duration::from_secs(10), submit(&app, &chat.id, command)).await {
-                    Ok(Ok(text)) => {
-                        if let Some(text) = text {
-                            let _ = events.send(Update::Accepted(text)).await;
-                        }
-                        started = Some(Instant::now());
-                        last.clear();
-                    }
-                    Ok(Err(error)) => { let _ = events.send(Update::Failed(error)).await; }
-                    Err(_) => {
-                        // The server may have accepted the request. Do not resend it.
-                        return Err("Request timed out · restart demo");
-                    }
-                }
-            }
-            change = stream.changed() => {
-                if change.is_err() { break }
-                let snapshot = stream.borrow_and_update().clone();
-                let online = snapshot.connection == RuntimeConnectionState::Connected;
-                if connected != online {
-                    connected = online;
-                    events.send(Update::Connection(online)).await.ok();
-                }
-                if started.is_some() && let Some(text) = snapshot.live_text
-                    && !text.is_empty() && text != last {
-                    last = text.clone();
-                    events.send(Update::Partial(text)).await.ok();
-                }
-            }
-            // The stream carries provisional prose. Once the turn ends, replace
-            // it with the server transcript, including system messages.
-            _ = refresh.tick(), if started.is_some() => {
-                if started.is_some_and(|at| at.elapsed() > Duration::from_secs(90)) {
-                    return Err("Reply timed out · restart demo");
-                }
-                // A transient read failure leaves the in-flight state intact.
-                if let Ok(Ok(Some((messages, proposal)))) =
-                    timeout(Duration::from_secs(5), settled(&app, &chat.id)).await
-                {
-                    app.chat().mount_chat(chat.id.clone(), None, messages.clone(), vec![]);
-                    started = None;
-                    let _ = events.send(Update::Settled(messages, proposal)).await;
-                }
-            }
-        }
-    }
-    app.stop_sse().await;
-    Ok(())
-}
-
-async fn open_chat(app: &VesperAppRuntime) -> Result<vesper_app_core::ChatSummary> {
-    let space = app
-        .api()
-        .list_spaces()
-        .await
+        .map_err(|_| "Sign-in timed out")?
         .map_err(|_| "Sign-in failed")?
         .into_iter()
         .find(|s| s.name == "Desktop Lab")
         .ok_or("Missing demo space")?;
-    let chat = app
-        .api()
-        .create_chat(
-            Some("Live chat"),
-            Some(&space.id),
-            None,
-            Some("claude-code"),
-            None,
-            None,
-        )
-        .await
-        .map_err(|_| "Could not create chat")?;
-    if chat.id.is_empty() || chat.space_id.as_ref() != Some(&space.id) {
-        return Err("Could not identify demo chat");
+    Ok((app, space.id))
+}
+
+// Each document has a private intent queue, approval state and controller. A
+// tab switch or reorder cannot reassign an in-flight turn to another document.
+async fn conversation(
+    app: &VesperAppRuntime,
+    space: &str,
+    commands: Receiver<Intent>,
+    events: &Sender<Update>,
+) -> Result<()> {
+    let mut status = app.subscribe_chat();
+    let mut online = false;
+    let mut id = None;
+    loop {
+        // The watch sender can have had zero subscribers at connect time.
+        status.borrow_and_update();
+        let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
+        if online != connected {
+            online = connected;
+            if events.send(Update::Connection(online)).await.is_err() {
+                break;
+            }
+        }
+        let command = tokio::select! {
+            change = status.changed() => {
+                if change.is_err() { break; }
+                continue;
+            }
+            command = commands.recv() => {
+                let Ok(command) = command else { break; };
+                command
+            }
+        };
+        if !online {
+            events
+                .send(Update::Failed("Disconnected · draft retained"))
+                .await
+                .ok();
+            continue;
+        }
+        // Opening a tab alone should never leave an empty chat on the server.
+        if id.is_none() {
+            let Intent::Send(text) = &command else {
+                return Err("Missing conversation");
+            };
+            let title = text
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or("Chat")
+                .chars()
+                .take(64)
+                .collect::<String>();
+            let chat = timeout(
+                Duration::from_secs(10),
+                app.api().create_chat(
+                    Some(&title),
+                    Some(space),
+                    None,
+                    Some("claude-code"),
+                    None,
+                    None,
+                ),
+            )
+            .await
+            .map_err(|_| "Create timed out · restart demo")?
+            .map_err(|_| "Could not create chat")?;
+            if chat.id.is_empty() || chat.space_id.as_deref() != Some(space) {
+                return Err("Could not identify chat");
+            }
+            id = Some(chat.id);
+        }
+        let chat = id.as_deref().unwrap();
+        let mut stream = app.subscribe_sse();
+        let controller = LiveChatController::new();
+        controller.mount_chat(chat.to_owned(), None, vec![], vec![]);
+        // Subscribe before POST so a fast response cannot lose its first delta.
+        match timeout(Duration::from_secs(10), submit(app, chat, command)).await {
+            Ok(Ok(Some(text))) => {
+                events.send(Update::Accepted(text)).await.ok();
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => {
+                events.send(Update::Failed(error)).await.ok();
+                continue;
+            }
+            Err(_) => return Err("Request timed out · restart demo"),
+        }
+        let mut last = String::new();
+        let mut refresh = tokio::time::interval(Duration::from_millis(400));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let started = Instant::now();
+        loop {
+            tokio::select! {
+                result = stream.recv() => {
+                    match result {
+                        Ok(SseEvent::Server(event)) if event.chat_delta.as_ref().is_some_and(|d| d.chat_id == chat) => {
+                            controller.apply_server_event(&event);
+                            if let Some(text) = controller.snapshot().live_text
+                                && !text.is_empty() && text != last {
+                                last = text.clone();
+                                if events.send(Update::Partial(text)).await.is_err() { return Ok(()); }
+                            }
+                        }
+                        Ok(SseEvent::Disconnected{..}) => {
+                            online = false;
+                            events.send(Update::Connection(false)).await.ok();
+                        }
+                        Ok(SseEvent::Connected{..}) => {
+                            online = true;
+                            events.send(Update::Connection(true)).await.ok();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return Err("Session closed"),
+                        // Lagged broadcasts are reconciled from the stored transcript.
+                        _ => {}
+                    }
+                }
+                _ = refresh.tick() => {
+                    if started.elapsed() > Duration::from_secs(90) { return Err("Reply timed out · restart demo"); }
+                    if let Ok(Ok(Some((messages,proposal)))) = timeout(Duration::from_secs(5),settled(app,chat)).await {
+                        events.send(Update::Settled(messages,proposal)).await.ok();
+                        break;
+                    }
+                }
+            }
+        }
     }
-    Ok(chat)
+    Ok(())
 }
 
 async fn submit(app: &VesperAppRuntime, chat: &str, command: Intent) -> Result<Option<String>> {
