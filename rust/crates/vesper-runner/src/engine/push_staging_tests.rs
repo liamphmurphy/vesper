@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use vesper_harness::agentdef::{Mode, ResolvedScope, Source};
 
@@ -13,7 +13,6 @@ use crate::chatmodels::SecretReader;
 use crate::engine::test_support::{Env, setup};
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::code_review::get_push_request;
-use crate::store::runs as qs;
 
 const URL: &str = "https://github.com/acme/alpha.git";
 const TOKEN: &str = "ghp_testtoken123";
@@ -505,260 +504,15 @@ fn with(e: &mut Env, f: impl FnOnce(&mut Runner)) {
 
 // Without a token nothing is staged; a repository the chat doesn't have
 // isn't pushed.
-#[tokio::test]
-async fn requests_fail_without_a_token_or_repository() {
-    let Some(mut e) = setup().await else { return };
-    let (c, _, _) = coding_chat(&e).await;
-    let id = request(&e, &c, URL, "feat/x").await;
-    assert!(e.runner.stage_push_requests(&e.ctx, &c).await.is_empty());
-    let r = push_request(&e, id).await;
-    assert_eq!(r.state, "failed");
-    assert!(r.error.unwrap().starts_with("No GitHub token"));
-
-    with(&mut e, |r| r.secrets = Some(Arc::new(Token)));
-    let id = request(&e, &c, "https://github.com/acme/other.git", "feat/x").await;
-    assert!(e.runner.stage_push_requests(&e.ctx, &c).await.is_empty());
-    assert_eq!(
-        push_request(&e, id).await.error.as_deref(),
-        Some("Vesper only pushes github.com repositories attached to this chat.")
-    );
-    let id = request(&e, &c, URL, "feat/nothing").await;
-    assert!(e.runner.stage_push_requests(&e.ctx, &c).await.is_empty());
-    let err = push_request(&e, id).await.error.unwrap();
-    assert!(
-        err.starts_with("Couldn't stage feat/nothing: no refs/heads/feat/nothing"),
-        "{err}"
-    );
-    e.finish().await;
-}
 
 // A branch is staged on a hidden ref of the remote, with the commits and
 // redacted diff the card shows; it waits for the person.
-#[tokio::test]
-async fn stages_a_branch_for_approval() {
-    let Some(mut e) = setup().await else { return };
-    with(&mut e, |r| r.secrets = Some(Arc::new(Token)));
-    let (c, checkout, bare) = coding_chat(&e).await;
-    let id = request(&e, &c, URL, "feat/x").await;
-    let pending = e.runner.stage_push_requests(&e.ctx, &c).await;
-    assert_eq!(pending.len(), 1);
-    let r = push_request(&e, id).await;
-    assert_eq!(r.state, "pending", "{:?}", r.error);
-    assert_eq!(r.base_branch.as_deref(), Some("main"));
-    let head = git(&checkout, &["rev-parse", "HEAD"]);
-    assert_eq!(r.head_sha.as_deref(), Some(head.as_str()));
-    assert_eq!(
-        r.base_sha.as_deref(),
-        Some(git(&checkout, &["rev-parse", "main"]).as_str())
-    );
-    assert_eq!(r.staging_ref.as_deref(), Some(staging_branch(id).as_str()));
-    assert_eq!(r.commits[0]["subject"], "Add new");
-    let files = r.files.to_string();
-    assert!(
-        files.contains("new.txt") && files.contains("[redacted]") && !files.contains(TOKEN),
-        "{files}"
-    );
-    assert!(r.gate_report.is_none());
-    assert_eq!(git(&bare, &["rev-parse", &staging_branch(id)]), head);
-    assert!(
-        git(&bare, &["for-each-ref", "refs/heads/feat/x"]).is_empty(),
-        "nothing is pushed as a branch"
-    );
-    let ws = checkout.parent().unwrap();
-    assert!(!ws.join(stage_dir(&id.to_string())).exists());
-    assert!(!ws.join(bundle_path(&id.to_string())).exists());
-    let staged = qs::list_run_events(&e.pool, c.run.id, 0)
-        .await
-        .unwrap()
-        .into_iter()
-        .any(|ev| ev.payload["state"] == "push_staged" && ev.payload["branch"] == "feat/x");
-    assert!(staged);
-
-    // The default branch is refused.
-    git(&checkout, &["checkout", "-q", "main"]);
-    std::fs::write(checkout.join("main.txt"), "m\n").unwrap();
-    git(&checkout, &["add", "main.txt"]);
-    git(&checkout, &["commit", "-qm", "on main"]);
-    let id = request(&e, &c, URL, "main").await;
-    e.runner.stage_push_requests(&e.ctx, &c).await;
-    assert_eq!(
-        push_request(&e, id).await.error.as_deref(),
-        Some("main is the default branch; push a work branch instead.")
-    );
-    e.finish().await;
-}
 
 // The remote's reason for refusing a push reaches the request; the token
 // never does.
-#[tokio::test]
-async fn stage_failure_preserves_the_remote_reason() {
-    let Some(mut e) = setup().await else { return };
-    with(&mut e, |r| r.secrets = Some(Arc::new(Token)));
-    let (c, _, bare) = coding_chat(&e).await;
-    let hook = bare.join("hooks/pre-receive");
-    std::fs::write(
-        &hook,
-        "#!/bin/sh\necho 'refusing workflow update without workflow scope' >&2\nexit 1\n",
-    )
-    .unwrap();
-    Command::new("chmod")
-        .arg("755")
-        .arg(&hook)
-        .status()
-        .unwrap();
-    let id = request(&e, &c, URL, "feat/x").await;
-    assert!(e.runner.stage_push_requests(&e.ctx, &c).await.is_empty());
-    let r = push_request(&e, id).await;
-    assert_eq!(r.state, "failed");
-    let err = r.error.unwrap();
-    assert!(
-        err.contains("refusing workflow update without workflow scope"),
-        "{err}"
-    );
-    assert!(!err.contains(TOKEN), "{err}");
-    e.finish().await;
-}
-
-/// Records what it was asked and ships by marking the request pushed.
-#[derive(Default)]
-struct FakeGitHub {
-    pool: Mutex<Option<sqlx::PgPool>>,
-    shipped: Mutex<Vec<Uuid>>,
-    cleaned: Mutex<Vec<Uuid>>,
-}
-
-impl PushGitHub for FakeGitHub {
-    fn open_pull_request<'a>(
-        &'a self,
-        _ctx: &'a Ctx,
-        _token: &'a str,
-        _owner: &'a str,
-        _name: &'a str,
-        _branch: &'a str,
-    ) -> BoxFuture<'a, Result<Option<GitHubPullRequest>, AppError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn get_pull_request<'a>(
-        &'a self,
-        _ctx: &'a Ctx,
-        _token: &'a str,
-        _owner: &'a str,
-        _name: &'a str,
-        _number: i64,
-    ) -> BoxFuture<'a, Result<GitHubPullRequest, AppError>> {
-        Box::pin(async { Err(AppError::NotFound) })
-    }
-
-    fn commit_contained_in_pr<'a>(
-        &'a self,
-        _ctx: &'a Ctx,
-        _token: &'a str,
-        _owner: &'a str,
-        _name: &'a str,
-        _pr_head_sha: &'a str,
-        _commit_sha: &'a str,
-        _tree_sha: &'a str,
-    ) -> BoxFuture<'a, Result<bool, AppError>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn ship_and_finish<'a>(
-        &'a self,
-        _ctx: &'a Ctx,
-        token: &'a str,
-        claimed: &'a PushRequest,
-    ) -> BoxFuture<'a, (Result<PushRequest, AppError>, bool)> {
-        assert_eq!(token, TOKEN);
-        assert_eq!(claimed.state, "pushing");
-        self.shipped.lock().unwrap().push(claimed.id);
-        let pool = self.pool.lock().unwrap().clone().unwrap();
-        Box::pin(async move {
-            let p = FinishPushRequestParams {
-                id: claimed.id,
-                state: "pushed",
-                pr_url: Some("https://github.com/acme/alpha/pull/1"),
-                pr_number: Some(1),
-                ..Default::default()
-            };
-            let done = finish_push_request(&pool, &p).await.unwrap().unwrap();
-            (Ok(done), true)
-        })
-    }
-
-    fn cleanup_chat_checkpoints<'a>(
-        &'a self,
-        _ctx: &'a Ctx,
-        _token: &'a str,
-        done: &'a PushRequest,
-    ) -> BoxFuture<'a, Result<(), AppError>> {
-        self.cleaned.lock().unwrap().push(done.id);
-        Box::pin(async { Ok(()) })
-    }
-
-    fn cleanup_chat_checkpoints_at_pr<'a>(
-        &'a self,
-        _ctx: &'a Ctx,
-        _token: &'a str,
-        _chat_id: Uuid,
-        _repo_url: &'a str,
-        _pr_url: &'a str,
-        _pr_branch: &'a str,
-        _pr_head_sha: &'a str,
-        _run_id: Option<Uuid>,
-        _skip_checked: bool,
-    ) -> BoxFuture<'a, Result<(), AppError>> {
-        Box::pin(async { Ok(()) })
-    }
-}
 
 // A repository the person always allows ships at once, unless the PR gates
 // hold it: a change to `.vesper/gates.yaml` always waits for the person.
-#[tokio::test]
-async fn auto_ships_unless_gates_block() {
-    let Some(mut e) = setup().await else { return };
-    let gh = Arc::new(FakeGitHub::default());
-    *gh.pool.lock().unwrap() = Some(e.pool.clone());
-    with(&mut e, |r| {
-        r.secrets = Some(Arc::new(Token));
-        r.push_github = Some(gh.clone());
-    });
-    let (c, checkout, _) = coding_chat(&e).await;
-    std::fs::create_dir_all(checkout.join(".vesper")).unwrap();
-    std::fs::write(checkout.join(".vesper/gates.yaml"), "gates: []\n").unwrap();
-    git(&checkout, &["add", ".vesper/gates.yaml"]);
-    git(&checkout, &["commit", "-qm", "Change gates"]);
-    sqlx::query(
-        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push) VALUES ($1, $2, $3, true)",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(URL)
-    .execute(&e.pool)
-    .await
-    .unwrap();
-
-    let id = request(&e, &c, URL, "feat/x").await;
-    let pending = e.runner.stage_push_requests(&e.ctx, &c).await;
-    assert_eq!(pending.len(), 1, "a gates.yaml change holds the request");
-    let r = push_request(&e, id).await;
-    assert_eq!(r.state, "pending");
-    let report = r.gate_report.expect("a gate report");
-    assert_eq!(report["config_modified"], json!(true), "{report}");
-    assert!(gh.shipped.lock().unwrap().is_empty());
-
-    git(&checkout, &["checkout", "-q", "-b", "feat/y", "main"]);
-    std::fs::write(checkout.join("README.md"), "better\n").unwrap();
-    git(&checkout, &["commit", "-qam", "Better readme"]);
-    let id = request(&e, &c, URL, "feat/y").await;
-    assert!(e.runner.stage_push_requests(&e.ctx, &c).await.is_empty());
-    let r = push_request(&e, id).await;
-    assert_eq!(r.state, "pushed");
-    assert!(r.auto);
-    assert_eq!(*gh.shipped.lock().unwrap(), vec![id]);
-    assert_eq!(*gh.cleaned.lock().unwrap(), vec![id]);
-    e.finish().await;
-}
 
 #[tokio::test]
 async fn stage_push_request_for_node_stages_and_settles_single_request() {

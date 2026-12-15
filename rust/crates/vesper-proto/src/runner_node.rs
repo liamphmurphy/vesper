@@ -649,6 +649,7 @@ pub enum NodeJobKind {
     StoragePrune,
     WorkspaceCleanup,
     ChatImage,
+    Inference,
 }
 
 impl NodeJobKind {
@@ -666,6 +667,7 @@ impl NodeJobKind {
             Self::StoragePrune => "job:storage_prune",
             Self::WorkspaceCleanup => "job:workspace_cleanup",
             Self::ChatImage => "job:chat_image",
+            Self::Inference => "job:inference",
         }
     }
 }
@@ -728,10 +730,28 @@ pub struct TunnelClose {
     pub reason: Option<String>,
 }
 
+/// An embedded service request. The one-use ticket identifies the local
+/// payload (including secrets and cancellation handles) and reply channel.
+/// Remote runners cannot construct a local ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbeddedTurnRequest {
+    pub ticket: String,
+    pub run_id: String,
+    pub operation: EmbeddedTurnOperation,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum EmbeddedTurnOperation {
+    Start { turn_id: String },
+    Finish { turn_id: String },
+    Job { job_id: String, kind: TurnJobKind },
+}
+
 /// Frames sent from a compute runner node (`vesper runner`) to `vesper serve`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientFrame {
+    EmbeddedTurnRequest(EmbeddedTurnRequest),
     NodeHello {
         protocol_version: u32,
         node_id: String,
@@ -1515,6 +1535,18 @@ mod nix_fields_tests {
 /// each may be (the legacy outbox's limits).
 pub const IMAGE_SLOTS: usize = 8;
 pub const IMAGE_BYTES: usize = 20 << 20;
+
+/// `state` of the lifecycle `RunEvent` a node sends after a coding turn with
+/// the turn's code changes. Payload:
+/// `{"state": "turn_code_changes", "changes": [CodeChange, ...]}` (see
+/// [`crate::codechanges::CodeChange`]); sent only when there are changes.
+pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
+
+/// `state` of the lifecycle `RunEvent` a node sends after a coding turn with
+/// the work branches it pushed, per repository. Payload:
+/// `{"state": "turn_repository_branches", "branches": {"<repo_url>": ["branch", ...]}}`;
+/// sent only when a branch was pushed. The control plane validates the names.
+pub const TURN_REPOSITORY_BRANCHES_STATE: &str = "turn_repository_branches";
 
 /// Where a node stages a turn's generated image `slot` in the transcript
 /// bucket, beside the turn's transcript and under the same lease. Each object

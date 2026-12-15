@@ -46,8 +46,6 @@ use vesper_runner::engine::playgrounds::PlaygroundConfig;
 use vesper_runner::engine::runner_lifecycle::{
     AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
 };
-use vesper_runner::engine::services::TurnEnvironment;
-use vesper_runner::engine::warm_session::DEFAULT_WARM_SESSION_TTL;
 use vesper_runner::microvm::kvm::{KvmDriver, KvmDriverConfig, KvmVmmKind, check_kvm_device};
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
 use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelResolver};
@@ -914,127 +912,16 @@ mod microvm_subagent;
 /// Plane 2 [`vesper_node::TurnExecutor`] driving turns and mid-turn jobs inside
 /// `vesper app`'s booted [`MicroVm`] backend over the loopback Node Link.
 struct MicroVmNodeTurnExecutor {
+    workloads: Arc<crate::node_workloads::MicroVmWorkloadHandler>,
     mv: Arc<MicroVm>,
     blobs: Arc<vesper_node::NodeCasBlobClient>,
     guest_mcp_url: String,
-    runner: Option<Arc<Runner>>,
-    pr_gate_caches: Arc<
-        std::sync::Mutex<HashMap<Uuid, Arc<vesper_runner::engine::pr_gates::PrGateTier2Cache>>>,
-    >,
-    /// Each live main turn's test environment (services, Docker API), so
-    /// mid-turn gate jobs and push staging share it. Entries are removed by
-    /// [`TurnEnvRegistration`] when the turn ends.
-    turn_envs: TurnEnvMap,
-}
-
-type TurnEnvMap = Arc<std::sync::Mutex<HashMap<Uuid, std::sync::Weak<TurnEnvLease>>>>;
-
-/// One test environment shared by its turn and the gate and staging jobs
-/// using it. It stops when the last holder drops it, so a push staged just
-/// before the turn ended keeps its services until its gates finish.
-struct TurnEnvLease {
-    env: Arc<TurnEnvironment>,
-}
-
-impl Drop for TurnEnvLease {
-    fn drop(&mut self) {
-        let env = Arc::clone(&self.env);
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move { env.stop().await });
-            }
-            Err(_) => tracing::debug!("no runtime to stop a turn test environment"),
-        }
-    }
-}
-
-/// Holds a turn's lease and takes it out of the live-turn map when the turn
-/// ends, on every exit path of `execute_turn`.
-struct TurnEnvRegistration {
-    map: TurnEnvMap,
-    run_id: Uuid,
-    lease: Arc<TurnEnvLease>,
-}
-
-impl TurnEnvRegistration {
-    /// Registers `env` as the live environment of `run_id`'s turn.
-    fn register(map: &TurnEnvMap, run_id: Uuid, env: Arc<TurnEnvironment>) -> Self {
-        let lease = Arc::new(TurnEnvLease { env });
-        map.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(run_id, Arc::downgrade(&lease));
-        Self {
-            map: Arc::clone(map),
-            run_id,
-            lease,
-        }
-    }
-}
-
-impl Drop for TurnEnvRegistration {
-    fn drop(&mut self) {
-        let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        if m.get(&self.run_id)
-            .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.lease)))
-        {
-            m.remove(&self.run_id);
-        }
-        // `self.lease` drops after this; jobs still holding it keep it alive.
-    }
+    // The helper module only needs backend operations and workspace locks.
+    runner: Option<vesper_runner::engine::runner_lifecycle::WorktreeRunner>,
+    control: vesper_runner::engine::node_control::ControlClient,
 }
 
 impl MicroVmNodeTurnExecutor {
-    fn reset_pr_gate_cache(&self, run_id: Uuid) {
-        let mut caches = self
-            .pr_gate_caches
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        caches.insert(
-            run_id,
-            Arc::new(vesper_runner::engine::pr_gates::PrGateTier2Cache::default()),
-        );
-    }
-
-    /// The environment a PrGate or PushStage job runs against: a share of the
-    /// run's live turn environment if there is one, else a job-scoped one.
-    /// Either way the job holds the returned lease until it finishes.
-    async fn job_environment(
-        &self,
-        runner: &Arc<Runner>,
-        cancel: &CancellationToken,
-        run_id: Uuid,
-    ) -> Option<Arc<TurnEnvLease>> {
-        let live = self
-            .turn_envs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&run_id)
-            .and_then(std::sync::Weak::upgrade);
-        if live.is_some() {
-            return live;
-        }
-        // Unique per job: a re-dispatched job must not reuse (and so tear
-        // down) another job's containers and network.
-        let suffix = Uuid::new_v4().simple().to_string();
-        let key = format!("{run_id}-job-{}", &suffix[..12]);
-        runner
-            .start_node_job_environment(cancel, run_id, &key)
-            .await
-            .map(|env| Arc::new(TurnEnvLease { env }))
-    }
-
-    fn pr_gate_cache_for(
-        &self,
-        run_id: Uuid,
-    ) -> Arc<vesper_runner::engine::pr_gates::PrGateTier2Cache> {
-        let mut caches = self
-            .pr_gate_caches
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        Arc::clone(caches.entry(run_id).or_insert_with(|| {
-            Arc::new(vesper_runner::engine::pr_gates::PrGateTier2Cache::default())
-        }))
-    }
     /// Reconciles the run VM's Nix profile against the turn's packages, as the
     /// legacy runner's `ensure_chat_nix_packages` did. Failures are reported
     /// as lifecycle events and never fail the turn.
@@ -1204,9 +1091,7 @@ impl MicroVmNodeTurnExecutor {
             };
             use vesper_proto::runner_node::RunnerTurnEvent;
             use vesper_runner::engine::backend::ExecSpec;
-            use vesper_runner::engine::prepare::{
-                SSH_KEY_ENV, chat_repo_setup_script, turn_wrapper,
-            };
+            use vesper_runner::engine::prepare::{SSH_KEY_ENV, chat_repo_setup_script};
 
             if ctx.cancel.is_cancelled() {
                 return Err(vesper_node::NodeError::Cancelled);
@@ -1216,10 +1101,6 @@ impl MicroVmNodeTurnExecutor {
 
             let is_subagent =
                 sub.is_some() || ctx.lease_id.starts_with("subagent-") || ctx.spec.seq == 0;
-            if !is_subagent && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id) {
-                self.reset_pr_gate_cache(run_uuid);
-            }
-
             Backend::ensure_workspace(self.mv.as_ref(), &ctx.cancel, &ctx.spec.run_id)
                 .await
                 .map_err(vesper_node::NodeError::Io)?;
@@ -1481,38 +1362,36 @@ impl MicroVmNodeTurnExecutor {
                 launch_env.insert(k, v);
             }
 
-            // A coding chat's test environment, as the legacy runner started
-            // it: recipe packages, an inferred recipe on first sight, and the
-            // recipe's services. What it exposes wins over the harness env.
-            let mut turn_networks: Vec<String> = Vec::new();
-            let mut _turn_env_guard = None;
-            if !is_subagent
-                && let Some(runner) = &self.runner
-                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
-            {
-                let key = format!("{run_uuid}-{}", ctx.spec.seq);
-                // Registered only once it is up: a push staged meanwhile
-                // starts its own job environment, which is correct, if
-                // wasteful.
-                let prepared = runner
-                    .prepare_node_turn_environment(&ctx.cancel, run_uuid, &key, &launch_env)
-                    .await;
-                _turn_env_guard = prepared
-                    .environment
-                    .map(|te| TurnEnvRegistration::register(&self.turn_envs, run_uuid, te));
-                launch_env.extend(prepared.env);
-                turn_networks = prepared.networks;
+            let mut turn_networks = Vec::new();
+            let mut session = None;
+            let service_error = |err: String| {
                 if ctx.cancel.is_cancelled() {
-                    return Err(vesper_node::NodeError::Cancelled);
+                    vesper_node::NodeError::Cancelled
+                } else {
+                    vesper_node::NodeError::InvalidInput(err)
                 }
+            };
+            if !is_subagent {
+                let launch = self
+                    .control
+                    .start(&ctx.spec, &ctx.cancel, launch_env, sensitive.clone())
+                    .await
+                    .map_err(service_error)?;
+                launch_env = launch.env;
+                turn_networks = launch.networks;
+                for value in launch.sensitive {
+                    if value.len() >= 6 {
+                        redactor.add_token(&value);
+                    }
+                }
+                session = Some(launch.session);
             }
             // A subagent joins its parent turn's test services, as the
             // legacy runner's jobs shared their parent's env and networks.
             let parent_env_lease = if sub.is_some()
                 && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
             {
-                let envs = self.turn_envs.lock().unwrap_or_else(|e| e.into_inner());
-                envs.get(&run_uuid).and_then(std::sync::Weak::upgrade)
+                self.control.parent_environment(run_uuid)
             } else {
                 None
             };
@@ -1529,68 +1408,23 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
-            // What the legacy turn ran beside its harness: its playground,
-            // the code-graph query worker and video sync. The guard stops
-            // them on every early exit.
-            let sidecar_cancel = ctx.cancel.child_token();
-            let _sidecar_guard = sidecar_cancel.clone().drop_guard();
-            let mut sidecars = None;
-            if !is_subagent
-                && let Some(runner) = &self.runner
-                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
-            {
-                let mut redact: HashMap<String, String> = sensitive
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| (format!("SECRET_{i}"), v.clone()))
-                    .collect();
-                let (sc, networks) = runner
-                    .start_node_turn_sidecars(
-                        &sidecar_cancel,
-                        run_uuid,
-                        &mut launch_env,
-                        &mut redact,
-                    )
-                    .await;
-                for net in networks {
-                    if !turn_networks.contains(&net) {
-                        turn_networks.push(net);
-                    }
+            let (managed, networks) = self
+                .workloads
+                .environment(&ctx.spec.workspace_id, &ctx.spec.run_id)
+                .await;
+            for (k, v) in managed {
+                if v.len() >= 6 && !sensitive.contains(&v) {
+                    redactor.add_token(&v);
+                    sensitive.push(v.clone());
                 }
-                // The playground's token is a secret of the turn too.
-                for v in redact.into_values() {
-                    if v.len() >= 6 && !sensitive.contains(&v) {
-                        redactor.add_token(&v);
-                        sensitive.push(v);
-                    }
-                }
-                sidecars = Some(sc);
+                launch_env.insert(k, v);
+            }
+            turn_networks.extend(networks);
+            if ctx.cancel.is_cancelled() {
+                return Err(vesper_node::NodeError::Cancelled);
             }
 
-            // A coding chat's review stays live while the turn runs, as the
-            // legacy runner's did; the guard ends the watch on every exit.
-            let review_cancel = ctx.cancel.child_token();
-            let _review_guard = review_cancel.clone().drop_guard();
-            let mut code_review = None;
-            if !is_subagent
-                && !ctx.spec.repo_checkouts.is_empty()
-                && let Some(runner) = &self.runner
-                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
-            {
-                let redact: HashMap<String, String> = sensitive
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| (format!("SECRET_{i}"), v.clone()))
-                    .collect();
-                code_review = Some(
-                    runner
-                        .watch_node_turn_code_review(&review_cancel, run_uuid, redact)
-                        .await,
-                );
-            }
-
-            let mut argv = turn_wrapper();
-            argv.extend(inv.argv);
+            let argv = microvm_subagent::launch_argv(is_subagent, inv.argv);
             let mut parser = adapter.new_parser(&model_str);
             // Only a main turn's context is the chat's.
             let mut pump = vesper_node::HarnessOutputPump::new(redactor.build(), !is_subagent);
@@ -1694,6 +1528,9 @@ impl MicroVmNodeTurnExecutor {
             }
 
             let exit_code = proc.wait().await.unwrap_or(1);
+            // What the turn left in the run's Nix profile teaches the repo's
+            // test recipe; read it before the process is closed.
+            let nix_manifest = proc.nix_manifest();
             proc.close();
             let stderr_summary = pump.redact(&stderr_task.await.unwrap_or_default());
 
@@ -1708,9 +1545,6 @@ impl MicroVmNodeTurnExecutor {
             }
 
             let parsed = parser.result();
-            if let (Some(runner), Some(sc)) = (&self.runner, sidecars.take()) {
-                runner.finish_node_turn_sidecars(sc, &parsed).await;
-            }
             let usage = vesper_node::harness_usage(&parsed, pump.record_context());
             let session_id =
                 vesper_node::settled_session_id(&parsed, ctx.spec.resume_session_id.as_ref());
@@ -1731,10 +1565,16 @@ impl MicroVmNodeTurnExecutor {
                 None
             };
 
-            if !is_subagent
-                && vesper_node::images::enabled(&ctx.spec)
-                && let Ok((files, _)) = self.mv.read_outbox(&ctx.cancel, &ctx.spec.run_id).await
-            {
+            if !is_subagent && vesper_node::images::enabled(&ctx.spec) {
+                let (files, _) = self
+                    .mv
+                    .read_outbox(&ctx.cancel, &ctx.spec.run_id)
+                    .await
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(%err, "read generated image outbox");
+                        let _ = ctx.event_tx.send(vesper_node::images::outbox_warning());
+                        Default::default()
+                    });
                 let names = files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
                 if error.is_none() {
                     vesper_node::images::stage(
@@ -1765,36 +1605,32 @@ impl MicroVmNodeTurnExecutor {
             let mut checkpoint_branch = ctx.spec.checkpoint_branch;
             let mut commit_sha = None;
             let mut checkpoint_error = None;
-            if !is_subagent
-                && !ctx.spec.repo_checkouts.is_empty()
-                && let Some(runner) = &self.runner
-                && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
-            {
-                if let Some(review) = code_review.take() {
-                    let changes = runner
-                        .settle_node_turn_code_review(
-                            review,
-                            error.is_some(),
-                            if timed_out { 124 } else { exit_code },
-                        )
-                        .await;
-                    // Stored with the turn's events, for the reply's
-                    // changes when the control plane settles it.
-                    if changes.len() > 2
-                        && let Ok(list) = serde_json::from_slice::<serde_json::Value>(&changes)
-                    {
-                        let _ = ctx.event_tx.send(RunnerTurnEvent::RunEvent {
-                            event_type: "lifecycle".to_string(),
-                            payload: serde_json::json!({
-                                "state": vesper_runner::engine::chat::TURN_CODE_CHANGES_STATE,
-                                "changes": list,
-                            }),
-                        });
-                    }
+            if let Some(session) = session {
+                let (changes, cp) = self
+                    .control
+                    .finish(
+                        session,
+                        &ctx.cancel,
+                        &parsed,
+                        error.is_some(),
+                        if timed_out { 124 } else { exit_code },
+                        nix_manifest,
+                    )
+                    .await
+                    .map_err(service_error)?;
+                // Stored with the turn's events, for the reply's
+                // changes when the control plane settles it.
+                if changes.len() > 2
+                    && let Ok(list) = serde_json::from_slice::<serde_json::Value>(&changes)
+                {
+                    let _ = ctx.event_tx.send(RunnerTurnEvent::RunEvent {
+                        event_type: "lifecycle".to_string(),
+                        payload: serde_json::json!({
+                            "state": vesper_proto::runner_node::TURN_CODE_CHANGES_STATE,
+                            "changes": list,
+                        }),
+                    });
                 }
-                let cp = runner
-                    .checkpoint_live_chat_turn(&ctx.cancel, run_uuid)
-                    .await;
                 if cp.checkpoint_branch.is_some() {
                     checkpoint_branch = cp.checkpoint_branch;
                 }
@@ -1831,9 +1667,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         event_tx: tokio::sync::mpsc::UnboundedSender<vesper_proto::runner_node::RunnerTurnEvent>,
     ) -> Pin<Box<dyn Future<Output = vesper_proto::runner_node::TurnJobResult> + Send + 'a>> {
         Box::pin(async move {
-            use vesper_proto::runner_node::{PreparedCredentialBundle, TurnJobKind, TurnJobResult};
-            use vesper_runner::engine::backend::{ExecSpec, shell_quote};
-
+            use vesper_proto::runner_node::{TurnJobKind, TurnJobResult};
             if cancel.is_cancelled() {
                 return TurnJobResult {
                     job_id: req.job_id,
@@ -1846,458 +1680,7 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
 
             match req.kind {
-                TurnJobKind::PrGate => {
-                    if let Some(runner) = &self.runner
-                        && let Ok(run_uuid) = Uuid::parse_str(&req.run_id)
-                    {
-                        let op = req
-                            .payload
-                            .get("op")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("run");
-                        let params = req.payload.get("params").unwrap_or(&req.payload);
-                        let cache = self.pr_gate_cache_for(run_uuid);
-                        // Only `run` executes commands; `infer` scans files.
-                        let job_env = if op == "run" {
-                            self.job_environment(runner, &cancel, run_uuid).await
-                        } else {
-                            None
-                        };
-                        let turn_env = job_env.as_ref().map(|l| Arc::clone(&l.env));
-                        return match runner
-                            .execute_pr_gate_job_for_node(
-                                &cancel,
-                                run_uuid,
-                                op,
-                                params,
-                                Some(cache),
-                                turn_env,
-                            )
-                            .await
-                        {
-                            Ok(val) => TurnJobResult {
-                                job_id: req.job_id,
-                                run_id: req.run_id,
-                                kind: TurnJobKind::PrGate,
-                                ok: true,
-                                result: val,
-                                error: None,
-                            },
-                            Err(err) => TurnJobResult {
-                                job_id: req.job_id,
-                                run_id: req.run_id,
-                                kind: TurnJobKind::PrGate,
-                                ok: false,
-                                result: serde_json::Value::Null,
-                                error: Some(err),
-                            },
-                        };
-                    }
-
-                    let mut checks = req
-                        .payload
-                        .get("checks")
-                        .and_then(serde_json::Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    let base_dir = req
-                        .payload
-                        .get("directory")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|d| !d.is_empty() && *d != ".")
-                        .unwrap_or("");
-                    if checks.is_empty()
-                        && let Ok((0, yaml)) = self
-                            .run_exec_capture(
-                                &cancel,
-                                &req.run_id,
-                                ExecSpec {
-                                    name: "pr-gate-read-yaml".to_string(),
-                                    argv: vec![
-                                        "sh".to_string(),
-                                        "-c".to_string(),
-                                        "cat .vesper/gates.yaml 2>/dev/null || cat .vesper/gates.yml 2>/dev/null".to_string(),
-                                    ],
-                                    env: HashMap::new(),
-                                    dir: base_dir.to_string(),
-                                    files: HashMap::new(),
-                                    networks: Vec::new(),
-                                },
-                                Some(15),
-                            )
-                            .await
-                        && let Ok(cfg) = vesper_runner::prgates::config::parse_yaml(yaml.as_bytes())
-                    {
-                        for (group, specs) in [
-                            ("build", &cfg.commands.build),
-                            ("lint", &cfg.commands.lint),
-                            ("tests", &cfg.commands.tests),
-                            ("codegen", &cfg.commands.codegen),
-                        ] {
-                            for (idx, cmd) in specs.iter().enumerate() {
-                                let run_cmd = cmd.run.trim();
-                                if run_cmd.is_empty() {
-                                    continue;
-                                }
-                                let name = if cmd.name.trim().is_empty() {
-                                    format!("{group}-{}", idx + 1)
-                                } else {
-                                    cmd.name.trim().to_owned()
-                                };
-                                let eff_dir = if !cmd.dir.trim().is_empty() && cmd.dir.trim() != "."
-                                {
-                                    cmd.dir.trim()
-                                } else {
-                                    base_dir
-                                };
-                                let command = if eff_dir.is_empty() {
-                                    run_cmd.to_owned()
-                                } else {
-                                    format!("cd {} && {run_cmd}", shell_quote(eff_dir))
-                                };
-                                let timeout_secs =
-                                    u64::try_from(cmd.timeout_seconds).ok().filter(|&s| s > 0);
-                                checks.push(serde_json::json!({
-                                    "name": name,
-                                    "command": command,
-                                    "timeout_secs": timeout_secs,
-                                }));
-                            }
-                        }
-                    }
-                    let mut receipts = Vec::new();
-                    let mut failed_names = Vec::new();
-
-                    for check in checks {
-                        let name = check
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("check")
-                            .to_string();
-                        let command = check
-                            .get("command")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let timeout_secs = check
-                            .get("timeout_secs")
-                            .and_then(serde_json::Value::as_u64);
-                        let started = Instant::now();
-                        match self
-                            .run_exec_capture(
-                                &cancel,
-                                &req.run_id,
-                                ExecSpec {
-                                    name: format!("pr-gate-{name}"),
-                                    argv: vec![
-                                        "sh".to_string(),
-                                        "-lc".to_string(),
-                                        command.clone(),
-                                    ],
-                                    env: HashMap::new(),
-                                    dir: String::new(),
-                                    files: HashMap::new(),
-                                    networks: Vec::new(),
-                                },
-                                timeout_secs,
-                            )
-                            .await
-                        {
-                            Ok((code, output)) => {
-                                let passed = code == 0;
-                                if !passed {
-                                    failed_names.push(name.clone());
-                                }
-                                let duration_ms =
-                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                                receipts.push(serde_json::json!({
-                                    "name": name,
-                                    "command": command,
-                                    "passed": passed,
-                                    "exit_code": code,
-                                    "duration_ms": duration_ms,
-                                    "output": output.trim(),
-                                }));
-                            }
-                            Err(err) => {
-                                return TurnJobResult {
-                                    job_id: req.job_id,
-                                    run_id: req.run_id,
-                                    kind: TurnJobKind::PrGate,
-                                    ok: false,
-                                    result: serde_json::Value::Null,
-                                    error: Some(err.to_string()),
-                                };
-                            }
-                        }
-                    }
-
-                    let all_passed = failed_names.is_empty();
-                    TurnJobResult {
-                        job_id: req.job_id,
-                        run_id: req.run_id,
-                        kind: TurnJobKind::PrGate,
-                        ok: all_passed,
-                        result: serde_json::json!({
-                            "passed": all_passed,
-                            "checks": receipts,
-                        }),
-                        error: (!all_passed)
-                            .then(|| format!("PR gates failed: {}", failed_names.join(", "))),
-                    }
-                }
-                TurnJobKind::PushStage => {
-                    if let Some(runner) = &self.runner
-                        && let Ok(run_uuid) = Uuid::parse_str(&req.run_id)
-                        && let Ok(pr_uuid) = Uuid::parse_str(&req.job_id)
-                    {
-                        let cache = self.pr_gate_cache_for(run_uuid);
-                        let job_env = self.job_environment(runner, &cancel, run_uuid).await;
-                        let turn_env = job_env.as_ref().map(|l| Arc::clone(&l.env));
-                        return match runner
-                            .stage_push_request_for_node(
-                                &cancel,
-                                run_uuid,
-                                pr_uuid,
-                                Some(cache),
-                                turn_env,
-                            )
-                            .await
-                        {
-                            Ok(outcome) => TurnJobResult {
-                                job_id: req.job_id,
-                                run_id: req.run_id,
-                                kind: TurnJobKind::PushStage,
-                                ok: outcome.error.is_none(),
-                                result: serde_json::json!({
-                                    "branch": outcome.branch,
-                                    "head_sha": outcome.head_sha.unwrap_or_default(),
-                                    "state": outcome.state,
-                                    "pr_url": outcome.pr_url,
-                                    "already_settled": outcome.already_settled,
-                                }),
-                                error: outcome.error,
-                            },
-                            Err(err) => TurnJobResult {
-                                job_id: req.job_id,
-                                run_id: req.run_id,
-                                kind: TurnJobKind::PushStage,
-                                ok: false,
-                                result: serde_json::Value::Null,
-                                error: Some(err),
-                            },
-                        };
-                    }
-
-                    // Host-side fallback when `runner` is absent: never run `git push`
-                    // inside the credential-free microVM. Bundle in the guest, copy the
-                    // bundle to a host temp dir, and push from the host with `GH_TOKEN`.
-                    let branch = req
-                        .payload
-                        .get("branch")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if branch.is_empty() {
-                        return TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::PushStage,
-                            ok: false,
-                            result: serde_json::Value::Null,
-                            error: Some("push_stage branch must not be empty".to_string()),
-                        };
-                    }
-                    let repo_url = req
-                        .payload
-                        .get("repo_url")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .and_then(vesper_runner::engine::push_staging::https_url)
-                        .unwrap_or_default();
-                    let staging_ref = req
-                        .payload
-                        .get("staging_ref")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToOwned::to_owned)
-                        .unwrap_or_else(|| format!("refs/heads/{branch}"));
-                    let target_dir = req
-                        .payload
-                        .get("target_dir")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or(".")
-                        .to_string();
-                    let mut creds: PreparedCredentialBundle = req
-                        .payload
-                        .get("credentials")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value(v).ok())
-                        .unwrap_or_default();
-                    let token = creds
-                        .env
-                        .get("GH_TOKEN")
-                        .or_else(|| creds.env.get("GITHUB_TOKEN"))
-                        .cloned()
-                        .unwrap_or_default();
-                    vesper_node::zeroize_bundle(&mut creds);
-
-                    if repo_url.is_empty() || token.is_empty() {
-                        return TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::PushStage,
-                            ok: false,
-                            result: serde_json::Value::Null,
-                            error: Some(
-                                "host-side push staging requires a github.com repo_url and GH_TOKEN"
-                                    .to_string(),
-                            ),
-                        };
-                    }
-
-                    let guest_bundle =
-                        vesper_runner::engine::push_staging::bundle_path(&req.job_id);
-                    let bundle_cmd = vesper_runner::engine::push_staging::bundle_script(
-                        &target_dir,
-                        &format!("refs/heads/{branch}"),
-                        &guest_bundle,
-                    );
-                    let bundle_res = self
-                        .run_exec_capture(
-                            &cancel,
-                            &req.run_id,
-                            ExecSpec {
-                                name: "push-stage-bundle".to_string(),
-                                argv: vec!["sh".to_string(), "-c".to_string(), bundle_cmd],
-                                env: HashMap::new(),
-                                dir: String::new(),
-                                files: HashMap::new(),
-                                networks: Vec::new(),
-                            },
-                            Some(120),
-                        )
-                        .await;
-                    let host_res = match bundle_res {
-                        Ok((0, out))
-                            if out.contains(vesper_runner::engine::push_staging::BUNDLE_MARKER) =>
-                        {
-                            let tmp = tempfile::Builder::new()
-                                .prefix("vesper-node-stage-")
-                                .tempdir();
-                            match tmp {
-                                Ok(dir) => {
-                                    let host_bundle = dir.path().join("push.bundle");
-                                    let host_bare = dir.path().join("stage.git");
-                                    match vesper_runner::engine::microvm_git::copy_guest_file_to_host(
-                                        &cancel,
-                                        self.mv.as_ref(),
-                                        &req.run_id,
-                                        &guest_bundle,
-                                        &host_bundle,
-                                        vesper_runner::engine::microvm_git::MAX_HOST_BUNDLE_BYTES,
-                                    )
-                                    .await
-                                    {
-                                        Ok(()) => {
-                                            let host_ctx =
-                                                vesper_runner::engine::execution::Ctx::new(
-                                                    cancel.clone(),
-                                                );
-                                            let (push_out, push_err) =
-                                                vesper_runner::engine::microvm_git::run_host_push_bundle(
-                                                    &host_ctx,
-                                                    &host_bundle,
-                                                    &host_bare,
-                                                    &repo_url,
-                                                    &staging_ref,
-                                                    &token,
-                                                    true,
-                                                )
-                                                .await;
-                                            if let Some(err) = push_err {
-                                                Err(vesper_runner::engine::push_staging::push_error_detail(
-                                                    &push_out,
-                                                    Some(&err),
-                                                ))
-                                            } else {
-                                                let sha = tokio::process::Command::new("git")
-                                                    .arg("--git-dir")
-                                                    .arg(&host_bare)
-                                                    .args(["rev-parse", "--verify", "-q", "refs/heads/stage"])
-                                                    .output()
-                                                    .await
-                                                    .ok()
-                                                    .filter(|o| o.status.success())
-                                                    .map(|o| {
-                                                        String::from_utf8_lossy(&o.stdout)
-                                                            .trim()
-                                                            .to_string()
-                                                    })
-                                                    .unwrap_or_default();
-                                                Ok(sha)
-                                            }
-                                        }
-                                        Err(err) => Err(format!("read staged bundle: {err}")),
-                                    }
-                                }
-                                Err(err) => Err(err.to_string()),
-                            }
-                        }
-                        Ok((0, _)) => Err(format!(
-                            "{branch} has no commits GitHub doesn't already have. Commit the work, then ask again."
-                        )),
-                        Ok((code, out)) => {
-                            Err(format!("bundle {branch} exited {code}: {}", out.trim()))
-                        }
-                        Err(err) => Err(err.to_string()),
-                    };
-
-                    let cleanup = format!("rm -f {}", shell_quote(&guest_bundle));
-                    let _ = self
-                        .run_exec_capture(
-                            &CancellationToken::new(),
-                            &req.run_id,
-                            ExecSpec {
-                                name: "push-stage-cleanup".to_string(),
-                                argv: vec!["sh".to_string(), "-c".to_string(), cleanup],
-                                env: HashMap::new(),
-                                dir: String::new(),
-                                files: HashMap::new(),
-                                networks: Vec::new(),
-                            },
-                            Some(30),
-                        )
-                        .await;
-
-                    match host_res {
-                        Ok(sha) => TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::PushStage,
-                            ok: true,
-                            result: serde_json::json!({
-                                "branch": branch,
-                                "head_sha": sha,
-                            }),
-                            error: None,
-                        },
-                        Err(err) => TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::PushStage,
-                            ok: false,
-                            result: serde_json::Value::Null,
-                            error: Some(err),
-                        },
-                    }
-                }
+                TurnJobKind::PrGate | TurnJobKind::PushStage => self.control.job(req, cancel).await,
                 TurnJobKind::Subagent => self.execute_subagent_job(req, cancel, event_tx).await,
             }
         })
@@ -2474,6 +1857,7 @@ async fn run_app_with_db(
         .runner_starting
         .store(!disable_runner, Ordering::SeqCst);
 
+    crate::wiring::start_workloads(&state, bg_cancel.clone(), cfg.runner.playground_idle_ttl);
     let workers = AppWorkers::start(WorkerDeps {
         pool: pool.clone(),
         blobs: Arc::clone(&blobs),
@@ -2483,7 +1867,6 @@ async fn run_app_with_db(
         runs: Arc::clone(&state.runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
-        enable_local_disk_folder_sync: true,
         cancel: bg_cancel.clone(),
     })
     .await
@@ -2581,7 +1964,6 @@ async fn run_app_with_db(
             id: format!("app-runner-{}", Uuid::new_v4()),
             max_concurrent,
             mcp_url: mcp_url.clone(),
-            host_mcp_url,
             grace: Duration::from_secs(30),
             log_bucket: "run-logs".to_string(),
             attachment_bucket: cfg.blob.artifact_bucket.clone(),
@@ -2589,10 +1971,8 @@ async fn run_app_with_db(
             require_harness_key,
             model_prices: wiring::to_price_table(&cfg.runner.model_prices),
             chat_idle_ttl: cfg.runner.chat_idle_ttl,
-            warm_session_ttl: DEFAULT_WARM_SESSION_TTL,
             max_hold: cfg.runner.max_hold,
             max_hold_attempts: i32::try_from(cfg.runner.max_hold_attempts).unwrap_or(i32::MAX),
-            repo_map: cfg.runner.repo_map,
             playgrounds: PlaygroundConfig {
                 ports: wiring::app_playground_ports(&cfg.runner.playground_ports),
                 host: "127.0.0.1".to_string(),
@@ -2822,20 +2202,27 @@ async fn run_app_with_db(
                         &node_token,
                     )) {
                         Ok(blob_client) => {
+                            let workload_handler =
+                                Arc::new(crate::node_workloads::MicroVmWorkloadHandler::new(
+                                    Arc::clone(&mv),
+                                    cancel.clone(),
+                                ));
                             let executor: Arc<dyn vesper_node::TurnExecutor> =
                                 Arc::new(MicroVmNodeTurnExecutor {
+                                    workloads: workload_handler.clone(),
                                     mv: Arc::clone(&mv),
                                     blobs: Arc::new(blob_client),
                                     guest_mcp_url,
-                                    runner: Some(Arc::clone(&runner)),
-                                    pr_gate_caches: Arc::new(std::sync::Mutex::new(HashMap::new())),
-                                    turn_envs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                                    runner: Some(runner.worktrees()),
+                                    control:
+                                        vesper_runner::engine::node_control::ControlClient::connect(
+                                            runner.clone(),
+                                            LOOPBACK_APP_NODE_ID,
+                                            vesper_node::link::request_embedded_service,
+                                        ),
                                 });
                             let job_registry =
                                 crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));
-                            let workload_handler: Arc<dyn vesper_node::WorkloadHandler> = Arc::new(
-                                crate::node_workloads::MicroVmWorkloadHandler::new(Arc::clone(&mv)),
-                            );
                             let mv_for_cfg = Arc::clone(&mv);
                             let config_handler: vesper_node::NodeConfigHandler =
                                 Arc::new(move |rev: Option<String>| {
@@ -3140,20 +2527,22 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
         drop_secrets: args.drop_secrets,
     };
 
-    let res: anyhow::Result<()> = if effective_archive.is_dir() {
-        importer.import_dir(&effective_archive).await?;
+    let res: anyhow::Result<()> = async {
+        if effective_archive.is_dir() {
+            importer.import_dir(&effective_archive).await?;
+        } else {
+            let data = fs::read(&effective_archive)?;
+            importer.import_bytes(&data, "").await?;
+        }
         Ok(())
-    } else {
-        let data = fs::read(&effective_archive)?;
-        importer.import_bytes(&data, "").await?;
-        Ok(())
-    };
+    }
+    .await;
 
     pool.close().await;
     if let Some(cluster) = pg_cluster
         && let Err(err) = cluster.stop(pgembed::STOP_GRACE).await
     {
-        tracing::warn!(err = %err, "embedded postgres shutdown warning");
+        return Err(anyhow::Error::from(err).context("stop imported Postgres cluster"));
     }
     res
 }

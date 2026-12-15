@@ -128,16 +128,6 @@ impl ChatDeltaStreamer {
         }
     }
 
-    /// Redacts `value` from every later delta once
-    /// the turn adds it to the shared sensitive map.
-    pub fn add_sensitive(&self, name: &str, value: &str) {
-        self.0
-            .sensitive
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(name.to_string(), value.to_string());
-    }
-
     /// Buffers a raw delta after secret redaction. The first chunk of a
     /// segment flushes at once; later ones coalesce.
     pub fn push(&self, delta: &str) {
@@ -267,31 +257,6 @@ impl ChatDeltaStreamer {
             st.segment_emitted = true;
         }
         Some(self.frame(st.seq, chunk, reset, done))
-    }
-}
-
-/// `Option<ChatDeltaStreamer>` methods that do nothing on `None`.
-pub trait OptStreamer {
-    fn push(&self, delta: &str);
-    fn reset(&self);
-    fn close(&self);
-}
-
-impl OptStreamer for Option<ChatDeltaStreamer> {
-    fn push(&self, delta: &str) {
-        if let Some(s) = self {
-            s.push(delta);
-        }
-    }
-    fn reset(&self) {
-        if let Some(s) = self {
-            s.reset();
-        }
-    }
-    fn close(&self) {
-        if let Some(s) = self {
-            s.close();
-        }
     }
 }
 

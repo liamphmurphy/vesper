@@ -1,7 +1,8 @@
 //! Multi-Persona Blind War Room deliberation and the Calibrated Decision Ledger
-//! backed by Postgres, with narrow `Option<Arc<dyn ...>>` stand-in traits for
+//! backed by Postgres, with narrow `Option<Arc<dyn ...>>` port traits for
 //! Knowledge notes (`DecisionNoteStore`) and Calendar reminders
-//! (`DecisionReminderStore`).
+//! (`DecisionReminderStore`). No production code installs either yet, so a
+//! committed decision writes no note or reminder outside tests.
 
 pub mod decisions;
 pub mod panel;

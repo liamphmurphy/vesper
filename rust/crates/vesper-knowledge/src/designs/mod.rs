@@ -9,7 +9,7 @@
 //! `render.rs` rendering, `worker.rs` the design worker client, and
 //! `queries.rs` the SQL they use.
 //!
-//! Stand-ins: `runs.Service.StartChat` is [`crate::docs::ports::ChatStarter`]
+//! Ports: `runs.Service.StartChat` is [`crate::docs::ports::ChatStarter`]
 //! and `runs.Service.DeleteChat` is [`ports::ChatDeleter`]. Without a starter,
 //! creating a design is refused; without a deleter, the cleanup of a failed
 //! copy is skipped.

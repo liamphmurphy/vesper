@@ -1,6 +1,7 @@
 //! Repository gate configuration, without `MarshalYAML` and
 //! `ParseGateStorage` (the API's; `runs::pr_gates`
-//! reaches those through its stand-in).
+//! reaches those through its `PrGatesEngine` port, implemented in
+//! `vesper-http-base`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;

@@ -3,8 +3,8 @@
 //! recordings, mail, calendar events, reader highlights and sheets) into the
 //! text the turn is given for each.
 //!
-//! The canvas documents come through the stand-in [`CanvasRefs`] until that
-//! domain is ported; without one a canvas ref can't be resolved.
+//! The canvas documents come through the [`CanvasRefs`] port, implemented by
+//! `vesper_http_base::chat_ports::KnowledgeCanvasRefs`; without one a canvas ref can't be resolved.
 
 use std::sync::Arc;
 
@@ -29,8 +29,8 @@ fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
 }
 
-/// The canvas documents a ref reads. A stand-in until the
-/// canvas domain is ported.
+/// The canvas documents a ref reads. A port: the canvas domain lives in
+/// `vesper-knowledge`, which this crate can't depend on.
 pub trait CanvasRefs: Send + Sync {
     /// Validates a selection the person made in a design; the error is returned as is.
     fn check_selection(&self, selection: &Value) -> Result<(), AppError>;

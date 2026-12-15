@@ -208,20 +208,15 @@ fn key_fingerprint_is_deterministic_and_empty_for_blank() {
 
 #[tokio::test]
 async fn live_postgres_export_import_roundtrip_if_configured() {
-    let Ok(db_url) = std::env::var("TEST_DATABASE_URL") else {
-        // Gracefully skip when no Postgres test database is configured.
-        return;
+    // A throwaway database: migrating TEST_DATABASE_URL's own database left
+    // it holding whatever schema the last branch tested, so a renumbered
+    // migration failed with "relation already exists" on the next run.
+    let db = match vesper_db::testdb::new().await {
+        Ok(db) => db,
+        Err(e) if e.is_skip() => return,
+        Err(e) => panic!("testdb: {e}"),
     };
-    if db_url.trim().is_empty() {
-        return;
-    }
-
-    let pool = vesper_db::open(&db_url, std::time::Duration::from_secs(15))
-        .await
-        .expect("open TEST_DATABASE_URL");
-    vesper_db::migrate(&pool, &db_url)
-        .await
-        .expect("migrate test db");
+    let pool = db.pool.clone();
 
     let blob_dir = tempfile::tempdir().expect("blob tempdir");
     let blob_cfg = vesper_core::config::BlobConfig {
@@ -259,5 +254,6 @@ async fn live_postgres_export_import_roundtrip_if_configured() {
         .import_bytes(&archive_bytes, "")
         .await
         .expect("import live db");
-    pool.close().await;
+    drop(pool);
+    db.close().await;
 }

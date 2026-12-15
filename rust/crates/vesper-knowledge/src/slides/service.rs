@@ -94,7 +94,7 @@ pub fn clean_title(title: &str) -> Result<String, AppError> {
 
 pub struct Service {
     pub pool: PgPool,
-    /// Stand-in for `runs.Service.StartChat`; `None` turns deck creation off.
+    /// Port for `runs.Service.StartChat`; `None` turns deck creation off.
     pub chats: Option<Arc<dyn ChatStarter>>,
 }
 

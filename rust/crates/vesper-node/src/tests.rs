@@ -2005,7 +2005,8 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
         .expect("ws jobs e2e timeout")
         .expect("ws jobs observed");
 
-    // Verify WorkloadStatus frames (Start -> Running with exposed + registered endpoints; Stop -> Stopped)
+    // Verify WorkloadStatus frames: with no workload handler, Start must report Failed (never
+    // Running, with no endpoints) and Stop still reports Stopped.
     assert_eq!(obs.workload_frames.len(), 2);
     match &obs.workload_frames[0] {
         ClientFrame::WorkloadStatus {
@@ -2013,25 +2014,15 @@ async fn turn_job_requests_and_manage_workload_end_to_end_over_ws() {
             kind,
             state,
             endpoints,
-            ..
+            message,
         } => {
             assert_eq!(workload_id, "wl-pg-1");
             assert_eq!(*kind, WorkloadKind::Playground);
-            assert_eq!(*state, WorkloadState::Running);
-            assert_eq!(
-                endpoints.get("3000").map(String::as_str),
-                Some("127.0.0.1:3000")
-            );
-            assert_eq!(
-                endpoints.get("8080").map(String::as_str),
-                Some("127.0.0.1:8080")
-            );
-            assert_eq!(
-                endpoints.get("custom").map(String::as_str),
-                Some("127.0.0.1:19090")
-            );
+            assert_eq!(*state, WorkloadState::Failed);
+            assert!(endpoints.is_empty(), "{endpoints:?}");
+            assert_eq!(message.as_deref(), Some("no workload handler on this node"));
         }
-        other => panic!("expected Running WorkloadStatus, got {other:?}"),
+        other => panic!("expected Failed WorkloadStatus, got {other:?}"),
     }
     match &obs.workload_frames[1] {
         ClientFrame::WorkloadStatus {

@@ -1,5 +1,5 @@
 //! Tests of `scheduled.rs` (these run the service directly).
-//! The workflow engine and Custom App runtime are stand-ins.
+//! The workflow engine and Custom App runtime are fakes.
 
 use std::sync::{Arc, Mutex};
 

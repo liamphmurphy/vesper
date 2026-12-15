@@ -37,9 +37,9 @@ pub struct Service {
     pub pool: PgPool,
     /// Needed by Base bindings; they report a conflict without it.
     pub wiki: Option<wiki::Service>,
-    /// Stand-in for the HTTP Client service; see [`SavedRequestRunner`].
+    /// Port for the HTTP Client service; see [`SavedRequestRunner`].
     pub http_client: Option<Arc<dyn SavedRequestRunner>>,
-    /// Stand-in for the local categorizer; see [`LocalCategorizer`].
+    /// Port for the local categorizer; see [`LocalCategorizer`].
     pub local_categorizer: Option<Arc<dyn LocalCategorizer>>,
 }
 

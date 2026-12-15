@@ -37,9 +37,32 @@ pub(super) async fn collect(
     turn: Uuid,
     owner: (Uuid, Uuid),
 ) -> Vec<GeneratedImage> {
+    collect_report(pool, blobs, bucket, run, turn, owner)
+        .await
+        .images
+}
+
+/// What [`collect_report`] promoted, and whether the quota turned any away.
+pub(super) struct Collected {
+    pub images: Vec<GeneratedImage>,
+    /// An image was dropped because the owner's storage was full.
+    pub quota_hit: bool,
+}
+
+/// [`collect`], also saying whether the quota dropped an image: a workflow
+/// step that ends with nothing stored tells the person to free space.
+pub(super) async fn collect_report(
+    pool: &PgPool,
+    blobs: &Store,
+    bucket: &str,
+    run: Uuid,
+    turn: Uuid,
+    owner: (Uuid, Uuid),
+) -> Collected {
     let (workspace, user) = owner;
     let mut images = Vec::new();
     let mut skipped = Vec::new();
+    let mut quota_hit = false;
     let mut used = None;
     for index in 0..IMAGE_SLOTS {
         let slot = image_slot_key(&run.to_string(), &turn.to_string(), index);
@@ -81,6 +104,7 @@ pub(super) async fn collect(
         };
         if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
             skipped.push(format!("{raw}: quota"));
+            quota_hit = true;
             used = Some(stored);
             continue;
         }
@@ -111,7 +135,7 @@ pub(super) async fn collect(
             tracing::warn!(%run, %err, "record skipped images");
         }
     }
-    images
+    Collected { images, quota_hit }
 }
 
 /// Deletes the turn's staged slots without reading them: the turn failed or

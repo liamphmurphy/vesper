@@ -450,3 +450,21 @@ async fn space_pr_gates_round_trip() {
     assert_eq!(after["pr_gates"]["preset"], "strict");
     assert_eq!(after["pr_gates"]["no_unwired_exports"], true);
 }
+
+#[tokio::test]
+async fn chat_workloads_resolve_the_run_node_from_chat_sessions() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let chat = make_chat(&app, &cookie, &f).await;
+    // A fresh chat has no run on a node: the node lookup must run against
+    // the real schema and answer 409, not fail the query with a 500.
+    for path in [
+        format!("/api/v1/chats/{chat}/workloads/dev/start"),
+        format!("/api/v1/chats/{chat}/workloads/test/stop"),
+    ] {
+        let (st, v) = call(&app, Method::POST, &path, &cookie, None).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{path}: {v}");
+        assert!(v.to_string().contains("no run on a node"), "{path}: {v}");
+    }
+}

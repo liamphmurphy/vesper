@@ -2,7 +2,7 @@
 //! one started from the app lives in its own chat in the person's Docs space.
 //!
 //! `service.rs` is the service. The one cross-crate call (starting a chat)
-//! goes through the [`ports::ChatStarter`] stand-in.
+//! goes through the [`ports::ChatStarter`] port.
 
 pub mod ports;
 pub mod service;

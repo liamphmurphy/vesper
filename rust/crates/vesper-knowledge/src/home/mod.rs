@@ -5,7 +5,7 @@
 //!
 //! - [`service`] is the Home service; its tests are in `tests.rs`.
 //! - `list_inbox.sql` is the inbox query, plus new-page suggestions.
-//! - [`ports`] holds the stand-in provider traits for the packages
+//! - [`ports`] holds the provider traits for the packages
 //!   `vesper-knowledge` can't depend on (`calendar`, `mail` in `vesper-comms`,
 //!   `customapps` in `vesper-customapps`). They're `Option<Arc<dyn _>>` on the
 //!   service; with none set, that part of Home is empty.

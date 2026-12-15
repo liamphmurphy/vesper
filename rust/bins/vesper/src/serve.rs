@@ -231,8 +231,7 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         None => cfg.public_url.clone(),
     };
 
-    let enable_local_disk_folder_sync =
-        std::env::var("VESPER_SERVER_FOLDER_SYNC").ok().as_deref() == Some("1");
+    crate::wiring::start_workloads(&state, bg_cancel.clone(), cfg.runner.playground_idle_ttl);
     let workers = AppWorkers::start(WorkerDeps {
         pool: pool.clone(),
         blobs: Arc::clone(&blobs),
@@ -242,7 +241,6 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         runs: Arc::clone(&state.runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
-        enable_local_disk_folder_sync,
         cancel: bg_cancel.clone(),
     })
     .await

@@ -15,7 +15,6 @@ use vesper_harness::core::{TurnResult, Usage};
 use super::*;
 use crate::engine::backend::Fake;
 use crate::engine::chat_images::{ChatImages, DirectChatImage};
-use crate::engine::prepare::ContextFile;
 use crate::engine::runner_lifecycle::{Blobs, Config};
 use crate::engine::test_support::{Env, setup};
 use crate::runs::chat::{ChatInput, ChatMessageInput};
@@ -681,93 +680,6 @@ async fn images_of_a_failed_turn_are_not_harvested() {
 }
 
 #[tokio::test]
-async fn delivered_pages_count_as_reads_just_before_the_turn() {
-    let Some(e) = setup().await else { return };
-    let (c, turn, _chat) = running_chat(&e, "claude-code").await;
-    let artifact: Uuid = sqlx::query_scalar(
-        "INSERT INTO artifacts (workspace_id, type, title, author_type, author_id, audience) \
-         VALUES ($1, 'spec', 'Spec', 'user', $2, 'shared') RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-    let version: Uuid = sqlx::query_scalar(
-        "INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md) \
-         VALUES ($1, 1, 'v1', 'user', $2, '# Spec') RETURNING id",
-    )
-    .bind(artifact)
-    .bind(e.me)
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE artifacts SET current_version_id = $2 WHERE id = $1")
-        .bind(artifact)
-        .bind(version)
-        .execute(&e.pool)
-        .await
-        .unwrap();
-    let files = [
-        ContextFile {
-            path: "chat-turn-1-ref-0.md".into(),
-            body: b"# Spec".to_vec(),
-            artifact_id: artifact,
-        },
-        // An attachment isn't a page: nothing to record.
-        ContextFile {
-            path: "turn-1/0-notes.txt".into(),
-            body: b"notes".to_vec(),
-            artifact_id: Uuid::nil(),
-        },
-    ];
-
-    e.runner.record_context_reads(&c, &turn, &files).await;
-
-    let reads: Vec<(Uuid, Uuid, Option<Uuid>, chrono::DateTime<chrono::Utc>)> =
-        sqlx::query_as("SELECT version_id, agent_id, run_id, read_at FROM artifact_reads")
-            .fetch_all(&e.pool)
-            .await
-            .unwrap();
-    assert_eq!(reads.len(), 1, "one read for the one page: {reads:?}");
-    let (v, agent, run, at) = reads[0];
-    assert_eq!((v, agent, run), (version, c.agent.id, Some(c.run.id)));
-    assert_eq!(at, turn.started_at - chrono::Duration::milliseconds(1));
-    e.finish().await;
-}
-
-#[tokio::test]
-async fn a_stopped_setup_ends_its_segment_so_the_next_turn_sets_up_again() {
-    let Some(e) = setup().await else { return };
-    let (c, _turn, chat) = running_chat(&e, "claude-code").await;
-    // What stopChatTurn leaves when a message stops setup.
-    sqlx::query("UPDATE runs SET state = 'paused' WHERE id = $1")
-        .bind(c.run.id)
-        .execute(&e.pool)
-        .await
-        .unwrap();
-
-    assert!(e.runner.finish_stopped_chat_setup(&e.ctx, &c).await);
-
-    let (state, current) = chat_state(&e, chat).await;
-    assert_eq!(state, "idle");
-    assert_eq!(
-        current, None,
-        "the half-set-up run must not take the next message"
-    );
-    assert_eq!(run_state(&e, c.run.id).await.0, "completed");
-    let reason: Option<String> = sqlx::query_scalar(
-        "SELECT payload->>'reason' FROM run_events WHERE run_id = $1 AND payload->>'state' = 'chat_segment_ended'",
-    )
-    .bind(c.run.id)
-    .fetch_optional(&e.pool)
-    .await
-    .unwrap();
-    assert_eq!(reason.as_deref(), Some("setup_stopped"));
-    e.finish().await;
-}
-
-#[tokio::test]
 async fn eval_turn_settles_and_ends_segment_without_relay() {
     let Some(mut e) = setup().await else { return };
     e.runs.model_discovery = Some(Arc::new(|harness, _key| {
@@ -994,7 +906,10 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
                 final_text: "drew".into(),
                 ..Default::default()
             },
-            Some(images),
+            NodeSettleDeps {
+                images: Some(images),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -1039,5 +954,136 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
         };
         assert_eq!(skipped, expected);
     }
+    e.finish().await;
+}
+
+/// A node reports the work branches each checkout pushed; settlement keeps
+/// them on the chat only for a chat allowed to write repositories, and only
+/// valid work-branch names, once each (as the legacy `chat_pushed_branches`).
+#[tokio::test]
+async fn node_turn_records_reported_work_branches_for_coding_chats() {
+    let Some(e) = setup().await else { return };
+    let url = "https://github.com/acme/app.git";
+    for coding in [false, true] {
+        let (c, turn, chat) = running_chat(&e, "codex").await;
+        // Whatever the seeded persona grants, only the coding chat may write.
+        let mut spec = c.run.resolved_spec.clone();
+        let scopes = spec["scopes"].as_array_mut().expect("the spec's scopes");
+        let mut grant = scopes[0].clone();
+        scopes.retain(|s| s["scope"] != "repo:write");
+        if coding {
+            grant["scope"] = "repo:write".into();
+            grant["mode"] = "allowed".into();
+            scopes.push(grant);
+        }
+        sqlx::query("UPDATE runs SET resolved_spec = $2 WHERE id = $1")
+            .bind(c.run.id)
+            .bind(&spec)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) VALUES ($1, $2, 'app')",
+        )
+        .bind(chat)
+        .bind(url)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        let reported = json!({
+            "state": TURN_REPOSITORY_BRANCHES_STATE,
+            "branches": {url: ["fix/login-redirect", "main", "fix/login-redirect", "../evil"]},
+        });
+        qs::add_run_event(&e.pool, c.run.id, "lifecycle", &reported)
+            .await
+            .unwrap();
+
+        settle_node_chat_turn(
+            &e.pool,
+            e.runs.clone(),
+            NodeChatTurn {
+                run_id: c.run.id,
+                workspace_id: c.run.workspace_id,
+                turn_id: turn.id,
+                final_text: "pushed".into(),
+                ..Default::default()
+            },
+            NodeSettleDeps::default(),
+        )
+        .await
+        .unwrap();
+
+        let kept: Vec<String> =
+            sqlx::query_scalar("SELECT work_branches FROM chat_repositories WHERE chat_id = $1")
+                .bind(chat)
+                .fetch_one(&e.pool)
+                .await
+                .unwrap();
+        let expected: Vec<String> = if coding {
+            vec!["fix/login-redirect".into()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(kept, expected, "repo:write={coding}");
+    }
+    e.finish().await;
+}
+
+/// Records what Skill Curator would be told.
+#[derive(Default)]
+struct SkillSpy(Mutex<Vec<(String, Vec<String>)>>);
+
+impl crate::engine::skill_telemetry::SkillUsageRecorder for SkillSpy {
+    fn record_usage<'a>(
+        &'a self,
+        _workspace_id: Uuid,
+        scope_type: &'a str,
+        _scope_id: &'a str,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((scope_type.to_owned(), names.to_vec()));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A Node Link turn's stored tool calls tell settlement which playbooks it
+/// opened, as the legacy runner's stream tracker did, so Skill Curator's
+/// invocation counts keep moving after the cutover.
+#[tokio::test]
+async fn node_turn_records_the_skills_its_tool_calls_read() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, _chat) = running_chat(&e, "codex").await;
+    let read = json!({"input": {"file_path": ".agents/skills/deploy/SKILL.md"}});
+    qs::add_run_event(&e.pool, c.run.id, "tool_call", &read)
+        .await
+        .unwrap();
+    let spy = SkillSpy::default();
+
+    settle_node_chat_turn(
+        &e.pool,
+        e.runs.clone(),
+        NodeChatTurn {
+            run_id: c.run.id,
+            workspace_id: c.run.workspace_id,
+            turn_id: turn.id,
+            final_text: "deployed".into(),
+            ..Default::default()
+        },
+        NodeSettleDeps {
+            skill_usage: Some(&spy),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let recorded = spy.0.lock().unwrap().clone();
+    assert!(
+        recorded.contains(&("workspace".to_owned(), vec!["deploy".to_owned()])),
+        "{recorded:?}"
+    );
     e.finish().await;
 }

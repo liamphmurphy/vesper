@@ -105,6 +105,10 @@ pub struct WorkloadStatusOutcome {
 
 /// Executes `ServerFrame::ManageWorkload` lifecycle actions on a compute node.
 pub trait WorkloadHandler: Send + Sync {
+    fn disconnected(&self) -> BoxNodeFuture<()> {
+        Box::pin(async {})
+    }
+
     fn manage(
         &self,
         action: WorkloadAction,

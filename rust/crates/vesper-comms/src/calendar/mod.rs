@@ -9,7 +9,7 @@
 //!   `CalendarProposal`, `FocusState`, `SavedPlace`); only [`Event`] (typed
 //!   attendees) and [`Source`] (`has_password`) are projections. JSON wire
 //!   shaping for the HTTP layer belongs to that layer.
-//! - `Service` implements the `recordings` stand-in
+//! - `Service` implements the `recordings` port
 //!   [`ReminderSyncer`](crate::recordings::ReminderSyncer) used by `recordings`.
 
 pub mod caldav;

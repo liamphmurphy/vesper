@@ -15,6 +15,7 @@ use super::crypto::{
     decrypt_archive_to_temp, decrypt_stream, has_encrypted_magic, is_encrypted_file,
 };
 use super::export::{TransferError, copy_in_sql};
+use super::handover::{self, Handover};
 use super::manifest::{
     FORMAT_VERSION, MANIFEST_NAME, Manifest, ObjectEntry, TableEntry, key_fingerprint,
 };
@@ -42,7 +43,7 @@ impl Importer {
         };
         let mut archive = ZipArchive::new(Cursor::new(zip_bytes))?;
         let entries = read_zip_entries(&mut archive)?;
-        self.import_from_entries(&entries).await
+        self.import_from_entries(&entries, None).await
     }
 
     /// Imports an already-opened [`ZipArchive`].
@@ -51,12 +52,20 @@ impl Importer {
         archive: &mut ZipArchive<R>,
     ) -> Result<(), TransferError> {
         let entries = read_zip_entries(archive)?;
-        self.import_from_entries(&entries).await
+        self.import_from_entries(&entries, None).await
     }
 
     /// Imports an unpacked Vesper export directory containing `manifest.json`,
     /// `db/`, and `blobs/`.
     pub async fn import_dir(&self, dir: &Path) -> Result<(), TransferError> {
+        self.import_dir_with_handover(dir, None).await
+    }
+
+    pub async fn import_dir_with_handover(
+        &self,
+        dir: &Path,
+        handover: Option<&Handover>,
+    ) -> Result<(), TransferError> {
         let resolved = resolve_export_dir(dir)?;
         let manifest_path = resolved.join(MANIFEST_NAME);
         if !manifest_path.is_file() {
@@ -84,17 +93,18 @@ impl Importer {
                 load_rel(&o.entry)?;
             }
         }
-        self.import_from_entries(&entries).await
+        self.import_from_entries(&entries, handover).await
     }
 
     async fn import_from_entries(
         &self,
         files: &HashMap<String, Vec<u8>>,
+        handover: Option<&Handover>,
     ) -> Result<(), TransferError> {
         let m = read_manifest(files)?;
-        self.preflight(&m, files).await?;
+        self.preflight(&m, files, handover).await?;
         self.import_blobs(&m, files).await?;
-        self.import_tables(&m, files).await?;
+        self.import_tables(&m, files, handover).await?;
 
         // Bring target schema up to latest after loading rows at the archive's schema version.
         let latest = migrate::latest_version();
@@ -106,13 +116,6 @@ impl Importer {
                 TransferError::Message(format!("rows loaded, but upgrading the schema failed: {e}"))
             })?;
         }
-        if self.drop_secrets {
-            drop_encrypted_secrets(&self.pool).await.map_err(|e| {
-                TransferError::Message(format!(
-                    "rows loaded, but clearing undecryptable secrets failed: {e}"
-                ))
-            })?;
-        }
         Ok(())
     }
 
@@ -120,8 +123,18 @@ impl Importer {
         &self,
         m: &Manifest,
         files: &HashMap<String, Vec<u8>>,
+        handover: Option<&Handover>,
     ) -> Result<(), TransferError> {
-        if !self.drop_secrets
+        if let Some(key) = handover {
+            if self.drop_secrets
+                || !key.matches(&m.secrets_key_fingerprint)
+                || self.secrets_key.trim().is_empty()
+            {
+                return Err(TransferError::Message(
+                    "invalid key handover for this archive".into(),
+                ));
+            }
+        } else if !self.drop_secrets
             && !m.secrets_key_fingerprint.is_empty()
             && key_fingerprint(&self.secrets_key) != m.secrets_key_fingerprint
         {
@@ -284,6 +297,7 @@ impl Importer {
         &self,
         m: &Manifest,
         files: &HashMap<String, Vec<u8>>,
+        handover: Option<&Handover>,
     ) -> Result<(), TransferError> {
         let mut tx = self.pool.begin().await?;
         let schema = discover(&mut tx).await?;
@@ -355,6 +369,16 @@ impl Importer {
                 )));
             }
             tracing::info!(table = %t.name, rows = te.rows, "imported table");
+        }
+
+        if let Some(source) = handover {
+            let target = vesper_core::secrets::SecretBox::new(&self.secrets_key)
+                .ok()
+                .flatten()
+                .ok_or_else(|| TransferError::Message("invalid target SECRETS_KEY".into()))?;
+            handover::transform(&mut tx, &load, Some((source, &target))).await?;
+        } else if self.drop_secrets {
+            handover::transform(&mut tx, &load, None).await?;
         }
 
         sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
@@ -436,20 +460,6 @@ pub fn inspect_archive_path_with_password(
         let _ = fs::remove_file(tmp);
     }
     result
-}
-
-async fn drop_encrypted_secrets(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    for stmt in [
-        "DELETE FROM secrets",
-        "DELETE FROM user_secrets",
-        "DELETE FROM apns_configs",
-        "UPDATE connectors SET cred_nonce = NULL, cred_ciphertext = NULL",
-    ] {
-        sqlx::query(stmt).execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
-    Ok(())
 }
 
 fn is_ignored_archive_path(name: &str) -> bool {

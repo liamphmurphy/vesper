@@ -1,5 +1,5 @@
 //! Tests of `workflow.rs`: authoring, proposals, running a graph through
-//! gates, checks and outputs, with stand-ins for the unported services.
+//! gates, checks and outputs, with fakes for the services behind the ports.
 
 use std::sync::{Arc, Mutex};
 

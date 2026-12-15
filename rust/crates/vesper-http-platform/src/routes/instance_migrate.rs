@@ -40,9 +40,9 @@ use vesper_core::blob::{self, BlobError, Store};
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity::User;
 use vesper_dev::transfer::{
-    BucketEntry, Column, FORMAT_VERSION, Importer, MANIFEST_NAME, Manifest, TableEntry,
-    TransferError, decrypt_stream, discover, exclude_blob_reason, has_encrypted_magic,
-    key_fingerprint,
+    BucketEntry, Column, EnvelopeError, EnvelopeKeypair, FORMAT_VERSION, Handover,
+    HandoverEnvelope, Importer, MANIFEST_NAME, Manifest, TableEntry, TransferError, discover,
+    exclude_blob_reason, key_fingerprint,
 };
 use vesper_proto::error::ErrorCode;
 
@@ -77,6 +77,10 @@ pub fn router() -> Router<AppState> {
             post(handle_stage_tables),
         )
         .route(
+            "/api/v1/instance/migrate/{session_id}/handover",
+            post(handle_handover),
+        )
+        .route(
             "/api/v1/instance/migrate/{session_id}/commit",
             post(handle_commit),
         )
@@ -95,8 +99,6 @@ pub struct MigrateBeginRequest {
     pub source_schema_version: i64,
     #[serde(default)]
     pub key_fingerprint: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrapped_secrets_key_hex: Option<String>,
     #[serde(default)]
     pub replace: bool,
     #[serde(default)]
@@ -115,6 +117,24 @@ pub struct MigrateBeginResponse {
     pub target_schema_version: i64,
     pub key_configured: bool,
     pub replace: bool,
+    /// The source's sealed secrets can only be read with its `SECRETS_KEY`, so
+    /// the source must post a passphrase envelope to `/handover` before commit.
+    #[serde(default)]
+    pub handover_required: bool,
+    /// Hex X25519 public key the envelope is sealed to. Present only when a
+    /// handover is required and the session is real (not a dry run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_public_key_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrateHandoverRequest {
+    pub envelope: HandoverEnvelope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrateHandoverResponse {
+    pub accepted: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +234,11 @@ struct MigrateSession {
     workspace_id: Uuid,
     source_schema_version: i64,
     key_fingerprint: String,
+    handover_required: bool,
+    /// Private half lives only here: dropped (and zeroized) when the session is
+    /// committed, aborted or expires.
+    envelope_keys: Option<std::sync::Arc<EnvelopeKeypair>>,
+    handover: Option<std::sync::Arc<Handover>>,
     replace: bool,
     drop_secrets: bool,
     expected_blobs: u64,
@@ -387,53 +412,17 @@ fn resolve_target_secrets_key(state: &AppState) -> Result<(String, bool), ApiErr
     Ok((raw, key_configured))
 }
 
-fn validate_wrapped_secrets_key(wrapped_hex: &str, expected_fp: &str) -> Result<(), ApiError> {
-    let trimmed = wrapped_hex.trim();
-    if trimmed.is_empty() {
-        return Ok(());
+/// Owner passphrase for opening the secrets envelope, supplied to the target
+/// out of band (never by the source).
+fn target_handover_passphrase() -> String {
+    std::env::var("VESPER_MIGRATE_PASSPHRASE").unwrap_or_default()
+}
+
+fn map_envelope_error(err: EnvelopeError) -> ApiError {
+    match err {
+        EnvelopeError::Crypto(_) => ApiError::internal("open secrets envelope", err),
+        other => invalid_field("envelope", other.to_string()),
     }
-    let decoded = hex::decode(trimmed).map_err(|_| {
-        invalid_field(
-            "wrapped_secrets_key_hex",
-            "wrapped_secrets_key_hex must be valid hex-encoded VSPBENC1 ciphertext",
-        )
-    })?;
-    if !has_encrypted_magic(&decoded) {
-        return Err(invalid_field(
-            "wrapped_secrets_key_hex",
-            "wrapped_secrets_key_hex must carry VSPBENC1 encrypted stream header",
-        ));
-    }
-    if let Ok(passphrase) = std::env::var("VESPER_MIGRATE_PASSPHRASE")
-        && !passphrase.trim().is_empty()
-    {
-        let mut cursor = io::Cursor::new(&decoded);
-        let mut plain = Vec::new();
-        decrypt_stream(&mut cursor, &mut plain, passphrase.trim()).map_err(|e| {
-            invalid_field(
-                "wrapped_secrets_key_hex",
-                format!("failed to unwrap SECRETS_KEY with target passphrase: {e}"),
-            )
-        })?;
-        let unwrapped_key = String::from_utf8(plain).map_err(|_| {
-            invalid_field(
-                "wrapped_secrets_key_hex",
-                "unwrapped SECRETS_KEY is not UTF-8",
-            )
-        })?;
-        SecretBox::new(&unwrapped_key).map_err(|_| {
-            invalid_field(
-                "wrapped_secrets_key_hex",
-                "unwrapped SECRETS_KEY is not a valid 32-byte base64 key",
-            )
-        })?;
-        if !expected_fp.is_empty() && key_fingerprint(&unwrapped_key) != expected_fp {
-            return Err(conflict(
-                "unwrapped SECRETS_KEY does not match source key_fingerprint",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Checks whether the target database only contains `vesper_db::seed::run`'s
@@ -544,21 +533,19 @@ async fn handle_begin(State(state): State<AppState>, ext: Extensions, body: Body
     let target_fp = key_fingerprint(&target_secrets_key);
     let source_fp = req.key_fingerprint.trim();
 
-    if let Some(wrapped) = req.wrapped_secrets_key_hex.as_deref() {
-        validate_wrapped_secrets_key(wrapped, source_fp)?;
-    }
-
+    let mut handover_required = false;
     if !req.drop_secrets && !source_fp.is_empty() {
-        if !target_fp.is_empty() && target_fp != source_fp {
+        if target_fp.is_empty() {
             return Err(conflict(
-                "source SECRETS_KEY fingerprint does not match target SECRETS_KEY; set matching SECRETS_KEY on the target server or pass drop_secrets=true",
+                "configure a persistent target SECRETS_KEY before migrating secrets",
             ));
         }
-        if target_fp.is_empty() && !key_configured {
-            return Err(conflict(
-                "source instance carries sealed secrets, but SECRETS_KEY is not configured on the target server",
-            ));
-        }
+        handover_required = target_fp != source_fp;
+    }
+    if handover_required && target_handover_passphrase().trim().is_empty() {
+        return Err(conflict(
+            "different SECRETS_KEY on target. Set VESPER_MIGRATE_PASSPHRASE on the target, then migrate with the same passphrase",
+        ));
     }
 
     if !req.replace && !is_target_fresh_seed_only(&state.pool).await? {
@@ -575,9 +562,21 @@ async fn handle_begin(State(state): State<AppState>, ext: Extensions, body: Body
                 target_schema_version,
                 key_configured,
                 replace: req.replace,
+                handover_required,
+                handover_public_key_hex: None,
             },
         ));
     }
+    let envelope_keys = if handover_required {
+        Some(std::sync::Arc::new(
+            EnvelopeKeypair::generate().map_err(map_envelope_error)?,
+        ))
+    } else {
+        None
+    };
+    let handover_public_key_hex = envelope_keys
+        .as_deref()
+        .map(EnvelopeKeypair::public_key_hex);
 
     let session_id = Uuid::new_v4();
     let staging_dir = std::env::temp_dir().join(format!("vesper-instance-migrate-{session_id}"));
@@ -594,6 +593,9 @@ async fn handle_begin(State(state): State<AppState>, ext: Extensions, body: Body
         workspace_id: user.workspace_id,
         source_schema_version: req.source_schema_version,
         key_fingerprint: source_fp.to_owned(),
+        handover_required,
+        envelope_keys,
+        handover: None,
         replace: req.replace,
         drop_secrets: req.drop_secrets,
         expected_blobs: req.expected_blobs,
@@ -619,8 +621,63 @@ async fn handle_begin(State(state): State<AppState>, ext: Extensions, body: Body
             target_schema_version,
             key_configured,
             replace: req.replace,
+            handover_required,
+            handover_public_key_hex,
         },
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Route: POST /api/v1/instance/migrate/{session_id}/handover
+// ---------------------------------------------------------------------------
+
+/// Opens the source's passphrase envelope. Any failure aborts the session and
+/// deletes its staging data, so a bad envelope can neither be retried against
+/// the passphrase nor leave a half-imported instance.
+async fn handle_handover(
+    Path(raw_session_id): Path<String>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
+    let user = require_owner(&ext)?;
+    let session_id = parse_session_id(&raw_session_id)?;
+    let session = get_active_session(session_id, user.workspace_id).await?;
+    let outcome = open_handover(&session, body).await;
+    match outcome {
+        Ok(handover) => {
+            let mut map = session_registry().lock().await;
+            if let Some(sess) = map.get_mut(&session_id) {
+                sess.handover = Some(std::sync::Arc::new(handover));
+                // Single use: the private key has done its job.
+                sess.envelope_keys = None;
+            }
+            Ok(json_response(
+                StatusCode::OK,
+                &MigrateHandoverResponse { accepted: true },
+            ))
+        }
+        Err(err) => {
+            let removed = session_registry().lock().await.remove(&session_id);
+            if let Some(removed) = removed {
+                let _ = fs::remove_dir_all(&removed.staging_dir).await;
+            }
+            Err(err)
+        }
+    }
+}
+
+async fn open_handover(session: &MigrateSession, body: Body) -> Result<Handover, ApiError> {
+    let keys = session
+        .envelope_keys
+        .clone()
+        .ok_or_else(|| conflict("this migration session does not need a secrets handover"))?;
+    let req: MigrateHandoverRequest = read_json_body(body, MAX_CONTROL_JSON_BYTES).await?;
+    let fingerprint = session.key_fingerprint.clone();
+    let passphrase = target_handover_passphrase();
+    tokio::task::spawn_blocking(move || keys.open(&req.envelope, &passphrase, &fingerprint))
+        .await
+        .map_err(|e| ApiError::internal("open secrets envelope", e))?
+        .map_err(map_envelope_error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1300,6 +1357,11 @@ async fn commit_session_inner(
         ));
     }
 
+    if let Some(manifest) = &session.manifest
+        && manifest.secrets_key_fingerprint != session.key_fingerprint
+    {
+        return Err(conflict("source key fingerprint changed during migration"));
+    }
     let manifest_buckets = session
         .manifest
         .as_ref()
@@ -1338,6 +1400,12 @@ async fn commit_session_inner(
 
     let tables: Vec<TableEntry> = tables_map.into_values().collect();
     let tables_imported = tables.len();
+
+    if session.handover_required && session.handover.is_none() {
+        return Err(conflict(
+            "the source's secrets key was never handed over; post the passphrase envelope to /handover before commit",
+        ));
+    }
 
     let (target_secrets_key, _) = resolve_target_secrets_key(state)?;
     let effective_fp = if session.drop_secrets {
@@ -1396,7 +1464,7 @@ async fn commit_session_inner(
         drop_secrets: session.drop_secrets,
     };
     importer
-        .import_dir(&session.staging_dir)
+        .import_dir_with_handover(&session.staging_dir, session.handover.as_deref())
         .await
         .map_err(map_transfer_error)?;
 
@@ -1719,7 +1787,6 @@ mod tests {
                         serde_json::to_vec(&MigrateBeginRequest {
                             source_schema_version: manifest.schema_version,
                             key_fingerprint: String::new(),
-                            wrapped_secrets_key_hex: None,
                             replace: false,
                             drop_secrets: false,
                             expected_blobs: 2,

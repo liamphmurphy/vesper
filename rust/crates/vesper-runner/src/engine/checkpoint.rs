@@ -25,7 +25,7 @@ use vesper_harness::login_files::{HARNESS_LOGIN_FILES, LOGIN_FILE_ERE};
 use super::backend::{ExecSpec, shell_quote};
 use super::execution::{Ctx, cancellable, db};
 use super::hold::go_duration;
-use super::prepare::{CHECKPOINT_RECOVERED, SSH_KEY_ENV};
+use super::prepare::SSH_KEY_ENV;
 use super::process::capture_process;
 use super::push_staging::{
     BUNDLE_MARKER, PUSH_ROOT, bundle_script, https_url, marker_value, parse_pr_url, parse_repo,
@@ -37,8 +37,7 @@ use super::subagent_worktree::last_lines;
 use crate::repositories::{CHECKPOINT_REF_PREFIX, LEGACY_CHECKPOINT_PREFIX};
 use crate::runs::{self, PURPOSE_CHAT};
 use crate::store::checkpoints::{
-    RecordRunCheckpointParams, mark_checkpoint_recovered, open_chat_checkpoint_ids,
-    record_run_checkpoint,
+    RecordRunCheckpointParams, open_chat_checkpoint_ids, record_run_checkpoint,
 };
 use crate::store::code_review::pushed_chat_prs_for_repo;
 use crate::store::models::{ChatRepository, Run};
@@ -810,58 +809,6 @@ impl Runner {
             }
         }
         cause
-    }
-
-    /// Marks the checkpoints a chat's setup recovered (its
-    /// [`CHECKPOINT_RECOVERED`] lines) as recovered by this run.
-    pub async fn record_recovered_chat_checkpoints(&self, ctx: &Ctx, run_id: Uuid, output: &str) {
-        if !output.contains(CHECKPOINT_RECOVERED) {
-            return;
-        }
-        let Ok(Some(chat)) = cancellable(ctx, async {
-            qc::chat_session_for_run(&self.pool, Some(run_id))
-                .await
-                .map_err(db)
-        })
-        .await
-        else {
-            return;
-        };
-        let Ok(repos) = cancellable(ctx, async {
-            qrepo::chat_repositories(&self.pool, chat.id)
-                .await
-                .map_err(db)
-        })
-        .await
-        else {
-            return;
-        };
-        let prefix = format!("{CHECKPOINT_RECOVERED} ");
-        for line in output.split('\n') {
-            let Some(branch) = line.trim().strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            if branch.is_empty() {
-                continue;
-            }
-            for repo in &repos {
-                if repo.checkpoint_branch.as_deref() == Some(branch) {
-                    self.event(
-                        ctx,
-                        run_id,
-                        "lifecycle",
-                        json!({"state": "checkpoint_recovered", "branch": branch, "repo": repo.repo_url}),
-                    )
-                    .await;
-                    let _ = cancellable(ctx, async {
-                        mark_checkpoint_recovered(&self.pool, run_id, &repo.repo_url, branch)
-                            .await
-                            .map_err(db)
-                    })
-                    .await;
-                }
-            }
-        }
     }
 }
 

@@ -4,7 +4,7 @@
 //!
 //! [`LessonVisuals`] is the implementation of the
 //! [`LessonVisualChecker`](super::learning_content::LessonVisualChecker)
-//! stand-in that `learning_content` takes.
+//! trait that `learning_content` takes.
 //!
 //! JSON decoding here matches object keys case-insensitively, reads a
 //! missing or `null` field as its zero value and ignores whatever follows the

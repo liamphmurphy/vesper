@@ -4,8 +4,8 @@
 //! `submit_workflow_output`. Gates and outputs are done by Vesper itself, on
 //! the authority of the person who started the run.
 //!
-//! The domains a workflow writes to aren't ported yet, so they join as
-//! stand-in traits on [`WorkflowSeams`] (held by
+//! The domains a workflow writes to join as
+//! port traits on [`WorkflowSeams`] (held by
 //! [`Service::workflow_seams`](super::Service)): [`WorkflowWiki`], [`WorkflowBlobs`], and
 //! the ones in `workflow_actions.rs` and `workflow_images.rs`. Without one,
 //! the step that needs it fails with "isn't available to this process".
@@ -104,7 +104,7 @@ pub struct WikiSave {
 
 /// Writes a wiki page as the person: an
 /// owner-authorized terminal effect, not a model read. Returns the page's
-/// path. A stand-in until the wiki is ported.
+/// path. Implemented by `vesper_http_base::runs_seams`.
 pub trait WorkflowWiki: Send + Sync {
     fn save_as_user<'a>(
         &'a self,
@@ -115,8 +115,7 @@ pub trait WorkflowWiki: Send + Sync {
     ) -> BoxFuture<'a, Result<String, AppError>>;
 }
 
-/// Stores a blob. A stand-in until the blob store
-/// is ported.
+/// Stores a blob. Implemented by `vesper_http_base::runs_seams`.
 pub trait WorkflowBlobs: Send + Sync {
     fn put<'a>(
         &'a self,
@@ -167,7 +166,7 @@ impl WorkflowEngine {
 }
 
 impl Service {
-    /// The engine over this service's pool, catalog and stand-ins.
+    /// The engine over this service's pool, catalog and ports.
     pub fn workflows(&self) -> WorkflowEngine {
         let mut seams = self.workflow_seams.clone().unwrap_or_default();
         if seams.gemini_image_status.is_none() {

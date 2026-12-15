@@ -15,21 +15,19 @@ use uuid::Uuid;
 use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode,
-    OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill, is_eval_spec, mode_for,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode, Resolved, Skill,
+    is_eval_spec, mode_for,
 };
 use vesper_harness::gocompat::go_quote;
-use vesper_harness::instructions::{
-    Persona as HarnessPersona, chat_agents_md_in_space, persona_agents_md,
-};
+use vesper_harness::instructions::{Persona as HarnessPersona, chat_agents_md_in_space};
 use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_harness::skills::merge_skills;
 
 use super::backend::shell_quote;
 use super::chat_repositories::chat_repository_note;
-use super::dependencies::{chat_dependency_setup_script, dependency_setup_script};
-use super::execution::{Ctx, db, one};
-use super::runner_lifecycle::{RunCtx, Runner};
+use super::dependencies::chat_dependency_setup_script;
+use super::execution::{Ctx, db};
+use super::runner_lifecycle::Runner;
 use super::runner_start::allowed_scope;
 use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH};
 use crate::agents::assistant::{
@@ -40,8 +38,9 @@ use crate::agents::assistant_skills::assistant_skills;
 use crate::chatmodels::{
     claude_oauth_token, key_secret, parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
 };
-use crate::personas::store::{get_persona, persona_owner_of};
-use crate::repositories::{fetch_checkpoint, pre_push_hook};
+use crate::personas::store::get_persona;
+use crate::repositories::pre_push_hook;
+use crate::runs::PURPOSE_SPACE_COORDINATOR;
 use crate::runs::attachments::{
     CHAT_ATTACHMENT_ZIP_TYPE, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS,
     chat_attachment_disk_name, chat_attachment_name,
@@ -58,13 +57,12 @@ use crate::runs::spaces::{
 };
 use crate::runs::workflow::workflow_note;
 use crate::runs::zip_attachment::read_zip;
-use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
 use crate::store::artifacts::get_artifact_version;
 use crate::store::chat_spaces::{
     count_notes_in_folder_prefix, list_chat_space_knowledge_links, list_chat_space_repositories,
     list_chat_space_sources,
 };
-use crate::store::models::{ChatSession, ChatSpace, Run, RunTurn};
+use crate::store::models::{ChatSession, ChatSpace, RunTurn};
 use crate::store::wiki::get_note_by_path;
 use crate::store::{chat as qc, runner as qr};
 
@@ -184,111 +182,9 @@ pub fn branch_name(handle: &str, key: &str, title: &str) -> String {
     b
 }
 
-/// The name of a delivered context file: `.vesper-run/context/<type>-<slug>`.
-pub fn context_name(typ: &str, title: &str) -> String {
-    let ext = if typ == "mockup" { ".svg" } else { ".md" };
-    format!(".vesper-run/context/{typ}-{}{ext}", slug(title, 60))
-}
-
 /// Strips quotes so a value can sit inside a single-quoted `echo`.
 fn unquoted(s: &str) -> String {
     s.replace('\'', "")
-}
-
-/// Prepares a fresh workspace (§6.5): clone the project's repo (or start an
-/// empty one), create the run's branch, keep Vesper's files out of git, and
-/// run the project's setup commands. The working directory is the workspace;
-/// `GH_TOKEN`, when present, authenticates git and gh. A ticket in an epic is
-/// cut from the epic's shared branch once it exists on origin, and from the
-/// base branch before the first ticket has pushed it; a ticket whose earlier
-/// run left a checkpoint starts from it while it is still on origin.
-#[allow(clippy::too_many_arguments)]
-pub fn setup_script_with_checkpoint(
-    repo_url: &str,
-    base_branch: &str,
-    epic_branch: &str,
-    checkpoint: &str,
-    branch: &str,
-    author_name: &str,
-    author_email: &str,
-    setup: &[String],
-) -> String {
-    let mut b = String::from("set -eu\n");
-    // Everything is repo-local: on the fake backend this is the host, whose
-    // global git config must not change.
-    b.push_str("helper='!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f'\n");
-    b.push_str(&ssh_setup());
-    b.push_str("if [ ! -d .git ]; then\n");
-    if repo_url.is_empty() {
-        b.push_str("  echo '→ no repository configured for this project: starting an empty one'\n");
-        b.push_str("  git init --quiet -b main .\n");
-    } else {
-        b.push_str(&format!("  echo '→ cloning {}'\n", unquoted(repo_url)));
-        let clone_branch = if base_branch.is_empty() {
-            String::new()
-        } else {
-            format!("--branch {} -- ", shell_quote(base_branch))
-        };
-        // .vesper-run/ may already exist (ssh setup on the fake backend,
-        // context files), so clone beside it and move .git in.
-        let dest = ".vesper-run/clone";
-        let q = shell_quote(repo_url);
-        b.push_str(&format!("  rm -rf {dest}\n"));
-        b.push_str(&format!(
-            "  if [ -n \"${{GH_TOKEN:-}}\" ]; then git -c credential.helper= -c \"credential.helper=$helper\" clone --quiet --no-checkout {clone_branch}{q} {dest}; else git clone --quiet --no-checkout {clone_branch}{q} {dest}; fi\n"
-        ));
-        b.push_str(&format!("  mv {dest}/.git .git\n"));
-        b.push_str(&format!("  rm -rf {dest}\n"));
-        b.push_str(
-            "  if git rev-parse -q --verify HEAD >/dev/null 2>&1; then git reset -q --hard; fi\n",
-        );
-        if !epic_branch.is_empty() {
-            let refspec = format!("+refs/heads/{epic_branch}:refs/remotes/origin/{epic_branch}");
-            b.push_str(&format!(
-                "  if git fetch --quiet origin {} 2>/dev/null; then echo '→ stacking on epic branch {e}'; git checkout -q --detach {}; else echo '→ epic branch {e} not on origin yet: starting from the base branch'; fi\n",
-                shell_quote(&refspec),
-                shell_quote(&format!("origin/{epic_branch}")),
-                e = unquoted(epic_branch),
-            ));
-        }
-        if !checkpoint.is_empty() {
-            b.push_str(&format!(
-                "  if {}; then git checkout -q --detach FETCH_HEAD; echo '{CHECKPOINT_RECOVERED} {c}'; else echo '→ checkpoint {c} is no longer on origin: starting without it'; fi\n",
-                fetch_checkpoint(checkpoint),
-                c = unquoted(checkpoint),
-            ));
-        }
-    }
-    b.push_str(&format!(
-        "  git config user.name {}\n",
-        shell_quote(author_name)
-    ));
-    b.push_str(&format!(
-        "  git config user.email {}\n",
-        shell_quote(author_email)
-    ));
-    b.push_str(&format!(
-        "  git checkout --quiet -B {}\n",
-        shell_quote(branch)
-    ));
-    b.push_str("fi\n");
-    // Every turn, not just the first: a token or key added after the
-    // workspace was created must still reach git (gh reads GH_TOKEN on its
-    // own).
-    b.push_str("if [ -n \"${GH_TOKEN:-}\" ]; then git config credential.helper \"$helper\"; fi\n");
-    b.push_str("git config core.sshCommand \"$GIT_SSH_COMMAND\"\n");
-    b.push_str(KEEP_OUR_FILES_OUT_OF_GIT);
-    b.push_str(&dependency_setup_script());
-    for c in setup {
-        b.push_str(&format!("echo {}\n", shell_quote(&format!("→ {c}"))));
-        b.push_str(c);
-        b.push('\n');
-    }
-    b.push_str(&format!(
-        "echo '→ workspace ready on branch {}'\n",
-        unquoted(branch)
-    ));
-    b
 }
 
 /// Prepares a coding chat's workspace: the persona's repo cloned into the
@@ -585,18 +481,6 @@ pub async fn chat_commit_author(
     Ok((author.name, email))
 }
 
-/// The commit author's env: git prefers these over the `user.email` the
-/// segment's setup configured, so an address picked mid-segment applies from
-/// the next turn rather than the next segment.
-fn author_env(name: &str, email: &str) -> HashMap<String, String> {
-    HashMap::from([
-        ("GIT_AUTHOR_NAME".to_string(), name.to_string()),
-        ("GIT_AUTHOR_EMAIL".to_string(), email.to_string()),
-        ("GIT_COMMITTER_NAME".to_string(), name.to_string()),
-        ("GIT_COMMITTER_EMAIL".to_string(), email.to_string()),
-    ])
-}
-
 /// Writes a revealed harness secret `v` into `env` using the same rules as
 /// [`Runner::secret_env`], replacing any stale turn-start snapshot.
 pub(crate) fn apply_harness_auth_secret(
@@ -776,67 +660,6 @@ impl Runner {
     /// See [`branch_name`].
     pub fn branch_name(&self, handle: &str, key: &str, title: &str) -> Result<String, AppError> {
         Ok(branch_name(handle, key, title))
-    }
-
-    /// The commit author of a run's work. Ticket and delegated work belongs to
-    /// the person who dispatched it; older runs without a dispatcher use the
-    /// installation's local user. A chat's is its creator, with the address
-    /// they picked for it.
-    pub async fn run_commit_env(
-        &self,
-        _ctx: &Ctx,
-        c: &RunCtx,
-    ) -> Result<HashMap<String, String>, AppError> {
-        if is_chat_purpose(&c.run.purpose) {
-            let chat = one(qc::chat_session_for_run(&self.pool, Some(c.run.id)).await)?;
-            let (name, email) = chat_commit_author(&self.pool, &chat).await?;
-            return Ok(author_env(&name, &email));
-        }
-        let user = match c.run.dispatched_by_user_id {
-            Some(id) => vesper_db::identity::get_user(&self.pool, id, c.run.workspace_id).await,
-            None => vesper_db::identity::get_local_user(&self.pool).await,
-        }
-        .map_err(db)?
-        .ok_or_else(|| AppError::internal("run commit author: no such user"))?;
-        if user.workspace_id != c.run.workspace_id {
-            return Err(AppError::internal(
-                "run commit author belongs to another workspace",
-            ));
-        }
-        Ok(author_env(&user.name, &user.email))
-    }
-
-    /// See [`setup_script_with_checkpoint`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn setup_script_with_checkpoint(
-        &self,
-        repo_url: &str,
-        base_branch: &str,
-        epic_branch: &str,
-        checkpoint: &str,
-        branch: &str,
-        author_name: &str,
-        author_email: &str,
-        setup: &[String],
-    ) -> Result<String, AppError> {
-        Ok(setup_script_with_checkpoint(
-            repo_url,
-            base_branch,
-            epic_branch,
-            checkpoint,
-            branch,
-            author_name,
-            author_email,
-            setup,
-        ))
-    }
-
-    /// See [`sensitive_values`].
-    pub fn sensitive_env(
-        &self,
-        env: &HashMap<String, String>,
-    ) -> Result<HashMap<String, String>, AppError> {
-        Ok(sensitive_values(env))
     }
 
     /// See [`turn_wrapper`].
@@ -1143,30 +966,6 @@ pub(super) async fn message_context(
 }
 
 impl Runner {
-    /// Delivers the references attached to a chat turn's message. File names
-    /// are generated from the turn and position, never from the ref itself,
-    /// so a title or path can't escape `.vesper-run/context/`. The prompt is
-    /// the text appended to the turn's prompt to list the files. A reference
-    /// that no longer resolves (deleted since it was queued) is named in the
-    /// prompt but not delivered.
-    pub async fn chat_turn_context(
-        &self,
-        _ctx: &Ctx,
-        run: &Run,
-        turn: &RunTurn,
-    ) -> Result<(Vec<ContextFile>, String), AppError> {
-        let mut conn = self.pool.acquire().await.map_err(db)?;
-        let Some(msg) = qc::chat_message_for_turn(&mut *conn, Some(turn.id))
-            .await
-            .map_err(db)?
-        else {
-            return Ok((Vec::new(), String::new()));
-        };
-        let (files, note, _) =
-            message_context(&mut conn, &self.chat_refs, run.workspace_id, &msg, turn.seq).await?;
-        Ok((files, note))
-    }
-
     /// Delivers the files uploaded with a chat turn's message under
     /// `.vesper-run/attachments/`. Paths come from the turn and position plus
     /// the sanitized upload name, so a name can't escape that directory. A
@@ -1248,126 +1047,6 @@ impl Runner {
             });
         }
         Ok((files, unpacked, b))
-    }
-
-    /// The turn's AGENTS.md section and extra skills for the run's purpose,
-    /// or the message to fail a chat with and why. Only chat turns read the
-    /// person's memory index and persona; ticket, delegated and planning runs
-    /// never load a persona.
-    pub async fn agents_section_with_pool(
-        &self,
-        _ctx: &Ctx,
-        c: &RunCtx,
-        paths: &[String],
-    ) -> Result<(Vec<u8>, Vec<Skill>), (String, AppError)> {
-        let mut base_spec = c.spec.clone();
-        if let Ok(Some(cfg)) = qr::workspace_runner_settings(&self.pool, c.run.workspace_id).await
-            && !cfg.subagent_tier_routing
-        {
-            base_spec.harness_options.insert(
-                OPTION_SUBAGENT_TIER_ROUTING.to_string(),
-                "false".to_string(),
-            );
-        }
-        match c.run.purpose.as_str() {
-            PURPOSE_CHAT | PURPOSE_SPACE_COORDINATOR => {
-                self.chat_agents_section(c, base_spec, paths).await
-            }
-            "research" | "workflow" | "learning" => {
-                Ok((base_spec.instructions.into_bytes(), Vec::new()))
-            }
-            _ => {
-                let voice = self
-                    .run_voice(&c.run)
-                    .await
-                    .map_err(|e| ("Could not load the persona doing this work.".to_string(), e))?;
-                Ok((
-                    persona_agents_md("", &base_spec, paths, &c.label, false, voice.as_ref(), 0)
-                        .into_bytes(),
-                    Vec::new(),
-                ))
-            }
-        }
-    }
-
-    async fn chat_agents_section(
-        &self,
-        c: &RunCtx,
-        base_spec: Resolved,
-        paths: &[String],
-    ) -> Result<(Vec<u8>, Vec<Skill>), (String, AppError)> {
-        let chat = {
-            let mut conn = self
-                .pool
-                .acquire()
-                .await
-                .map_err(|e| ("Could not load the conversation.".to_string(), db(e)))?;
-            one(qc::chat_session_for_run(&mut *conn, Some(c.run.id)).await)
-                .map_err(|e| ("Could not load the conversation.".to_string(), e))?
-        };
-        let (md, skills) = chat_instructions(
-            &self.pool,
-            self.chat_sources.as_deref(),
-            &c.run.purpose,
-            &chat,
-            base_spec,
-            paths,
-        )
-        .await?;
-        Ok((md.into_bytes(), skills))
-    }
-
-    /// The voice of the persona whose work record runs this ticket: its name,
-    /// tone and style preferences, never its memory (a run searches the slice
-    /// it may read). `None` for a work record without a persona.
-    async fn run_voice(&self, run: &Run) -> Result<Option<HarnessPersona>, AppError> {
-        Ok(persona_owner_of(&self.pool, run.agent_id, run.workspace_id)
-            .await
-            .map_err(db)?
-            .map(|p| HarnessPersona {
-                name: p.name,
-                tone: p.tone,
-                instructions: p.custom_instructions,
-                memory: String::new(),
-            }))
-    }
-
-    /// Writes a chat's space sources into the turn's workspace, at the paths
-    /// its instructions list. A file whose bytes are gone (or with no
-    /// attachment store) is left out.
-    pub async fn space_source_files(
-        &self,
-        _ctx: &Ctx,
-        run: &Run,
-    ) -> Result<HashMap<String, Vec<u8>>, AppError> {
-        let mut conn = self.pool.acquire().await.map_err(db)?;
-        let chat = one(qc::chat_session_for_run(&mut *conn, Some(run.id)).await)?;
-        let (_, files) = chat_space_files(&mut conn, &chat).await?;
-        let mut out = HashMap::new();
-        for f in files {
-            let Some(key) = &f.source.blob_key else {
-                out.insert(f.path, f.source.body.into_bytes());
-                continue;
-            };
-            let Some(store) = &self.attachments else {
-                continue;
-            };
-            match store
-                .get(
-                    &self.cfg.attachment_bucket,
-                    key,
-                    MAX_CHAT_ATTACHMENT_BYTES as u64 + 1,
-                )
-                .await
-            {
-                Ok(body) => {
-                    out.insert(f.path, body);
-                }
-                Err(AppError::NotFound) => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(out)
     }
 }
 

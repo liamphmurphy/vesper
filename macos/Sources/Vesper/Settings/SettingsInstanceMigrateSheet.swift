@@ -43,6 +43,7 @@ private struct MigratePreflightBeginResponse: Sendable, Decodable {
     let target_schema_version: Int64
     let key_configured: Bool
     let replace: Bool
+    let handover_required: Bool?
 }
 
 private struct LocalRuntimeMetadataFile: Sendable, Decodable {
@@ -167,8 +168,14 @@ final class InstanceMigrateWizardModel {
     var replaceExisting = false
     var preSyncBlobsFirst = true
 
+    /// Matches `MIN_PASSPHRASE_CHARS` in `vesper-dev`'s secrets envelope.
+    static let minHandoverPassphraseLength = 12
+    /// Env var the CLI reads the passphrase from (`--passphrase-env`); never argv.
+    static let handoverPassphraseEnv = "VESPER_MIGRATE_HANDOVER_PASSPHRASE"
+
+    var handoverPassphrase = ""
+    var handoverPassphraseConfirm = ""
     var formError: String?
-    var copiedKeyNotice: String?
 
     var stage: RunStage = .idle
     var statusHeadline = ""
@@ -212,8 +219,20 @@ final class InstanceMigrateWizardModel {
         }
     }
 
+    /// Why the handover passphrase can't be used yet, or nil when it can.
+    var handoverPassphraseProblem: String? {
+        let trimmed = handoverPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count < Self.minHandoverPassphraseLength {
+            return "Use at least \(Self.minHandoverPassphraseLength) characters."
+        }
+        if handoverPassphrase != handoverPassphraseConfirm {
+            return "The passphrases don't match."
+        }
+        return nil
+    }
+
     var canStartCutover: Bool {
-        guard normalizedRemoteURL() != nil else { return false }
+        guard normalizedRemoteURL() != nil, handoverPassphraseProblem == nil else { return false }
         switch authMode {
         case .ownerPassword:
             return !ownerLogin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -250,22 +269,6 @@ final class InstanceMigrateWizardModel {
             comps.path = ""
         }
         return comps.url
-    }
-
-    func copyLocalSecretsKey() {
-        copiedKeyNotice = nil
-        let key: String?
-        if AuxWindows.isScratchRun {
-            key = ProcessInfo.processInfo.environment["VESPER_SCRATCH_SECRETS_KEY"]
-        } else {
-            key = try? SecretsKeyStore(dataDirectory: dataDirectory).load()
-        }
-        guard let key, !key.isEmpty else {
-            copiedKeyNotice = "Couldn't read local SECRETS_KEY from Keychain."
-            return
-        }
-        SettingsFilePanels.copyToPasteboard(key)
-        copiedKeyNotice = "Copied local SECRETS_KEY to clipboard. Set SECRETS_KEY on your remote server before migrating sealed secrets."
     }
 
     func cancelRunningProcess() {
@@ -339,6 +342,7 @@ final class InstanceMigrateWizardModel {
                     "--to", baseURL.absoluteString,
                     "--state-file", stateFileURL.path,
                     "--blobs-only",
+                    "--passphrase-env", Self.handoverPassphraseEnv,
                 ]
                 if replaceExisting {
                     phaseAArgs.append("--replace")
@@ -352,6 +356,7 @@ final class InstanceMigrateWizardModel {
                 "migrate",
                 "--to", baseURL.absoluteString,
                 "--state-file", stateFileURL.path,
+                "--passphrase-env", Self.handoverPassphraseEnv,
             ]
             if replaceExisting {
                 phaseBArgs.append("--replace")
@@ -592,6 +597,8 @@ final class InstanceMigrateWizardModel {
         var env = ProcessInfo.processInfo.environment
         // Security invariant: owner token travels via environment variable ONLY, never CLI argv!
         env["VESPER_MIGRATE_TOKEN"] = token
+        // The passphrase seals SECRETS_KEY in an envelope for the target; same rule: env only.
+        env[Self.handoverPassphraseEnv] = handoverPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
         env["VESPER_APP_DATA_DIR"] = dataDirectory.path
         env["BLOB_DIR"] = dataDirectory.appendingPathComponent("blobs").path
         env["VESPER_POSTGRES_BIN_DIR"] = resources.postgresBinDir.path
@@ -795,6 +802,24 @@ private struct InstanceMigrateWizardSheet: View {
                 }
 
                 Section {
+                    SecureField("Secrets Passphrase", text: $model.handoverPassphrase)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("Confirm Passphrase", text: $model.handoverPassphraseConfirm)
+                        .textFieldStyle(.roundedBorder)
+                    if let problem = model.handoverPassphraseProblem,
+                       !model.handoverPassphrase.isEmpty || !model.handoverPassphraseConfirm.isEmpty {
+                        Text(problem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    Text("Seals this Mac's SECRETS_KEY in an encrypted envelope for the remote server. Set the same passphrase as VESPER_MIGRATE_PASSPHRASE on the remote server; the key is never copied or shown.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Secrets handover")
+                }
+
+                Section {
                     Toggle(isOn: $model.preSyncBlobsFirst) {
                         Text("Pre-sync blobs online first")
                         Text("Runs Phase A content-addressed blob upload while keeping your local Vesper live, then performs a fast final catalog snapshot & commit.")
@@ -813,19 +838,9 @@ private struct InstanceMigrateWizardSheet: View {
             .frame(maxHeight: 370)
 
             HStack(spacing: 10) {
-                Button("Copy This Mac's SECRETS_KEY") {
-                    model.copyLocalSecretsKey()
-                }
-                .controlSize(.small)
                 if model.hasSavedCheckpoint {
                     SettingsBadge(label: "Resumable checkpoint found", tone: .human)
                 }
-            }
-
-            if let notice = model.copiedKeyNotice {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             if let err = model.formError {

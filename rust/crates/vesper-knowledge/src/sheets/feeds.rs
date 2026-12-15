@@ -10,7 +10,7 @@
 //!   not `semantic::pdf_text`: that one targets indexing (hex strings, 64 KiB
 //!   clip, different line breaks), this one needs the operator-driven lines
 //!   the statement regexp matches.
-//! - The HTTP feed runs through the [`SavedRequestRunner`] stand-in (see
+//! - The HTTP feed runs through the [`SavedRequestRunner`] port (see
 //!   `ports.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

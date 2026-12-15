@@ -63,8 +63,9 @@ pub struct Transcript {
     pub lines: Vec<CaptionLine>,
 }
 
-/// Stand-in for the YouTube transcript fetcher (video id and language in,
-/// captions out), implemented by `vesper-comms`. Without one, [`Service::read_transcript`] is off.
+/// Port for the YouTube transcript fetcher (video id and language in,
+/// captions out). No production adapter over `vesper-comms::transcript` is
+/// installed yet. Without one, [`Service::read_transcript`] is off.
 pub trait TranscriptSource: Send + Sync {
     fn fetch<'a>(
         &'a self,

@@ -3,7 +3,7 @@
 //! the app lives in its own chat in the person's Docs space, which keeps those
 //! chats out of the chat list and the Spaces menu.
 //!
-//! `runs.Service.StartChat` is reached through the [`ChatStarter`] stand-in
+//! `runs.Service.StartChat` is reached through the [`ChatStarter`] port
 //! (`ports.rs`); without one, [`Service::create`] refuses.
 
 use std::sync::Arc;
@@ -33,7 +33,7 @@ const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color
 
 pub struct Service {
     pub pool: PgPool,
-    /// Stand-in for `runs.Service.StartChat`; `None` turns document creation off.
+    /// Port for `runs.Service.StartChat`; `None` turns document creation off.
     pub chats: Option<Arc<dyn ChatStarter>>,
 }
 

@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 argon2.workspace = true
 base64.workspace = true
 bytes.workspace = true
@@ -17,6 +18,7 @@ chrono.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+hkdf.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 regex.workspace = true
@@ -37,6 +39,8 @@ vesper-db.workspace = true
 vesper-harness.workspace = true
 vesper-proto.workspace = true
 vesper-realtime.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

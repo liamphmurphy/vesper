@@ -164,13 +164,25 @@ final class FolderSyncWatcher {
         let conflicts: Int64?
     }
 
+    private struct BatchConflictBackupDTO: Decodable, Sendable {
+        let relPath: String
+        let conflictPath: String
+
+        enum CodingKeys: String, CodingKey {
+            case relPath = "rel_path"
+            case conflictPath = "conflict_path"
+        }
+    }
+
     private struct BatchApplyResponseDTO: Decodable, Sendable {
         let syncId: String
         let report: BatchReportDTO?
+        let conflictBackups: [BatchConflictBackupDTO]?
 
         enum CodingKeys: String, CodingKey {
             case syncId = "sync_id"
             case report
+            case conflictBackups = "conflict_backups"
         }
     }
 
@@ -201,10 +213,31 @@ final class FolderSyncWatcher {
         return map
     }
 
-    /// True when the active `APIClient` targets a non-loopback remote server (`RemoteServer` / Tailscale).
-    private var isRemoteConnection: Bool {
-        guard let urlString = client?.baseURL.absoluteString else { return false }
-        return !crIsLoopbackUrl(rawUrl: urlString)
+    private var pollTask: Task<Void, Never>?
+
+    // A server binding alone must never grant access to a path on this Mac.
+    private func approvalKey(_ id: String) -> String {
+        "folderSync.\(client?.baseURL.absoluteString ?? "").\(id)"
+    }
+
+    func approve(id: String, path: String) {
+        UserDefaults.standard.set(path, forKey: approvalKey(id))
+    }
+
+    func forget(id: String) {
+        UserDefaults.standard.removeObject(forKey: approvalKey(id))
+    }
+
+    func watches(id: String, path: String) -> Bool {
+        activeBoxes[id]?.path == path
+    }
+
+    nonisolated static func validRoot(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        return path.hasPrefix("/") && url.resolvingSymlinksInPath().path == path
+            && url.standardizedFileURL.path == path && path != NSHomeDirectory()
+            && path != "/" && FileManager.default.isReadableFile(atPath: path)
+            && (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
     func start(client: APIClient, store: QueryStore) {
@@ -212,9 +245,20 @@ final class FolderSyncWatcher {
         self.client = client
         self.store = store
         refreshBindings()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard let self else { return }
+                for id in Array(self.activeBoxes.keys) where self.debounceTasks[id] == nil {
+                    self.scheduleImmediateThreeWaySync(syncId: id)
+                }
+            }
+        }
     }
 
     func stop() {
+        pollTask?.cancel()
+        pollTask = nil
         refreshTask?.cancel()
         refreshTask = nil
         for task in debounceTasks.values {
@@ -265,7 +309,9 @@ final class FolderSyncWatcher {
     }
 
     private func reconcile(bindings desired: [KnFolderSyncBinding]) {
-        let plan = engine.reconcile(desired: desired)
+        let plan = engine.reconcile(desired: desired.filter {
+            UserDefaults.standard.string(forKey: approvalKey($0.id)) == $0.localPath
+        })
 
         for id in plan.stopIds {
             if let box = activeBoxes.removeValue(forKey: id) {
@@ -277,12 +323,7 @@ final class FolderSyncWatcher {
 
         var newlyStartedIds: [String] = []
         for binding in plan.startBindings {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: binding.localPath, isDirectory: &isDir),
-                  isDir.boolValue
-            else {
-                continue
-            }
+            guard Self.validRoot(binding.localPath) else { continue }
             if let box = makeStream(syncId: binding.id, path: binding.localPath) {
                 activeBoxes[binding.id] = box
                 engine.markStarted(syncId: binding.id, localPath: binding.localPath)
@@ -293,13 +334,7 @@ final class FolderSyncWatcher {
         watchedCount = Int(engine.watchedCount())
         onWatchedPathsChanged?(watchedPaths)
 
-        // Kick off an initial 3-way reconciliation pass for newly started bindings on remote servers
-        // (where no server-side local-disk poller exists) so offline edits converge immediately.
-        if isRemoteConnection {
-            for syncId in newlyStartedIds {
-                scheduleImmediateThreeWaySync(syncId: syncId)
-            }
-        }
+        for id in newlyStartedIds { scheduleImmediateThreeWaySync(syncId: id) }
     }
 
     private func scheduleImmediateThreeWaySync(syncId: String) {
@@ -440,41 +475,23 @@ final class FolderSyncWatcher {
             engine.finishSync(syncId: syncId, nowMs: Self.nowMs())
         }
 
-        if let rootPath = activeBoxes[syncId]?.path {
-            do {
-                try await runClientThreeWaySync(client: client, syncId: syncId, rootPath: rootPath)
-                return
-            } catch APIError.http(let status, _) where status == 404 && !isRemoteConnection {
-                // Backward-compatibility fallback if connected to an older local daemon without /manifest.
-            } catch {
-                if isRemoteConnection {
-                    return
-                }
-            }
-        }
-
-        guard !isRemoteConnection else { return }
+        defer { debounceTasks.removeValue(forKey: syncId) }
+        guard let rootPath = activeBoxes[syncId]?.path else { return }
         do {
-            let res = try await apiFolderSyncNow(
-                config: client.rustSessionConfig,
-                transport: client.asRustTransport(),
-                id: syncId
-            )
-            if let report = res.report,
-               knFolderSyncShouldInvalidate(
-                   pulled: UInt64(max(0, report.pulled)),
-                   pushed: UInt64(max(0, report.pushed)),
-                   conflicts: UInt64(max(0, report.conflicts))
-               )
-            {
-                store?.invalidate(KnowledgeAPI.invalidation)
-            }
-            if let store {
-                _ = await store.refetch(FolderSyncAPI.list())
-            }
+            try await runClientThreeWaySync(client: client, syncId: syncId, rootPath: rootPath)
         } catch {
-            // Leave error reporting to the sync record itself.
+            // Leave watermarks intact. The next client poll retries.
         }
+    }
+
+    func syncNow(id: String) async throws {
+        guard let client, let path = activeBoxes[id]?.path,
+              case let .scheduleDebounce(_, generation) = engine.onFsEvents(
+                  syncId: id, paths: ["manual.md"], nowMs: UInt64.max
+              ), engine.tryBeginSync(syncId: id, generation: generation)
+        else { throw CocoaError(.fileReadUnknown) }
+        defer { engine.finishSync(syncId: id, nowMs: Self.nowMs()) }
+        try await runClientThreeWaySync(client: client, syncId: id, rootPath: path)
     }
 
     // MARK: - Client-Driven 3-Way Sync (`/manifest` -> `knFolderSyncPlanThreeWay` -> `/batch`)
@@ -490,12 +507,16 @@ final class FolderSyncWatcher {
             as: RemoteManifestResponseDTO.self,
             timeout: 30
         )
-        guard manifest.enabled else { return }
+        guard manifest.enabled, self.client === client, watches(id: syncId, path: rootPath) else { throw CancellationError() }
 
-        let localFiles = await Task.detached(priority: .utility) {
-            Self.scanLocalMarkdownFiles(rootPath: rootPath)
+        let localFiles = try await Task.detached(priority: .utility) {
+            try Self.scanLocalMarkdownFiles(rootPath: rootPath)
         }.value
 
+        try Task.checkCancellation()
+        guard self.client === client, watches(id: syncId, path: rootPath), Self.validRoot(rootPath) else {
+            throw CancellationError()
+        }
         let watermarks: [KnSyncWatermark] = manifest.watermarks.map { wm in
             let fallbackBase = self.engine.cachedBaseSnapshot(syncId: syncId, relPath: wm.relPath)
             return KnSyncWatermark(
@@ -533,6 +554,7 @@ final class FolderSyncWatcher {
 
         var batch = BatchApplyRequestDTO()
         var wroteLocalCount: UInt64 = 0
+        var localContentForConflict: [String: String] = [:]
 
         for entry in plan.entries {
             switch entry.action {
@@ -572,7 +594,7 @@ final class FolderSyncWatcher {
                         vesperSha256: sha256
                     ))
                     wroteLocalCount += 1
-                }
+                } else { throw CocoaError(.fileWriteUnknown) }
 
             case .deleteLocal:
                 guard allowVesperToDisk else { continue }
@@ -580,16 +602,16 @@ final class FolderSyncWatcher {
                     engine.removeBaseSnapshot(syncId: syncId, relPath: entry.relPath)
                     batch.deleteWatermarks.append(entry.relPath)
                     wroteLocalCount += 1
-                }
+                } else { throw CocoaError(.fileWriteUnknown) }
 
             case let .mergedBoth(mergedContent, mergedSha256, _, baseVersionId):
                 if allowVesperToDisk {
                     engine.recordEchoHash(syncId: syncId, relPath: entry.relPath, sha256: mergedSha256)
-                    _ = Self.writeMarkdownAtomically(
+                    guard Self.writeMarkdownAtomically(
                         rootPath: rootPath,
                         relPath: entry.relPath,
                         content: mergedContent
-                    )
+                    ) else { throw CocoaError(.fileWriteUnknown) }
                     wroteLocalCount += 1
                 }
                 if allowDiskToVesper {
@@ -605,6 +627,7 @@ final class FolderSyncWatcher {
             case let .proposeConflictSuggestion(localContent, _, pageId, remoteVersionId):
                 guard allowDiskToVesper else { continue }
                 let diskHash = localContent.isEmpty ? nil : knFolderSyncSha256(content: localContent)
+                if !localContent.isEmpty { localContentForConflict[entry.relPath] = localContent }
                 batch.conflictSuggestions.append(BatchConflictSuggestionDTO(
                     relPath: entry.relPath,
                     pageId: pageId,
@@ -628,7 +651,22 @@ final class FolderSyncWatcher {
                 body: payload,
                 timeout: 30
             )
-            if let decoded = try? JSONDecoder().decode(BatchApplyResponseDTO.self, from: rawResponse),
+            let decodedResponse = try? JSONDecoder().decode(BatchApplyResponseDTO.self, from: rawResponse)
+            // The server records the backup path but never touches this folder, so
+            // the local copy of each conflicted file is written here.
+            for backup in decodedResponse?.conflictBackups ?? [] {
+                guard let local = localContentForConflict[backup.relPath],
+                      backup.conflictPath.contains(".vesper-conflict-"),
+                      watches(id: syncId, path: rootPath)
+                else { continue }
+                _ = Self.writeMarkdownAtomically(
+                    rootPath: rootPath,
+                    relPath: backup.conflictPath,
+                    content: local,
+                    allowConflictBackup: true
+                )
+            }
+            if let decoded = decodedResponse,
                let rep = decoded.report
             {
                 serverPulled = UInt64(max(0, rep.pulled ?? 0)) + UInt64(max(0, rep.deleted ?? 0))
@@ -654,15 +692,10 @@ final class FolderSyncWatcher {
 
     // MARK: - Symlink-Safe Local Disk Scanning & Atomic Writes
 
-    nonisolated private static func scanLocalMarkdownFiles(rootPath: String) -> [KnLocalSyncFile] {
+    nonisolated static func scanLocalMarkdownFiles(rootPath: String) throws -> [KnLocalSyncFile] {
         let fm = FileManager.default
         let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
-        guard let rootValues = try? rootURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-              rootValues.isDirectory == true,
-              rootValues.isSymbolicLink != true
-        else {
-            return []
-        }
+        guard validRoot(rootPath) else { throw CocoaError(.fileReadNoPermission) }
 
         var results: [KnLocalSyncFile] = []
         var dirStack: [String] = [""]
@@ -675,13 +708,11 @@ final class FolderSyncWatcher {
 
         while let relDir = dirStack.popLast() {
             let dirURL = relDir.isEmpty ? rootURL : rootURL.appendingPathComponent(relDir, isDirectory: true)
-            guard let items = try? fm.contentsOfDirectory(
+            let items = try fm.contentsOfDirectory(
                 at: dirURL,
                 includingPropertiesForKeys: Array(keys),
                 options: [.skipsPackageDescendants]
-            ) else {
-                continue
-            }
+            )
 
             let sorted = items.sorted { $0.lastPathComponent < $1.lastPathComponent }
             var subdirs: [String] = []
@@ -694,11 +725,8 @@ final class FolderSyncWatcher {
                 if name.contains(".vesper-sync-") || name.contains(".vesper-conflict-") {
                     continue
                 }
-                guard let vals = try? itemURL.resourceValues(forKeys: keys),
-                      vals.isSymbolicLink != true
-                else {
-                    continue
-                }
+                let vals = try itemURL.resourceValues(forKeys: keys)
+                guard vals.isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
                 let relPath = relDir.isEmpty ? name : "\(relDir)/\(name)"
 
                 if vals.isDirectory == true {
@@ -709,16 +737,12 @@ final class FolderSyncWatcher {
 
                 let lower = name.lowercased()
                 guard lower.hasSuffix(".md") || lower.hasSuffix(".markdown") else { continue }
-                if let size = vals.fileSize, size > maxMarkdownBytes {
-                    continue
+                guard results.count < maxScannedFiles, (vals.fileSize ?? 0) <= maxMarkdownBytes else {
+                    throw CocoaError(.fileReadTooLarge)
                 }
-                guard results.count < maxScannedFiles else { break }
-
-                guard let data = try? Data(contentsOf: itemURL),
-                      data.count <= maxMarkdownBytes,
-                      let content = String(data: data, encoding: .utf8)
-                else {
-                    continue
+                let data = try Data(contentsOf: itemURL)
+                guard data.count <= maxMarkdownBytes, let content = String(data: data, encoding: .utf8) else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
                 let sha256 = knFolderSyncSha256(content: content)
                 results.append(KnLocalSyncFile(relPath: relPath, sha256: sha256, content: content))
@@ -755,9 +779,12 @@ final class FolderSyncWatcher {
     nonisolated private static func writeMarkdownAtomically(
         rootPath: String,
         relPath: String,
-        content: String
+        content: String,
+        allowConflictBackup: Bool = false
     ) -> Bool {
-        guard let parts = sanitizeRelativeComponents(relPath) else { return false }
+        // Conflict backups carry a name the watcher deliberately ignores, so they
+        // skip the relevance filter but still go through the same path checks.
+        guard validRoot(rootPath), allowConflictBackup || isRelevantMarkdownPath(relPath), let parts = sanitizeRelativeComponents(relPath) else { return false }
         let fm = FileManager.default
         var currentDir = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
 
@@ -806,7 +833,7 @@ final class FolderSyncWatcher {
     }
 
     nonisolated private static func removeMarkdownRegularFile(rootPath: String, relPath: String) -> Bool {
-        guard let parts = sanitizeRelativeComponents(relPath) else { return false }
+        guard validRoot(rootPath), isRelevantMarkdownPath(relPath), let parts = sanitizeRelativeComponents(relPath) else { return false }
         let fm = FileManager.default
         var targetURL = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
         for comp in parts {

@@ -944,7 +944,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_folder_syncs",
-        "List the person's mounted live two-way local Markdown/Obsidian folder sync bindings, synced file counts, and open conflict counts.",
+        "List the person's folder sync bindings (local Markdown/Obsidian folders), synced file counts, and open conflict counts. Syncing runs on the person's Mac while Vesper is open; the server never touches the folder.",
         json!({
             "type": "object",
             "properties": {}
@@ -955,7 +955,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "sync_folder_now",
-        "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.",
+        "Ask for a sync of one folder sync binding. The folder lives on the person's Mac, so nothing runs on the server: the Mac client syncs enabled bindings on its own every few seconds while Vesper is open. Returns the binding with requested=true; check list_folder_syncs afterwards for results.",
         json!({
             "type": "object",
             "properties": {
@@ -4893,10 +4893,25 @@ async fn sync_folder_now(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let input: SyncFolderNowIn = parse_args(args)?;
     let scope = canvas_scope(&ctx.deps, &ctx.caller, "sync_folder_now").await?;
     let svc = folder_sync_service(&ctx.deps);
-    let (view, report) = svc
-        .sync_now(ctx.caller.agent.workspace_id, scope.user_id, input.sync_id)
-        .await?;
-    Ok(json!({ "sync": view, "report": report }))
+    let ws = ctx.caller.agent.workspace_id;
+    let sync = svc
+        .list_syncs(ws, scope.user_id)
+        .await?
+        .into_iter()
+        .find(|s| s.id == input.sync_id)
+        .ok_or_else(|| McpError::not_found("Folder sync binding not found"))?;
+    if !sync.enabled {
+        return Err(McpError::conflict(
+            "This folder sync is disabled; enable it before asking for a sync",
+        ));
+    }
+    // There is no server-to-client nudge: the Mac watcher polls every enabled,
+    // approved binding on its own, so "requested" means "it will be picked up".
+    Ok(json!({
+        "requested": true,
+        "sync": sync,
+        "note": "The Mac client that owns this folder syncs it automatically while Vesper is open; no sync ran on the server.",
+    }))
 }
 
 // ---------------------------------------------------------------------------

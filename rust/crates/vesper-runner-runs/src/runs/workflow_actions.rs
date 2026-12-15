@@ -2,8 +2,8 @@
 //! nodes (deterministic conditions) and action nodes (deterministic cross-app
 //! effects).
 //!
-//! The services an action calls aren't ported yet, so each joins as a narrow
-//! stand-in trait on [`WorkflowSeams`](super::workflow::WorkflowSeams):
+//! The services an action calls join as narrow
+//! port traits on [`WorkflowSeams`](super::workflow::WorkflowSeams):
 //! [`WorkflowCalendar`], [`WorkflowMail`]
 //! (`mail.Service`), [`WorkflowSheets`] (`sheets.Service`),
 //! [`WorkflowCustomApps`] (`customapps.Service.QuerySQL`) and
@@ -35,7 +35,7 @@ use crate::store::models::{ChatSession, WorkflowRun};
 use crate::store::workflows::LatestWorkflowStepsRow;
 
 /// What an effect service learns of the automation that called it.
-/// Passed explicitly to the stand-in traits.
+/// Passed explicitly to the port traits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectCausation {
     pub depth: i32,
@@ -79,8 +79,8 @@ pub struct CreateProposalInput {
 }
 
 /// The calendar operations a workflow action calls (creating a reminder and
-/// a proposal). A stand-in until that domain is
-/// ported. Errors that are `AppError::Invalid` or `Conflict` fail the step;
+/// a proposal). The calendar service exists (`vesper-comms::calendar`), but no
+/// production adapter implements this port yet. Errors that are `AppError::Invalid` or `Conflict` fail the step;
 /// any other error is retried on the next sweep.
 pub trait WorkflowCalendar: Send + Sync {
     fn create_reminder<'a>(
@@ -113,8 +113,8 @@ pub struct DraftInput {
 }
 
 /// The mail operation a workflow action calls (proposing a draft,
-/// which stages an approval-gated draft). A stand-in until that domain is
-/// ported.
+/// which stages an approval-gated draft). The mail service exists (`vesper-comms::mail`), but no
+/// production adapter implements this port yet.
 pub trait WorkflowMail: Send + Sync {
     fn propose_draft<'a>(
         &'a self,
@@ -151,8 +151,8 @@ pub struct SheetOp {
 }
 
 /// The sheets operations a workflow action calls (listing, reading and
-/// mutating workbooks). A stand-in until that
-/// domain is ported.
+/// mutating workbooks). The sheets service exists (`vesper-knowledge::sheets`), but no
+/// production adapter implements this port yet.
 pub trait WorkflowSheets: Send + Sync {
     /// The workspace's workbooks as (id, title).
     fn list_workbooks<'a>(
@@ -187,7 +187,8 @@ pub struct CustomAppSqlResult {
     pub json: Value,
 }
 
-/// The Custom Apps operation a workflow action calls. A stand-in until that domain is ported.
+/// The Custom Apps operation a workflow action calls. No production adapter implements it yet
+/// (`vesper-customapps` has the query).
 pub trait WorkflowCustomApps: Send + Sync {
     fn query_sql<'a>(
         &'a self,
@@ -207,8 +208,7 @@ pub struct WebhookResponse {
 }
 
 /// Sends an `http_webhook` request (a client that refuses private addresses
-/// at dial time, and refuses redirects). A stand-in until `usersecrets` is
-/// ported. An
+/// at dial time, and refuses redirects). No production adapter implements it yet. An
 /// implementation must refuse redirects and private destinations; the `Err`
 /// text goes into the step's failure ("Webhook request failed: …").
 pub trait WebhookSender: Send + Sync {

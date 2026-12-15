@@ -1,4 +1,4 @@
-//! The stand-ins the Knowledge services and the runs service share: starting and deleting chats,
+//! The ports the Knowledge services and the runs service share: starting and deleting chats,
 //! resolving a message's canvas context refs, and the design worker's connection.
 
 use std::sync::Arc;
@@ -77,7 +77,7 @@ impl ChatDeleter for RunsChats {
 }
 
 /// Resolves a message's
-/// canvas context refs (the runner's `CanvasRefs` stand-in).
+/// canvas context refs (the runs service's `CanvasRefs` port).
 pub struct KnowledgeCanvasRefs;
 
 impl CanvasRefs for KnowledgeCanvasRefs {

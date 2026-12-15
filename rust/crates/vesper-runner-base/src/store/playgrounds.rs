@@ -43,7 +43,9 @@ ON CONFLICT (chat_id) DO UPDATE SET
   run_id = CASE WHEN playgrounds.state IN ('starting', 'running') THEN playgrounds.run_id ELSE excluded.run_id END,
   action = CASE WHEN playgrounds.state IN ('starting', 'running') THEN 'restart' ELSE NULL END,
   state = CASE WHEN playgrounds.state IN ('starting', 'running') THEN playgrounds.state ELSE 'starting' END,
-  error = NULL, error_log = '', stop_reason = '', step = '',
+  error = NULL, error_log = '', stop_reason = '',
+  -- A control-plane dispatch in flight keeps its claim: exactly one per playground.
+  step = CASE WHEN playgrounds.step LIKE 'Dispatching:%' THEN playgrounds.step ELSE '' END,
   updated_at = now()
 RETURNING id, workspace_id, user_id, chat_id, run_id, spec, state, action, stack, runner_id, port, idle_ttl_s, branch, step, error, error_log, stop_reason, started_at, data_reset_at, last_used_at, created_at, updated_at"#,
     )
@@ -54,6 +56,87 @@ RETURNING id, workspace_id, user_id, chat_id, run_id, spec, state, action, stack
         .bind(&p.spec)
         .fetch_optional(db)
         .await
+}
+
+/// Prefix of the `step` a control-plane dispatch holds while its Node Link request is in
+/// flight (`Dispatching:<claim id>`). Nothing but the dispatch's own completion clears it, so a
+/// newer action or spec change can never start a second concurrent dispatch.
+const DISPATCH_STEP_LIKE: &str = "Dispatching:%";
+
+/// Claims the next playground that needs a control-plane dispatch and returns it with its
+/// claim in `step` and `updated_at`. A claim abandoned for 11 minutes is taken over.
+pub async fn claim_dispatch<'e>(
+    db: impl PgExecutor<'e>,
+) -> sqlx::Result<Option<super::models::Playground>> {
+    sqlx::query_as(
+        r#"UPDATE playgrounds SET step = 'Dispatching:' || gen_random_uuid()::text, updated_at = now()
+WHERE id = (SELECT id FROM playgrounds WHERE
+    (step NOT LIKE $1 OR updated_at < now() - interval '11 minutes')
+    AND (state = 'starting' OR action IS NOT NULL OR
+      (state = 'running' AND last_used_at + idle_ttl_s * interval '1 second' < now()))
+  ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING id, workspace_id, user_id, chat_id, run_id, spec, state, action, stack, runner_id, port, idle_ttl_s, branch, step, error, error_log, stop_reason, started_at, data_reset_at, last_used_at, created_at, updated_at"#,
+    )
+    .bind(DISPATCH_STEP_LIKE)
+    .fetch_optional(db)
+    .await
+}
+
+/// What a finished dispatch wrote back (see [`complete_dispatch`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DispatchOutcome<'a> {
+    /// `running`, `stopped` or `failed`.
+    pub state: &'a str,
+    pub node: Option<&'a str>,
+    pub port: Option<i32>,
+    pub error: Option<&'a str>,
+    /// Empty keeps the row's branch.
+    pub branch: &'a str,
+    /// Used only when the row has no idle TTL of its own.
+    pub default_idle_ttl_s: i32,
+}
+
+/// Stores a dispatch's result when nothing changed the row since `claimed` was returned by
+/// [`claim_dispatch`]. When a Stop, restart or spec change landed meanwhile the result is
+/// stale: it is dropped, only the claim is released so the newer request is picked up on the
+/// next tick, and `false` is returned.
+pub async fn complete_dispatch(
+    db: &sqlx::PgPool,
+    claimed: &super::models::Playground,
+    o: &DispatchOutcome<'_>,
+) -> sqlx::Result<bool> {
+    let applied = sqlx::query(
+        r#"UPDATE playgrounds SET state = $4, runner_id = $5, stack = $5, port = $6, error = $7,
+  step = '', action = NULL, idle_ttl_s = COALESCE(idle_ttl_s, $8), updated_at = now(), error_log = '',
+  stop_reason = CASE WHEN $4 = 'stopped' THEN CASE WHEN action = 'stop' THEN 'Stopped' ELSE 'Idle' END ELSE '' END,
+  started_at = CASE WHEN $4 = 'running' AND action IS DISTINCT FROM 'reset' THEN now() ELSE started_at END,
+  branch = CASE WHEN $9 <> '' THEN $9 ELSE branch END,
+  data_reset_at = CASE WHEN $4 = 'running' THEN now() ELSE data_reset_at END,
+  last_used_at = CASE WHEN $4 = 'running' THEN now() ELSE last_used_at END
+WHERE id = $1 AND updated_at = $2 AND step = $3 AND workspace_id = $10"#,
+    )
+    .bind(claimed.id)
+    .bind(claimed.updated_at)
+    .bind(&claimed.step)
+    .bind(o.state)
+    .bind(o.node)
+    .bind(o.port)
+    .bind(o.error)
+    .bind(o.default_idle_ttl_s)
+    .bind(o.branch)
+    .bind(claimed.workspace_id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+    if !applied {
+        sqlx::query("UPDATE playgrounds SET step = '' WHERE id = $1 AND step = $2")
+            .bind(claimed.id)
+            .bind(&claimed.step)
+            .execute(db)
+            .await?;
+    }
+    Ok(applied)
 }
 
 /// `SavePlaygroundSpec` (`playgrounds.sql`).
@@ -408,4 +491,169 @@ LIMIT 20"#,
     .bind(stack)
     .fetch_all(db)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sqlx::PgPool;
+    use vesper_db::testdb;
+
+    struct Env {
+        _db: testdb::TestDb,
+        pool: PgPool,
+        ws: Uuid,
+        me: Uuid,
+        chat: Uuid,
+    }
+
+    async fn env() -> Option<Env> {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return None,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Agent', 'pg-agent') RETURNING id",
+        )
+        .bind(me.workspace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let chat: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
+             VALUES ($1, 'Chat', $2, $3, 'codex', 'test') RETURNING id",
+        )
+        .bind(me.workspace_id)
+        .bind(me.id)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        Some(Env {
+            _db: db,
+            pool,
+            ws: me.workspace_id,
+            me: me.id,
+            chat,
+        })
+    }
+
+    impl Env {
+        async fn start(&self) -> super::super::models::Playground {
+            start_chat_playground(
+                &self.pool,
+                &StartChatPlaygroundParams {
+                    workspace_id: self.ws,
+                    user_id: self.me,
+                    chat_id: self.chat,
+                    run_id: None,
+                    spec: json!({}),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        }
+
+        async fn row(&self) -> super::super::models::Playground {
+            get_chat_playground(&self.pool, self.chat, self.ws)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    }
+
+    fn running<'a>(ttl: i32) -> DispatchOutcome<'a> {
+        DispatchOutcome {
+            state: "running",
+            node: Some("node-a"),
+            port: Some(4000),
+            error: None,
+            branch: "",
+            default_idle_ttl_s: ttl,
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_during_a_dispatch_frees_the_claim_and_runs_next_without_a_second_dispatch() {
+        let Some(e) = env().await else { return };
+        e.start().await;
+        let claimed = claim_dispatch(&e.pool).await.unwrap().unwrap();
+        assert!(claimed.step.starts_with("Dispatching:"));
+        // Exactly one dispatch in flight, even across an explicit restart or spec change.
+        assert!(claim_dispatch(&e.pool).await.unwrap().is_none());
+        e.start().await;
+        assert!(e.row().await.step.starts_with("Dispatching:"));
+        assert!(claim_dispatch(&e.pool).await.unwrap().is_none());
+
+        // A Stop lands while the Start is still in flight (it needs a running row to apply).
+        sqlx::query("UPDATE playgrounds SET state = 'running', runner_id = 'node-a' WHERE id = $1")
+            .bind(claimed.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        request_playground_action(&e.pool, Some("stop"), e.chat, e.ws)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(claim_dispatch(&e.pool).await.unwrap().is_none());
+
+        // The in-flight reply is stale: it is dropped but releases the claim at once.
+        assert!(
+            !complete_dispatch(&e.pool, &claimed, &running(900))
+                .await
+                .unwrap()
+        );
+        let row = e.row().await;
+        assert_eq!(row.step, "");
+        assert_eq!(row.action.as_deref(), Some("stop"));
+        let next = claim_dispatch(&e.pool).await.unwrap().unwrap();
+        assert_eq!(next.action.as_deref(), Some("stop"));
+    }
+
+    #[tokio::test]
+    async fn completion_keeps_the_rows_own_idle_ttl() {
+        let Some(e) = env().await else { return };
+        e.start().await;
+        sqlx::query("UPDATE playgrounds SET idle_ttl_s = 77 WHERE chat_id = $1")
+            .bind(e.chat)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let claimed = claim_dispatch(&e.pool).await.unwrap().unwrap();
+        assert!(
+            complete_dispatch(&e.pool, &claimed, &running(900))
+                .await
+                .unwrap()
+        );
+        let row = e.row().await;
+        assert_eq!(row.state, "running");
+        assert_eq!(row.step, "");
+        assert_eq!(row.idle_ttl_s, Some(77));
+    }
+
+    #[tokio::test]
+    async fn completion_sets_the_default_idle_ttl_only_when_the_row_has_none() {
+        let Some(e) = env().await else { return };
+        e.start().await;
+        let claimed = claim_dispatch(&e.pool).await.unwrap().unwrap();
+        assert!(
+            complete_dispatch(&e.pool, &claimed, &running(900))
+                .await
+                .unwrap()
+        );
+        assert_eq!(e.row().await.idle_ttl_s, Some(900));
+    }
 }

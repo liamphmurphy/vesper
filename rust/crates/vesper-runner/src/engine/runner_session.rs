@@ -435,25 +435,6 @@ impl Runner {
         }
     }
 
-    /// Keeps a turn's raw output in the log bucket, when there is one.
-    pub async fn save_log(&self, run_id: Uuid, seq: i32, raw: Vec<u8>) -> Option<String> {
-        let blobs = self.blobs.as_ref()?;
-        if raw.is_empty() {
-            return None;
-        }
-        let key = format!("runs/{run_id}/turn-{seq:03}.jsonl");
-        match blobs
-            .put(&self.cfg.log_bucket, &key, raw, "application/x-ndjson")
-            .await
-        {
-            Ok(()) => Some(key),
-            Err(err) => {
-                tracing::warn!(run = %run_id, %err, "save raw log");
-                None
-            }
-        }
-    }
-
     /// Decides what follows a turn (§6.4):
     /// - completed, failed or cancelled: the workspace goes;
     /// - waiting or paused: nothing until a person acts (that queues a turn);

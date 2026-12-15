@@ -170,8 +170,8 @@ pub struct NewDecisionNote {
     pub body_md: String,
 }
 
-/// Narrow stand-in trait for creating a Knowledge note, called when a decision
-/// is committed.
+/// Port for creating a Knowledge note, called when a decision is committed.
+/// No production adapter is installed yet (only tests implement it).
 pub trait DecisionNoteStore: Send + Sync {
     fn create_decision_note<'a>(
         &'a self,
@@ -192,8 +192,9 @@ pub struct NewDecisionReminder {
     pub priority: i32,
 }
 
-/// Narrow stand-in trait for creating and completing Calendar reminders, called
-/// when a decision is committed or its outcome recorded.
+/// Port for creating and completing Calendar reminders, called when a decision
+/// is committed or its outcome recorded. No production adapter is installed
+/// yet (only tests implement it).
 pub trait DecisionReminderStore: Send + Sync {
     fn create_reminder<'a>(
         &'a self,

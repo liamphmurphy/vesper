@@ -56,9 +56,9 @@ pub(super) fn db(e: sqlx::Error) -> AppError {
 
 pub struct Service {
     pub pool: PgPool,
-    /// Stand-in for `runs.Service.StartChat`; `None` turns design creation off.
+    /// Port for `runs.Service.StartChat`; `None` turns design creation off.
     pub chats: Option<Arc<dyn ChatStarter>>,
-    /// Stand-in for `runs.Service.DeleteChat`; `None` skips the cleanup of a
+    /// Port for `runs.Service.DeleteChat`; `None` skips the cleanup of a
     /// copy whose images couldn't be copied.
     pub chat_deleter: Option<Arc<dyn ChatDeleter>>,
     /// Renders designs; `blobs` and `bucket` hold their images, which go to the

@@ -414,6 +414,33 @@ impl MockupArtifacts for ArtifactStore {
     }
 }
 
+/// Records skill reads through `vesper-dev`'s skill proposals service (the
+/// runner's `flush_skill_usage` and Node Link settlement both use it).
+pub struct SkillUsageAdapter(pub vesper_dev::skillproposals::Service);
+
+impl SkillUsageAdapter {
+    pub fn new(pool: PgPool) -> Self {
+        Self(vesper_dev::skillproposals::Service::new(Some(pool)))
+    }
+}
+
+impl vesper_runner::engine::skill_telemetry::SkillUsageRecorder for SkillUsageAdapter {
+    fn record_usage<'a>(
+        &'a self,
+        workspace_id: Uuid,
+        scope_type: &'a str,
+        scope_id: &'a str,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            self.0
+                .record_usage(workspace_id, scope_type, scope_id, &names)
+                .await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

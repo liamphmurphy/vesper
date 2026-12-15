@@ -1,6 +1,6 @@
 //! Ephemeral git worktrees for delegated helper runs.
 //!
-//! The paths, the shell scripts and the parsing of what the scripts print, and the [`Runner`]
+//! The paths, the shell scripts and the parsing of what the scripts print, and the [`WorktreeRunner`]
 //! methods that run them under the workspace's worktree lock.
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use vesper_core::error::AppError;
 
 use super::backend::shell_quote;
 use super::execution::Ctx;
-use super::runner_lifecycle::Runner;
+use super::runner_lifecycle::WorktreeRunner;
 
 pub const SUBAGENT_WORKTREES_REL_DIR: &str = ".vesper-run/subagent-worktrees";
 pub const MAX_SUBAGENT_DIFF_PATCH_BYTES: usize = 64 * 1024;
@@ -346,7 +346,7 @@ fn with_timeout(ctx: &Ctx, d: Duration) -> (Ctx, tokio::task::AbortHandle) {
     (tctx, timer.abort_handle())
 }
 
-impl Runner {
+impl WorktreeRunner {
     /// Creates an ephemeral detached git worktree under
     /// `.vesper-run/subagent-worktrees/<job id>` carrying any uncommitted
     /// tracked edits from `parent_dir` and recording a detached baseline

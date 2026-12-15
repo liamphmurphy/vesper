@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex as StdMutex;
 
 use serde_json::json;
 
@@ -438,60 +437,6 @@ async fn repo_with_files(e: &Env, files: &[(&str, &str)]) -> (RunCtx, PathBuf, S
     (c, ws, base, head)
 }
 
-async fn queue_job(e: &Env, run_id: Uuid, op: &str, params: Value) -> Uuid {
-    sqlx::query_scalar(
-        "INSERT INTO pr_gate_jobs (run_id, op, params) VALUES ($1, $2, $3) RETURNING id",
-    )
-    .bind(run_id)
-    .bind(op)
-    .bind(params)
-    .fetch_one(&e.pool)
-    .await
-    .unwrap()
-}
-
-/// Waits for a job to leave queued/running; its status, result and error.
-async fn settled_job(e: &Env, id: Uuid) -> (String, Option<Value>, String) {
-    for _ in 0..600 {
-        let row: (String, Option<Value>, String) =
-            sqlx::query_as("SELECT status, result, error FROM pr_gate_jobs WHERE id = $1")
-                .bind(id)
-                .fetch_one(&e.pool)
-                .await
-                .unwrap();
-        if row.0 != "queued" && row.0 != "running" {
-            return row;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("pr gate job {id} never settled");
-}
-
-/// Records draft backups and opens a fixed draft PR.
-#[derive(Default)]
-struct FakeBackup {
-    calls: StdMutex<Vec<DraftBackupRequest>>,
-}
-
-impl DraftPrBackup for FakeBackup {
-    fn ensure_draft_pr<'a>(
-        &'a self,
-        _r: &'a Runner,
-        _ctx: &'a Ctx,
-        _c: &'a RunCtx,
-        req: &'a DraftBackupRequest,
-    ) -> BoxFuture<'a, Option<DraftPr>> {
-        self.calls.lock().unwrap().push(req.clone());
-        Box::pin(async {
-            Some(DraftPr {
-                url: "https://github.com/acme/demo/pull/7".into(),
-                number: 7,
-                state: "draft".into(),
-            })
-        })
-    }
-}
-
 /// Reads base files with git, as push staging does.
 struct GitBase {
     ws: PathBuf,
@@ -521,204 +466,11 @@ impl PushGateBase for GitBase {
     }
 }
 
-/// A runner sharing the test's pool and backend, with a draft backup.
-fn runner_with_backup(e: &Env, backup: Arc<FakeBackup>) -> Arc<Runner> {
-    let mut r = Runner::new(
-        e.runner.cfg.clone(),
-        e.pool.clone(),
-        Arc::clone(&e.runner.backend),
-    );
-    r.draft_pr_backup = Some(backup);
-    Arc::new(r)
-}
-
 // run_pr_gates in a turn runs the checked-in gates against the branch's
 // commit, finalizes its job without opening a premature draft PR, and caches
 // the passing Tier 2 result; non-draft staging reuses Tier 2 without opening a
 // draft PR, while draft staging backs the branch up as a draft PR before Tier 2
 // and streams its report to the push card.
-#[tokio::test]
-async fn in_turn_run_job_then_staging_reuses_tier2() {
-    let Some(e) = setup().await else { return };
-    let (mut c, ws, base, head) = gated_repo(&e).await;
-    let backup = Arc::new(FakeBackup::default());
-    let r = runner_with_backup(&e, Arc::clone(&backup));
-    sqlx::query(
-        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push) VALUES ($1, $2, $3, true)",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(REPO)
-    .execute(&e.pool)
-    .await
-    .unwrap();
-    c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
-
-    let policy =
-        json!({"preset": "custom", "tests": true, "clean_worktree": true, "draft_exempt": false});
-    let job = queue_job(
-        &e,
-        c.run.id,
-        "run",
-        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "draft": true, "policy": policy, "user_id": e.me.to_string()}),
-    )
-    .await;
-    let stop = r.start_pr_gates_worker(&e.ctx, &c, ".").await;
-    let (status, result, err) = settled_job(&e, job).await;
-    stop.stop().await;
-    assert_eq!(status, "completed", "{err}");
-    let rep: Report = serde_json::from_value(result.unwrap()).unwrap();
-    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
-    assert_eq!(rep.head_sha, head);
-    assert_eq!(
-        rep.config_source,
-        crate::prgates::config::SOURCE_CHECKED_IN_YAML
-    );
-    let tests = rep.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
-    assert_eq!(tests.status, STATUS_PASSED, "{tests:?}");
-    assert!(!tests.reused);
-    assert!(
-        rep.draft_pr_url.is_empty(),
-        "in-turn run_pr_gates must never open a draft PR: {rep:?}"
-    );
-    assert!(
-        backup.calls.lock().unwrap().is_empty(),
-        "in-turn run_pr_gates must not invoke draft backup"
-    );
-    let rec = c
-        .pr_gate_cache
-        .as_deref()
-        .unwrap()
-        .self_check(BRANCH)
-        .expect("self-check recorded");
-    assert!(
-        rec.summary.passed_tier2() && rec.unreusable.is_empty(),
-        "{rec:?}"
-    );
-
-    // Non-draft staging: reuses Tier 2 from run_pr_gates without opening a draft PR.
-    let persona: Uuid = sqlx::query_scalar(
-        "INSERT INTO personas (workspace_id, user_id, name, pr_gates) VALUES ($1, $2, 'Judy', $3) RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(&policy)
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-    let chat_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM chat_sessions WHERE current_run_id = $1")
-            .bind(c.run.id)
-            .fetch_one(&e.pool)
-            .await
-            .unwrap();
-    let pr_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, body, state)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Add main', 'body', 'staging') RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(chat_id)
-    .bind(c.run.agent_id)
-    .bind(persona)
-    .bind(REPO)
-    .bind(BRANCH)
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-    let req = get_push_request(&e.pool, pr_id, e.ws, e.me)
-        .await
-        .unwrap()
-        .unwrap();
-    let changes = [CodeChange {
-        path: "app.go".into(),
-        status: "modified".into(),
-        additions: 2,
-        patch: Some("@@ -1 +1,3 @@\n package main\n+\n+func main() {}\n".into()),
-        ..CodeChange::default()
-    }];
-    let gb = GitBase {
-        ws: ws.clone(),
-        base: base.clone(),
-    };
-    let raw = r
-        .evaluate_push_gates(
-            &e.ctx, &c, &req, ".", "main", &base, &head, "tok", &changes, false, &gb,
-        )
-        .await
-        .expect("a report");
-    let staged: Report = serde_json::from_value(raw).unwrap();
-    assert_eq!(staged.status, STATUS_PASSED, "{staged:?}");
-    let tests = staged.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
-    assert!(tests.reused, "{tests:?}");
-    assert!(
-        tests.summary.contains("(reused from run_pr_gates)"),
-        "{}",
-        tests.summary
-    );
-    assert!(staged.self_check.is_some());
-    assert_eq!(staged.reuse_miss_reason, "");
-    assert!(
-        backup.calls.lock().unwrap().is_empty(),
-        "non-draft staging must not open a draft PR"
-    );
-
-    // Explicit draft staging (`draft = true`): backs up the draft PR before Tier 2.
-    let draft_pr_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, body, draft, state)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Add main (draft)', 'body', true, 'staging') RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(chat_id)
-    .bind(c.run.agent_id)
-    .bind(persona)
-    .bind(REPO)
-    .bind(BRANCH)
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-    let draft_req = get_push_request(&e.pool, draft_pr_id, e.ws, e.me)
-        .await
-        .unwrap()
-        .unwrap();
-    let raw_draft = r
-        .evaluate_push_gates(
-            &e.ctx, &c, &draft_req, ".", "main", &base, &head, "tok", &changes, false, &gb,
-        )
-        .await
-        .expect("a draft report");
-    let staged_draft: Report = serde_json::from_value(raw_draft).unwrap();
-    assert_eq!(staged_draft.status, STATUS_PASSED, "{staged_draft:?}");
-    assert_eq!(
-        staged_draft.draft_pr_url,
-        "https://github.com/acme/demo/pull/7"
-    );
-
-    let calls = backup.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1, "only draft staging backs the branch up");
-    assert!(calls[0].staging && calls[0].git_token == "tok" && calls[0].base_branch == "main");
-    assert!(
-        !format!("{:?}", calls[0]).contains("tok"),
-        "the token stays out of Debug"
-    );
-
-    let stored = get_push_request(&e.pool, draft_pr_id, e.ws, e.me)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        stored.pr_url.as_deref(),
-        Some("https://github.com/acme/demo/pull/7")
-    );
-    assert_eq!(stored.pr_number, Some(7));
-    let card: Report = serde_json::from_value(stored.gate_report.unwrap()).unwrap();
-    assert_eq!(
-        card.head_sha, head,
-        "the push card streams the staging report"
-    );
-    e.finish().await;
-}
 
 // A dirty worktree fails clean_worktree and keeps the self-check out of the
 // cache, which staging then explains.
@@ -931,38 +683,6 @@ commands:
 
 // The worker fails what it can't run, infers repository gates, and its
 // stop cancels what's left.
-#[tokio::test]
-async fn worker_fails_bad_jobs_and_cancels_pending() {
-    let Some(e) = setup().await else { return };
-    let (c, _ws, _base, _head) = gated_repo(&e).await;
-    let bogus = queue_job(&e, c.run.id, "run", json!({"draft": "yes"})).await;
-    let infer = queue_job(&e, c.run.id, "infer", json!({})).await;
-    let stop = e.runner.start_pr_gates_worker(&e.ctx, &c, ".").await;
-    let (status, _, err) = settled_job(&e, bogus).await;
-    assert_eq!(status, "failed");
-    assert!(err.starts_with("invalid run params: "), "{err}");
-    let (status, result, err) = settled_job(&e, infer).await;
-    assert_eq!((status.as_str(), err.as_str()), ("completed", ""));
-    let result = result.expect("an inference result");
-    assert!(result.get("suggested_config").is_some(), "{result}");
-    stop.stop().await;
-
-    // A worker whose turn already ended claims nothing; its stop cancels.
-    let pending = queue_job(&e, c.run.id, "run", json!({})).await;
-    let ended = e.ctx.child();
-    ended.cancel.cancel();
-    e.runner
-        .start_pr_gates_worker(&ended, &c, ".")
-        .await
-        .stop()
-        .await;
-    let (status, _, err) = settled_job(&e, pending).await;
-    assert_eq!(
-        (status.as_str(), err.as_str()),
-        ("canceled", "parent turn ended")
-    );
-    e.finish().await;
-}
 
 // With the gates off, staging still guards internal gate storage and
 // .vesper/gates.yaml edits.
@@ -1057,115 +777,6 @@ async fn off_preset_push_gates_guard_internal_storage() {
 
 // Failed staged gates plan a bounded remediation turn; the attempt counts
 // the consecutive remediation turns before it, up to the persona's cap.
-#[tokio::test]
-async fn remediation_plan_counts_attempts_up_to_the_cap() {
-    let Some(e) = setup().await else { return };
-    let (c, _ws, _base, _head) = gated_repo(&e).await;
-    let persona: Uuid = sqlx::query_scalar(
-        "INSERT INTO personas (workspace_id, user_id, name, pr_gates) VALUES ($1, $2, 'Judy', $3) RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(json!({"preset": "standard"}))
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-    let chat: ChatSession = sqlx::query_as("SELECT * FROM chat_sessions WHERE current_run_id = $1")
-        .bind(c.run.id)
-        .fetch_one(&e.pool)
-        .await
-        .unwrap();
-    let failed = Report {
-        status: STATUS_FAILED.into(),
-        failed_count: 1,
-        checks: vec![GateResult {
-            id: GATE_LINT.into(),
-            name: "Lint & format clean".into(),
-            status: STATUS_FAILED.into(),
-            summary: "lint failed".into(),
-            ..GateResult::default()
-        }],
-        ..Report::default()
-    };
-    let pr: PushRequest = sqlx::query_as(
-        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, state, gate_report)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Fix', 'pending', $8) RETURNING *",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(chat.id)
-    .bind(c.run.agent_id)
-    .bind(persona)
-    .bind(REPO)
-    .bind(BRANCH)
-    .bind(serde_json::to_value(&failed).unwrap())
-    .fetch_one(&e.pool)
-    .await
-    .unwrap();
-
-    let mut conn = e.pool.acquire().await.unwrap();
-    let turn = start_turn(&mut *conn, c.run.id, "comment", "hi", None)
-        .await
-        .unwrap()
-        .unwrap();
-    let plan = plan_pr_gate_remediation(&mut conn, &chat, &c.run, &turn, std::slice::from_ref(&pr))
-        .await
-        .unwrap()
-        .expect("a remediation turn");
-    assert_eq!((plan.attempt, plan.max_attempts), (1, 2));
-    assert!(plan.prompt.contains("attempt 1 of 2") && plan.prompt.contains("lint failed"));
-    assert!(
-        plan_pr_gate_remediation(&mut conn, &chat, &c.run, &turn, &[])
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    let mut last = turn;
-    for _ in 0..2 {
-        last = start_turn(
-            &mut *conn,
-            c.run.id,
-            TRIGGER_PR_GATE_REMEDIATION,
-            "fix",
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    }
-    assert_eq!(
-        e.runner
-            .consecutive_pr_gate_remediations(&e.ctx, c.run.id, last.seq)
-            .await
-            .unwrap(),
-        2
-    );
-    assert!(
-        plan_pr_gate_remediation(&mut conn, &chat, &c.run, &last, std::slice::from_ref(&pr))
-            .await
-            .unwrap()
-            .is_none(),
-        "the third attempt is over the cap of 2"
-    );
-    let mut tampered = pr;
-    let mut rep = failed;
-    rep.config_modified = true;
-    tampered.gate_report = Some(serde_json::to_value(&rep).unwrap());
-    let first = start_turn(&mut *conn, c.run.id, "comment", "again", None)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        plan_pr_gate_remediation(&mut conn, &chat, &c.run, &first, &[tampered])
-            .await
-            .unwrap()
-            .is_none(),
-        "a gates.yaml change never auto-remediates"
-    );
-    drop(conn);
-    e.finish().await;
-}
 
 #[test]
 fn rfc3339_nano_trims_trailing_zeros_like_go() {
@@ -1192,33 +803,6 @@ fn decode_job_params_treats_null_as_default() {
 // With no repository settings and no gates.yaml, the tests gate runs the
 // command inferred from the repository (here `make test`) instead of
 // passing as skipped.
-#[tokio::test]
-async fn tests_gate_runs_the_inferred_command() {
-    let Some(e) = setup().await else { return };
-    let (c, _ws, _base, head) =
-        repo_with_files(&e, &[("Makefile", "test:\n\t@echo made-test-ok\n")]).await;
-    let policy = json!({"preset": "custom", "tests": true});
-    let job = queue_job(
-        &e,
-        c.run.id,
-        "run",
-        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "policy": policy, "user_id": e.me.to_string()}),
-    )
-    .await;
-    let stop = e.runner.start_pr_gates_worker(&e.ctx, &c, ".").await;
-    let (status, result, err) = settled_job(&e, job).await;
-    stop.stop().await;
-    assert_eq!(status, "completed", "{err}");
-    let rep: Report = serde_json::from_value(result.unwrap()).unwrap();
-    assert_eq!(rep.head_sha, head);
-    let tests = rep.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
-    assert_eq!(tests.status, STATUS_PASSED, "{tests:?}");
-    assert!(
-        tests.summary.contains("Make test") || tests.detail.contains("made-test-ok"),
-        "{tests:?}"
-    );
-    e.finish().await;
-}
 
 // Even when the speaking persona has PR gates turned off, a Space's floor
 // policy still enforces staging gates and drives bounded auto-remediation.

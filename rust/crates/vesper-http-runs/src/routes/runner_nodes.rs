@@ -1369,6 +1369,18 @@ async fn handle_node_text_frame(
     };
 
     match frame {
+        ClientFrame::EmbeddedTurnRequest(request) => {
+            // Job staging can legitimately outlive its turn. Its one-use
+            // capability is minted locally for the assigned job only.
+            vesper_runner::engine::node_control::dispatch(authed_node_id, request, |turn, run| {
+                state
+                    .node_leases
+                    .node_accepted_leases(authed_node_id)
+                    .iter()
+                    .any(|(t, r)| t == turn && r == run)
+            });
+            true
+        }
         ClientFrame::NodeHello { .. } => {
             let _ = close_ws(ws_tx, 1008, "duplicate node_hello").await;
             false
@@ -2811,6 +2823,7 @@ async fn persist_turn_completion(
         // A harness that wrote its reply and then exited non-zero keeps the
         // reply; the failure shows as a notice after it.
         let reply_survived = error.is_some() && !settled.final_text.trim().is_empty();
+        let skill_usage = crate::runs_seams::SkillUsageAdapter::new(pool.clone());
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(
             pool,
             runs.clone(),
@@ -2831,10 +2844,13 @@ async fn persist_turn_completion(
                 cost_usd: settled.usage.cost_usd,
                 log_key: None,
             },
-            Some(vesper_runner::engine::chat::NodeImageStore {
-                blobs,
-                bucket: CHAT_ATTACHMENT_BUCKET,
-            }),
+            vesper_runner::engine::chat::NodeSettleDeps {
+                images: Some(vesper_runner::engine::chat::NodeImageStore {
+                    blobs,
+                    bucket: CHAT_ATTACHMENT_BUCKET,
+                }),
+                skill_usage: Some(&skill_usage),
+            },
         )
         .await;
         match settle {
@@ -2887,6 +2903,31 @@ async fn persist_turn_completion(
             Err(err) => tracing::error!(run = %rid, %err, "fail queued chat image jobs"),
         }
     }
+
+    // A workflow image step's staged pictures become the step's images; any
+    // other turn's staged slots are deleted. Why the step failed ends the run
+    // `failed` below, as the legacy runner's `finish_workflow_image_step` did.
+    let image_failure = match &run {
+        Some(run_row) if chat.is_none() => {
+            vesper_runner::engine::workflow_images::settle_node_workflow_images(
+                pool,
+                vesper_runner::engine::chat::NodeImageStore {
+                    blobs,
+                    bucket: CHAT_ATTACHMENT_BUCKET,
+                },
+                vesper_runner::engine::workflow_images::NodeWorkflowTurn {
+                    run: run_row,
+                    turn_id: tid,
+                    failed,
+                    final_text: &settled.final_text,
+                    error: settled.error.as_deref().unwrap_or_default(),
+                },
+            )
+            .await
+        }
+        _ => None,
+    };
+    let failed = failed || image_failure.is_some();
 
     if let Some(sid) = settled.session_id.as_deref().filter(|s| !s.is_empty()) {
         log_write(
@@ -2965,12 +3006,15 @@ async fn persist_turn_completion(
     }
 
     if failed {
-        let outcome = settled
-            .error
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        let outcome = image_failure
+            .or_else(|| {
+                settled
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| {
                 format!(
                     "The chat turn stopped (exit {}). Send another message to retry.",
