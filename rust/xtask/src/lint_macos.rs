@@ -14,8 +14,9 @@ use regex::Regex;
 /// Baseline before Wave 1 was 66,333 LOC; after Wave 4b it was ~62,293 LOC;
 /// after Wave 3 runtime slimming, Wave 4 mirror collapses, and moving domain
 /// `Codable` DTOs to `domain-api-schemas.yaml` it is ~59,762 LOC; after deleting
-/// pure forwarders to Rust exports and generated-conformance duplicates it is ~56,868 LOC.
-pub const VESPER_CORE_MAX_LOC: usize = 56_900;
+/// pure forwarders to Rust exports and generated-conformance duplicates it is ~56,868 LOC; after
+/// handing domain and opted-in OpenAPI records to Rust instead of mirroring them it is ~49,243 LOC.
+pub const VESPER_CORE_MAX_LOC: usize = 49_300;
 
 /// Files under `macos/Sources/VesperCore/` allowed to reference `URLSession`
 /// (byte-transport pipe, TLS pinning, process health check, backup/update transfer).
