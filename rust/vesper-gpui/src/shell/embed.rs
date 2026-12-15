@@ -141,7 +141,8 @@ impl Workspace {
                                 );
                                 assert!(app.focused());
                                 view.pages[0].editor.update(cx, |s, cx| s.focus(w, cx));
-                                scroll.set_offset(point(px(0.), scroll.offset().y + px(160.)));
+                                scroll.state.scroll_by(px(-160.));
+                                cx.notify();
                             }
                             2 => {
                                 println!(

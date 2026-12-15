@@ -5,6 +5,7 @@ mod actions;
 mod activity;
 mod character;
 mod composer;
+mod history;
 mod inspector;
 mod knowledge;
 mod media;
@@ -51,7 +52,7 @@ const MUTED: u32 = 0xb0b0b2;
 struct Document {
     page: Page,
     editor: Entity<TextareaState>,
-    scroll: ScrollHandle,
+    scroll: history::History,
     saved: bool,
     unread: bool,
     read_seq: u64,
@@ -104,7 +105,7 @@ impl Document {
         Self {
             page,
             editor,
-            scroll: ScrollHandle::new(),
+            scroll: history::History::new(),
             saved: false,
             unread: false,
             read_seq: 0,
@@ -288,69 +289,7 @@ impl Workspace {
     fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
         let session = tab.session.as_ref();
-        let transcript = div()
-            .id(("transcript", index))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&tab.scroll)
-            .px_6()
-            .pt(px(60.))
-            .pb_4()
-            .when(tab.more, |v| {
-                v.child(
-                    Button::new("older")
-                        .ghost()
-                        .label("Load earlier messages")
-                        .disabled(tab.loading_more)
-                        .on_click(cx.listener(move |this, _, w, cx| this.older(index, w, cx))),
-                )
-            })
-            .when(tab.deleted, |v| {
-                v.child("This conversation has been deleted.")
-            })
-            .children(
-                tab.page
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| self.message_row(index, i, m, cx)),
-            )
-            .when_some(session, |v, live| {
-                let speaker = tab.speaker(self.account.demo);
-                let intro = div()
-                    .mt_5()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Chat with {speaker}")),
-                    )
-                    .when(self.account.demo, |v| {
-                        v.child(div().mt_2().text_color(rgb(MUTED)).child(
-                            "Try persona: Atlas to review a new persona in this temporary space.",
-                        ))
-                    });
-                let author = live
-                    .proposal
-                    .as_ref()
-                    .map_or(speaker.as_str(), |p| p.name.as_str());
-                v.when(tab.page.messages.is_empty(), |v| v.child(intro))
-                    .when_some(live.partial.as_ref(), |v, text| {
-                        v.child(row::message(
-                            tab.page.messages.len(),
-                            author,
-                            text,
-                            true,
-                            &tab.extra,
-                        ))
-                    })
-            });
-        #[cfg(target_os = "macos")]
-        let transcript = transcript
-            .when_some(self.embed.as_ref().filter(|_| index == 0), |v, app| {
-                v.child(div().mb_4().w_full().h(px(280.)).child(app.view.clone()))
-            });
+        let transcript = self.history(index, cx);
         div()
             .flex()
             .flex_col()

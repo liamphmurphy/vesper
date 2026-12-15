@@ -3,6 +3,7 @@ use crate::live::{Intent, Proposal, Update};
 use crate::model::Message;
 impl Document {
     pub(super) fn rebuild(&mut self) {
+        self.scroll.invalidate();
         self.page.messages = self
             .items
             .iter()
@@ -96,7 +97,7 @@ impl Workspace {
             || seq <= d.read_seq
             || d.archived
             || d.deleted
-            || d.scroll.max_offset().y + d.scroll.offset().y > px(4.)
+            || !d.scroll.at_end()
         {
             return;
         }
@@ -244,7 +245,7 @@ impl Workspace {
             return;
         };
 
-        let mut follow = tab.scroll.max_offset().y + tab.scroll.offset().y <= px(4.);
+        let mut follow = tab.scroll.at_end();
         let sync = matches!(
             update,
             Update::Running | Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
@@ -544,14 +545,14 @@ mod interaction_tests {
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
         let scroll = cx.read(|cx| view.read(cx).pages[0].scroll.clone());
-        assert!(scroll.max_offset().y > px(300.));
+        assert!(!scroll.at_end());
         let body = visual.debug_bounds("body-0").unwrap();
         let start = body.origin + point(px(1.), px(9.));
         let end = start + point(px(135.), px(0.));
         visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
         visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
         visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-        let before = scroll.offset();
+        let before = scroll.state.logical_scroll_top();
         let update = |text: &str, visual: &mut VisualTestContext| {
             visual.update(|w, cx| {
                 view.update(cx, |v, cx| {
@@ -562,7 +563,7 @@ mod interaction_tests {
         };
         update("New reply", &mut visual);
         update("New reply with a second line\n\nAnd another.", &mut visual);
-        assert_eq!(scroll.offset(), before);
+        assert_eq!(scroll.state.logical_scroll_top(), before);
         visual.simulate_keystrokes("secondary-c");
         let copied = cx
             .read_from_clipboard()
@@ -573,6 +574,9 @@ mod interaction_tests {
         visual.update(|w, _| w.refresh());
         visual.run_until_parked();
         update(&"Next paragraph\n\n".repeat(10), &mut visual);
-        assert!((scroll.offset().y + scroll.max_offset().y).abs() <= px(1.));
+        assert!(scroll.at_end());
+        let state = &scroll.state;
+        let tail = state.bounds_for_item(state.item_count() - 1).unwrap();
+        assert!((tail.bottom() - state.viewport_bounds().bottom()).abs() <= px(1.));
     }
 }
