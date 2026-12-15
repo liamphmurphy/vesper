@@ -215,8 +215,10 @@ impl Review {
                       label: &'static str,
                       action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let target = state.clone();
-            Button::new(id)
-                .small()
+            let b = Button::new(id);
+            #[cfg(all(test, feature = "snapshots"))]
+            let b = b.debug_selector(move || format!("mockup-{id}"));
+            b.small()
                 .label(label)
                 .disabled(self.busy)
                 .on_click(move |_, w, cx| {
@@ -331,4 +333,50 @@ fn reviews_are_bound_to_the_artifact_and_exact_version() {
     assert!(parse("mockup", r#"{"artifact_id":"../","version_id":"a"}"#).is_none());
     assert!(parse("html-app", "<div>Hi</div>").is_some());
     assert!(parse("html", "<script/>").is_none());
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    let id = "12345678-1234-4012-8111-123456789012";
+    let version = "22222222-1234-4012-8111-123456789012";
+    let mut requests = None;
+    let handle = cx.open_window(size(px(1120.), px(1040.)), |w, cx| {
+        let (client, rx) = crate::live::review_fixture(
+            cx,
+            json!({
+                "type":"mockup","id":id,"title":"Release review","current_version":{"id":version},
+                "versions":[{"id":version,"label":"v1","review":{"state":"pending"}}]
+            }),
+        );
+        requests = Some(rx);
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            let card = json!({"artifact_id":id,"version_id":version});
+            ws.pages[0].page.messages[1].body = format!("Review this\n\n~~~mockup\n{card}\n~~~");
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let requests = requests.unwrap();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    for id in ["mockup-approve", "mockup-submit"] {
+        assert!(requests.is_empty());
+        let bounds = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+    }
+    let (path, body) = requests.try_recv().unwrap();
+    assert_eq!(
+        path,
+        format!("/api/v1/artifacts/{id}/versions/{version}/review")
+    );
+    assert_eq!(body, json!({"decision":"approved","note":""}));
+    assert!(requests.is_empty());
 }

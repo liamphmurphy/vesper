@@ -138,6 +138,38 @@ pub struct Raster {
     pub height: u32,
 }
 pub type Artwork = std::collections::HashMap<String, Raster>;
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn review_fixture(
+    cx: &mut gpui::App,
+    data: Value,
+) -> (Client, Receiver<(String, Value)>) {
+    let (tx, rx) = async_channel::unbounded();
+    let (post, requests) = async_channel::unbounded();
+    cx.spawn(async move |_| {
+        while let Ok(work) = rx.recv().await {
+            match work {
+                Work::Request(Method::GET, _, _, reply) => {
+                    reply.try_send(Ok(data.clone())).unwrap()
+                }
+                Work::Request(Method::POST, path, Some(body), reply) => {
+                    post.try_send((path, body)).unwrap();
+                    reply.try_send(Ok(Value::Null)).unwrap();
+                }
+                Work::Preview(_, reply) => {
+                    let png = resvg::tiny_skia::Pixmap::new(20, 20)
+                        .unwrap()
+                        .encode_png()
+                        .unwrap();
+                    reply.try_send(Ok(media::Preview::Png(png))).unwrap();
+                }
+                _ => panic!("Unexpected review request"),
+            }
+        }
+    })
+    .detach();
+    (Client(tx), requests)
+}
+
 impl Client {
     pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
         network::client(profile, demo)
