@@ -19,6 +19,12 @@ gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland", "font-kit", "runtime_shaders"] }
 vesper-client-markdown = { path = "../crates/client/vesper-client-markdown" }
+vesper-client-scenes = { path = "../crates/client/vesper-client-scenes" }
+vesper-app-core = { path = "../vesper-app-core" }
+vesper-transport = { path = "../vesper-transport" }
+async-channel = "2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [profile.dev]
 debug = 0

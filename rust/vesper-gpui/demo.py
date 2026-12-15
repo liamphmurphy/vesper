@@ -1,0 +1,129 @@
+"""Run GPUI against a throwaway, authenticated Vesper server on loopback."""
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from http.cookies import SimpleCookie
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+import json
+import os
+import secrets
+import socket
+import subprocess as sp
+import time
+import sys
+
+HERE = Path(__file__).resolve().parent
+BIN = HERE.parent / "target/debug"
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextmanager
+def database(root, env):
+    password = secrets.token_hex(24)
+    pw = root / "pw"
+    pw.write_text(password)
+    data = root / "db"
+    sp.run(["initdb", "-D", data, "-U", "vesper", "--no-locale", "-E", "UTF8",
+            "-A", "scram-sha-256", "--pwfile", pw], check=True, env=env, stdout=sp.DEVNULL)
+    pw.unlink()
+    pg = ["pg_ctl", "-D", data, "-w"]
+    p = port()
+    sp.run(pg + ["-l", root / "postgres.log", "-o", f"-p {p} -h 127.0.0.1 -k ''", "start"],
+           env=env, check=True, stdout=sp.DEVNULL)
+    try:
+        yield f"postgres://vesper:{password}@127.0.0.1:{p}/postgres?sslmode=disable"
+    finally:
+        sp.run(pg + ["-m", "fast", "stop"], env=env, check=True, stdout=sp.DEVNULL)
+
+
+class Demo:
+    def __init__(self):
+        self.port = port()
+        self.cookie = None
+
+    def request(self, path, data=None):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if self.cookie:
+                headers["Cookie"] = "vesper_session=" + self.cookie
+            conn.request("GET" if data is None else "POST", "/api/v1/" + path,
+                         None if data is None else json.dumps(data), headers)
+            res = conn.getresponse()
+            return res.status, res.getheader("Set-Cookie"), res.read()
+        finally:
+            conn.close()
+
+    def api(self, path, data=None):
+        status, _, body = self.request(path, data)
+        if not 200 <= status < 300:
+            raise RuntimeError(f"{path.split('?')[0]} failed with HTTP {status}")
+        return json.loads(body)
+
+    def login(self, env, root):
+        for _ in range(200):
+            try:
+                if self.request("chat-spaces")[0] == 401:
+                    break
+            except OSError:
+                pass
+            time.sleep(.1)
+        else:
+            raise RuntimeError("Expected a loopback server requiring sign-in")
+        code = sp.check_output([BIN / "vesper", "sign-in-link", "-code"],
+                               env=env, cwd=root, text=True).strip()
+        status, header, _ = self.request("sign-in?" + urlencode({"code": code}))
+        if status != 303 or not header:
+            raise RuntimeError("Could not redeem sign-in code")
+        self.cookie = SimpleCookie(header)["vesper_session"].value
+        persona = self.api("personas", {"name": "Nova", "code_mode": False,
+                                        "suggest_followups": False, "capabilities": {
+                                            "personas": True, "images": False, "code": False}})
+        self.api("chat-spaces", {"name": "Desktop Lab", "persona_id": persona["id"]})
+        print("Anonymous request rejected. Authenticated space created.", flush=True)
+
+
+@contextmanager
+def server():
+    with TemporaryDirectory(prefix="gpui-", dir="/tmp") as name:
+        root = Path(name)
+        env = dict(HOME=name, PATH=os.environ["PATH"], LANG="en_US.UTF-8", TMPDIR=name)
+        with database(root, env) as db:
+            demo = Demo()
+            addr = f"127.0.0.1:{demo.port}"
+            url = "http://" + addr
+            env.update(DATABASE_URL=db, PUBLIC_URL=url, API_ADDR=addr, RUNNER_BACKEND="fake",
+                       RUNNER_MCP_URL=url + "/mcp", RUNNER_DATA_DIR=name + "/runs",
+                       BLOB_DIR=name + "/blobs", FAKE_HARNESS_MODE="chat-image",
+                       FAKE_HARNESS_STREAM_DELTAS="0")
+            for key, tool in [("CLAUDE", "claude"), ("CODEX", "codex"), ("ANTIGRAVITY", "agy")]:
+                (root / tool).symlink_to(BIN / "fake-harness")
+                env["RUNNER_" + key + "_BIN"] = str(root / tool)
+            (root / "paced-claude").write_bytes((HERE / "pace.py").read_bytes())
+            (root / "paced-claude").chmod(0o700)
+            env["RUNNER_CLAUDE_BIN"] = name + "/paced-claude"
+            with (root / "server.log").open("w") as log:
+                proc = sp.Popen([BIN / "vesper", "serve"], env=env, cwd=root,
+                                stdout=log, stderr=log)
+                try:
+                    demo.login(env, root)
+                    yield demo
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except sp.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+
+
+if __name__ == "__main__":
+    with server() as demo:
+        sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *sys.argv[1:]],
+               input=demo.cookie, text=True, cwd=HERE, check=True)

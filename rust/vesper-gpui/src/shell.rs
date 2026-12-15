@@ -1,11 +1,16 @@
+mod character;
+mod session;
+#[cfg(feature = "snapshots")]
+mod smoke;
 use crate::model::{self, History, NOTE, Page};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    IconName, Sizable,
+    Disableable, IconName, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputState, Textarea, TextareaState},
     text::TextView,
 };
+use session::Session;
 
 // Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
 const BG: u32 = 0x1e1e1e;
@@ -42,6 +47,7 @@ impl Tab {
 }
 
 pub struct Workspace {
+    session: Option<Session>,
     history: History,
     tabs: Vec<Tab>,
     inspector: bool,
@@ -69,6 +75,7 @@ impl Workspace {
             .collect();
         Self {
             tabs,
+            session: None,
             history: History::default(),
             search,
             inspector: false,
@@ -214,12 +221,17 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .text_xs()
                     .p_2()
-                    .child("Offline prototype"),
+                    .child(if self.session.is_some() {
+                        "Local test server"
+                    } else {
+                        "Offline prototype"
+                    }),
             )
     }
 
     fn chat(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.tabs[index];
+        let session = self.session.as_ref().filter(|_| index == 0);
         let transcript = div()
             .id(("transcript", index))
             .flex_1()
@@ -233,25 +245,15 @@ impl Workspace {
                     .mb_6()
                     .flex()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(32.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb(if m.author == "You" {
-                                0x444444
-                            } else {
-                                0x124e86
-                            }))
-                            .child(if m.author == "You" {
-                                IconName::CircleUser
-                            } else {
-                                IconName::Bot
-                            }),
-                    )
+                    .child(if m.author=="You" || m.author=="Vesper" {
+                       div().flex().items_center().justify_center().size(px(36.)).flex_shrink_0()
+                       .rounded_full().bg(rgb(0x363636)).child(if m.author=="You" { IconName::CircleUser } else {IconName::Info}).into_any_element()
+                    } else if m.author=="Atlas" {
+                        div().flex().items_center().justify_center().size(px(36.)).flex_shrink_0().rounded_full()
+                         .bg(rgb(0x225d52)).child("A").into_any_element()
+                    } else {
+                       character::nova(i,false,false).into_any_element()
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -260,13 +262,28 @@ impl Workspace {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .mb_1()
-                                    .child(m.author),
+                                    .child(m.author.clone()),
                             )
                             .child(
                                 TextView::markdown(("message", i), m.body.clone()).selectable(true),
                             ),
                     )
-            }));
+            }))
+            .when_some(session, |v,live| {
+                v.when(tab.page.messages.is_empty(), |v| {
+                    v.child(div().mt_5()
+                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Chat with Nova"))
+                        .child(div().mt_2().text_color(rgb(MUTED))
+                            .child("Try persona: Atlas to review a new persona in this temporary space.")))
+                }).when_some(live.partial.as_ref(), |v,text|{
+                    let author=live.proposal.as_ref().map_or("Nova",|p|p.name.as_str()).to_owned();
+                    v.child(div().flex().gap_3().mb_4()
+                        .child(character::nova(usize::MAX,true,false))
+                        .child(div().flex_1().min_w_0()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).mb_1().child(author))
+                            .child(TextView::markdown("stream",text.clone()).selectable(true))))
+                })
+            });
         let composer = div()
             .mx_5()
             .mb_4()
@@ -277,7 +294,11 @@ impl Workspace {
             .border_color(rgb(BORDER))
             .child(
                 Textarea::new(&tab.editor)
-                    .aria_label("Message Judy")
+                    .aria_label(if session.is_some() {
+                        "Message Nova"
+                    } else {
+                        "Message Judy"
+                    })
                     .appearance(false)
                     .h(px(56.)),
             )
@@ -286,28 +307,20 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("Local draft · no server connected"),
-                    )
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(
+                        session.map_or("Local draft · no server connected", Session::status),
+                    ))
                     .child(
                         Button::new("send")
                             .primary()
                             .icon(IconName::ArrowUp)
-                            .accessibility_label("Add local message")
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                let tab = &mut this.tabs[this.history.current()];
-                                if tab.page.post(&tab.editor.read(cx).value()) {
-                                    tab.editor.update(cx, |s, cx| {
-                                        s.set_value("", w, cx);
-                                        s.focus(w, cx);
-                                    });
-                                    tab.scroll.scroll_to_bottom();
-                                    cx.notify();
-                                }
-                            })),
+                            .accessibility_label(if session.is_some() {
+                                "Send message"
+                            } else {
+                                "Add local message"
+                            })
+                            .disabled(session.is_some_and(|s| !s.ready() || s.proposal.is_some()))
+                            .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
                     ),
             );
         div()
@@ -316,6 +329,9 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(transcript)
+            .when_some(session, |v, s| {
+                v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
+            })
             .child(composer)
     }
 }
@@ -338,7 +354,13 @@ impl Render for Workspace {
                     .px_5()
                     .border_b_1()
                     .border_color(rgb(0x303030))
-                    .child(div().text_color(rgb(MUTED)).child("Vesper"))
+                    .child(div().text_color(rgb(MUTED)).child(
+                        if index == 0 && self.session.is_some() {
+                            "Desktop Lab"
+                        } else {
+                            "Vesper"
+                        },
+                    ))
                     .child(IconName::ChevronRight)
                     .child(div().truncate().child(tab.page.title.clone())),
             )

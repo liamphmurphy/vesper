@@ -9,7 +9,7 @@ pub struct Page {
 }
 
 pub struct Message {
-    pub author: &'static str,
+    pub author: String,
     pub body: String,
 }
 
@@ -36,7 +36,7 @@ impl Page {
                 .collect();
         }
         self.messages.push(Message {
-            author: "You",
+            author: "You".into(),
             body: text.to_owned(),
         });
         true
@@ -54,8 +54,8 @@ impl Page {
 pub fn samples() -> Vec<Page> {
     let mut chat = Page::chat("Desktop prototype");
     chat.messages = vec![
-        Message { author: "You", body: "How do I run the new desktop prototype on my Mac?".into() },
-        Message { author: "Judy", body: "Open the **GPUI prototype** from the root of the Vesper checkout. Use the installed stable Rust toolchain.\n\n```sh\ncd rust/vesper-gpui\ncargo +stable run --locked\n```\n\nTry switching to **Knowledge** while you have a draft open. Your draft stays in this tab until you close the window.".into() },
+        Message { author: "You".into(), body: "How do I run the new desktop prototype on my Mac?".into() },
+        Message { author: "Judy".into(), body: "Open the **GPUI prototype** from the root of the Vesper checkout. Use the installed stable Rust toolchain.\n\n```sh\ncd rust/vesper-gpui\ncargo +stable run --locked\n```\n\nTry switching to **Knowledge** while you have a draft open. Your draft stays in this tab until you close the window.".into() },
     ];
     vec![chat, Page::chat("Knowledge")]
 }

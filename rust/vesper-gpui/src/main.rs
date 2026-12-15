@@ -1,6 +1,7 @@
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("Vesper GPUI supports macOS and Linux only");
 
+mod live;
 mod model;
 mod shell;
 
@@ -9,9 +10,21 @@ use gpui_component::{Root, Theme, ThemeMode};
 use shell::Workspace;
 
 fn main() {
+    let demo = std::env::args()
+        .nth(1)
+        .filter(|arg| arg == "--demo")
+        .map(|_| {
+            let port = std::env::args()
+                .nth(2)
+                .and_then(|p| p.parse::<u16>().ok())
+                .expect("missing demo port");
+            let token = std::io::read_to_string(std::io::stdin()).expect("missing demo session");
+            assert!(!token.trim().is_empty(), "missing demo session");
+            (port, token)
+        });
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_component::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
@@ -41,7 +54,13 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    let view = cx.new(|cx| {
+                        let mut workspace = Workspace::new(window, cx);
+                        if let Some((port, token)) = demo {
+                            workspace.connect(port, token, window, cx);
+                        }
+                        workspace
+                    });
                     #[cfg(feature = "snapshots")]
                     if let Some(path) = std::env::var_os("VESPER_GPUI_SNAPSHOT") {
                         capture(window, path, 8);
