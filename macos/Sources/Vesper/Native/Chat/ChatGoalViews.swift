@@ -209,17 +209,14 @@ struct ChatGoalThreadSlot: View {
                         },
                         activeIterationNum: Int32(goal.currentIteration)
                     )
-                    if pastSection.groupedOlderLabel != nil || !pastSection.recentCollapsedEntries.isEmpty {
-                        ChatGoalPastIterationsView(section: pastSection)
-                    }
-
-                    if goal.status == "running_worker",
-                       let currentIter = state.iterations.last(where: { $0.iterationNum == goal.currentIteration }),
-                       !currentIter.briefIn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ChatGoalBriefStripView(
-                            iterationNum: currentIter.iterationNum,
-                            brief: currentIter.briefIn
-                        )
+                    let needsDecision = ["verdict_countdown", "awaiting_approval", "paused_needs_you"].contains(goal.status)
+                    if needsDecision {
+                        if pastSection.groupedOlderLabel != nil || !pastSection.recentCollapsedEntries.isEmpty {
+                            ChatGoalPastIterationsView(section: pastSection)
+                        }
+                    } else {
+                        ChatGoalResultView(pastSection: pastSection, goal: goal, iterations: state.iterations, personas: personas)
+                            .id(goal.id)
                     }
 
                     if goal.status == "verdict_countdown" || goal.status == "awaiting_approval",
@@ -235,12 +232,6 @@ struct ChatGoalThreadSlot: View {
                             chatId: chatId,
                             goal: goal,
                             iterations: state.iterations
-                        )
-                    } else if goal.status == "done" {
-                        ChatGoalDoneCardView(
-                            goal: goal,
-                            iterations: state.iterations,
-                            personas: personas
                         )
                     }
                 }
@@ -797,9 +788,10 @@ private struct ChatGoalPausedCardView: View {
     }
 }
 
-// MARK: - Screen 5 · Done Summary Card
+// MARK: - Goal progress and completion
 
-private struct ChatGoalDoneCardView: View {
+private struct ChatGoalResultView: View {
+    let pastSection: GlThreadIterationSection
     @Environment(\.vesperTheme) private var theme
 
     let goal: API.GoalRun
@@ -817,11 +809,71 @@ private struct ChatGoalDoneCardView: View {
     var body: some View {
         let p = theme.palette
         let green = theme.swiftUIColor("state-done", fallback: .green)
+        let done = goal.status == "done"
+        let met = goal.criteria.filter { $0.status == "met" }.count
+        let status = switch goal.status {
+        case "done": "Goal complete"
+        case "running_worker": "Working on goal"
+        case "running_verifier": "Verifying goal"
+        default: "Goal · " + goal.status.replacingOccurrences(of: "_", with: " ")
+        }
+        ChatResultDisclosure(
+            icon: done ? "checkmark.circle" : "target",
+            title: status,
+            subtitle: goal.title,
+            trailing: goal.criteria.isEmpty ? nil : "\(met)/\(goal.criteria.count) criteria met",
+            tint: done ? green : p.accent,
+            trailingColor: done ? green : p.secondaryText
+        ) {
+            if done {
+                completionDetails
+            } else {
+                Text(goal.title).fontWeight(.medium).foregroundStyle(p.text)
+            }
+            if pastSection.groupedOlderLabel != nil || !pastSection.recentCollapsedEntries.isEmpty {
+                ChatGoalPastIterationsView(section: pastSection)
+            }
+
+            if goal.status == "running_worker",
+               let currentIter = iterations.last(where: { $0.iterationNum == goal.currentIteration }),
+               !currentIter.briefIn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ChatGoalBriefStripView(
+                    iterationNum: currentIter.iterationNum,
+                    brief: currentIter.briefIn
+                )
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(goal.criteria, id: \.id) { crit in
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: crit.status == "met" ? "checkmark.circle.fill" : "circle")
+                            .accessibilityLabel(crit.status.replacingOccurrences(of: "_", with: " "))
+                            .font(.system(size: 11))
+                            .foregroundStyle(crit.status == "met" ? green : p.secondaryText)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(crit.text)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.text)
+                            if !crit.evidence.isEmpty {
+                                Text(crit.evidence)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(p.secondaryText)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var completionDetails: some View {
+        let p = theme.palette
+        let green = theme.swiftUIColor("state-done", fallback: .green)
         let totalTokens = Int64(goal.tokensUsedWorker + goal.tokensUsedVerifier)
         let totalSpend = goal.spendUsdWorker + goal.spendUsdVerifier
         let integrityNote = iterations.last?.verdict.integrityAssessment ?? "Integrity check clean."
 
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 16))
@@ -850,32 +902,7 @@ private struct ChatGoalDoneCardView: View {
                 kpiTile(label: "Total spend", value: glFormatSpend(usd: totalSpend), palette: p)
                 kpiTile(label: "Wall clock", value: glFormatDuration(secs: Int64(goal.elapsedWallSec)), palette: p)
             }
-
-            // Verified criteria summary
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(goal.criteria, id: \.id) { crit in
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(green)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(crit.text)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(p.text)
-                            if !crit.evidence.isEmpty {
-                                Text(crit.evidence)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(p.secondaryText)
-                            }
-                        }
-                    }
-                }
-            }
         }
-        .padding(12)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(green.opacity(0.45), lineWidth: 1.2))
     }
 
     private func kpiTile(label: String, value: String, palette p: NativePalette) -> some View {

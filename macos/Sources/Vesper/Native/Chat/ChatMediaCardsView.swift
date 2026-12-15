@@ -3,15 +3,137 @@ import VesperCore
 
 // MARK: - Attachment Card (Image or File)
 
+/// Preserve the order of each Quick Look collection, including when multiple
+/// messages in a turn reference the same attachment.
+struct ChatAttachmentResults {
+    var images: [API.ChatAttachment] = []
+    var files: [API.ChatAttachment] = []
+
+    init(_ attachments: [API.ChatAttachment]) {
+        var seen = Set<String>()
+        for item in attachments where seen.insert(item.id).inserted {
+            if ChatCardDisplay.isImageAttachment(contentType: item.contentType) {
+                images.append(item)
+            } else {
+                files.append(item)
+            }
+        }
+    }
+
+    func columns(width: CGFloat) -> Int {
+        min(images.count, width >= 560 ? 3 : 2)
+    }
+
+    static func contentPath(_ item: API.ChatAttachment) -> String {
+        "/api/v1/chat-attachments/\(APIPath.escape(item.id))/content"
+    }
+
+    static func previewItems(_ items: [API.ChatAttachment], resolve: (String) -> URL?) -> [QuickLookItem] {
+        items.map { item in
+            let path = contentPath(item)
+            return QuickLookItem(
+                url: resolve(path)?.absoluteString ?? path,
+                title: item.filename,
+                filename: item.filename,
+                contentType: item.contentType
+            )
+        }
+    }
+}
+
+struct ChatAttachmentResultsView: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    @State private var width: CGFloat = 0
+
+    let attachments: [API.ChatAttachment]
+
+    var body: some View {
+        let results = ChatAttachmentResults(attachments)
+        let files = results.files
+        VStack(alignment: .leading, spacing: 10) {
+            if results.images.count == 1, let image = results.images.first {
+                ChatAttachmentCardView(attachment: image)
+            } else if !results.images.isEmpty {
+                LazyVGrid(columns: Array(
+                    repeating: GridItem(.flexible(minimum: 0), spacing: 9),
+                    count: results.columns(width: width)
+                ), spacing: 9) {
+                    ForEach(Array(results.images.enumerated()), id: \.element.id) { index, item in
+                        imageTile(item) { preview(results.images, index: index) }
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            }
+            if let first = files.first {
+                ChatResultDisclosure(
+                    icon: "doc.text",
+                    title: files.count == 1 ? "1 file" : "\(files.count) files",
+                    subtitle: files.map(\.filename).joined(separator: ", "),
+                    preview: { preview(files, index: 0) }
+                ) {
+                    ForEach(Array(files.enumerated()), id: \.element.id) { index, item in
+                        ChatAttachmentCardView(attachment: item, onPreview: { preview(files, index: index) })
+                    }
+                }
+                .id(first.id)
+            }
+        }
+    }
+
+    private func preview(_ items: [API.ChatAttachment], index: Int) {
+        let previews = ChatAttachmentResults.previewItems(items) { context.resolvedURL($0) }
+        context.showQuickLook(previews, index: index)
+    }
+
+    private func imageTile(_ item: API.ChatAttachment, open: @escaping () -> Void) -> some View {
+        let p = theme.palette
+        let shape = RoundedRectangle(cornerRadius: 10)
+        let size = ChatCardDisplay.formattedFileSize(item.sizeBytes)
+        let description = item.source == .generated ? "Generated image" : "Image"
+        return Button(action: open) {
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(theme.swiftUIColor("surface-sunken", fallback: p.background))
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        AuthenticatedImageView(source: ChatAttachmentResults.contentPath(item), maxPixel: 900) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            ProgressView().controlSize(.small)
+                        } failure: {
+                            Image(systemName: "photo").foregroundStyle(p.secondaryText)
+                        }
+                    }
+                    .clipped()
+                HStack(spacing: 4) {
+                    Text(item.filename)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(p.text)
+                    Spacer(minLength: 0)
+                    Image(systemName: "viewfinder").foregroundStyle(p.secondaryText)
+                }
+                .font(.system(size: theme.pointSize(.small), weight: .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+            }
+            .background(p.surface)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(theme.swiftUIColor("border-subtle", fallback: p.border)))
+        }
+        .buttonStyle(.plain)
+        .help("\(description) · \(item.filename) · \(size)")
+        .accessibilityLabel("Preview \(description.lowercased()), \(item.filename), \(size)")
+    }
+}
+
 struct ChatAttachmentCardView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
     let attachment: API.ChatAttachment
-
-    private var contentPath: String {
-        "/api/v1/chat-attachments/\(APIPath.escape(attachment.id))/content"
-    }
+    var onPreview: (() -> Void)? = nil
 
     var body: some View {
         if ChatCardDisplay.isImageAttachment(contentType: attachment.contentType) {
@@ -27,7 +149,7 @@ struct ChatAttachmentCardView: View {
             openQuickLook()
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                AuthenticatedImageView(source: contentPath, maxPixel: 720) { image in
+                AuthenticatedImageView(source: ChatAttachmentResults.contentPath(attachment), maxPixel: 720) { image in
                     image
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -97,15 +219,11 @@ struct ChatAttachmentCardView: View {
     }
 
     private func openQuickLook() {
-        let resolved = context.resolvedURL(contentPath)?.absoluteString ?? contentPath
-        context.showQuickLook([
-            QuickLookItem(
-                url: resolved,
-                title: attachment.filename,
-                filename: attachment.filename,
-                contentType: attachment.contentType
-            ),
-        ])
+        if let onPreview {
+            onPreview()
+        } else {
+            context.showQuickLook(ChatAttachmentResults.previewItems([attachment]) { context.resolvedURL($0) })
+        }
     }
 }
 

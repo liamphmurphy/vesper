@@ -98,6 +98,32 @@ struct ChatProposalsSectionView: View {
 
 // MARK: - Tool Approval Card
 
+private struct ChatApprovalPanel: ViewModifier {
+    @Environment(\.vesperTheme) private var theme
+    var pending = true
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        let warm = theme.swiftUIColor("state-human", fallback: .orange)
+        content
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(warm.opacity(pending ? 0.09 : 0), in: shape)
+            .background(theme.palette.surface, in: shape)
+            .overlay(shape.strokeBorder(pending ? warm.opacity(0.45) : theme.palette.border))
+    }
+}
+
+/// A retry is the original button with its scope still visible. No separate
+/// mutation path can bypass authentication or turn a denial into an approval.
+enum ChatApprovalAction: Equatable {
+    case deny, once, inChat, allInChat, always
+
+    func label(_ title: String, retrying failed: Self?) -> String {
+        self == failed ? "Retry · \(title)" : title
+    }
+}
+
 struct ChatToolApprovalCardView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -107,6 +133,9 @@ struct ChatToolApprovalCardView: View {
     var hostExecution: API.ChatExecution? = nil
     @State private var busy = false
     @State private var errorMessage: String?
+    @State private var lastAction: ChatApprovalAction?
+
+    private var failed: ChatApprovalAction? { errorMessage == nil ? nil : lastAction }
 
     var body: some View {
         if let hostExecution, approval.state == .pending {
@@ -228,7 +257,7 @@ struct ChatToolApprovalCardView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(HostTone.stroke(theme)))
             }
             HStack(spacing: 8) {
-                Button(card.denyTitle) { decide(.deny) }
+                Button(ChatApprovalAction.deny.label(card.denyTitle, retrying: failed)) { decide(.deny) }
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
                 Spacer(minLength: 0)
@@ -238,16 +267,16 @@ struct ChatToolApprovalCardView: View {
                         .disabled(busy)
                 }
                 if let allowAll = card.allowAllTitle {
-                    Button(allowAll) { decide(.approve, allowAllInChat: true) }
+                    Button(ChatApprovalAction.allInChat.label(allowAll, retrying: failed)) { decide(.approve, allowAllInChat: true) }
                         .buttonStyle(.vesper(.approveOutline))
                         .disabled(busy)
                 }
                 if let allow = card.allowInChatTitle {
-                    Button(allow) { decide(.approve, allowInChat: true) }
+                    Button(ChatApprovalAction.inChat.label(allow, retrying: failed)) { decide(.approve, allowInChat: true) }
                         .buttonStyle(.vesper(.outline))
                         .disabled(busy)
                 }
-                Button(card.allowOnceTitle) { decide(.approve) }
+                Button(ChatApprovalAction.once.label(card.allowOnceTitle, retrying: failed)) { decide(.approve) }
                     .buttonStyle(.vesper(.primary))
                     .disabled(busy)
             }
@@ -265,7 +294,7 @@ struct ChatToolApprovalCardView: View {
                 .font(.system(size: theme.pointSize(.micro)))
                 .foregroundStyle(p.tertiaryText)
             if let errorMessage {
-                Text(errorMessage)
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
@@ -374,7 +403,7 @@ struct ChatToolApprovalCardView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "hand.raised.fill")
+                Image(systemName: "shield")
                     .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
                 Text(approval.actionSummary)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
@@ -401,30 +430,30 @@ struct ChatToolApprovalCardView: View {
 
             if approval.state == .pending {
                 HStack(spacing: 8) {
-                    Button("Approve") { decide(.approve) }
-                        .buttonStyle(.vesper(.approve))
-                        .disabled(busy)
-                    Button("Deny") { decide(.deny) }
+                    Button(ChatApprovalAction.deny.label("Deny", retrying: failed)) { decide(.deny) }
                         .buttonStyle(.vesper(.danger))
+                        .disabled(busy)
+                    Spacer(minLength: 0)
+                    Button(ChatApprovalAction.once.label("Approve once", retrying: failed)) { decide(.approve) }
+                        .buttonStyle(.vesper(.primary))
                         .disabled(busy)
                 }
             }
 
             if let errorMessage {
-                Text(errorMessage)
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
         }
-        .padding(12)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+        .modifier(ChatApprovalPanel(pending: approval.state == .pending))
     }
 
     private func decide(_ decision: API.DecideApprovalDecision, allowInChat: Bool = false, allowAllInChat: Bool = false) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
+        lastAction = decision == .deny ? .deny : (allowAllInChat ? .allInChat : (allowInChat ? .inChat : .once))
         let body: API.DecideApprovalBody? = allowAllInChat
             ? API.DecideApprovalBody(allowAllInChat: true)
             : allowInChat ? API.DecideApprovalBody(allowInChat: true) : nil
@@ -451,6 +480,9 @@ struct ChatConnectorApprovalCardView: View {
     let approval: API.ConnectorApproval
     @State private var busy = false
     @State private var errorMessage: String?
+    @State private var lastAction: ChatApprovalAction?
+
+    private var failed: ChatApprovalAction? { errorMessage == nil ? nil : lastAction }
 
     var body: some View {
         let p = theme.palette
@@ -512,32 +544,31 @@ struct ChatConnectorApprovalCardView: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
 
             HStack(spacing: 8) {
-                Button("Allow once") { decide(.allow) }
+                Button(ChatApprovalAction.once.label("Allow once", retrying: failed)) { decide(.allow) }
                     .buttonStyle(.vesper(.approve))
                     .disabled(busy)
-                Button("Always allow") { decide(.always) }
+                Button(ChatApprovalAction.always.label("Always allow", retrying: failed)) { decide(.always) }
                     .buttonStyle(.vesper(.approveOutline))
                     .disabled(busy)
-                Button("Deny") { decide(.deny) }
+                Button(ChatApprovalAction.deny.label("Deny", retrying: failed)) { decide(.deny) }
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
             }
 
             if let errorMessage {
-                Text(errorMessage)
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
         }
-        .padding(12)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+        .modifier(ChatApprovalPanel())
     }
 
     private func decide(_ decision: API.ConnectorApprovalDecision.Decision) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
+        lastAction = decision == .deny ? .deny : (decision == .always ? .always : .once)
         Task {
             defer { busy = false }
             if decision != .deny {
@@ -584,6 +615,9 @@ struct ChatSecretApprovalCardView: View {
     let approval: API.ApiSecretApproval
     @State private var busy = false
     @State private var errorMessage: String?
+    @State private var lastAction: ChatApprovalAction?
+
+    private var failed: ChatApprovalAction? { errorMessage == nil ? nil : lastAction }
 
     var body: some View {
         let p = theme.palette
@@ -637,34 +671,33 @@ struct ChatSecretApprovalCardView: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
 
             HStack(spacing: 8) {
-                Button("Allow once") { decide(.allow) }
+                Button(ChatApprovalAction.once.label("Allow once", retrying: failed)) { decide(.allow) }
                     .buttonStyle(.vesper(.approve))
                     .disabled(busy)
                 if canAlways {
-                    Button("Always allow reads") { decide(.always) }
+                    Button(ChatApprovalAction.always.label("Always allow reads", retrying: failed)) { decide(.always) }
                         .buttonStyle(.vesper(.approveOutline))
                         .disabled(busy)
                 }
-                Button("Deny") { decide(.deny) }
+                Button(ChatApprovalAction.deny.label("Deny", retrying: failed)) { decide(.deny) }
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
             }
 
             if let errorMessage {
-                Text(errorMessage)
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
         }
-        .padding(12)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+        .modifier(ChatApprovalPanel())
     }
 
     private func decide(_ decision: API.ConnectorApprovalDecision.Decision) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
+        lastAction = decision == .deny ? .deny : (decision == .always ? .always : .once)
         Task {
             defer { busy = false }
             if decision != .deny, let system = context.window()?.app.system {
