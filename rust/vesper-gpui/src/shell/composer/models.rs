@@ -51,16 +51,66 @@ fn resolve(rows: &[Model], harness: Option<&str>, id: Option<&str>) -> Option<us
 fn effort_label(e: &str) -> String {
     cc_chat_picker_effort_label(e.to_owned())
 }
+fn provider(harness: &str) -> Icon {
+    match harness {
+        "codex" => style::icon(Glyph::Aperture, style::BLUE, 15.),
+        "claude-code" => style::icon(Glyph::Asterisk, style::ORANGE, 15.),
+        _ => style::icon(Glyph::Sparkles, style::VIOLET, 15.),
+    }
+}
+fn effort_hint(e: &str) -> Option<&'static str> {
+    Some(match e {
+        "low" => "Fast answers for simple questions.",
+        "medium" => "Balances speed and reasoning for everyday work.",
+        "high" => "More time to reason through complex tasks.",
+        "xhigh" | "max" => "The most time for difficult, multi-step problems.",
+        _ => return None,
+    })
+}
 fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Button {
+    choice(id, label, selected, 0)
+}
+fn choice(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    level: usize,
+) -> Button {
     let label = label.into();
     Button::new(id)
         .small()
         .ghost()
-        .h(px(26.))
+        .h(px(32.))
+        .text_size(px(13.))
         .w_full()
         .justify_start()
         .accessibility_label(label.clone())
-        .when(selected, |v| v.bg(rgb(0x243d58)).text_color(rgb(0x92c7ff)))
+        .when(selected, |v| {
+            v.bg(rgb(0x243d58))
+                .text_color(rgb(0x92c7ff))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(level > 0, |b| {
+            b.child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(2.))
+                    .children((0..4).map(|n| {
+                        div()
+                            .w(px(3.))
+                            .h(px(4. + 3. * n as f32))
+                            .rounded(px(1.))
+                            .bg(rgb(if n >= level {
+                                0x58585e
+                            } else if selected {
+                                0x92c7ff
+                            } else {
+                                TEXT
+                            }))
+                    })),
+            )
+        })
         .child(
             div()
                 .debug_selector({
@@ -76,7 +126,7 @@ fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bo
             v.child(Icon::new(IconName::Check).size(px(13.)))
         })
 }
-fn column(title: &'static str, width: f32, rows: Div) -> Div {
+fn column(title: &'static str, width: f32, rows: Div, reset: Option<Button>) -> Div {
     div()
         .w(px(width))
         .flex()
@@ -85,14 +135,17 @@ fn column(title: &'static str, width: f32, rows: Div) -> Div {
             div()
                 .px_3()
                 .py_2()
-                .border_b_1()
-                .border_color(rgb(BORDER))
-                .text_xs()
-                .text_color(rgb(MUTED))
+                .text_size(px(12.5))
+                .text_color(rgb(0xd4d4d9))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
+                .flex()
+                .items_center()
+                .h(px(34.))
+                .justify_between()
+                .child(title)
+                .children(reset),
         )
-        .child(rows.id(title).p_1().max_h(px(320.)).overflow_y_scroll())
+        .child(rows.id(title).p_1().max_h(px(328.)).overflow_y_scroll())
 }
 impl Workspace {
     fn close_model(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -122,29 +175,34 @@ impl Workspace {
             || label.to_owned(),
             |e| format!("{label} · {}", effort_label(e)),
         );
+        let open = self.model_picker == Some(i);
+        let ink = if open { style::BLUE } else { MUTED };
         let trigger = Button::new("choose-model")
             .debug_selector(|| "picker-trigger".into())
             .small()
             .ghost()
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
             .tooltip(caption.clone())
+            .when(open, |v| v.bg(rgb(0x202d3d)))
+            .when_some(current, |v, m| v.child(provider(m.harness)))
             .child(
                 div()
                     .max_w(px(if small { 184. } else { 282. }))
                     .truncate()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(caption),
             )
             .child(
                 Icon::new(IconName::ChevronDown)
                     .size(px(12.))
-                    .text_color(rgb(MUTED)),
+                    .text_color(rgb(ink)),
             )
             .disabled(rows.is_empty());
-        let open = self.model_picker == Some(i);
         let popup = Popover::new(("model-effort", i))
+            .appearance(false)
             .anchor(Anchor::BottomRight)
+            .offset(px(12.))
             .trigger(trigger)
             .open(open)
             .on_open_change(cx.listener(move |s, flag: &bool, _, cx| {
@@ -154,7 +212,7 @@ impl Workspace {
         if !open {
             return popup;
         }
-        let mut models = div().child(
+        let automatic = div().child(
             option("auto-model", "Auto (default)", id.is_none()).on_click(cx.listener(
                 move |s, _, _, cx| {
                     let o = &mut s.pages[i].options;
@@ -165,6 +223,7 @@ impl Workspace {
                 },
             )),
         );
+        let mut models = div();
         let mut previous = None;
         for (index, m) in rows.iter().enumerate() {
             if Some(m.harness) != previous {
@@ -177,6 +236,10 @@ impl Workspace {
                         .text_xs()
                         .text_color(rgb(MUTED))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(provider(m.harness))
                         .child(m.group.to_owned()),
                 );
             }
@@ -207,25 +270,29 @@ impl Workspace {
             );
         }
         let mut efforts = div();
+        let mut reset_effort = None;
         if let Some(m) = current.filter(|m| !m.efforts.is_empty()) {
-            for (index, e) in std::iter::once("default")
-                .chain(m.efforts.iter().copied())
+            for (index, e) in m
+                .efforts
+                .iter()
+                .copied()
+                .filter(|e| *e != "default")
                 .enumerate()
             {
-                let title = if index == 0 {
-                    m.default.map_or_else(
-                        || "Default".into(),
-                        |v| format!("Default · {}", effort_label(v)),
-                    )
-                } else {
-                    effort_label(e)
-                };
+                let title = effort_label(e);
                 let value = e.to_owned();
                 efforts = efforts.child(
-                    option(
+                    choice(
                         ("effort-row", index),
                         title,
-                        effort.unwrap_or("default") == e,
+                        effort.or(m.default) == Some(e),
+                        match e {
+                            "low" => 1,
+                            "medium" => 2,
+                            "high" => 3,
+                            "xhigh" | "max" => 4,
+                            _ => 0,
+                        },
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.pages[i].options.effort = Some(value.clone());
@@ -233,6 +300,21 @@ impl Workspace {
                     })),
                 );
             }
+            let title = m.default.map_or_else(
+                || "Default".to_string(),
+                |v| format!("Default · {}", effort_label(v)),
+            );
+            let reset = Button::new("reset-effort")
+                .small()
+                .ghost()
+                .icon(style::icon(Glyph::RotateCcw, MUTED, 13.))
+                .tooltip(title.clone())
+                .accessibility_label(format!("Reset effort to {title}"))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.pages[i].options.effort = Some("default".into());
+                    s.close_model(i, w, cx);
+                }));
+            reset_effort = Some(reset);
         } else {
             efforts = efforts.child(div().p_2().text_xs().text_color(rgb(MUTED)).child(
                 if id.is_none() {
@@ -242,17 +324,54 @@ impl Workspace {
                 },
             ));
         }
-        popup.child(
-            div()
-                .flex()
-                .items_start()
-                .child(column("Model", 224., models))
-                .child(
-                    column("Reasoning effort", 160., efforts)
-                        .border_l_1()
-                        .border_color(rgb(BORDER)),
-                ),
-        )
+        let hint = effort
+            .or_else(|| current.and_then(|m| m.default))
+            .and_then(effort_hint);
+        let surface = div()
+            .flex()
+            .p_2()
+            .bg(rgb(0x262628))
+            .border_1()
+            .border_color(rgb(0x47474c))
+            .rounded(px(15.))
+            .shadow_xl()
+            .occlude()
+            .child(column(
+                "Model",
+                if small { 222. } else { 253. },
+                models.child(automatic),
+                None,
+            ))
+            .child(
+                column(
+                    "Reasoning effort",
+                    if small { 172. } else { 199. },
+                    efforts,
+                    reset_effort,
+                )
+                .when_some(hint, |d, h| {
+                    d.child(
+                        div()
+                            .mx_3()
+                            .mt_2()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(rgb(style::LINE))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(h),
+                    )
+                })
+                .border_l_1()
+                .border_color(rgb(0x3a3a3d)),
+            );
+        popup.child(style::enter(
+            ("model-enter", i),
+            surface,
+            150,
+            7.,
+            self.hub.appearance.still || cx.reduce_motion(),
+        ))
     }
 }
 #[cfg(test)]

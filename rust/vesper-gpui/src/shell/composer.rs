@@ -92,18 +92,48 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
+        let still = self.hub.appearance.still || cx.reduce_motion();
+        let selected = self.pages[i].options.persona.clone();
+        let repo = self.pages[i].options.repo.clone();
         if items.is_empty() {
             return button.disabled(true).opacity(1.).into_any_element();
         }
         button
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for (title, choice) in items.clone() {
+                for (n, (title, choice)) in items.iter().cloned().enumerate() {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
+                    let active = match &choice {
+                        Choice::Persona(id, _) => *id == selected,
+                        Choice::Repo(url) => *url == repo,
+                        _ => false,
+                    };
+                    let persona = matches!(choice, Choice::Persona(Some(_), _));
+                    let label = title.clone();
+                    let row = PopupMenuItem::element(move |_, cx| {
+                        let content = div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(26.))
+                            .text_size(px(13.))
+                            .when(persona, |d| d.child(character::badge(&label, &Value::Null)))
+                            .when(active, |d| d.text_color(rgb(style::BLUE)))
+                            .child(label.clone());
+                        style::enter(
+                            ("composer-choice", n),
+                            content,
+                            150,
+                            5.,
+                            still || cx.reduce_motion(),
+                        )
+                    })
+                    .accessibility_label(title)
+                    .checked(active);
+                    menu = menu.item(row.on_click(move |_, w, cx| {
                         let _ = view.update(cx, |this, cx| this.pick(i, &choice, w, cx));
                     }));
                 }
-                menu.scrollable(true)
+                menu.min_w(px(180.)).scrollable(true)
             })
             .into_any_element()
     }
@@ -321,16 +351,19 @@ impl Workspace {
                 .debug_selector(|| "composer".into())
                 .w_full()
                 .max_w(px(768.))
-                .mb_5()
+                .mb(px(22.))
                 .px_3()
-                .py_2()
-                .rounded(px(17.))
+                .py(px(11.))
+                .rounded(px(18.))
                 .shadow_md()
-                .bg(rgb(0x2c2c2c))
+                .bg(rgb(0x2b2b2c))
                 .border_1()
                 .border_color(rgb(BORDER))
                 .id(("composer-panel", i))
-                .in_focus(|v| v.border_color(rgb(0x2863a7)).shadow_lg())
+                .when(self.model_picker == Some(i), |v| {
+                    v.border_color(rgb(0x377dc9))
+                })
+                .in_focus(|v| v.border_color(rgb(0x377dc9)).shadow_lg())
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
                     let doc = &mut this.pages[i];
                     if doc.session.is_some() {
